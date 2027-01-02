@@ -356,7 +356,8 @@ export interface AgentStorageOptions {
 export class AgentStorage {
   private readonly recordChangeListeners = new Set<AgentRecordChangeListener>();
   private readonly pendingWrites = new Map<string, Promise<RecordMutationResult>>();
-  private readonly deleting = new Set<string>();
+  // Each outstanding removal holds a fence. A commit makes it permanent.
+  private readonly deleting = new Map<string, number | "deleted">();
   /** Unarchived records. */
   private readonly active = new Map<string, StoredAgentRecord>();
   private readonly activeIdsByWorkspace = new Map<string, Set<string>>();
@@ -607,22 +608,58 @@ export class AgentStorage {
   }
 
   beginDelete(agentId: string): void {
-    this.deleting.add(agentId);
+    const count = this.deleting.get(agentId) ?? 0;
+    if (count !== "deleted") this.deleting.set(agentId, count + 1);
   }
 
-  /** Ends a delete that did not happen; the agent's record takes writes again. */
+  /** Release one pending delete without lifting another delete's fence or undoing a commit. */
   abandonDelete(agentId: string): void {
-    this.deleting.delete(agentId);
+    const count = this.deleting.get(agentId);
+    if (count === undefined || count === "deleted") return;
+    if (count === 1) this.deleting.delete(agentId);
+    else this.deleting.set(agentId, count - 1);
   }
 
-  async remove(agentId: string): Promise<void> {
-    const table = await this.load();
+  async remove(agentId: string): Promise<void>;
+  async remove<T>(
+    agentId: string,
+    deleteHistory: (deleteRecord: (database: DaemonDatabase | null) => undefined) => Promise<T>,
+  ): Promise<T>;
+  async remove<T = void>(
+    agentId: string,
+    deleteHistory?: (deleteRecord: (database: DaemonDatabase | null) => undefined) => Promise<T>,
+  ): Promise<T | void> {
     this.beginDelete(agentId);
-    await this.waitForPendingWrite(agentId);
-    const removed = this.read(table, agentId);
-    table.delete(agentId);
-    this.evictRecord(agentId);
-    if (removed) this.emitRecordChange({ previous: removed, next: null });
+    try {
+      const table = await this.load();
+      await this.waitForPendingWrite(agentId);
+      const removed = this.read(table, agentId);
+      let result: T | undefined;
+      if (deleteHistory) {
+        let deletedRecord = false;
+        result = await deleteHistory((database) => {
+          if (database && database !== this.database) {
+            throw new Error("Agent record and timeline must share the same database");
+          }
+          // A nested write on this connection is a savepoint in the timeline transaction.
+          table.delete(agentId);
+          deletedRecord = true;
+        });
+        if (!deletedRecord) {
+          throw new Error("History deletion did not delete the agent record");
+        }
+      } else {
+        table.delete(agentId);
+      }
+      // Another removal may have published the same record while this one awaited history.
+      if (this.deleting.get(agentId) === "deleted") return result;
+      this.deleting.set(agentId, "deleted");
+      this.evictRecord(agentId);
+      if (removed) this.emitRecordChange({ previous: removed, next: null });
+      return result;
+    } finally {
+      this.abandonDelete(agentId);
+    }
   }
 
   async applySnapshot(

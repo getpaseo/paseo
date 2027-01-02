@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/icon-button-chrome";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { Icon } from "@/components/ui/icon";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
 import { useHostQuery } from "@/data/host-query";
@@ -70,6 +71,7 @@ const ThemedMessage = withUnistyles(MessageSquare);
 const ThemedCode = withUnistyles(Code2);
 const ThemedHeart = withUnistyles(Heart);
 const ThemedHistory = withUnistyles(History);
+const ThemedSpinner = withUnistyles(LoadingSpinner);
 const installIcon = <ThemedPackagePlus size={14} uniProps={mutedIconColorMapping} />;
 const powerIcon = <ThemedPower size={14} uniProps={mutedIconColorMapping} />;
 const linkIcon = <ThemedArrow size={14} uniProps={mutedIconColorMapping} />;
@@ -108,12 +110,24 @@ function reportBugUrl(repositoryUrl?: string): string | undefined {
 }
 
 type TriggerState = PressableStateCallbackType & { hovered?: boolean; open?: boolean };
-// The trigger hangs by how far its frame reaches past the glyph, so the glyph sits on the trailing
-// content rail and the frame does not grow the row.
+/** How far the ⋯ dots stop short of their glyph box. */
+export const MORE_INK_INSET = { touch: 3, pointer: 2 };
+// The trigger hangs by how far its frame reaches past the glyph, so the frame does not grow the row.
+// Its trailing side hangs further by the dots' inset, which puts the dots on the content rail.
 const TRIGGER_HANG = iconButtonChromeHang("small");
+const TRIGGER_TRAILING_HANG = iconButtonChromeHang("small", MORE_INK_INSET);
 
 /** The ⋯ that opens a menu. */
-export function MenuTrigger({ label, testID }: { label: string; testID: string }) {
+export function MenuTrigger({
+  label,
+  testID,
+  pending = false,
+}: {
+  label: string;
+  testID: string;
+  /** Something chosen from the menu is still running; a spinner stands in for the dots. */
+  pending?: boolean;
+}) {
   const compact = useIsCompactFormFactor();
   const scope = useIconButtonChromeScope();
   const inPill = scope === "pill";
@@ -132,9 +146,16 @@ export function MenuTrigger({ label, testID }: { label: string; testID: string }
       style={style}
       testID={testID}
     >
-      {({ hovered, open }: TriggerState) => (
-        <Icon name="more" bareSize={glyphSize} tone={hovered || open ? "foreground" : undefined} />
-      )}
+      {({ hovered, open }: TriggerState) => {
+        if (pending) return <ThemedSpinner size={glyphSize} uniProps={mutedIconColorMapping} />;
+        return (
+          <Icon
+            name="more"
+            bareSize={glyphSize}
+            tone={hovered || open ? "foreground" : undefined}
+          />
+        );
+      }}
     </DropdownMenuTrigger>
   );
 }
@@ -292,7 +313,7 @@ function listingNpmUrl(listing?: PluginListing): string | undefined {
   return undefined;
 }
 
-/** One plugin's actions menu on its page (works for both installed plugins and directory listings). */
+/** One plugin's actions menu, on its page or its row. Installed plugins and listings both have one. */
 export function PluginActionsMenu({
   serverId,
   plugin,
@@ -303,6 +324,8 @@ export function PluginActionsMenu({
   pendingAction,
   onChange,
   onRemove,
+  togglesPlugin = false,
+  pending,
 }: {
   serverId: string;
   plugin?: PluginListItem;
@@ -314,9 +337,15 @@ export function PluginActionsMenu({
   pendingAction?: PluginOperationKind;
   onChange?(change: PluginChange): void;
   onRemove?(): void;
+  /** Leads with Enable or Disable, where the menu stands without a switch beside it. */
+  togglesPlugin?: boolean;
+  /** Shows on the trigger that a change is running. */
+  pending?: boolean;
 }) {
   const { t } = useTranslation();
-  const actions = useInstalledActions(serverId, plugin, canManage);
+  const available = useInstalledActions(serverId, plugin, canManage);
+  // A page with a switch for the plugin does not repeat it in the menu.
+  const actions = available.filter((action) => togglesPlugin || action !== "power");
   const [logsOpen, setLogsOpen] = useState(false);
   const change = useCallback((next: PluginChange) => onChange?.(next), [onChange]);
   const remove = useCallback(() => onRemove?.(), [onRemove]);
@@ -334,8 +363,8 @@ export function PluginActionsMenu({
   return (
     <>
       <DropdownMenu>
-        <MenuTrigger label={label} testID={testId} />
-        <DropdownMenuContent align="end" width={230} sheetTitle={label}>
+        <MenuTrigger label={label} testID={testId} pending={pending} />
+        <DropdownMenuContent align="end" width={230} sheetTitle={label} scrollable>
           {plugin ? (
             <InstalledPluginItems
               serverId={serverId}
@@ -442,7 +471,7 @@ export function PluginLogsSheet({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  trigger: { marginVertical: TRIGGER_HANG, marginRight: TRIGGER_HANG },
+  trigger: { marginVertical: TRIGGER_HANG, marginRight: TRIGGER_TRAILING_HANG },
   logsState: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,

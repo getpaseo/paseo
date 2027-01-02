@@ -5,7 +5,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
+  type ComponentType,
   type ReactNode,
+  type Ref,
 } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -17,7 +20,6 @@ import {
   type ViewStyle,
 } from "react-native";
 import Animated, {
-  createAnimatedComponent,
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
@@ -25,6 +27,7 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
+import { withContentDrag } from "@/components/ui/content-drag";
 import { InlineReviewThread, type InlineReviewActions } from "@/review";
 import { useKeyboardShift } from "@/keyboard/shift";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
@@ -65,7 +68,13 @@ import { materializationWindowFor, paintedRegion } from "./viewport-canvas/paint
 import { useAdvancingPaintWindow } from "./viewport-canvas/use-advancing-paint-window";
 import { ViewportCanvas } from "./viewport-canvas/viewport-canvas.native";
 
-const AnimatedScrollView = createAnimatedComponent(ScrollView);
+type DiffScrollProps = Omit<ComponentProps<typeof Animated.ScrollView>, "scrollEnabled" | "ref"> & {
+  scrollEnabled?: boolean;
+};
+
+const DiffScrollView = withContentDrag<DiffScrollProps, ScrollView>(
+  Animated.ScrollView as ComponentType<DiffScrollProps & { ref?: Ref<ScrollView> }>,
+);
 const SYSTEM_MONO = "monospace";
 
 export function DiffSurface(props: DiffSurfaceProps) {
@@ -279,7 +288,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
         horizontalOffsets={horizontalOffsets}
         activePath={activePath}
       />
-      <AnimatedScrollView
+      <DiffScrollView
         ref={scrollRef}
         style={[StyleSheet.absoluteFill, styles.scroll]}
         contentContainerStyle={contentStyle}
@@ -315,7 +324,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
         ))}
         <NativeReviewThreads model={model} mode={props.mode} scrollTop={scrollTop} />
         <Animated.View pointerEvents="none" style={keyboardSpacerStyle} />
-      </AnimatedScrollView>
+      </DiffScrollView>
     </View>
   );
 }

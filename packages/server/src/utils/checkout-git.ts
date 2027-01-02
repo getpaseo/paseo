@@ -643,10 +643,12 @@ async function checkoutResolvedBranchUnqueued(
         return { source: "local" };
       }
 
+      await assertNoInProgressGitOperation(cwd, "switching branches", context);
       await runGit(["checkout", resolution.name], { cwd });
       return { source: "local" };
     }
     case "remote-only":
+      await assertNoInProgressGitOperation(cwd, "switching branches", context);
       await runGit(["checkout", "-b", resolution.name, "--track", resolution.remoteRef], {
         cwd,
       });
@@ -1511,16 +1513,36 @@ function localBranchRef(branchName: string): string {
   return branchName.startsWith("refs/heads/") ? branchName : `refs/heads/${branchName}`;
 }
 
-async function getWorktreePathForBranch(cwd: string, branchName: string): Promise<string | null> {
+async function getWorktreePathForBranch(
+  cwd: string,
+  branchName: string,
+  context?: CheckoutContext,
+): Promise<string | null> {
   try {
+    const runGit = getRunGitCommand(context);
     const ref = localBranchRef(branchName);
-    const { stdout } = await runGitCommand(
+    const { stdout } = await runGit(
       ["for-each-ref", "--format=%(refname)%00%(worktreepath)%00", ref],
       { cwd, envOverlay: READ_ONLY_GIT_ENV },
     );
     for (const record of stdout.split("\0\n")) {
       const [reference, worktreePath] = record.split("\0");
-      if (reference === ref) return worktreePath || null;
+      if (reference === ref && worktreePath) return worktreePath;
+    }
+    // During a rebase, HEAD is detached so for-each-ref reports no worktreepath even though
+    // git considers the branch checked out in the rebasing worktree.
+    const { stdout: worktreeOut } = await runGit(["worktree", "list", "--porcelain"], {
+      cwd,
+      envOverlay: READ_ONLY_GIT_ENV,
+    });
+    const normalizedBranch = ref.slice("refs/heads/".length);
+    for (const entry of parseWorktreeList(worktreeOut)) {
+      if (entry.isBare || entry.branchRef) continue;
+      const wtGitDir = await resolveAbsoluteGitDir(entry.path, context);
+      if (!wtGitDir) continue;
+      if ((await readRebaseHeadBranch(wtGitDir)) === normalizedBranch) {
+        return entry.path;
+      }
     }
     return null;
   } catch {
@@ -1914,18 +1936,74 @@ export async function resolveAbsoluteGitDir(
   }
 }
 
-async function readPullOperation(gitDir: string): Promise<"merge" | "rebase" | "git am" | null> {
-  // Replaying a merge during a rebase can leave both markers. Abort the enclosing rebase.
-  for (const marker of ["rebase-merge", "rebase-apply/applying", "rebase-apply", "MERGE_HEAD"]) {
-    try {
-      await access(resolve(gitDir, marker));
-      if (marker === "rebase-apply/applying") return "git am";
-      return marker === "MERGE_HEAD" ? "merge" : "rebase";
-    } catch (error) {
-      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
+type InProgressGitOperation = "merge" | "rebase" | "git am" | "cherry-pick" | "revert";
+
+async function readSequencerOperation(gitDir: string): Promise<"cherry-pick" | "revert" | null> {
+  let content: string;
+  try {
+    content = await readFile(resolve(gitDir, "sequencer", "todo"), "utf8");
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR")
+    ) {
+      return null;
     }
+    throw error;
+  }
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (/^revert\b/.test(line)) return "revert";
+    if (/^(?:pick|p)\b/.test(line)) return "cherry-pick";
+    break;
   }
   return null;
+}
+
+async function readInProgressGitOperation(gitDir: string): Promise<InProgressGitOperation | null> {
+  // Replaying a merge or commit during a rebase can leave both markers. Report/abort the enclosing rebase.
+  for (const [marker, operation] of [
+    ["rebase-merge", "rebase"],
+    ["rebase-apply/applying", "git am"],
+    ["rebase-apply", "rebase"],
+    ["MERGE_HEAD", "merge"],
+    ["CHERRY_PICK_HEAD", "cherry-pick"],
+    ["REVERT_HEAD", "revert"],
+  ] as const) {
+    try {
+      await access(resolve(gitDir, marker));
+      return operation;
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        !("code" in error) ||
+        (error.code !== "ENOENT" && error.code !== "ENOTDIR")
+      ) {
+        throw error;
+      }
+    }
+  }
+  return await readSequencerOperation(gitDir);
+}
+
+async function assertNoInProgressGitOperation(
+  cwd: string,
+  action: string,
+  context?: CheckoutContext,
+  options?: { location?: string },
+): Promise<string> {
+  const gitDir = await resolveAbsoluteGitDir(cwd, context);
+  if (!gitDir) {
+    throw new NotGitRepoError(cwd);
+  }
+  const pending = await readInProgressGitOperation(gitDir);
+  if (pending) {
+    const where = options?.location ? ` ${options.location}` : "";
+    throw new Error(`Finish or abort the current ${pending}${where} before ${action}.`);
+  }
+  return gitDir;
 }
 
 // Tags and commits stand for no branch. Legacy metadata and callers name a branch bare.
@@ -5109,6 +5187,7 @@ export function createAndSwitchBranch(
   // path makes the same promise with `git worktree add -b <branch> --no-track <base>`.
   const args = ["checkout", "-b", options.newBranchName, "--no-track", options.baseBranch];
   return runGitRepositoryOperation(cwd, async () => {
+    await assertNoInProgressGitOperation(cwd, "switching branches", context);
     await getRunGitCommand(context)(args, { cwd, timeout: 120_000 });
   });
 }
@@ -5363,9 +5442,17 @@ async function mergeToBaseUnqueued(
     throw new Error("Cannot merge a branch into itself");
   }
 
-  const baseWorktree = await getWorktreePathForBranch(cwd, normalizedBaseRef);
+  const baseWorktree = await getWorktreePathForBranch(cwd, normalizedBaseRef, context);
   const operationCwd = baseWorktree ?? currentWorktreeRoot;
   const isSameCheckout = resolve(operationCwd) === resolve(currentWorktreeRoot);
+  // Refuse before checkout/merge so git checkout or failure cleanup never aborts or drops
+  // an in-progress git operation in either the current checkout or the base checkout (#15293).
+  await assertNoInProgressGitOperation(currentWorktreeRoot, "merging", context);
+  if (!isSameCheckout) {
+    await assertNoInProgressGitOperation(operationCwd, "merging", context, {
+      location: "in the base checkout",
+    });
+  }
   const originalBranch = await getCurrentBranch(operationCwd);
   const sourceRef = `refs/heads/${currentBranch}`;
   const mode = options.mode ?? "merge";
@@ -5427,8 +5514,8 @@ async function mergeFromBaseUnqueued(
   deadline: UserOperationDeadline,
   context?: CheckoutContext,
 ): Promise<void> {
-  await requireGitRepo(cwd);
-  const currentBranch = await getCurrentBranch(cwd);
+  const gitDir = await assertNoInProgressGitOperation(cwd, "merging", context);
+  const currentBranch = await getCurrentBranch(cwd, context, gitDir);
   if (!currentBranch || currentBranch === "HEAD") {
     throw new Error("Unable to determine current branch for merge");
   }
@@ -5555,13 +5642,8 @@ async function pullCurrentBranchUnqueued(
   deadline: UserOperationDeadline,
   context?: CheckoutContext,
 ): Promise<GitOperationResult> {
-  const gitDir = await resolveAbsoluteGitDir(cwd, context);
-  if (!gitDir) throw new NotGitRepoError(cwd);
-  // Pull failure cleanup must never abort a merge or rebase the user started.
-  const pending = await readPullOperation(gitDir);
-  if (pending) {
-    throw new Error(`Finish or abort the current ${pending} before pulling.`);
-  }
+  // Pull failure cleanup must never abort an in-progress operation the user started.
+  const gitDir = await assertNoInProgressGitOperation(cwd, "pulling", context);
   const currentBranch = await getCurrentBranch(cwd, context, gitDir);
   if (!currentBranch || currentBranch === "HEAD") {
     throw new Error("Unable to determine current branch for pull");
@@ -5578,7 +5660,7 @@ async function pullCurrentBranchUnqueued(
     const pulled = await getRunGitCommand(context)(args, { cwd, ...deadline.nextCommand() });
     return { output: formatGitOutput(pulled) };
   } catch (error) {
-    const operation = await readPullOperation(gitDir).catch(() => null);
+    const operation = await readInProgressGitOperation(gitDir).catch(() => null);
     if (operation === "merge" || operation === "rebase") {
       const conflicted = await hasUnresolvedConflicts(cwd, context).catch(() => false);
       await getRunGitCommand(context)([operation, "--abort"], { cwd, timeout: 120_000 }).catch(

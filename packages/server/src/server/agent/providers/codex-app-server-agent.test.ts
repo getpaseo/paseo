@@ -3994,14 +3994,6 @@ describe("Codex app-server provider", () => {
       kind: "tool",
       title: "MCP approval: browser",
       description: "Allow the browser to open this page?",
-      input: {
-        mode: "openai/form",
-        requestedSchema: {
-          type: "object",
-          properties: {},
-        },
-        url: null,
-      },
       metadata: {
         threadId: "thread-1",
         turnId: "turn-1",
@@ -4009,6 +4001,7 @@ describe("Codex app-server provider", () => {
         elicitationId: null,
       },
     });
+    expect(permission.request.input).toBeUndefined();
     await session.respondToPermission(permission.request.id, { behavior: "allow" });
 
     await expect(appServer.waitForMcpElicitationDecision()).resolves.toEqual({
@@ -4060,6 +4053,7 @@ describe("Codex app-server provider", () => {
       });
       const { request } = await permissionRequested;
       expect(request).toMatchObject({ name: "test_mcp.echo_ping", kind: "tool", mcp });
+      expect(request.input).toBeUndefined();
 
       await session.respondToPermission(request.id, { behavior: "deny" });
 
@@ -4072,6 +4066,107 @@ describe("Codex app-server provider", () => {
       await session.close();
     }
   });
+
+  async function requestTaggedCodexMcpApproval(
+    params: Pick<
+      Parameters<FakeCodexAppServer["requestMcpElicitation"]>[0],
+      "mode" | "requestedSchema" | "url"
+    > & { message?: string },
+  ): Promise<AgentPermissionRequest> {
+    const appServer = createFakeCodexAppServer();
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    await session.connect();
+
+    try {
+      const permissionRequested = waitForNextPermission(session);
+      appServer.requestMcpElicitation({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        serverName: "paseo",
+        message: params.message ?? "Allow Paseo to list agents?",
+        ...(params.mode !== undefined ? { mode: params.mode } : {}),
+        ...(params.requestedSchema !== undefined
+          ? { requestedSchema: params.requestedSchema }
+          : {}),
+        ...(params.url !== undefined ? { url: params.url } : {}),
+        _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "list_agents" },
+      });
+      return (await permissionRequested).request;
+    } finally {
+      await session.close();
+    }
+  }
+
+  test.each([
+    {
+      label: "object schema without properties",
+      mode: "form" as const,
+      requestedSchema: { type: "object" },
+    },
+    {
+      label: "object schema with empty properties and empty required",
+      mode: "openai/form" as const,
+      requestedSchema: { type: "object", properties: {}, required: [] },
+    },
+    {
+      label: "omitted schema",
+      mode: "form" as const,
+      requestedSchema: undefined,
+    },
+  ])(
+    "omits request.input for an empty Codex MCP approval form ($label)",
+    async ({ mode, requestedSchema }) => {
+      const request = await requestTaggedCodexMcpApproval({ mode, requestedSchema });
+      expect(request).toMatchObject({
+        name: "paseo.list_agents",
+        mcp: { server: "paseo", tool: "list_agents" },
+        description: "Allow Paseo to list agents?",
+      });
+      expect(request.input).toBeUndefined();
+    },
+  );
+
+  test.each([
+    {
+      label: "optional schema properties",
+      params: {
+        mode: "form" as const,
+        requestedSchema: { type: "object", properties: { name: { type: "string" } } },
+      },
+      expectedInput: {
+        mode: "form",
+        requestedSchema: { type: "object", properties: { name: { type: "string" } } },
+        url: null,
+      },
+    },
+    {
+      label: "approval url",
+      params: {
+        mode: "form" as const,
+        requestedSchema: { type: "object" },
+        url: "https://example.org/approve",
+      },
+      expectedInput: {
+        mode: "form",
+        requestedSchema: { type: "object" },
+        url: "https://example.org/approve",
+      },
+    },
+  ])(
+    "preserves request.input when Codex MCP elicitation carries $label",
+    async ({ params, expectedInput }) => {
+      const request = await requestTaggedCodexMcpApproval({
+        message: "Approve request?",
+        ...params,
+      });
+      expect(request.input).toEqual(expectedInput);
+    },
+  );
 
   test("offers the persistence choices from a Codex MCP elicitation and returns the selected one", async () => {
     const appServer = createFakeCodexAppServer();
@@ -4309,6 +4404,140 @@ describe("Codex app-server provider", () => {
       }
 
       expect(threadRequests).toEqual(["thread/resume", "turn/start", "turn/start"]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each(["completion", "delta"])(
+    "preserves a %s received during active thread read",
+    async (notification) => {
+      const threadId = "thread-active";
+      const itemId = "message";
+      const appServer = createFakeCodexAppServer({
+        "thread/loaded/list": () => ({ data: [threadId] }),
+        "thread/resume": () => ({ thread: { id: threadId, status: { type: "active" } } }),
+        "thread/read": () => {
+          if (notification === "completion") appServer.completeTurn({ threadId });
+          else appServer.streamsText({ threadId, itemId, delta: "Hello" });
+          return { thread: { id: threadId, turns: [{ id: "turn", status: "inProgress" }] } };
+        },
+      });
+      const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+        ...archivedThreadHandle(),
+        sessionId: threadId,
+      });
+      try {
+        const events: AgentStreamEvent[] = [];
+        session.subscribe((event) => events.push(event));
+        if (notification === "completion") {
+          expect(events.map((event) => event.type)).not.toContain("turn_started");
+        } else {
+          const done = waitForNextEvent(session, "turn_completed");
+          appServer.says({ threadId, itemId, text: "Hello world", chunks: [] });
+          appServer.completeTurn({ threadId });
+          await done;
+          expect(
+            events
+              .flatMap((event) =>
+                event.type === "timeline" && event.item.type === "assistant_message"
+                  ? [event.item.text]
+                  : [],
+              )
+              .join(""),
+          ).toBe("Hello world");
+        }
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("restores an in-progress turn when resuming an active thread and allows interrupting it", async () => {
+    const readParams: unknown[] = [];
+    const interruptParams: unknown[] = [];
+    const events: string[] = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: ["thread-active"] }),
+      "thread/resume": () => ({
+        thread: {
+          id: "thread-active",
+          status: { type: "active", activeFlags: [] },
+          turns: [],
+        },
+      }),
+      "thread/read": (params) => {
+        readParams.push(params);
+        return {
+          thread: {
+            id: "thread-active",
+            status: { type: "active", activeFlags: [] },
+            turns: [{ id: "turn-active-1", status: "inProgress" }],
+          },
+        };
+      },
+      "turn/interrupt": (params) => {
+        interruptParams.push(params);
+        setTimeout(() => {
+          appServer.completeTurn({ threadId: "thread-active", status: "interrupted" });
+        }, 0);
+        return {};
+      },
+    });
+    const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+      ...archivedThreadHandle(),
+      sessionId: "thread-active",
+    });
+
+    try {
+      const unsubscribe = session.subscribe((event) => {
+        events.push(event.type);
+      });
+      expect(events).toContain("turn_started");
+      expect(readParams).toEqual([{ threadId: "thread-active", includeTurns: true }]);
+
+      const canceled = waitForNextEvent(session, "turn_canceled");
+      await session.interrupt();
+      await canceled;
+      unsubscribe();
+      expect(interruptParams).toEqual([{ threadId: "thread-active", turnId: "turn-active-1" }]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("does not call thread/read when resuming an idle thread", async () => {
+    const readParams: unknown[] = [];
+    const events: string[] = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: ["thread-idle"] }),
+      "thread/resume": () => ({
+        thread: {
+          id: "thread-idle",
+          status: { type: "idle" },
+          turns: [],
+        },
+      }),
+      "thread/read": (params) => {
+        readParams.push(params);
+        return { thread: { id: "thread-idle", turns: [] } };
+      },
+    });
+    const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+      ...archivedThreadHandle(),
+      sessionId: "thread-idle",
+    });
+
+    try {
+      const unsubscribe = session.subscribe((event) => {
+        events.push(event.type);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      unsubscribe();
+      expect(readParams).toEqual([]);
+      expect(events).not.toContain("turn_started");
       appServer.assertNoErrors();
     } finally {
       await session.close();

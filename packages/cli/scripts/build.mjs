@@ -1,7 +1,7 @@
 // Bundles @getpaseo/cli into thin ESM entrypoints plus lazy code-split command chunks.
-// Keeps @getpaseo/server's thin subpaths (daemon-files, compile-cache) bundled for cheap startup
-// while leaving @getpaseo/server and its heavy subpaths external so daemon spawning and heavy commands
-// resolve from the installed @getpaseo/server package.
+// Keeps @getpaseo/server's thin subpaths (daemon-files, compile-cache, network) bundled for cheap
+// startup and standalone bundling while leaving @getpaseo/server and its heavy subpaths external so
+// daemon spawning and heavy commands resolve from the installed @getpaseo/server package.
 
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
@@ -14,6 +14,7 @@ const defaultOutDir = path.join(packageRoot, "dist");
 const BUNDLED_SERVER_SUBPATHS = new Set([
   "@getpaseo/server/daemon-files",
   "@getpaseo/server/compile-cache",
+  "@getpaseo/server/network",
 ]);
 
 // Exported so the startup boundary test analyzes the same graph the build ships.

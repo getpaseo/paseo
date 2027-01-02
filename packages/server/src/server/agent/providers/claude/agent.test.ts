@@ -35,6 +35,7 @@ import {
   toClaudeSdkMcpConfig,
 } from "./agent.js";
 import { AgentManager } from "../../agent-manager.js";
+import { AgentTimeline } from "../../timeline/index.js";
 import { ensureAgentLoaded } from "../../agent-loading.js";
 import { TestAgentStorage as AgentStorage } from "../../../test-utils/agent-storage.js";
 import { listImportableProviderSessions } from "../../import-sessions.js";
@@ -49,7 +50,12 @@ import type {
   AgentStreamEvent,
 } from "../../agent-sdk-types.js";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
-import { buildAgentPrompt, renderPromptAttachmentAsText } from "../../prompt-attachments.js";
+import {
+  buildAgentPrompt,
+  createImagePathsAttachment,
+  renderPromptAttachmentAsText,
+} from "../../prompt-attachments.js";
+import { projectAgentMessages } from "../../agent-messages/envelope.js";
 import { applyProviderOptionsPatch } from "../../option-controls.js";
 import { mergeProviderOptions } from "../../provider-options.js";
 
@@ -2019,6 +2025,40 @@ describe("ClaudeAgentSession features", () => {
     expect(message.message.content).toEqual([
       { type: "image", source: { type: "base64", media_type: "image/png", data: "aGk=" } },
       { type: "text", text: "/hello please" },
+    ]);
+  });
+
+  test("sends a typed slash command last when an image and image_paths attachment follow it and replays cleanly", async () => {
+    const imagePaths = createImagePathsAttachment([
+      {
+        id: "u1",
+        fileName: "screen.png",
+        mimeType: "image/png",
+        size: 8,
+        path: "/uploads/u1/screen.png",
+      },
+    ])!;
+    const message = await captureSdkUserMessage(
+      buildAgentPrompt(
+        "/hello please",
+        [{ data: "aGk=", mimeType: "image/png" }],
+        undefined,
+        imagePaths,
+      ),
+    );
+
+    expect(message.message.content).toEqual([
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "aGk=" } },
+      { type: "text", text: imagePaths.text },
+      { type: "text", text: "/hello please" },
+    ]);
+
+    const replayedJoinedText = message.message.content
+      .filter((block): block is { type: "text"; text: string } => block.type === "text")
+      .map((block) => block.text)
+      .join("\n\n");
+    expect(projectAgentMessages({ type: "user_message", text: replayedJoinedText })).toEqual([
+      { type: "user_message", text: "/hello please" },
     ]);
   });
 
@@ -5548,6 +5588,198 @@ describe("ClaudeAgentSession context window usage", () => {
     }
   });
 
+  test("deduplicates repeated same-key Claude notifications between turns while logging every raw event", async () => {
+    const logs: Array<{ level: number; msg: string; key?: string; text?: string }> = [];
+    let counter = 0;
+    const notification = (key: string, text: string, priority = "high") => ({
+      type: "system",
+      subtype: "notification",
+      key,
+      text,
+      priority,
+      timeout_ms: 8000,
+      uuid: `uuid-${key}-${++counter}`,
+      session_id: "session-1",
+    });
+    const client = new ClaudeAgentClient({
+      logger: pino({}, { write: (line: string) => logs.push(JSON.parse(line)) }),
+      queryFactory: createQueryFactoryForTurns([
+        [
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 1)'),
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 2)'),
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 3)'),
+          notification("mcp-reconnect-failed-linear", 'MCP server "linear" failed (attempt 1)'),
+          notification("mcp-reconnect-failed-linear", 'MCP server "linear" failed (attempt 2)'),
+          createSuccessResult(),
+        ],
+        [
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 4)'),
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 5)'),
+          createSuccessResult(),
+        ],
+      ]),
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+
+    try {
+      const turn1 = await collectStreamEvents(session, "turn 1");
+      const turn2 = await collectStreamEvents(session, "turn 2");
+
+      const turn1Notifs = turn1.flatMap((event) =>
+        event.type === "timeline" && event.item.type === "notification" ? [event.item] : [],
+      );
+      const turn2Notifs = turn2.flatMap((event) =>
+        event.type === "timeline" && event.item.type === "notification" ? [event.item] : [],
+      );
+
+      expect(turn1Notifs).toEqual([
+        {
+          type: "notification",
+          level: "warning",
+          message: 'MCP server "github" failed (attempt 1)',
+        },
+        {
+          type: "notification",
+          level: "warning",
+          message: 'MCP server "linear" failed (attempt 1)',
+        },
+      ]);
+      // Starting turn 2 resets the notice window so the key records once again,
+      // while suppressing the immediate repeat within turn 2.
+      expect(turn2Notifs).toEqual([
+        {
+          type: "notification",
+          level: "warning",
+          message: 'MCP server "github" failed (attempt 4)',
+        },
+      ]);
+
+      // Every raw occurrence must still reach daemon logs.
+      const logged = logs.filter((entry) => entry.msg === "claude.notification");
+      expect(logged).toHaveLength(7);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("routes keyed Claude notifications through AgentTimeline delivery and clears them on rewind", async () => {
+    let counter = 0;
+    const notification = (key: string, text: string) => ({
+      type: "system",
+      subtype: "notification",
+      key,
+      text,
+      priority: "high",
+      timeout_ms: 8000,
+      uuid: `uuid-tl-${++counter}`,
+      session_id: "session-tl",
+    });
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: createQueryFactoryForTurns([
+        [
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 1)'),
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 2)'),
+          createSuccessResult(),
+        ],
+        [
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 3)'),
+          createSuccessResult(),
+        ],
+      ]),
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const timeline = new AgentTimeline();
+    const scope = { agentId: "claude-key-rewind" };
+    await timeline.create(scope);
+
+    const writes: Promise<unknown>[] = [];
+    let turnResolved!: () => void;
+    let turnDone = new Promise<void>((resolve) => {
+      turnResolved = resolve;
+    });
+    const unsubscribe = session.subscribe(
+      (event, delivery) => {
+        if (event.type === "timeline") {
+          writes.push(
+            timeline.ingest(
+              scope,
+              { provider: "claude", item: event.item, turnId: event.turnId },
+              { delivery },
+            ),
+          );
+        }
+        if (event.type === "turn_completed" || event.type === "turn_failed") {
+          turnResolved();
+        }
+      },
+      { timelineOwner: true },
+    );
+
+    const observerNotifications: string[] = [];
+    const unsubscribeObserver = session.subscribe((event) => {
+      if (event.type === "timeline" && event.item.type === "notification") {
+        observerNotifications.push(event.item.message);
+      }
+    });
+
+    try {
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "user_message", messageId: "u1", text: "turn 1" },
+      });
+      await session.startTurn("turn 1");
+      await turnDone;
+      await Promise.all(writes.splice(0));
+
+      const afterTurn1 = (await timeline.fetch(scope)).rows
+        .map((row) => row.item)
+        .filter((item) => item.type === "notification");
+      expect(afterTurn1).toEqual([
+        {
+          type: "notification",
+          level: "warning",
+          message: 'MCP server "github" failed (attempt 1)',
+        },
+      ]);
+      // Direct observers attached alongside a timeline owner still see every raw occurrence.
+      expect(observerNotifications).toEqual([
+        'MCP server "github" failed (attempt 1)',
+        'MCP server "github" failed (attempt 2)',
+      ]);
+
+      // Rewind to before u1 so the recorded claude-key is retired.
+      const intent = await timeline.beginRewind(scope, "u1");
+      await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+      await timeline.completeRewind(scope, intent.id);
+
+      // Next turn with the same key must record again after rewind.
+      turnDone = new Promise<void>((resolve) => {
+        turnResolved = resolve;
+      });
+      await session.startTurn("turn 2");
+      await turnDone;
+      await Promise.all(writes.splice(0));
+
+      const afterRewind = (await timeline.fetch(scope)).rows
+        .map((row) => row.item)
+        .filter((item) => item.type === "notification");
+      expect(afterRewind).toEqual([
+        {
+          type: "notification",
+          level: "warning",
+          message: 'MCP server "github" failed (attempt 3)',
+        },
+      ]);
+    } finally {
+      unsubscribeObserver();
+      unsubscribe();
+      await session.close();
+    }
+  });
+
   test("an interrupted compaction does not suppress the next compaction marker", async () => {
     // The first turn starts compacting and is then interrupted, so it never reaches a
     // compact_boundary and the marker it opened is never resolved.
@@ -5809,35 +6041,68 @@ describe("Claude question permission notifications", () => {
   // JSON instead of the question.
   async function requestPermission(
     toolName: string,
-    input: Record<string, unknown>,
+    input: unknown,
+    options: Record<string, unknown> = {},
   ): Promise<Extract<AgentStreamEvent, { type: "permission_requested" }>["request"]> {
+    let endQuery: (() => void) | null = null;
+    const queryEnded = new Promise<void>((resolve) => {
+      endQuery = resolve;
+    });
+    const finishQuery = () => {
+      endQuery?.();
+    };
+    const queryFactory = vi.fn((_launch: { options?: { canUseTool?: unknown } }) => ({
+      close: vi.fn(finishQuery),
+      return: vi.fn(async () => finishQuery()),
+      applyFlagSettings: vi.fn(async () => undefined),
+      setModel: vi.fn(async () => undefined),
+      getContextUsage: vi.fn(async () => undefined),
+      supportedCommands: vi.fn(async () => []),
+      [Symbol.asyncIterator](): AsyncIterator<SDKMessage, void> {
+        return {
+          next: async () => {
+            await queryEnded;
+            return { value: undefined, done: true };
+          },
+        };
+      },
+    }));
     const client = new ClaudeAgentClient({
       logger: createTestLogger(),
+      queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
-    const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      modeId: "default",
+    });
+    let resolveRequested:
+      | ((request: Extract<AgentStreamEvent, { type: "permission_requested" }>["request"]) => void)
+      | undefined;
+    const requested = new Promise<
+      Extract<AgentStreamEvent, { type: "permission_requested" }>["request"]
+    >((resolve) => {
+      resolveRequested = resolve;
+    });
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "permission_requested") {
+        resolveRequested?.(event.request);
+      }
+    });
 
     try {
-      const internal = session as unknown as {
-        handlePermissionRequest: (
-          toolName: string,
-          input: Record<string, unknown>,
-          options: Record<string, unknown>,
-        ) => Promise<unknown>;
-      };
-      void internal.handlePermissionRequest(toolName, input, {}).catch(() => undefined);
-
-      const requested = events.find(
-        (event): event is Extract<AgentStreamEvent, { type: "permission_requested" }> =>
-          event.type === "permission_requested",
-      );
-      if (!requested) {
-        throw new Error(`no permission was requested for ${toolName}`);
+      await session.startTurn("run the tool");
+      const canUseTool = queryFactory.mock.calls[0]?.[0]?.options?.canUseTool as
+        | ((toolName: string, input: unknown, options: Record<string, unknown>) => Promise<unknown>)
+        | undefined;
+      if (!canUseTool) {
+        throw new Error(`Expected canUseTool callback for ${toolName}`);
       }
-      return requested.request;
+      void canUseTool(toolName, input, options).catch(() => undefined);
+      return await requested;
     } finally {
+      unsubscribe();
       await session.close();
     }
   }
@@ -5906,6 +6171,96 @@ describe("Claude question permission notifications", () => {
     });
 
     expect(payload.body).toBe("Ready to deploy?");
+  });
+
+  test("names the host when a sandboxed command asks for network access", async () => {
+    const request = await requestPermission("SandboxNetworkAccess", { host: "example.com" });
+
+    const payload = buildAgentAttentionNotificationPayload({
+      reason: "permission",
+      serverId: "srv",
+      workspaceId: "workspace",
+      agentId: "agent",
+      permissionRequest: request,
+    });
+
+    expect(request.title).toBe("Allow network access to example.com");
+    expect(request.input).toEqual({ host: "example.com" });
+    expect(payload.body).toBe("Allow network access to example.com");
+  });
+
+  test.each([
+    {
+      label: "trimmed host with numeric port",
+      input: { host: "  api.example.com  ", port: 8443 },
+      expectedTitle: "Allow network access to api.example.com:8443",
+    },
+    {
+      label: "host with numeric string port",
+      input: { host: "api.example.com", port: "8443" },
+      expectedTitle: "Allow network access to api.example.com:8443",
+    },
+    {
+      label: "host that already includes a port",
+      input: { host: "api.example.com:8443", port: 8443 },
+      expectedTitle: "Allow network access to api.example.com:8443",
+    },
+    {
+      label: "bare IPv6 host with port",
+      input: { host: "::1", port: 3000 },
+      expectedTitle: "Allow network access to [::1]:3000",
+    },
+    {
+      label: "bracketed IPv6 host with port",
+      input: { host: "[::1]", port: 3000 },
+      expectedTitle: "Allow network access to [::1]:3000",
+    },
+    {
+      label: "bracketed IPv6 host that already includes a port",
+      input: { host: "[::1]:3000", port: 3000 },
+      expectedTitle: "Allow network access to [::1]:3000",
+    },
+    {
+      label: "host with out-of-range port ignored",
+      input: { host: "example.com", port: 70000 },
+      expectedTitle: "Allow network access to example.com",
+    },
+  ])("formats sandbox network destination: $label", async ({ input, expectedTitle }) => {
+    const request = await requestPermission("SandboxNetworkAccess", input);
+    expect(request.title).toBe(expectedTitle);
+  });
+
+  test("preserves decisionReason alongside the sandbox network title", async () => {
+    const request = await requestPermission(
+      "SandboxNetworkAccess",
+      { host: "example.com" },
+      { decisionReason: "Host is not in allowedDomains" },
+    );
+
+    const payload = buildAgentAttentionNotificationPayload({
+      reason: "permission",
+      serverId: "srv",
+      workspaceId: "workspace",
+      agentId: "agent",
+      permissionRequest: request,
+    });
+
+    expect(request.title).toBe("Allow network access to example.com");
+    expect(request.description).toBe("Host is not in allowedDomains");
+    expect(payload.body).toBe(
+      "Allow network access to example.com - Host is not in allowedDomains",
+    );
+  });
+
+  test.each([
+    { label: "empty object", input: {} },
+    { label: "whitespace-only host", input: { host: "   " } },
+    { label: "numeric host", input: { host: 42 } },
+    { label: "null host", input: { host: null } },
+    { label: "null input", input: null },
+  ])("falls back safely when SandboxNetworkAccess input is $label", async ({ input }) => {
+    const request = await requestPermission("SandboxNetworkAccess", input);
+    expect(request.title).toBeUndefined();
   });
 
   test("leaves other tools unsummarised", async () => {

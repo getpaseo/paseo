@@ -18,7 +18,7 @@ import {
 } from "@/test-utils/fake-dictation-daemon";
 import { parsePcm16Wav } from "@/utils/pcm16-wav";
 import { appendTranscriptToDraft, subscribeHostClient } from "./app-bindings";
-import { selectDictation, selectOffScreenDictationKey } from "./store";
+import { selectDictation, selectOffScreenDictationKey, subscribeDictationStart } from "./store";
 
 const PCM = new Uint8Array([1, 2, 3, 4]);
 
@@ -37,6 +37,31 @@ function transcribingDaemon(text: string, failures = 0): FakeDictationDaemon {
 }
 
 describe("the shared microphone", () => {
+  it("announces each dictation once, before its microphone opens", async () => {
+    const { store, microphone, input } = createDictationStoreHarness(transcribingDaemon("hi"));
+    const log: string[] = [];
+    const unsubscribe = subscribeDictationStart(store, () => log.push("start"));
+    microphone.setNextStart(async () => {
+      log.push("microphone opens");
+    });
+
+    await store.start(input("A"));
+    microphone.emitPcm(PCM);
+    microphone.setPaused(true);
+    microphone.setPaused(false);
+    await store.start(input("B"));
+    await store.cancel("A");
+    expect(log).toEqual(["start", "microphone opens"]);
+
+    await store.start(input("B"));
+    expect(log).toEqual(["start", "microphone opens", "start"]);
+
+    await store.cancel("B");
+    unsubscribe();
+    await store.start(input("A"));
+    expect(log).toHaveLength(3);
+  });
+
   it("refuses a second dictation while another target records, and leaves that one recording", async () => {
     const { store, microphone, notices, input } = createDictationStoreHarness(
       transcribingDaemon("from A"),

@@ -1,4 +1,4 @@
-import { zSessionConfigOption } from "@agentclientprotocol/sdk/dist/schema/zod.gen.js";
+import type { SessionConfigOption } from "@agentclientprotocol/sdk";
 import type { Logger } from "pino";
 import { z } from "zod";
 
@@ -32,12 +32,49 @@ export const CURSOR_FAST_FEATURE_OPTION: ACPConfigFeatureOption = {
   icon: "zap",
 };
 
+const SessionConfigSelectOptionSchema = z.object({
+  value: z.string(),
+  name: z.string(),
+  description: z.string().nullish(),
+  _meta: z.record(z.string(), z.unknown()).nullish(),
+});
+
+const SessionConfigSelectGroupSchema = z.object({
+  group: z.string(),
+  name: z.string(),
+  options: z.array(SessionConfigSelectOptionSchema),
+  _meta: z.record(z.string(), z.unknown()).nullish(),
+});
+
+const SessionConfigOptionBaseSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().nullish(),
+  category: z.string().nullish(),
+  _meta: z.record(z.string(), z.unknown()).nullish(),
+});
+
+const SessionConfigOptionSchema: z.ZodType<SessionConfigOption> = z.discriminatedUnion("type", [
+  SessionConfigOptionBaseSchema.extend({
+    type: z.literal("select"),
+    currentValue: z.string(),
+    options: z.union([
+      z.array(SessionConfigSelectOptionSchema),
+      z.array(SessionConfigSelectGroupSchema),
+    ]),
+  }),
+  SessionConfigOptionBaseSchema.extend({
+    type: z.literal("boolean"),
+    currentValue: z.boolean(),
+  }),
+]);
+
 const CursorModelCatalogSchema = z.object({
   models: z.array(
     z.object({
       value: z.string().min(1),
       name: z.string(),
-      configOptions: z.array(zSessionConfigOption),
+      configOptions: z.array(SessionConfigOptionSchema),
     }),
   ),
 });
@@ -69,7 +106,7 @@ export async function resolveCursorCatalogModels({
 
 async function fetchCursorModelCatalog(connection: ACPCatalogModelResolverContext["connection"]) {
   try {
-    const response = await connection.extMethod("cursor/list_available_models", {});
+    const response = await connection.agent.request("cursor/list_available_models", {});
     return CursorModelCatalogSchema.parse(response);
   } catch (error) {
     const extensionUnavailable =

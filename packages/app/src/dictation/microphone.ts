@@ -10,6 +10,7 @@ import type { AcquireRecordingWake } from "./recording-wake";
 export interface MicrophoneHolder {
   readonly targetKey: string;
   readonly muteOutput: boolean;
+  readonly inputDeviceId?: string | null;
   onPcmSegment(pcm16: Uint8Array): void;
   onVolumeChange(volume: number): void;
   onPausedChange(isPaused: boolean): void;
@@ -89,7 +90,7 @@ export function createDictationMicrophone(deps: {
       hold(next);
       const activeSource = openSource();
       try {
-        await activeSource.start();
+        await activeSource.start({ inputDeviceId: next.inputDeviceId });
       } catch (error) {
         if (holder === next) {
           await activeSource.stop({ discard: true }).catch(() => undefined);

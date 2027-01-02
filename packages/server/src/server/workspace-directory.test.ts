@@ -13,9 +13,16 @@ import { TestAgentStorage as AgentStorage } from "./test-utils/agent-storage.js"
 import { AgentDirectory } from "./agent/directory.js";
 import { describe, expect, test } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { validateWSOutboundMessage } from "@getpaseo/protocol/validation/ws-outbound";
 import { createTestLogger } from "../test-utils/test-logger.js";
+import type { CurrentPullRequestStatus, PullRequestCheck } from "../services/forge-service.js";
 import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "./messages.js";
-import { createWorkspaceRootResolver, WorkspaceDirectory } from "./workspace-directory.js";
+import {
+  createWorkspaceRootResolver,
+  projectWorkspaceDescriptorRecord,
+  WorkspaceDirectory,
+} from "./workspace-directory.js";
+import type { WorkspaceGitRuntimeSnapshot } from "./workspace-git-service.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import type { ProviderSubagentWorkspaceActivity } from "./workspace-directory.js";
@@ -2136,4 +2143,120 @@ test("a new snapshot follows a changed parent", () => {
   }
   expect(resolveChild("a")).toBe(a);
   expect(resolveChild("b")).toBe(b);
+});
+
+test("workspace descriptor pullRequest round-trips every emitted field through strict outbound validation", () => {
+  const check = {
+    name: "ci",
+    status: "success",
+    url: "https://gitlab.example.com/group/subgroup/repo/-/jobs/101",
+    workflow: "build",
+    duration: "12s",
+    checkRunId: 101,
+    workflowRunId: 202,
+    traits: ["manual"],
+  } satisfies Required<PullRequestCheck>;
+  const pullRequest = {
+    number: 15784,
+    repoOwner: "group/subgroup",
+    repoName: "repo",
+    projectPath: "group/subgroup/repo",
+    url: "https://gitlab.example.com/group/subgroup/repo/-/merge_requests/15784",
+    title: "Round-trip PR status",
+    state: "open",
+    baseRefName: "main",
+    headRefName: "fix/workspace-pr-head-sha",
+    headSha: "a".repeat(40),
+    isMerged: false,
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    checks: [check],
+    checksStatus: "success",
+    reviewDecision: "approved",
+    forgeSpecific: { forge: "gitlab", detailedMergeStatus: "mergeable" },
+  } satisfies Required<CurrentPullRequestStatus>;
+
+  const snapshot: WorkspaceGitRuntimeSnapshot = {
+    cwd: "/workspace/project",
+    git: {
+      isGit: true,
+      repoRoot: "/workspace/project",
+      mainRepoRoot: "/workspace/project",
+      worktreeRelativeCwd: "",
+      currentBranch: "fix/workspace-pr-head-sha",
+      headSha: pullRequest.headSha,
+      remoteUrl: "https://gitlab.example.com/group/subgroup/repo.git",
+      isPaseoOwnedWorktree: false,
+      isDirty: false,
+      baseRef: "main",
+      defaultBaseRef: "main",
+      baseRefBranch: null,
+      aheadBehind: { ahead: 1, behind: 0 },
+      upstreamRef: "origin/fix/workspace-pr-head-sha",
+      aheadOfOrigin: 1,
+      behindOfOrigin: 0,
+      upstreamState: "tracked",
+      hasRemote: true,
+      pullRemote: "origin",
+      pushRemote: "origin",
+      firstPushRemote: "origin",
+      diffStat: null,
+    },
+    forge: {
+      featuresEnabled: true,
+      authState: "authenticated",
+      pullRequest,
+      error: null,
+    },
+  };
+
+  const project: PersistedProjectRecord = {
+    projectId: "project-1",
+    rootPath: "/workspace/project",
+    kind: "git",
+    displayName: "group/subgroup/repo",
+    customName: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    archivedAt: null,
+  };
+  const workspace: PersistedWorkspaceRecord = {
+    workspaceId: "workspace-1",
+    projectId: project.projectId,
+    cwd: project.rootPath,
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: NOW,
+    updatedAt: NOW,
+    archivedAt: null,
+  };
+
+  const descriptor = projectWorkspaceDescriptorRecord({
+    workspace,
+    resolvedProjectRecord: project,
+    snapshot,
+    includeGitData: true,
+  });
+  const result = validateWSOutboundMessage({
+    type: "session",
+    message: {
+      type: "fetch_workspaces_response",
+      payload: {
+        requestId: "req-pr-roundtrip",
+        entries: [descriptor],
+        pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
+      },
+    },
+  });
+
+  expect(result.success).toBe(true);
+  if (!result.success) {
+    return;
+  }
+  expect(result.skipped).toEqual([]);
+  const parsedMessage = result.data.message;
+  if (parsedMessage.type !== "fetch_workspaces_response") {
+    throw new Error(`Expected fetch_workspaces_response, received ${parsedMessage.type}`);
+  }
+  expect(parsedMessage.payload.entries[0]?.githubRuntime?.pullRequest).toEqual(pullRequest);
 });

@@ -34,7 +34,7 @@ export function resolvePackagedNodeEntrypointRunnerPath(): string {
     "app.asar.unpacked",
     "dist",
     "daemon",
-    "node-entrypoint-runner.js",
+    "node-entrypoint-runner.mjs",
   );
 }
 

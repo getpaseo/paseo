@@ -149,6 +149,11 @@ export interface StreamRenderInput {
   bottomOverlayInset?: number;
   /** How far up from the bottom of the viewport floating controls can hide content. */
   bottomControlCover?: number;
+  /**
+   * True on the commit where a programmatic jump target row is already loaded in the timeline
+   * and awaiting scroll handoff, so the viewport skips MVCP on that commit.
+   */
+  hasPendingJumpTarget?: boolean;
 }
 
 export interface ResolveStreamRenderStrategyInput {

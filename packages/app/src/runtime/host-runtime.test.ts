@@ -6950,6 +6950,178 @@ describe("HostRuntimeStore reloading a chat", () => {
     await reload;
     expect(shownText()).toEqual(["repaired"]);
   });
+
+  it("prefetches a timeline page without mutating the session store and reports apply outcomes", async () => {
+    const host = makeHost();
+    const agentId = "agent-prefetch";
+    const client = new FakeDaemonClient();
+    const reads: ReturnType<typeof createDeferred<TimelineResponsePayload>>[] = [];
+    client.fetchAgentTimeline = () => {
+      const read = createDeferred<TimelineResponsePayload>();
+      reads.push(read);
+      return read.promise;
+    };
+    const buildHistory = () => {
+      const history = createTestTimelineProjection("claude");
+      history.append({
+        seq: 1,
+        item: { type: "user_message" as const, text: "prefetched" },
+        turnId: "turn-1",
+        timestamp: "2026-12-27T10:00:00.000Z",
+      });
+      history.append({
+        seq: 5,
+        item: { type: "user_message" as const, text: "latest" },
+        turnId: "turn-5",
+        timestamp: "2026-12-27T10:00:05.000Z",
+      });
+      return history;
+    };
+    const history = buildHistory();
+    const tailPage = answerTimelineRead({
+      history,
+      head: 5,
+      request: planTimelineTailFetch(),
+      limit: 1,
+      epoch: "epoch-1",
+      agentId,
+      agent: null,
+    });
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => client as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          client.setConnectionState({ status: "connected" });
+          return {
+            client: client as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: null,
+          };
+        },
+        getClientId: async () => "cid_test_runtime",
+      },
+    });
+    onTestFinished(() => {
+      store.syncHosts([]);
+      useSessionStore.getState().clearSession(host.serverId);
+    });
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    const owner = store.createViewedTimelineOwner(host.serverId, {
+      afterPaint: createManualAfterPaintScheduler(),
+      canCheckFreshness: () => false,
+      observe: () => ({ ready: new Promise(() => undefined), release: async () => undefined }),
+      fetchPage: () => new Promise(() => undefined),
+      fetchLatestTail: async () => undefined,
+      reportError: () => undefined,
+    });
+    onTestFinished(() => owner.dispose());
+    useSessionStore.getState().setViewedTimelineSync(host.serverId, owner);
+    owner.replaceVisibleAgentIds("test", [agentId]);
+
+    // Seed the loaded tail so a merged prompt-jump window applies on top of it.
+    expect(owner.applyTimelineResponse(tailPage)).toBe("applied");
+    const shownTexts = () =>
+      useSessionStore
+        .getState()
+        .sessions[host.serverId]?.agentStreamTail.get(agentId)
+        ?.map((item) => "text" in item && item.text);
+    expect(shownTexts()).toEqual(["latest"]);
+
+    const request = {
+      direction: "before" as const,
+      cursor: { epoch: "epoch-1", seq: 2 },
+      limit: 12,
+      projection: "projected" as const,
+      wholeTurns: true,
+      mergeWindow: true,
+    };
+    const { startSeq, endSeq, ...beforeSelected } = history.selectPage({
+      direction: "before",
+      cursorSeq: 2,
+      limit: 12,
+      wholeTurns: true,
+      bounds: { minSeq: 1, maxSeq: 5 },
+    });
+    const prefetchedAgentSnapshot = {
+      ...makeFetchAgentsEntry({
+        id: agentId,
+        cwd: "/repo",
+        updatedAt: "2026-12-27T10:00:05.000Z",
+        title: "prefetched title",
+      }).agent,
+      status: "running" as const,
+      pendingPermissions: [agentPermission("prefetched-permission")],
+    };
+    const prefetchedPage: TimelineResponsePayload = {
+      ...beforeSelected,
+      requestId: "read",
+      agentId,
+      agent: prefetchedAgentSnapshot,
+      direction: "before",
+      projection: "projected",
+      epoch: "epoch-1",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 5, nextSeq: 6 },
+      startCursor: startSeq === null ? null : { epoch: "epoch-1", seq: startSeq },
+      endCursor: endSeq === null ? null : { epoch: "epoch-1", seq: endSeq },
+      mergeWindow: true,
+      error: null,
+    };
+    const permissionIds = () =>
+      Array.from(
+        useSessionStore.getState().sessions[host.serverId]?.pendingPermissions.keys() ?? [],
+      );
+    // Concurrent prefetch calls share the single in-flight fetchAgentTimelineOnce RPC.
+    const first = store.prefetchAgentTimelinePage(host.serverId, agentId, request);
+    const second = store.prefetchAgentTimelinePage(host.serverId, agentId, request);
+    expect(reads).toHaveLength(1);
+    reads[0].resolve(prefetchedPage);
+    const [entryA, entryB] = await Promise.all([first, second]);
+    expect(entryA.page).toBe(prefetchedPage);
+    expect(entryB.page).toBe(prefetchedPage);
+
+    // Must not have mutated useSessionStore timeline OR agent/permission state during prefetch.
+    expect(shownTexts()).toEqual(["latest"]);
+    expect(permissionIds()).toEqual([]);
+
+    // Applying a mismatched agentId is discarded and does not commit the agent snapshot.
+    expect(store.applyAgentTimelinePage(host.serverId, "other-agent", entryA)).toBe("discarded");
+    expect(permissionIds()).toEqual([]);
+
+    // Applying for the matching agent applies the timeline page without overwriting live
+    // agent/permission state from the speculative snapshot.
+    expect(store.applyAgentTimelinePage(host.serverId, agentId, entryA)).toBe("applied");
+    expect(shownTexts()).toContain("prefetched");
+    expect(permissionIds()).toEqual([]);
+
+    // After a rewind retires seq 1, applying a page served before that rewind reports "stale".
+    owner.applyStreamEvent(agentId, {
+      event: { type: "rewind", retireFromSeq: 1 },
+      seq: 6,
+      epoch: "epoch-1",
+      timestamp: new Date("2026-12-27T10:00:06.000Z"),
+    });
+    expect(store.applyAgentTimelinePage(host.serverId, agentId, entryA)).toBe("stale");
+
+    // A page captured under a previous timeline owner is discarded after owner replacement,
+    // even when serverId, agentId, and epoch match.
+    const replacementOwner = store.createViewedTimelineOwner(host.serverId, {
+      afterPaint: createManualAfterPaintScheduler(),
+      canCheckFreshness: () => false,
+      observe: () => ({ ready: new Promise(() => undefined), release: async () => undefined }),
+      fetchPage: () => new Promise(() => undefined),
+      fetchLatestTail: async () => undefined,
+      reportError: () => undefined,
+    });
+    onTestFinished(() => replacementOwner.dispose());
+    useSessionStore.getState().setViewedTimelineSync(host.serverId, replacementOwner);
+    replacementOwner.replaceVisibleAgentIds("test", [agentId]);
+    expect(store.applyAgentTimelinePage(host.serverId, agentId, entryA)).toBe("discarded");
+  });
 });
 
 describe("readInitialDaemonConnectionHint", () => {

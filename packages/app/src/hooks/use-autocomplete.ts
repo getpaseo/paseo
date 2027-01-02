@@ -25,8 +25,22 @@ interface UseAutocompleteInput<
   optionsPosition?: AutocompleteOptionsPosition;
 }
 
+export type AutocompleteHandledKey = "ArrowUp" | "ArrowDown" | "Tab" | "Enter" | "Escape";
+
+const NO_HANDLED_KEYS: readonly AutocompleteHandledKey[] = [];
+const NAVIGATION_KEYS: readonly AutocompleteHandledKey[] = ["ArrowUp", "ArrowDown", "Tab", "Enter"];
+const NAVIGATION_AND_ESCAPE_KEYS: readonly AutocompleteHandledKey[] = [
+  "ArrowUp",
+  "ArrowDown",
+  "Tab",
+  "Enter",
+  "Escape",
+];
+
 interface UseAutocompleteResult<TKeyPressEvent extends AutocompleteKeyPressEvent> {
   selectedIndex: number;
+  /** Keys `onKeyPress` handles right now, derived from the same condition as dispatch. */
+  handledKeys: readonly AutocompleteHandledKey[];
   onKeyPress: (event: TKeyPressEvent) => boolean;
 }
 
@@ -54,9 +68,15 @@ export function useAutocomplete<
     setChoice(null);
   }, [input.isVisible, input.query, setChoice]);
 
+  const canHandle = input.isVisible && input.options.length > 0;
+  let handledKeys = NO_HANDLED_KEYS;
+  if (canHandle) {
+    handledKeys = input.onEscape ? NAVIGATION_AND_ESCAPE_KEYS : NAVIGATION_KEYS;
+  }
+
   const onKeyPress = useCallback(
     (event: TKeyPressEvent) => {
-      if (!input.isVisible || input.options.length === 0) {
+      if (!canHandle) {
         return false;
       }
 
@@ -90,11 +110,12 @@ export function useAutocomplete<
 
       return false;
     },
-    [input, selectedIndex, setChoice],
+    [canHandle, input, selectedIndex, setChoice],
   );
 
   return {
     selectedIndex,
+    handledKeys,
     onKeyPress,
   };
 }

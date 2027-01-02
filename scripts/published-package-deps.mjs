@@ -4,6 +4,7 @@ import { isBuiltin } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { getPublishedServerCodeAssetSources } from "../packages/server/scripts/runtime-assets.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(__dirname, "..");
@@ -113,7 +114,7 @@ function addDeclaredBinFiles(files, pkgDir, manifest) {
   }
 }
 
-export function collectPackageShippedFiles(pkgName, pkgInfo, rootDir = repoRoot) {
+export function collectPackageShippedFiles(pkgName, pkgInfo, _rootDir = repoRoot) {
   const files = new Set();
   const { dir, manifest } = pkgInfo;
 
@@ -133,25 +134,21 @@ export function collectPackageShippedFiles(pkgName, pkgInfo, rootDir = repoRoot)
   addDeclaredBinFiles(files, dir, manifest);
 
   if (pkgName === "@getpaseo/server") {
-    // Non-tsc runtime JS/MJS files copied or bundled into dist/ during build:lib and build:scripts.
-    for (const extraRel of [
-      "scripts/mcp-stdio-socket-bridge-cli.mjs",
-      "src/terminal/terminal-ts-loader.mjs",
-      "src/server/agent/providers/opencode/bridge-plugin.mjs",
-      "src/server/agent/providers/opencode/v2/bridge-plugin.mjs",
-      "src/server/agent/providers/opencode/v2/state.mjs",
-    ]) {
-      const extraPath = path.resolve(dir, extraRel);
+    // Non-tsc runtime JS/MJS files and built-in plugin directories come from the
+    // single server runtime-assets manifest.
+    const { files: extraFiles, directories: extraDirectories } = getPublishedServerCodeAssetSources(
+      { serverDir: dir },
+    );
+    for (const extraPath of extraFiles) {
       if (existsSync(extraPath)) {
         files.add(extraPath);
       }
     }
-
-    // Built-in plugins are copied and pre-bundled into packages/server/dist/server/builtin-plugins.
-    const pluginsDir = path.join(rootDir, "plugins");
-    if (existsSync(pluginsDir)) {
-      for (const pluginFile of walkShippedBuiltinPlugins(pluginsDir)) {
-        files.add(path.resolve(pluginFile));
+    for (const extraDir of extraDirectories) {
+      if (existsSync(extraDir)) {
+        for (const pluginFile of walkShippedBuiltinPlugins(extraDir)) {
+          files.add(path.resolve(pluginFile));
+        }
       }
     }
   }

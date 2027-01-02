@@ -191,7 +191,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     .map((entry) => buildAccountView(entry, classifyHumanAccountRole(entry), context));
   const invitations = buildPendingInvitations(context, [account, ...sharedAccounts]);
   const yourAccount: YourAccountView = { ...account, pendingInvitations: invitations.yours };
-  if (!canManageAccess(input.serverPermissions)) {
+  if (!canManageAccess({ permissions: input.serverPermissions })) {
     return { mode: "collaborator", yourAccount };
   }
   const hostAccess = buildHostAccess(context);

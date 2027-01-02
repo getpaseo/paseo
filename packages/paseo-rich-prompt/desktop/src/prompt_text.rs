@@ -9,16 +9,17 @@
 //!   drag selection, double/triple click, `IBeam` cursor, context menu Copy / Select All,
 //!   and exact raw-source clipboard copy.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle,
-    Element, ElementId, Font, GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _,
-    IntoElement, LayoutId, ParentElement as _, Pixels, Render, SharedString,
+    Element, ElementId, Font, FontId, GlobalElementId, Hsla, IndentAdjustment,
+    InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, LineFragment,
+    LineWrapperHandle, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Style, Styled as _, TextAlign, TextRun, TextSystem, Window,
     WindowTextSystem, div, point, px, rgba, size,
 };
@@ -39,8 +40,9 @@ use crate::core::{
 };
 use crate::pills::{PillHighlight, PillTheme, hsla_from_css, pill_height, render_paseo_pill_with_highlight};
 use crate::text_core::{
-    LaidOutPrompt, LaidOutRun, RunHighlight, SelectionState, TextMeasurer, layout_prompt_text,
-    resolve_highlights_json, text_run_highlights,
+    HighlightSpan, LaidOutLine, LaidOutPrompt, LaidOutRun, LineWrapBackend, RunHighlight,
+    SelectionState, TextMeasurer, layout_prompt_text, layout_prompt_text_with_wrapper,
+    prompt_content_hash, resolve_highlights_json, text_run_highlights, visible_line_range,
 };
 use crate::{
     PaseoPromptTextViewChanged, PaseoPromptTextViewContext, PaseoPromptTextViewProps,
@@ -49,6 +51,11 @@ use crate::{
 
 const MENU_COPY: &str = "copy";
 const MENU_SELECT_ALL: &str = "selectAll";
+
+pub(crate) const MAX_CACHE_ENTRIES: usize = 64;
+pub(crate) const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+static APP_TEXT_SYSTEM: OnceLock<Arc<TextSystem>> = OnceLock::new();
 
 /// Visual style configuration for `PaseoPromptTextView`.
 #[derive(Clone, Debug)]
@@ -86,6 +93,288 @@ fn default_font_family() -> String {
     }
 }
 
+pub(crate) fn effective_default_font_family() -> String {
+    react_native_gpui::default_font_family().unwrap_or_else(default_font_family)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PromptLayoutKey {
+    pub(crate) content_hash: u64,
+    pub(crate) width_bits: u32,
+    pub(crate) font_family: String,
+    pub(crate) default_font: String,
+    pub(crate) font_size_bits: u32,
+    pub(crate) line_height_bits: u32,
+}
+
+impl PromptLayoutKey {
+    pub(crate) fn new(
+        content_hash: u64,
+        wrap_width: Option<f32>,
+        style: &PromptTextStyle,
+        default_font: &str,
+    ) -> Self {
+        Self {
+            content_hash,
+            width_bits: wrap_width.unwrap_or(0.0).to_bits(),
+            font_family: style.font_family.clone(),
+            default_font: default_font.to_string(),
+            font_size_bits: style.effective_font_size().to_bits(),
+            line_height_bits: style.effective_line_height().to_bits(),
+        }
+    }
+
+    fn matches_inputs(
+        &self,
+        content_hash: u64,
+        wrap_width: Option<f32>,
+        style: &PromptTextStyle,
+        default_font: &str,
+    ) -> bool {
+        self.content_hash == content_hash
+            && self.width_bits == wrap_width.unwrap_or(0.0).to_bits()
+            && self.font_family == style.font_family
+            && self.default_font == default_font
+            && self.font_size_bits == style.effective_font_size().to_bits()
+            && self.line_height_bits == style.effective_line_height().to_bits()
+    }
+
+    fn matches_typography(&self, other: &Self) -> bool {
+        self.content_hash == other.content_hash
+            && self.font_family == other.font_family
+            && self.default_font == other.default_font
+            && self.font_size_bits == other.font_size_bits
+            && self.line_height_bits == other.line_height_bits
+    }
+
+    fn wrap_width(&self) -> Option<f32> {
+        normalize_wrap_width(Some(f32::from_bits(self.width_bits)))
+    }
+}
+
+struct SharedCacheEntry {
+    key: PromptLayoutKey,
+    doc: Arc<LaidOutPrompt>,
+    estimated_bytes: usize,
+}
+
+/// Bounded thread-safe LRU cache sharing base `LaidOutPrompt` geometry (highlights empty)
+/// between Yoga `measure()` and GPUI `prepaint()`.
+pub(crate) struct SharedPromptLayoutCache {
+    max_entries: usize,
+    max_bytes: usize,
+    total_bytes: usize,
+    /// Ordered LRU (front) to MRU (back).
+    entries: VecDeque<SharedCacheEntry>,
+}
+
+impl SharedPromptLayoutCache {
+    pub(crate) fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            max_entries,
+            max_bytes,
+            total_bytes: 0,
+            entries: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn get_verified(
+        &mut self,
+        key: &PromptLayoutKey,
+        source: &str,
+        tokens: &[ResolvedToken],
+    ) -> Option<Arc<LaidOutPrompt>> {
+        let req_width = key.wrap_width();
+        let pos = self
+            .entries
+            .iter()
+            .rposition(|entry| {
+                entry.key == *key
+                    && entry.doc.source.as_ref() == source
+                    && entry.doc.tokens.as_slice() == tokens
+            })
+            .or_else(|| {
+                // Yoga may shrink a prompt to its measured width when lines leave slack under
+                // an at-most constraint; any layout with `doc.width <= req <= offered` wraps
+                // identically (skipping clamped pills below `MAX_PILL_WIDTH`).
+                let req = req_width?;
+                self.entries.iter().rposition(|entry| {
+                    if !entry.key.matches_typography(key)
+                        || entry.doc.source.as_ref() != source
+                        || entry.doc.tokens.as_slice() != tokens
+                    {
+                        return false;
+                    }
+                    let offered = entry.key.wrap_width().unwrap_or(f32::INFINITY);
+                    // `min_wrap_width` in `text_core` guarantees every unrefined pre-pill line end
+                    // and final line width is `<= entry.doc.width`. Compare effective pill caps via
+                    // `clamp_pill_max_width` so `LaidOutRun::Pill.max_width` stays identical.
+                    let same_pill_cap = tokens.is_empty()
+                        || clamp_pill_max_width(req) == clamp_pill_max_width(offered);
+                    same_pill_cap && entry.doc.width <= req && req <= offered
+                })
+            })?;
+        let entry = self.entries.remove(pos)?;
+        let doc = entry.doc.clone();
+        self.entries.push_back(entry);
+        Some(doc)
+    }
+
+    pub(crate) fn insert(&mut self, key: PromptLayoutKey, doc: Arc<LaidOutPrompt>) {
+        debug_assert!(
+            doc.highlights.is_empty(),
+            "shared geometry cache entries must not retain highlights"
+        );
+        let estimated_bytes = estimate_layout_bytes(&key, &doc);
+        if self.max_entries == 0 || estimated_bytes > self.max_bytes {
+            return;
+        }
+        if let Some(existing_pos) = self.entries.iter().position(|entry| {
+            entry.key == key
+                && entry.doc.source.as_ref() == doc.source.as_ref()
+                && entry.doc.tokens == doc.tokens
+        }) {
+            if let Some(removed) = self.entries.remove(existing_pos) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.estimated_bytes);
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(estimated_bytes);
+        self.entries.push_back(SharedCacheEntry {
+            key,
+            doc,
+            estimated_bytes,
+        });
+        while self.entries.len() > self.max_entries || self.total_bytes > self.max_bytes {
+            let Some(evicted) = self.entries.pop_front() else {
+                self.total_bytes = 0;
+                break;
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.estimated_bytes);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+}
+
+fn estimate_layout_bytes(key: &PromptLayoutKey, doc: &LaidOutPrompt) -> usize {
+    let mut bytes = std::mem::size_of::<SharedCacheEntry>()
+        + key.font_family.capacity()
+        + key.default_font.capacity()
+        + std::mem::size_of::<LaidOutPrompt>()
+        + doc.source.len()
+        + doc.tokens.capacity() * std::mem::size_of::<ResolvedToken>()
+        + doc.highlights.capacity() * std::mem::size_of::<HighlightSpan>()
+        + doc.lines.len() * std::mem::size_of::<LaidOutLine>();
+    for tok in &doc.tokens {
+        bytes += tok.encoded_id.capacity()
+            + tok.label.capacity()
+            + tok.text.capacity()
+            + tok.title.as_ref().map_or(0, String::capacity);
+    }
+    for line in doc.lines.iter() {
+        bytes += line.runs.capacity() * std::mem::size_of::<LaidOutRun>();
+    }
+    bytes
+}
+
+pub(crate) fn shared_layout_cache() -> &'static Mutex<SharedPromptLayoutCache> {
+    static CACHE: OnceLock<Mutex<SharedPromptLayoutCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(SharedPromptLayoutCache::new(
+            MAX_CACHE_ENTRIES,
+            MAX_CACHE_BYTES,
+        ))
+    })
+}
+
+fn normalize_wrap_width(width_px: Option<f32>) -> Option<f32> {
+    width_px.filter(|w| w.is_finite() && *w > 0.0)
+}
+
+fn attach_highlights(
+    base: &Arc<LaidOutPrompt>,
+    highlights_json: &str,
+    active_index: i32,
+) -> Arc<LaidOutPrompt> {
+    let highlights =
+        resolve_highlights_json(&base.source, &base.tokens, highlights_json, active_index);
+    if highlights.is_empty() && base.highlights.is_empty() {
+        return base.clone();
+    }
+    let mut doc = (**base).clone();
+    doc.highlights = highlights;
+    Arc::new(doc)
+}
+
+fn layout_prompt_with_gpui(
+    text_system: &Arc<TextSystem>,
+    source: &str,
+    tokens: &[ResolvedToken],
+    style: &PromptTextStyle,
+    default_font: &str,
+    wrap_width: Option<f32>,
+) -> Arc<LaidOutPrompt> {
+    let mut backend = GpuiLineWrapBackend::new(
+        text_system,
+        &style.font_family,
+        default_font,
+        style.effective_font_size(),
+        style.text_color,
+    );
+    Arc::new(layout_prompt_text_with_wrapper(
+        source,
+        tokens,
+        Vec::new(),
+        style.effective_line_height(),
+        wrap_width,
+        &mut backend,
+    ))
+}
+
+pub(crate) fn get_or_layout_shared_prompt(
+    text_system: &Arc<TextSystem>,
+    source: &str,
+    tokens: &[ResolvedToken],
+    content_hash: u64,
+    style: &PromptTextStyle,
+    default_font: &str,
+    wrap_width: Option<f32>,
+) -> Arc<LaidOutPrompt> {
+    let key = PromptLayoutKey::new(content_hash, wrap_width, style, default_font);
+    if let Some(hit) = shared_layout_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_verified(&key, source, tokens)
+    {
+        return hit;
+    }
+    let laid = layout_prompt_with_gpui(text_system, source, tokens, style, default_font, wrap_width);
+    shared_layout_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, laid.clone());
+    laid
+}
+
+/// Ceil measured width/height to integer DIPs (clamped to `wrap_width`) so Yoga's
+/// `NodeType::Default` nearest-pixel rounding never shrinks `bounds.size.width` below
+/// `laid.width` on 1x or 2x displays.
+fn ceil_measured_size(width: f32, height: f32, wrap_width: Option<f32>) -> MeasuredSize {
+    let measured_w = wrap_width.map_or(width.ceil(), |mw| width.ceil().min(mw));
+    MeasuredSize {
+        width: measured_w,
+        height: height.ceil(),
+    }
+}
+
 impl PromptTextStyle {
     pub fn effective_font_size(&self) -> f32 {
         if self.font_size > 0.0 {
@@ -96,8 +385,8 @@ impl PromptTextStyle {
     }
 
     pub fn effective_line_height(&self) -> f32 {
-        if self.line_height > 0.0 {
-            self.line_height
+        if self.line_height.is_finite() && self.line_height > 0.0 {
+            self.line_height.max(1.0)
         } else {
             DEFAULT_LINE_HEIGHT
         }
@@ -149,40 +438,22 @@ impl PromptTextStyle {
     }
 }
 
-/// `TextMeasurer` backed by GPUI's `TextSystem` via a lightweight `WindowTextSystem`.
-pub struct GpuiTextSystemMeasurer {
-    wts: WindowTextSystem,
-    pub font: Font,
-    pub font_size: Pixels,
-    pub color: Hsla,
+/// `TextMeasurer` borrowing a `WindowTextSystem` (used directly during paint and wrapped
+/// by [`GpuiTextSystemMeasurer`] for input/selection handlers outside a `Window`).
+struct WindowTextMeasurer<'a> {
+    wts: &'a WindowTextSystem,
+    font: &'a Font,
+    font_size: Pixels,
+    color: Hsla,
 }
 
-impl GpuiTextSystemMeasurer {
-    pub fn new(text_system: &Arc<TextSystem>, font_family: &str, font_size: f32, color: Hsla) -> Self {
-        let font = resolve_font(font_family, &default_font_family());
-        Self {
-            wts: WindowTextSystem::new(text_system.clone()),
-            font,
-            font_size: px(font_size.max(1.0)),
-            color,
-        }
-    }
-
+impl WindowTextMeasurer<'_> {
     fn shape(&self, text: &str) -> gpui::ShapedLine {
-        let run = TextRun {
-            len: text.len(),
-            font: self.font.clone(),
-            color: self.color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        self.wts
-            .shape_line(SharedString::from(text.to_string()), self.font_size, &[run], None)
+        shape_with_wts(self.wts, self.font, self.font_size, self.color, text)
     }
 }
 
-impl TextMeasurer for GpuiTextSystemMeasurer {
+impl TextMeasurer for WindowTextMeasurer<'_> {
     fn measure_advance(&self, text: &str) -> f32 {
         if text.is_empty() {
             return 0.0;
@@ -206,6 +477,165 @@ impl TextMeasurer for GpuiTextSystemMeasurer {
             clamped -= 1;
         }
         f32::from(self.shape(text).x_for_index(clamped))
+    }
+}
+
+/// Owned `TextMeasurer` backed by GPUI's `TextSystem` via a lightweight `WindowTextSystem`.
+pub struct GpuiTextSystemMeasurer {
+    wts: WindowTextSystem,
+    pub font: Font,
+    pub font_size: Pixels,
+    pub color: Hsla,
+}
+
+impl GpuiTextSystemMeasurer {
+    pub fn new(text_system: &Arc<TextSystem>, font_family: &str, font_size: f32, color: Hsla) -> Self {
+        let font = resolve_font(font_family, &effective_default_font_family());
+        Self {
+            wts: WindowTextSystem::new(text_system.clone()),
+            font,
+            font_size: px(font_size.max(1.0)),
+            color,
+        }
+    }
+
+    fn as_measurer(&self) -> WindowTextMeasurer<'_> {
+        WindowTextMeasurer {
+            wts: &self.wts,
+            font: &self.font,
+            font_size: self.font_size,
+            color: self.color,
+        }
+    }
+}
+
+fn shape_with_wts(
+    wts: &WindowTextSystem,
+    font: &Font,
+    font_size: Pixels,
+    color: Hsla,
+    text: &str,
+) -> gpui::ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    wts.shape_line(SharedString::from(text.to_string()), font_size, &[run], None)
+}
+
+/// Fast `LineWrapBackend` over GPUI's built-in `LineWrapper` + local char-width cache.
+/// Reuses one `LineWrapperHandle` across all hard lines and allocates `WindowTextSystem`
+/// lazily only when an inline pill requests exact shaped advance.
+pub(crate) struct GpuiLineWrapBackend {
+    text_system: Arc<TextSystem>,
+    wrapper: LineWrapperHandle,
+    wts: OnceCell<WindowTextSystem>,
+    font: Font,
+    font_id: FontId,
+    font_size: Pixels,
+    color: Hsla,
+    ascii_widths: [Option<f32>; 128],
+    other_widths: HashMap<char, f32>,
+    #[cfg(test)]
+    exact_advance_calls: std::cell::Cell<usize>,
+}
+
+impl GpuiLineWrapBackend {
+    pub(crate) fn new(
+        text_system: &Arc<TextSystem>,
+        font_family: &str,
+        default_font: &str,
+        font_size: f32,
+        color: Hsla,
+    ) -> Self {
+        let font = resolve_font(font_family, default_font);
+        let font_id = text_system.resolve_font(&font);
+        let font_size_px = px(font_size.max(1.0));
+        let wrapper = text_system.line_wrapper(font.clone(), font_size_px);
+        Self {
+            text_system: text_system.clone(),
+            wrapper,
+            wts: OnceCell::new(),
+            font,
+            font_id,
+            font_size: font_size_px,
+            color,
+            ascii_widths: [None; 128],
+            other_widths: HashMap::new(),
+            #[cfg(test)]
+            exact_advance_calls: std::cell::Cell::new(0),
+        }
+    }
+
+    #[inline(always)]
+    fn char_width(&mut self, ch: char) -> f32 {
+        if (ch as u32) < 128 {
+            if let Some(width) = self.ascii_widths[ch as usize] {
+                return width;
+            }
+            let width = f32::from(self.text_system.layout_width(self.font_id, self.font_size, ch));
+            self.ascii_widths[ch as usize] = Some(width);
+            width
+        } else if let Some(width) = self.other_widths.get(&ch) {
+            *width
+        } else {
+            let width = f32::from(self.text_system.layout_width(self.font_id, self.font_size, ch));
+            self.other_widths.insert(ch, width);
+            width
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn exact_advance_calls(&self) -> usize {
+        self.exact_advance_calls.get()
+    }
+}
+
+impl LineWrapBackend for GpuiLineWrapBackend {
+    fn wrap_plain_line(&mut self, line: &str, max_width: f32) -> Vec<usize> {
+        let fragments = [LineFragment::text(line)];
+        self.wrapper
+            .wrap_line(&fragments, px(max_width), IndentAdjustment::NoIndent)
+            .map(|boundary| boundary.ix)
+            .collect()
+    }
+
+    fn measure_chars_width(&mut self, text: &str) -> f32 {
+        let mut total = 0.0f32;
+        for ch in text.chars() {
+            total += self.char_width(ch);
+        }
+        total
+    }
+
+    fn measure_exact_advance(&self, text: &str) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        #[cfg(test)]
+        self.exact_advance_calls.set(self.exact_advance_calls.get() + 1);
+        let wts = self
+            .wts
+            .get_or_init(|| WindowTextSystem::new(self.text_system.clone()));
+        f32::from(shape_with_wts(wts, &self.font, self.font_size, self.color, text).width)
+    }
+}
+
+impl TextMeasurer for GpuiTextSystemMeasurer {
+    fn measure_advance(&self, text: &str) -> f32 {
+        self.as_measurer().measure_advance(text)
+    }
+
+    fn closest_byte_index(&self, text: &str, x: f32) -> usize {
+        self.as_measurer().closest_byte_index(text, x)
+    }
+
+    fn x_for_byte_index(&self, text: &str, byte_offset: usize) -> f32 {
+        self.as_measurer().x_for_byte_index(text, byte_offset)
     }
 }
 
@@ -288,6 +718,15 @@ impl TextMeasurer for HostTextMeasurer {
 pub struct PromptTextRegistry {
     selection: Arc<SelectionState>,
     mounted: Mutex<HashMap<i32, MountedPrompt>>,
+    #[cfg(test)]
+    last_paint_stats: Mutex<HashMap<i32, PaintCullStats>>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PaintCullStats {
+    pub(crate) visited_lines: Vec<usize>,
+    pub(crate) prepainted_pills: usize,
 }
 
 struct MountedPrompt {
@@ -301,6 +740,8 @@ impl Default for PromptTextRegistry {
         Self {
             selection: Arc::new(SelectionState::default()),
             mounted: Mutex::default(),
+            #[cfg(test)]
+            last_paint_stats: Mutex::default(),
         }
     }
 }
@@ -322,6 +763,11 @@ impl PromptTextRegistry {
 
     pub fn remove(&self, tag: i32) {
         self.mounted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tag);
+        #[cfg(test)]
+        self.last_paint_stats
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&tag);
@@ -347,6 +793,45 @@ impl PromptTextRegistry {
             .unwrap_or_else(|e| e.into_inner())
             .get(&tag)
             .map(|entry| entry.layout.clone())
+    }
+
+    #[cfg(test)]
+    fn record_prepainted_pills(&self, tag: i32, count: usize) {
+        let mut stats = self
+            .last_paint_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        stats
+            .entry(tag)
+            .and_modify(|s| s.prepainted_pills = count)
+            .or_insert(PaintCullStats {
+                visited_lines: Vec::new(),
+                prepainted_pills: count,
+            });
+    }
+
+    #[cfg(test)]
+    fn record_painted_lines(&self, tag: i32, visited: Vec<usize>) {
+        let mut stats = self
+            .last_paint_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        stats
+            .entry(tag)
+            .and_modify(|s| s.visited_lines = visited.clone())
+            .or_insert(PaintCullStats {
+                visited_lines: visited,
+                prepainted_pills: 0,
+            });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paint_stats_of(&self, tag: i32) -> Option<PaintCullStats> {
+        self.last_paint_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&tag)
+            .cloned()
     }
 }
 
@@ -450,66 +935,97 @@ fn build_pill_wrapper(
     Some(div().w(px(clamped_w)).child(content).into_any_element())
 }
 
-/// Paints all highlight backgrounds and shaped text runs of `doc` inside `bounds`.
+/// Paints visible highlight backgrounds and shaped text runs of `doc` inside `bounds`,
+/// culling lines outside `window.content_mask().bounds` in O(1) and reusing the window's
+/// persistent `WindowTextSystem`.
 fn paint_prompt_text_runs(
     tag: i32,
     doc: &LaidOutPrompt,
     style: &PromptTextStyle,
     selection: &SelectionState,
+    registry: &PromptTextRegistry,
     text_system: &Arc<TextSystem>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let lh = style.effective_line_height();
+    let mask = window.content_mask().bounds;
+    let visible = visible_line_range(
+        doc.lines.len(),
+        lh,
+        f32::from(bounds.origin.y),
+        f32::from(mask.origin.y),
+        f32::from(mask.origin.y + mask.size.height),
+    );
+    if visible.is_empty() {
+        #[cfg(test)]
+        registry.record_painted_lines(tag, Vec::new());
+        #[cfg(not(test))]
+        let _ = registry;
+        return;
+    }
+
     let font_size = style.effective_font_size();
-    let font = resolve_font(&style.font_family, &default_font_family());
-    let paint_measurer = GpuiTextSystemMeasurer {
-        wts: WindowTextSystem::new(text_system.clone()),
-        font: font.clone(),
-        font_size: px(font_size),
-        color: style.text_color,
-    };
+    let font_size_px = px(font_size);
+    let font = resolve_font(&style.font_family, &effective_default_font_family());
+    let wts = window.text_system().clone();
     let font_id = text_system.resolve_font(&font);
-    let ascent = f32::from(text_system.ascent(font_id, px(font_size)));
-    let descent = f32::from(text_system.descent(font_id, px(font_size))).abs();
+    let ascent = f32::from(text_system.ascent(font_id, font_size_px));
+    let descent = f32::from(text_system.descent(font_id, font_size_px)).abs();
     let text_offset_y = ((lh - (ascent + descent)) * 0.5).max(0.0);
     let selected_range = selection.selected_range(tag, doc);
+    let paint_measurer = (!doc.highlights.is_empty() || selected_range.is_some()).then_some(
+        WindowTextMeasurer {
+            wts: &wts,
+            font: &font,
+            font_size: font_size_px,
+            color: style.text_color,
+        },
+    );
 
-    for line in &doc.lines {
+    #[cfg(test)]
+    let mut visited_lines: Vec<usize> = Vec::new();
+    for (offset, line) in doc.lines[visible.clone()].iter().enumerate() {
+        #[cfg(test)]
+        visited_lines.push(visible.start + offset);
+        #[cfg(not(test))]
+        let _ = offset;
         let row_y = f32::from(bounds.origin.y) + line.y;
         for run in &line.runs {
             let LaidOutRun::Text { range, x, .. } = run else {
                 continue;
             };
             let run_x = f32::from(bounds.origin.x) + *x;
-            let slices = text_run_highlights(
-                &doc.source,
-                range,
-                &doc.highlights,
-                selected_range.as_ref(),
-                &paint_measurer,
-            );
-            for slice in slices {
-                let bg = match slice.kind {
-                    RunHighlight::None => continue,
-                    RunHighlight::Match => style.pill_theme.match_bg,
-                    RunHighlight::ActiveMatch => style.pill_theme.active_match_bg,
-                    RunHighlight::Selected => style.pill_theme.selection_bg,
-                };
-                window.paint_quad(gpui::fill(
-                    Bounds::new(
-                        point(px(run_x + slice.x), px(row_y)),
-                        size(px(slice.width), px(lh)),
-                    ),
-                    bg,
-                ));
+            if let Some(measurer) = paint_measurer.as_ref() {
+                let slices = text_run_highlights(
+                    &doc.source,
+                    range,
+                    &doc.highlights,
+                    selected_range.as_ref(),
+                    measurer,
+                );
+                for slice in slices {
+                    let bg = match slice.kind {
+                        RunHighlight::None => continue,
+                        RunHighlight::Match => style.pill_theme.match_bg,
+                        RunHighlight::ActiveMatch => style.pill_theme.active_match_bg,
+                        RunHighlight::Selected => style.pill_theme.selection_bg,
+                    };
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(
+                            point(px(run_x + slice.x), px(row_y)),
+                            size(px(slice.width), px(lh)),
+                        ),
+                        bg,
+                    ));
+                }
             }
             let slice_str = &doc.source[range.clone()];
             if slice_str.is_empty() {
                 continue;
             }
-            let shaped = paint_measurer.shape(slice_str);
+            let shaped = shape_with_wts(&wts, &font, font_size_px, style.text_color, slice_str);
             let _ = shaped.paint(
                 point(px(run_x), px(row_y + text_offset_y)),
                 px(lh),
@@ -520,6 +1036,10 @@ fn paint_prompt_text_runs(
             );
         }
     }
+    #[cfg(test)]
+    registry.record_painted_lines(tag, visited_lines);
+    #[cfg(not(test))]
+    let _ = registry;
 }
 
 /// `ComponentRenderer` wiring `PaseoPromptTextView` into `rn-gpui`'s window-wide
@@ -689,8 +1209,9 @@ fn copy_selection(selection: &SelectionState, tag: i32, doc: &LaidOutPrompt, cx:
 }
 
 pub(crate) struct CachedLayout {
-    content_hash: u64,
-    width_bits: u32,
+    key: PromptLayoutKey,
+    source: Arc<str>,
+    tokens: Arc<Vec<ResolvedToken>>,
     highlights_json: Arc<str>,
     active_index: i32,
     doc: Arc<LaidOutPrompt>,
@@ -703,6 +1224,7 @@ pub(crate) struct PromptTextElement {
     pub(crate) tag: i32,
     pub(crate) source: Arc<str>,
     pub(crate) tokens: Arc<Vec<ResolvedToken>>,
+    pub(crate) content_hash: u64,
     pub(crate) highlights_json: Arc<str>,
     pub(crate) active_index: i32,
     pub(crate) style: PromptTextStyle,
@@ -759,18 +1281,24 @@ impl Element for PromptTextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let lh = self.style.effective_line_height();
-        let font_size = self.style.effective_font_size();
-        let width_px = f32::from(bounds.size.width).max(0.0);
-        let width_bits = width_px.to_bits();
-        let content_hash = crate::text_core::prompt_content_hash(&self.source, &self.tokens);
+        let default_font = effective_default_font_family();
+        let wrap_width = normalize_wrap_width(Some(f32::from(bounds.size.width)));
         let doc = {
             let cached = self.layout_cache.borrow();
             match cached.as_ref() {
+                // O(1) steady-state frame hit via `PromptLayoutKey::matches_inputs` + Arc pointer
+                // identity; avoids String clones, SipHash, and full-source memcmp every repaint.
                 Some(entry)
-                    if entry.content_hash == content_hash
-                        && entry.width_bits == width_bits
-                        && entry.highlights_json.as_ref() == self.highlights_json.as_ref()
-                        && entry.active_index == self.active_index =>
+                    if entry.key.matches_inputs(
+                        self.content_hash,
+                        wrap_width,
+                        &self.style,
+                        &default_font,
+                    ) && entry.active_index == self.active_index
+                        && Arc::ptr_eq(&entry.source, &self.source)
+                        && Arc::ptr_eq(&entry.tokens, &self.tokens)
+                        && (Arc::ptr_eq(&entry.highlights_json, &self.highlights_json)
+                            || entry.highlights_json.as_ref() == self.highlights_json.as_ref()) =>
                 {
                     Some(entry.doc.clone())
                 }
@@ -778,29 +1306,21 @@ impl Element for PromptTextElement {
             }
         }
         .unwrap_or_else(|| {
-            let highlights = resolve_highlights_json(
-                &self.source,
-                &self.tokens,
-                &self.highlights_json,
-                self.active_index,
-            );
-            let measurer = GpuiTextSystemMeasurer::new(
+            let base = get_or_layout_shared_prompt(
                 &self.text_system,
-                &self.style.font_family,
-                font_size,
-                self.style.text_color,
-            );
-            let laid = Arc::new(layout_prompt_text(
                 &self.source,
                 &self.tokens,
-                highlights,
-                lh,
-                (width_px > 0.0).then_some(width_px),
-                &measurer,
-            ));
+                self.content_hash,
+                &self.style,
+                &default_font,
+                wrap_width,
+            );
+            let laid = attach_highlights(&base, &self.highlights_json, self.active_index);
+            let key = PromptLayoutKey::new(self.content_hash, wrap_width, &self.style, &default_font);
             self.layout_cache.replace(Some(CachedLayout {
-                content_hash,
-                width_bits,
+                key,
+                source: self.source.clone(),
+                tokens: self.tokens.clone(),
                 highlights_json: self.highlights_json.clone(),
                 active_index: self.active_index,
                 doc: laid.clone(),
@@ -814,10 +1334,18 @@ impl Element for PromptTextElement {
             self.text_system.clone(),
         );
 
+        let mask = window.content_mask().bounds;
+        let visible = visible_line_range(
+            doc.lines.len(),
+            lh,
+            f32::from(bounds.origin.y),
+            f32::from(mask.origin.y),
+            f32::from(mask.origin.y + mask.size.height),
+        );
         let pill_h = pill_height(px(lh));
         let pill_offset_y = ((lh - f32::from(pill_h)) * 0.5).max(0.0);
         let mut pills = Vec::new();
-        for line in &doc.lines {
+        for line in &doc.lines[visible] {
             for run in &line.runs {
                 let LaidOutRun::Pill {
                     token_index,
@@ -853,6 +1381,8 @@ impl Element for PromptTextElement {
                 pills.push(wrapper);
             }
         }
+        #[cfg(test)]
+        self.registry.record_prepainted_pills(self.tag, pills.len());
         PromptTextPrepaintState { doc, pills }
     }
 
@@ -871,6 +1401,7 @@ impl Element for PromptTextElement {
             &prepaint.doc,
             &self.style,
             self.registry.selection(),
+            &self.registry,
             &self.text_system,
             bounds,
             window,
@@ -882,11 +1413,20 @@ impl Element for PromptTextElement {
     }
 }
 
+/// Parsed tokens depend only on `(source, tokens_json)`. Layout and highlight validity
+/// live in `PromptTextElement::prepaint()` against `PromptLayoutKey`.
+struct CachedPromptTokens {
+    source: Arc<str>,
+    tokens_json: Arc<str>,
+    tokens: Arc<Vec<ResolvedToken>>,
+    content_hash: u64,
+}
+
 /// Lean `PaseoPromptTextView` host component instance.
 pub struct PromptTextView {
     tag: i32,
     registry: Arc<PromptTextRegistry>,
-    cached: Option<(Arc<str>, Arc<str>, Arc<Vec<ResolvedToken>>, Arc<str>, i32)>,
+    cached_tokens: Option<CachedPromptTokens>,
     layout_cache: Rc<RefCell<Option<CachedLayout>>>,
 }
 
@@ -904,40 +1444,53 @@ impl PaseoPromptTextViewSpec for PromptTextView {
         let source = props.source();
         let tokens = resolve_tokens_json(source, props.tokens_json());
         let style = PromptTextStyle::from_props(props);
+        let wrap_width = normalize_wrap_width(constraint.text_width());
+        if let Some(ts) = APP_TEXT_SYSTEM.get() {
+            let default_font = effective_default_font_family();
+            let content_hash = prompt_content_hash(source, &tokens);
+            let laid = get_or_layout_shared_prompt(
+                ts,
+                source,
+                &tokens,
+                content_hash,
+                &style,
+                &default_font,
+                wrap_width,
+            );
+            return Some(ceil_measured_size(laid.width, laid.height, wrap_width));
+        }
+        // Fallback when `APP_TEXT_SYSTEM` is not initialized (e.g. standalone unit tests).
+        // Deliberately skips the shared LRU so `HostTextMeasurer` metrics never leak into
+        // `TextSystem`-backed `prepaint()`.
         let lh = style.effective_line_height();
         let font_size = style.effective_font_size();
         let measurer = HostTextMeasurer::new(&style.font_family, font_size, lh);
-        let laid = layout_prompt_text(
-            source,
-            &tokens,
-            Vec::new(),
-            lh,
-            constraint.text_width(),
-            &measurer,
-        );
-        Some(MeasuredSize {
-            width: laid.width,
-            height: laid.height,
-        })
+        let laid = layout_prompt_text(source, &tokens, Vec::new(), lh, wrap_width, &measurer);
+        Some(ceil_measured_size(laid.width, laid.height, wrap_width))
     }
 
     fn create(_props: &PaseoPromptTextViewProps, cx: &mut PaseoPromptTextViewContext) -> Self {
         Self {
             tag: cx.host().tag,
             registry: shared_registry().clone(),
-            cached: None,
+            cached_tokens: None,
             layout_cache: Rc::new(RefCell::new(None)),
         }
     }
 
     fn update(
         &mut self,
-        _props: &PaseoPromptTextViewProps,
+        props: &PaseoPromptTextViewProps,
         _changed: PaseoPromptTextViewChanged,
         _cx: &mut PaseoPromptTextViewContext,
     ) {
-        self.cached = None;
-        self.layout_cache.replace(None);
+        let tokens_changed = self.cached_tokens.as_ref().is_some_and(|cached| {
+            cached.source.as_ref() != props.source()
+                || cached.tokens_json.as_ref() != props.tokens_json()
+        });
+        if tokens_changed {
+            self.cached_tokens = None;
+        }
     }
 
     fn render(
@@ -951,36 +1504,52 @@ impl PaseoPromptTextViewSpec for PromptTextView {
         };
         let source_str = props.source();
         let tokens_json = props.tokens_json();
-        let highlights_str = props.highlight_ranges_json();
+        let highlights_json: Arc<str> = Arc::from(props.highlight_ranges_json());
         let active_idx = props.active_highlight_index();
         let style = PromptTextStyle::from_props(props);
 
-        let (source, tokens, highlights_json) = match &self.cached {
-            Some((cached_src, cached_toks_json, cached_toks, cached_hl, cached_ai))
-                if cached_src.as_ref() == source_str
-                    && cached_toks_json.as_ref() == tokens_json
-                    && cached_hl.as_ref() == highlights_str
-                    && *cached_ai == active_idx =>
+        let (source, tokens, content_hash) = match &self.cached_tokens {
+            Some(cached)
+                if cached.source.as_ref() == source_str
+                    && cached.tokens_json.as_ref() == tokens_json =>
             {
-                (cached_src.clone(), cached_toks.clone(), cached_hl.clone())
+                (
+                    cached.source.clone(),
+                    cached.tokens.clone(),
+                    cached.content_hash,
+                )
             }
             _ => {
                 let src: Arc<str> = Arc::from(source_str);
                 let toks_json: Arc<str> = Arc::from(tokens_json);
                 let toks = Arc::new(resolve_tokens_json(source_str, tokens_json));
-                let hl: Arc<str> = Arc::from(highlights_str);
-                self.cached = Some((src.clone(), toks_json, toks.clone(), hl.clone(), active_idx));
-                (src, toks, hl)
+                let hash = prompt_content_hash(&src, &toks);
+                self.cached_tokens = Some(CachedPromptTokens {
+                    source: src.clone(),
+                    tokens_json: toks_json,
+                    tokens: toks.clone(),
+                    content_hash: hash,
+                });
+                (src, toks, hash)
             }
         };
 
+        let a11y_label = if props.accessibility_label().is_empty() {
+            source.clone()
+        } else {
+            Arc::from(props.accessibility_label())
+        };
+
         div()
+            .id(("paseo-prompt-text", self.tag as u64))
             .size_full()
             .cursor(CursorStyle::IBeam)
+            .aria_label(a11y_label.to_string())
             .child(PromptTextElement {
                 tag: self.tag,
                 source,
                 tokens,
+                content_hash,
                 highlights_json,
                 active_index: active_idx,
                 style,
@@ -992,7 +1561,12 @@ impl PaseoPromptTextViewSpec for PromptTextView {
     }
 }
 
+pub(crate) fn capture_app_text_system(cx: &mut App) {
+    let _ = APP_TEXT_SYSTEM.set(cx.text_system().clone());
+}
+
 pub fn register() {
+    react_native_gpui::register_app_init(Arc::new(capture_app_text_system));
     register_component(paseo_prompt_text_view_component::<PromptTextView>());
     register_component_renderer(
         "PaseoPromptTextView",

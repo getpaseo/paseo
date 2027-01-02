@@ -17,6 +17,7 @@ import { glob, readFile, readdir, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { getDaemonTraceAssetInputs } from "../packages/server/scripts/runtime-assets.mjs";
 import { isMainModule } from "./is-main-module.mjs";
 
 const DEFAULT_REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -119,7 +120,24 @@ export async function traceRuntimeClosure({
   // Expand globs in additionalInputs.
   const expanded = new Set(fileList);
   for (const pattern of additionalInputs) {
-    if (pattern.includes("*")) {
+    const dirGlobMatch = /^(.*)[/\\]\*\*$/.exec(pattern);
+    if (dirGlobMatch && !dirGlobMatch[1].includes("*")) {
+      // Node's fs.glob skips dotfiles (such as zsh's .zshenv), so walk plain
+      // `<dir>/**` directory trees directly with readdir.
+      const dir = path.resolve(canonicalRepoRoot, dirGlobMatch[1]);
+      const dirEntries = await readdir(dir, { withFileTypes: true, recursive: true }).catch(
+        (error) => {
+          if (error.code === "ENOENT") return [];
+          throw error;
+        },
+      );
+      if (dirEntries.length > 0) {
+        expanded.add(path.relative(canonicalRepoRoot, dir));
+      }
+      for (const entry of dirEntries) {
+        expanded.add(path.relative(canonicalRepoRoot, path.join(entry.parentPath, entry.name)));
+      }
+    } else if (pattern.includes("*")) {
       for await (const file of glob(pattern, { cwd: canonicalRepoRoot })) {
         expanded.add(path.relative(canonicalRepoRoot, path.resolve(canonicalRepoRoot, file)));
       }
@@ -155,7 +173,8 @@ async function main() {
   );
 
   const traceDesktop = process.env.PASEO_TRACE_DESKTOP === "1";
-  const terminalModule = "packages/server/dist/server/terminal/terminal.js";
+  const nodePtySpawnHelperModule =
+    "packages/server/dist/server/terminal/pty/internal/node-pty/spawn-helper.js";
   const sherpaModule =
     "packages/server/dist/server/server/speech/providers/local/sherpa/sherpa-onnx-node-loader.js";
   const sherpaEnvModule =
@@ -172,7 +191,7 @@ async function main() {
   // manifests and workspace symlinks used by Node's resolution.
   const runtimeDependencies = new Map([
     ["packages/cli/dist/index.js", ["@getpaseo/server", "@getpaseo/cli/bin/paseo"]],
-    [terminalModule, ["node-pty/package.json"]],
+    [nodePtySpawnHelperModule, ["node-pty/package.json"]],
     [sherpaModule, ["sherpa-onnx-node"]],
     [sherpaEnvModule, ["sherpa-onnx-node/package.json"]],
     [sherpaPackageEntry, [`${sherpaPlatformPackageName()}/package.json`]],
@@ -189,9 +208,9 @@ async function main() {
   // prebuild/build layout are owned by the package, not this trace. Retain the
   // full native directory recursively (e.g. Darwin's spawn-helper and Windows'
   // conpty/conpty.dll + OpenConsole.exe).
-  const terminalRequire = requireFrom(repoRoot, terminalModule);
-  const ptyLoader = terminalRequire.resolve("node-pty/lib/utils");
-  const { dir: ptyNativeDir } = terminalRequire(ptyLoader).loadNativeModule("pty");
+  const nodePtyRequire = requireFrom(repoRoot, nodePtySpawnHelperModule);
+  const ptyLoader = nodePtyRequire.resolve("node-pty/lib/utils");
+  const { dir: ptyNativeDir } = nodePtyRequire(ptyLoader).loadNativeModule("pty");
   const ptyNativeRoot = path.resolve(path.dirname(ptyLoader), ptyNativeDir);
   const ptyNativeFiles = await listNativeFiles(ptyNativeRoot);
 
@@ -214,20 +233,10 @@ async function main() {
   ];
 
   // Files read at runtime via fs APIs rather than `require`. nft only
-  // traces the module graph; data files have to be listed explicitly.
+  // traces the module graph; shipped server runtime assets come from the
+  // single server manifest so moving lookups behind helpers never drops files.
   const additionalInputs = [
-    // Agent orchestration skill catalog loaded through filesystem paths
-    "packages/server/dist/server/skills/**",
-    "packages/server/dist/server/builtin-plugins/**",
-    // Shell integration scripts loaded by the terminal manager
-    "packages/server/dist/server/terminal/shell-integration/**",
-    // Silero VAD ONNX model (sherpa speech provider)
-    "packages/server/dist/server/server/speech/providers/local/sherpa/assets/silero_vad.onnx",
-    // OpenCode loads these plugins from a content-addressed runtime copy, one
-    // bundle per supported OpenCode version (opencode/ and opencode/v2/).
-    "packages/server/dist/server/server/agent/providers/opencode/**/bridge-plugin.bundle.mjs",
-    // Server runtime config files (read by path, not require)
-    "packages/server/.env.example",
+    ...getDaemonTraceAssetInputs(),
     ...ptyNativeFiles,
     // Resolve native speech packages from the same modules as the runtime.
     resolvedPackageFiles(repoRoot, sherpaModule, "sherpa-onnx-node"),

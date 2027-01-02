@@ -545,6 +545,10 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
         yield mapStreamEvent(provider, event);
       }
     },
+    get replayedSubagents() {
+      const replayed = inner.replayedSubagents?.bind(inner);
+      return replayed && (() => replayed().map(({ type, event }) => ({ type, provider, event })));
+    },
     getRuntimeInfo: async () => mapRuntimeInfo(provider, await inner.getRuntimeInfo()),
     getAvailableModes: () => inner.getAvailableModes(),
     getCurrentMode: () => inner.getCurrentMode(),

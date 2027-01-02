@@ -65,6 +65,7 @@ import { isPromptInActiveSegment } from "@/components/rewind/use-rewind-capabili
 import { returnToTimelineTail } from "./timeline-tail-navigation";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
+import { hasMeaningfulToolCallDetail } from "@/utils/tool-call-detail-state";
 import { QuestionFormCard } from "@/components/question-form-card";
 import {
   ToolCallExpansionContext,
@@ -784,6 +785,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       agentId,
       serverId: resolvedServerId,
       timelineEpoch,
+      rewindSeq: timelineRewindSeq,
       tail: effectiveStreamItems,
       head: effectiveStreamHead,
       enabled: outlineRail.enabled,
@@ -1438,6 +1440,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       contentMaxWidth,
                       bottomOverlayInset,
                       bottomControlCover: scrollToBottomOffset + SCROLL_TO_BOTTOM_BUTTON_SIZE,
+                      hasPendingJumpTarget: chatOutline.hasPendingJumpTarget,
                     })}
                   </UserMessageExpansionContext.Provider>
                 </ToolCallExpansionContext.Provider>
@@ -1447,6 +1450,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                   prompts={chatOutline.prompts}
                   activePrompt={chatOutline.activePrompt}
                   onJumpToPrompt={chatOutline.jumpToPrompt}
+                  onPrefetchPrompt={chatOutline.prefetchPromptJump}
                 />
               ) : null}
               <ScrollToBottomButton
@@ -1764,6 +1768,7 @@ function PermissionRequestCard({
       },
     [request.detail, request.input],
   );
+  const showToolCallDetail = !isPlanRequest && hasMeaningfulToolCallDetail(resolvedToolCallDetail);
   const resolvedActions = useMemo((): AgentPermissionAction[] => {
     if (request.kind === "question") {
       return [];
@@ -1968,7 +1973,7 @@ function PermissionRequestCard({
           />
         ) : null}
 
-        {!isPlanRequest ? (
+        {showToolCallDetail ? (
           <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
         ) : null}
 

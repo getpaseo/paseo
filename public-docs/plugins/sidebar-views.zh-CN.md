@@ -120,6 +120,104 @@ await paseo.terminals.ref(terminalRef).kill();
 
 工作区和 Agent 句柄保留现有方法。分配新标签会创建该标签；分配已有标签会保留其颜色。标签文件夹示例先添加目标标签，再移除源标签，因此分配失败时仍保留原文件夹。插件负责移动手势和错误显示。
 
+## 添加行菜单 {#add-row-menus}
+
+使用 `@getpaseo/plugin/client/ui` 中的 `ContextMenu` 和 `DropdownMenu` 为侧边栏行添加右键菜单与按钮下拉菜单。共享同一个惰性 `getItems` 函数，既可避免关闭状态的行产生分配，也能在浏览器、Electron、原生 GPUI 桌面客户端、iOS 和 Android 上一致工作：
+
+```tsx
+import {
+  usePaseo,
+  useWorkspace,
+  type PluginSidebarViewProps,
+  type WorkspaceRef,
+} from "@getpaseo/plugin/client";
+import {
+  ContextMenu,
+  DropdownMenu,
+  Icon,
+  useToast,
+  type MenuEntry,
+} from "@getpaseo/plugin/client/ui";
+import { Pressable, Text, View } from "react-native";
+
+function WorkspaceRow({
+  reference,
+  navigation,
+  theme,
+}: {
+  reference: WorkspaceRef;
+  navigation: PluginSidebarViewProps["navigation"];
+  theme: PluginSidebarViewProps["theme"];
+}) {
+  const workspace = useWorkspace(reference);
+  const paseo = usePaseo();
+  const toast = useToast();
+  if (!workspace) return null;
+
+  const title = workspace.title ?? workspace.name;
+  const getItems = (): readonly MenuEntry[] => [
+    {
+      kind: "item",
+      id: "pin",
+      title: workspace.pinnedAt ? "Unpin" : "Pin",
+      icon: "Pin",
+      checked: Boolean(workspace.pinnedAt),
+      onPress: async () => {
+        await paseo.workspaces.ref(reference).setPinned(!workspace.pinnedAt);
+      },
+    },
+    {
+      kind: "menu",
+      id: "labels",
+      title: "Labels",
+      icon: "Tag",
+      items: ["Inbox", "Later"].map((label) => ({
+        kind: "item",
+        id: `label-${label}`,
+        title: label,
+        checked: workspace.labels.includes(label),
+        onPress: async () => {
+          const assigned = !workspace.labels.includes(label);
+          await paseo.workspaces.ref(reference).setLabel(label, { assigned });
+          toast.show(assigned ? `Added "${label}"` : `Removed "${label}"`, { variant: "success" });
+        },
+      })),
+    },
+    { kind: "separator", id: "sep-danger" },
+    {
+      kind: "item",
+      id: "archive",
+      title: "Archive",
+      icon: "Archive",
+      tone: "danger",
+      onPress: async () => {
+        const result = await paseo.workspaces.ref(reference).archive();
+        if (!result.archivedAt) {
+          toast.error(result.error ?? `Could not archive "${title}"`);
+        }
+      },
+    },
+  ];
+
+  return (
+    <ContextMenu title={title} items={getItems}>
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        <Pressable onPress={() => navigation.openWorkspace(reference)} style={{ flex: 1 }}>
+          <Text style={{ color: theme.colors.foreground }}>{title}</Text>
+        </Pressable>
+        <DropdownMenu title={title} items={getItems}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${title}`}>
+            <Icon name="Ellipsis" size={14} color={theme.colors.foregroundMuted} />
+          </Pressable>
+        </DropdownMenu>
+      </View>
+    </ContextMenu>
+  );
+}
+```
+
+完整的 `MenuEntry` 契约见 [ContextMenu 与 DropdownMenu](/docs/reference/plugins#contextmenu-and-dropdownmenu)，可运行示例见 `plugin-examples/sidebar-views/client/workspaces.tsx`。
+
 ## 在设备上保存布局选择 {#keep-layout-choices-on-the-device}
 
 定义 `scope: "device"` 的[设置文档](/docs/reference/plugins#settings-screens)，保存折叠文件夹或手动排序。`useSettings` 通过与主机设置相同的修订版本 API 读取和写入。设备文档属于插件安装和设置 ID，在应用重启后保留，并由该安装的客户端界面共享。它们不会同步到其他设备。需要由客户端通过 daemon 共享的数据使用 `scope: "host"`。

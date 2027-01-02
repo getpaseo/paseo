@@ -1,4 +1,4 @@
-import { fork, spawn, type ChildProcess } from "child_process";
+import { fork, type ChildProcess } from "child_process";
 import path from "node:path";
 import {
   createStream as createRotatingFileStream,
@@ -59,12 +59,6 @@ interface SupervisorOptions {
   workerArgs?: string[];
   workerEnv?: NodeJS.ProcessEnv;
   workerExecArgv?: string[];
-  resolveWorkerSpawnSpec?: (workerEntry: string) => {
-    command: string;
-    args: string[];
-    env?: NodeJS.ProcessEnv;
-  } | null;
-  spawn?: typeof spawn;
   fork?: typeof fork;
   onWorkerReady?: (message: {
     listen: string;
@@ -223,8 +217,6 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   const workerArgs = options.workerArgs ?? process.argv.slice(2);
   const workerEnv = options.workerEnv ?? process.env;
   const workerExecArgv = options.workerExecArgv ?? ["--import", "tsx"];
-  const resolveWorkerSpawnSpec = options.resolveWorkerSpawnSpec;
-  const spawnProcess = options.spawn ?? spawn;
   const forkProcess = options.fork ?? fork;
 
   let child: ChildProcess | null = null;
@@ -350,27 +342,17 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       return;
     }
 
-    const spawnSpec = resolveWorkerSpawnSpec?.(workerEntry) ?? null;
     // The supervisor receives terminal signals and orders shutdown over IPC.
     // Providers must stay alive until the worker has captured restart recovery.
     const detached = process.platform !== "win32";
     writeLifecycleLog("Spawning worker", { workerEntry });
-    if (spawnSpec) {
-      child = spawnProcess(spawnSpec.command, spawnSpec.args, {
-        detached,
-        stdio: ["ignore", "pipe", "pipe", "ipc"],
-        env: spawnSpec.env ?? workerEnv,
-        windowsHide: true,
-      });
-    } else {
-      child = forkProcess(workerEntry, workerArgs, {
-        detached,
-        stdio: ["ignore", "pipe", "pipe", "ipc"],
-        env: workerEnv,
-        execArgv: workerExecArgv,
-        windowsHide: true,
-      });
-    }
+    child = forkProcess(workerEntry, workerArgs, {
+      detached,
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+      env: workerEnv,
+      execArgv: workerExecArgv,
+      windowsHide: true,
+    });
 
     const currentChild = child;
     let reachedReady = false;

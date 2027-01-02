@@ -212,9 +212,10 @@ fn inverse_faint_and_invisible_change_what_is_drawn(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(cx);
 
     // Struck through, because a prepared line keeps its colors to itself and a
-    // line through it takes the same one.
+    // line through it takes the same one. High-contrast ink and paper keep both
+    // inverse and faint above the minimum contrast floor so exact values hold.
     let row =
-        fixture.first_row("\x1b[9;38;2;200;100;0;48;2;0;100;200m\x1b[7mi\x1b[27;2mf\x1b[22;8mh");
+        fixture.first_row("\x1b[9;38;2;250;230;200;48;2;0;20;60m\x1b[7mi\x1b[27;2mf\x1b[22;8mh");
 
     let inked: Vec<_> = row
         .backgrounds
@@ -223,23 +224,19 @@ fn inverse_faint_and_invisible_change_what_is_drawn(cx: &mut TestAppContext) {
         .collect();
     let (ink, paper) = (
         Rgb {
-            r: 200,
-            g: 100,
-            b: 0,
-        },
-        Rgb {
-            r: 0,
-            g: 100,
+            r: 250,
+            g: 230,
             b: 200,
         },
+        Rgb { r: 0, g: 20, b: 60 },
     );
     assert_eq!(inked, [(0..1, ink), (1..3, paper)]);
     // Invisible text keeps its fill and has no glyph.
     assert_eq!(runs(&row), [(0, "i"), (1, "f")]);
     let halfway = Rgb {
-        r: 100,
-        g: 100,
-        b: 100,
+        r: 125,
+        g: 125,
+        b: 130,
     };
     let colors: Vec<_> = row
         .decorations
@@ -358,4 +355,180 @@ fn matches_are_highlighted_without_shaping_their_rows_again(cx: &mut TestAppCont
     for (line, row) in found.rows.iter().enumerate() {
         assert!(Rc::ptr_eq(&row.layout, &before[line]), "line {line}");
     }
+}
+
+fn wcag_contrast(a: Rgb, b: Rgb) -> f64 {
+    let luminance = |color: Rgb| {
+        let linear = |channel: u8| {
+            let srgb = f64::from(channel) / 255.0;
+            if srgb <= 0.04045 {
+                srgb / 12.92
+            } else {
+                ((srgb + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    };
+    let (l1, l2) = (luminance(a), luminance(b));
+    if l1 < l2 {
+        (l2 + 0.05) / (l1 + 0.05)
+    } else {
+        (l1 + 0.05) / (l2 + 0.05)
+    }
+}
+
+fn light_palette() -> Palette {
+    let mut ansi = Palette::default().ansi;
+    ansi[0] = Rgb {
+        r: 0x18,
+        g: 0x18,
+        b: 0x1b,
+    };
+    ansi[3] = Rgb {
+        r: 0xca,
+        g: 0x8a,
+        b: 0x04,
+    };
+    ansi[7] = Rgb {
+        r: 0xff,
+        g: 0xff,
+        b: 0xff,
+    };
+    ansi[15] = Rgb {
+        r: 0xfa,
+        g: 0xfa,
+        b: 0xfa,
+    };
+    Palette {
+        foreground: Rgb {
+            r: 0x18,
+            g: 0x18,
+            b: 0x1b,
+        },
+        background: Rgb {
+            r: 0xff,
+            g: 0xff,
+            b: 0xff,
+        },
+        ansi,
+        ..Palette::default()
+    }
+}
+
+fn dark_palette() -> Palette {
+    let mut ansi = Palette::default().ansi;
+    ansi[0] = Rgb {
+        r: 0x14,
+        g: 0x17,
+        b: 0x16,
+    };
+    ansi[7] = Rgb {
+        r: 0xd4,
+        g: 0xd4,
+        b: 0xd8,
+    };
+    ansi[15] = Rgb {
+        r: 0xf0,
+        g: 0xf0,
+        b: 0xf2,
+    };
+    Palette {
+        foreground: Rgb {
+            r: 0xfa,
+            g: 0xfa,
+            b: 0xfa,
+        },
+        background: Rgb {
+            r: 0x18,
+            g: 0x1b,
+            b: 0x1a,
+        },
+        ansi,
+        ..Palette::default()
+    }
+}
+
+#[gpui::test]
+fn low_contrast_text_is_raised_to_wcag_aa_in_light_and_dark_themes(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let light = light_palette();
+    fixture.terminal.set_palette(&light).unwrap();
+
+    // Strikethrough exposes each cell's painted foreground color in `decorations`.
+    let row =
+        fixture.first_row("\x1b[9;37mWHITE TEXT\x1b[0m \x1b[9;97mB\x1b[0m \x1b[9;33mY\x1b[0m");
+    assert_eq!(runs(&row), [(0, "WHITE TEXT"), (11, "B"), (13, "Y")]);
+    let light_columns: Vec<_> = row
+        .decorations
+        .iter()
+        .map(|decoration| decoration.columns.clone())
+        .collect();
+    assert_eq!(light_columns, [0..10, 11..12, 13..14]);
+    for decoration in &row.decorations {
+        let ratio = wcag_contrast(decoration.color, light.background);
+        assert!(
+            ratio >= 4.5,
+            "light text {:?} on {:?} had contrast {ratio:.2}",
+            decoration.color,
+            light.background
+        );
+    }
+
+    let dark = dark_palette();
+    fixture.terminal.set_palette(&dark).unwrap();
+    let rows = fixture.prepare("\r\n\x1b[9;30mK\x1b[0m\x1b[9;37mW\x1b[0m\x1b[9;97mB\x1b[0m");
+    let colors: Vec<_> = rows[1]
+        .decorations
+        .iter()
+        .map(|decoration| (decoration.columns.clone(), decoration.color))
+        .collect();
+    let dark_black_ratio = wcag_contrast(colors[0].1, dark.background);
+    assert!(
+        dark_black_ratio >= 4.5,
+        "dark ANSI black {:?} on {:?} had contrast {dark_black_ratio:.2}",
+        colors[0].1,
+        dark.background
+    );
+    assert_eq!(colors[1], (1..2, dark.ansi[7]));
+    assert_eq!(colors[2], (2..3, dark.ansi[15]));
+}
+
+#[gpui::test]
+fn white_cell_backgrounds_and_box_block_powerline_glyphs_keep_palette_colors(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = Fixture::new(cx);
+    let light = light_palette();
+    fixture.terminal.set_palette(&light).unwrap();
+
+    let row = fixture.first_row("\x1b[9;30;47mA\x1b[0m\x1b[37m│█\x1b[9m\u{e0b0}\x1b[0m");
+    assert_eq!(
+        row.backgrounds,
+        [Fill {
+            columns: 0..1,
+            color: light.ansi[7]
+        }]
+    );
+    assert!(wcag_contrast(row.decorations[0].color, light.ansi[7]) >= 4.5);
+    assert_eq!(row.sprites[0].color, light.ansi[7]);
+    assert_eq!(row.sprites[1].color, light.ansi[7]);
+    assert_eq!(row.decorations[1].color, light.ansi[7]);
+}
+
+#[gpui::test]
+fn faint_low_contrast_text_uses_half_minimum_contrast(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let light = light_palette();
+    fixture.terminal.set_palette(&light).unwrap();
+
+    let row = fixture.first_row("\x1b[9;37mN\x1b[2mF\x1b[0m");
+    let normal_ratio = wcag_contrast(row.decorations[0].color, light.background);
+    let faint_ratio = wcag_contrast(row.decorations[1].color, light.background);
+
+    assert!(normal_ratio >= 4.5, "normal ratio was {normal_ratio:.2}");
+    assert!(faint_ratio >= 2.25, "faint ratio was {faint_ratio:.2}");
+    assert!(
+        faint_ratio < normal_ratio,
+        "faint ({faint_ratio:.2}) should stay dimmer than normal ({normal_ratio:.2})"
+    );
 }

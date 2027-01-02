@@ -40,6 +40,9 @@ const END_ANCHOR_POSITION = { minIndexForVisible: 0 };
 
 export type EndPinMode = "off" | "initial" | "following";
 
+// iOS and Android keep the end pinned across content growth, not viewport resizes.
+export const END_PIN_FOLLOWS_VIEWPORT_RESIZE: boolean = false;
+
 /**
  * How the native scroll view places the initial end-anchored frame:
  * - `"none"`: JS scrolls to the end after layout (iOS, web).

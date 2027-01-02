@@ -145,15 +145,22 @@ import {
   createViewedTimelineOwner,
   type TimelineReplica,
   type TimelineFetchOptions,
+  type TimelineResponseApplyOptions,
+  type TimelineResponseOutcome,
   type TimelineSettledOutcome,
   type ViewedTimelineOwner,
   type ViewedTimelineOwnerPorts,
 } from "@/timeline/viewed-timeline-sync";
+import type { TimelineReadOptions } from "@/timeline/fetch-agent-timeline-once";
 import { projectIconCache } from "@/projects/icon-cache";
 import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
 import { createAppFrameCodecs } from "./frame-codecs";
 import { createAppWebSocketFactory } from "./websocket-factory";
+
+export interface PrefetchedAgentTimelinePage {
+  readonly page: Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
+}
 
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
 export type HostRegistryStatus = "loading" | "ready";
@@ -2471,6 +2478,10 @@ export class HostRuntimeStore {
   private connectionStatusStartedAtByServer = new Map<string, number>();
   private lastSyncAccountByServer = new Map<string, string | null>();
   private directorySyncByServer = new Map<string, DirectorySync>();
+  private readonly prefetchedPageOwners = new WeakMap<
+    PrefetchedAgentTimelinePage,
+    ViewedTimelineOwner | null | undefined
+  >();
   private nextCancellationRequestId = 0;
   private timelineReplicaByServer = new Map<string, TimelineReplica>();
   private configuredOverrideBootstrapInFlight: Promise<void> | null = null;
@@ -4059,6 +4070,42 @@ export class HostRuntimeStore {
         throw new Error(`Timeline page for ${agentId} stayed behind a rewind`);
       }
     }
+  }
+
+  /** Fetches a timeline page bound to the current timeline owner without mutating the session store. */
+  async prefetchAgentTimelinePage(
+    serverId: string,
+    agentId: string,
+    request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+    options?: TimelineReadOptions,
+  ): Promise<PrefetchedAgentTimelinePage> {
+    const directory = this.directorySyncByServer.get(serverId);
+    if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
+    const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
+    const page = await directory.prefetchTimeline(agentId, request, options);
+    const entry: PrefetchedAgentTimelinePage = { page };
+    this.prefetchedPageOwners.set(entry, owner);
+    return entry;
+  }
+
+  /** Applies an owner-bound prefetched page only if its original timeline owner is still active. */
+  applyAgentTimelinePage(
+    serverId: string,
+    agentId: string,
+    prefetched: PrefetchedAgentTimelinePage,
+    options?: TimelineResponseApplyOptions,
+  ): TimelineResponseOutcome {
+    const capturedOwner = this.prefetchedPageOwners.get(prefetched);
+    const currentOwner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
+    if (
+      !capturedOwner ||
+      !currentOwner ||
+      currentOwner !== capturedOwner ||
+      prefetched.page.agentId !== agentId
+    ) {
+      return "discarded";
+    }
+    return currentOwner.applyTimelineResponse(prefetched.page, options);
   }
 
   async fetchAgentTimeline(

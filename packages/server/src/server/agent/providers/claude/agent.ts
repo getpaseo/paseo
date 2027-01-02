@@ -107,6 +107,7 @@ import {
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
 import { discoverClaudeModels, killExitingClaudeModelDiscoveries } from "./model-discovery.js";
 import {
+  MAX_CLAUDE_STDERR_CHARS,
   claudeQuery,
   loadClaudeQuery,
   probeClaudeLaunchVersion,
@@ -132,6 +133,14 @@ import {
   resolveExecutablePath,
   type LatestReleaseLookup,
 } from "../release-check.js";
+import {
+  isTimelineNoticeResetActivity,
+  TimelineDeliveryHistory,
+  TimelineNoticeLedger,
+  timelineNoticeDelivery,
+  TimelineSessionSubscribers,
+  type TimelineDelivery,
+} from "../../timeline-delivery.js";
 import { runUpdateCommand, updatedForNewAgents } from "../update-command.js";
 import { THINKING_APPLIES_NEXT_TURN_NOTICE } from "../../provider-notices.js";
 import {
@@ -761,7 +770,6 @@ interface ClaudeOptionsLogSummary {
   fastMode: boolean | null;
 }
 
-const MAX_RECENT_STDERR_CHARS = 4000;
 const STDERR_FLUSH_WAIT_MS = 150;
 const STDERR_FLUSH_POLL_INTERVAL_MS = 10;
 const STOP_SETTLEMENT_TIMEOUT_MS = 3_000;
@@ -1321,11 +1329,11 @@ function resolvePermissionKind(
 // whole question object, so the notification reads as JSON. Summarize the first
 // question the same way the OMP and Pi providers do for their ask_user
 // permissions.
-function buildClaudeQuestionPermissionSummary(
-  toolName: string,
-  input: AgentMetadata,
-): { title?: string; description?: string } {
-  if (toolName !== "AskUserQuestion" || !Array.isArray(input.questions)) {
+function buildClaudeQuestionPermissionSummary(input: AgentMetadata): {
+  title?: string;
+  description?: string;
+} {
+  if (!Array.isArray(input.questions)) {
     return {};
   }
 
@@ -1345,6 +1353,69 @@ function buildClaudeQuestionPermissionSummary(
     : [];
 
   return labels.length > 0 ? { title, description: labels.join(" / ") } : { title };
+}
+
+function readValidPort(value: unknown): number | null {
+  let port: number;
+  if (typeof value === "number") {
+    port = value;
+  } else if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return null;
+    }
+    port = Number(trimmed);
+  } else {
+    return null;
+  }
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+function formatSandboxNetworkTarget(input: AgentMetadata): string | null {
+  const host = readNonEmptyString(input.host)?.trim();
+  if (!host) {
+    return null;
+  }
+
+  const port = readValidPort(input.port);
+  if (port === null) {
+    return host;
+  }
+
+  if (host.startsWith("[")) {
+    return host.endsWith("]") ? `${host}:${port}` : host;
+  }
+  const colonCount = host.split(":").length - 1;
+  if (colonCount === 1) {
+    return host;
+  }
+  if (colonCount > 1) {
+    return `[${host}]:${port}`;
+  }
+  return `${host}:${port}`;
+}
+
+// Claude Code asks this when a command in its sandbox reaches for a host that is not allowed. The
+// host is the whole input, so without a title it reads as the internal name or as JSON.
+function buildClaudeNetworkPermissionSummary(input: AgentMetadata): { title?: string } {
+  const target = formatSandboxNetworkTarget(input);
+  return target ? { title: `Allow network access to ${target}` } : {};
+}
+
+function buildClaudePermissionSummary(
+  toolName: string,
+  input: AgentMetadata,
+): { title?: string; description?: string } {
+  if (!isMetadata(input)) {
+    return {};
+  }
+  if (toolName === "AskUserQuestion") {
+    return buildClaudeQuestionPermissionSummary(input);
+  }
+  if (toolName === "SandboxNetworkAccess") {
+    return buildClaudeNetworkPermissionSummary(input);
+  }
+  return {};
 }
 
 function getClaudeModeLabel(modeId: PermissionMode): string {
@@ -2853,6 +2924,14 @@ class ClaudeAgentSession implements AgentSession {
   private toolUseInputBuffers = new Map<string, string>();
   private subagentHandbackIds = new Set<string>();
   private pendingPermissions = new Map<string, PendingPermission>();
+  private readonly directDeliveryHistory = new TimelineDeliveryHistory();
+  private readonly subscribers = new TimelineSessionSubscribers(
+    "Claude",
+    () => this.directDeliveryHistory,
+    (error) => {
+      this.logger.warn({ err: error }, "Subscriber callback threw");
+    },
+  );
   private activeForegroundTurnId: string | null = null;
   /** The prompt the foreground turn answers. Null for a turn that never reaches Claude (/rewind). */
   private foregroundPrompt: ForegroundPrompt | null = null;
@@ -2865,7 +2944,6 @@ class ClaudeAgentSession implements AgentSession {
    * a turn in itself. See observeNotificationTurn.
    */
   private notificationTurnId: string | null = null;
-  private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private readonly timelineAssembler = new TimelineAssembler();
   private readonly taskState = new ClaudeTaskState();
   private readonly taskProtocolSource = new ClaudeTaskProtocolSource({
@@ -3114,6 +3192,7 @@ class ClaudeAgentSession implements AgentSession {
       };
     });
     this.activeForegroundTurnId = turnId;
+    this.directDeliveryHistory.state(TimelineNoticeLedger).observeActivity();
     this.runs.holdPrompt(message.uuid);
     this.activeTurnHasAssistantText = false;
     this.withheldErrorReply = [];
@@ -3226,11 +3305,11 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  subscribe(callback: (event: AgentStreamEvent) => void): () => void {
-    this.subscribers.add(callback);
-    return () => {
-      this.subscribers.delete(callback);
-    };
+  subscribe(
+    callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
+    options?: { timelineOwner: true },
+  ): () => void {
+    return this.subscribers.subscribe(callback, options);
   }
 
   async stopBackgroundWork(id: string): Promise<void> {
@@ -5137,7 +5216,7 @@ class ClaudeAgentSession implements AgentSession {
       return;
     }
     const combined = this.recentStderr ? `${this.recentStderr}\n${text}` : text;
-    this.recentStderr = combined.slice(-MAX_RECENT_STDERR_CHARS);
+    this.recentStderr = combined.slice(-MAX_CLAUDE_STDERR_CHARS);
   }
 
   private clearRecentStderr(): void {
@@ -5254,10 +5333,17 @@ class ClaudeAgentSession implements AgentSession {
     if (prompt) this.runs.discardIfHeldBack(prompt.messageId);
   }
 
-  private dispatchEvents(events: AgentStreamEvent[]): void {
+  private dispatchEvents(
+    events: AgentStreamEvent[],
+    notificationDelivery?: TimelineDelivery,
+  ): void {
     let terminalSeen = false;
     for (const event of events) {
-      this.notifySubscribers(event);
+      const delivery =
+        notificationDelivery && event.type === "timeline" && event.item.type === "notification"
+          ? notificationDelivery
+          : undefined;
+      this.notifySubscribers(event, delivery);
       terminalSeen ||= this.isTerminalTurnEvent(event);
     }
 
@@ -5574,7 +5660,7 @@ class ClaudeAgentSession implements AgentSession {
     ) {
       this.activeTurnHasAssistantText = true;
     }
-    this.dispatchEvents(events);
+    this.dispatchEvents(events, resolveClaudeNotificationDelivery(message, events));
   }
 
   private cancelDroppedPrompt(promptId: string): void {
@@ -6517,7 +6603,7 @@ class ClaudeAgentSession implements AgentSession {
       ...(mcp ? { mcp } : {}),
       kind,
       description: readNonEmptyString(stripAnsi(options.decisionReason ?? ""))?.trim(),
-      ...buildClaudeQuestionPermissionSummary(toolName, input),
+      ...buildClaudePermissionSummary(toolName, input),
       input: requestInput,
       detail: toolDetail,
       suggestions: options.suggestions?.map((suggestion) => ({
@@ -6672,7 +6758,7 @@ class ClaudeAgentSession implements AgentSession {
     return {};
   };
 
-  private notifySubscribers(event: AgentStreamEvent): void {
+  private notifySubscribers(event: AgentStreamEvent, delivery?: TimelineDelivery): void {
     const turnId = getAgentStreamEventTurnId(event) ?? this.currentTurnId;
     if (turnId && this.isTerminalTurnEvent(event)) {
       for (const item of this.timelineAssembler.finishRun(turnId)) {
@@ -6690,13 +6776,10 @@ class ClaudeAgentSession implements AgentSession {
       },
       "provider.claude.event_emit",
     );
-    for (const callback of this.subscribers) {
-      try {
-        callback(tagged);
-      } catch (error) {
-        this.logger.warn({ err: error }, "Subscriber callback threw");
-      }
+    if (tagged.type === "timeline" && isTimelineNoticeResetActivity(tagged.item)) {
+      this.directDeliveryHistory.state(TimelineNoticeLedger).observeActivity();
     }
+    this.subscribers.publish(tagged, delivery);
   }
 
   private normalizePermissionUpdates(
@@ -8620,4 +8703,25 @@ async function transcriptExists(file: string): Promise<boolean> {
 function isMissingTranscriptError(input: { error: unknown; historyPath: string }): boolean {
   const err = input.error as NodeJS.ErrnoException | null;
   return err?.code === "ENOENT" && err.path === input.historyPath;
+}
+
+function resolveClaudeNotificationDelivery(
+  message: SDKMessage,
+  events: readonly AgentStreamEvent[],
+): TimelineDelivery | undefined {
+  if (message.type !== "system" || message.subtype !== "notification") {
+    return undefined;
+  }
+  const key = message.key.trim();
+  if (!key) {
+    return undefined;
+  }
+  const notificationItem = events.find(
+    (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
+      event.type === "timeline" && event.item.type === "notification",
+  )?.item;
+  if (!notificationItem) {
+    return undefined;
+  }
+  return timelineNoticeDelivery(notificationItem, key);
 }

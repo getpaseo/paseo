@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AgentTimelinePromptIndexPayload } from "@getpaseo/client/internal/daemon-client";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import {
@@ -16,21 +16,27 @@ import {
   type ActivePromptSource,
   type ChatOutlinePrompt,
 } from "./model";
+import { createOutlinePrefetchBuffer } from "./prefetch-buffer";
 
 const NO_PROMPTS: ChatOutlinePrompt[] = [];
 const NO_STREAM_ITEMS: StreamItem[] = [];
+
+type PrefetchedTimelinePage = Awaited<
+  ReturnType<ReturnType<typeof getHostRuntimeStore>["prefetchAgentTimelinePage"]>
+>;
+type PromptJumpRequest = ReturnType<typeof planTimelinePromptJump>;
 
 interface PendingPromptJump {
   requestId: number;
   seq: number;
   fetchSettled: boolean;
-  hasScrolled: boolean;
 }
 
 export interface UseChatOutlineInput {
   agentId: string;
   serverId: string;
   timelineEpoch: string | null;
+  rewindSeq?: number | null;
   tail: StreamItem[];
   head: StreamItem[] | undefined;
   enabled: boolean;
@@ -44,6 +50,8 @@ export interface UseChatOutlineInput {
 export interface ChatOutline {
   prompts: ChatOutlinePrompt[];
   activePrompt: ActivePromptSource;
+  hasPendingJumpTarget: boolean;
+  prefetchPromptJump: (seq: number) => void;
   jumpToPrompt: (seq: number) => void;
   reportReadingPosition: (seq: number | null) => void;
 }
@@ -66,10 +74,15 @@ function findLoadedItem(
   return tail.find(predicate) ?? head.find(predicate);
 }
 
+function matchesPromptCursor(item: StreamItem, seq: number, timelineEpoch: string | null): boolean {
+  return item.timelineCursor?.seq === seq && item.timelineCursor?.epoch === timelineEpoch;
+}
+
 export function useChatOutline({
   agentId,
   serverId,
   timelineEpoch,
+  rewindSeq = null,
   tail,
   head,
   enabled,
@@ -84,6 +97,9 @@ export function useChatOutline({
   const readingSeqRef = useRef<number | null>(null);
   const nextJumpRequestIdRef = useRef(0);
   const nextIndexRequestIdRef = useRef(0);
+  // Tracks the mounted chat/epoch so unmounting or switching chats cancels in-flight clicks.
+  const activeChatVersionRef = useRef(0);
+  const [prefetchBuffer] = useState(() => createOutlinePrefetchBuffer<PrefetchedTimelinePage>());
   // The newest loaded prompt the held index was requested for.
   const indexedPromptSeqRef = useRef<number | null>(null);
   const client = useHostRuntimeClient(serverId);
@@ -106,6 +122,18 @@ export function useChatOutline({
     indexedPromptSeqRef.current = null;
     setIndex(null);
   }, [agentId, enabled, serverId, timelineEpoch]);
+
+  useLayoutEffect(() => {
+    activeChatVersionRef.current += 1;
+    return () => {
+      activeChatVersionRef.current += 1;
+    };
+  }, [agentId, enabled, serverId, timelineEpoch]);
+
+  useLayoutEffect(() => {
+    prefetchBuffer.clear();
+    return () => prefetchBuffer.clear();
+  }, [agentId, enabled, prefetchBuffer, rewindSeq, serverId, timelineEpoch]);
 
   // Only a timeline the daemon has served can be indexed. A draft's optimistic stream has no
   // epoch, and its id names no agent the daemon knows. A cached timeline can be on screen while
@@ -165,73 +193,177 @@ export function useChatOutline({
     publishActivePrompt();
   }, [prompts, publishActivePrompt]);
 
-  useEffect(() => {
+  const pendingTarget =
+    enabled && pendingJump !== null
+      ? findLoadedItem(loadedTail, loadedHead, (item) =>
+          matchesPromptCursor(item, pendingJump.seq, timelineEpoch),
+        )
+      : undefined;
+  const hasPendingJumpTarget = pendingTarget !== undefined;
+
+  // Hand off after child LegendList's layout effect has cleared didDataChange so scrollToIndex
+  // executes synchronously on the landing commit.
+  useLayoutEffect(() => {
     if (pendingJump === null) return;
-    const target = findLoadedItem(
-      loadedTail,
-      loadedHead,
-      (item) => item.timelineCursor?.seq === pendingJump.seq,
-    );
-    if (target) {
-      if (pendingJump.hasScrolled) return;
+    const finishJump = () => {
+      if (nextJumpRequestIdRef.current === pendingJump.requestId) {
+        nextJumpRequestIdRef.current += 1;
+      }
+      setPendingJump((current) => (current?.requestId === pendingJump.requestId ? null : current));
+    };
+    if (pendingTarget) {
       const isMounted =
         mountedHistoryMessageIds === undefined ||
-        mountedHistoryMessageIds.has(target.id) ||
-        loadedHead.includes(target);
+        mountedHistoryMessageIds.has(pendingTarget.id) ||
+        loadedHead.includes(pendingTarget);
       if (!isMounted) {
-        revealLoadedMessage?.(target.id);
+        if (!revealLoadedMessage?.(pendingTarget.id)) finishJump();
         return;
       }
-      viewportRef.current?.scrollToMessage(target.id);
-      setPendingJump((current) => {
-        if (current?.requestId !== pendingJump.requestId) return current;
-        return { ...current, hasScrolled: true };
-      });
+      viewportRef.current?.scrollToMessage(pendingTarget.id);
+      finishJump();
       return;
     }
-    if (pendingJump.fetchSettled) setPendingJump(null);
+    if (pendingJump.fetchSettled) finishJump();
   }, [
     loadedHead,
-    loadedTail,
     mountedHistoryMessageIds,
     pendingJump,
+    pendingTarget,
     revealLoadedMessage,
     viewportRef,
   ]);
 
+  const startLiveFetchJump = useStableEvent(
+    (requestId: number, seq: number, request: PromptJumpRequest) => {
+      const chatVersion = activeChatVersionRef.current;
+      setPendingJump({ requestId, seq, fetchSettled: false });
+      void getHostRuntimeStore()
+        .fetchAgentTimeline(serverId, agentId, request)
+        .catch((error: unknown) => {
+          if (
+            chatVersion !== activeChatVersionRef.current ||
+            requestId !== nextJumpRequestIdRef.current
+          ) {
+            return;
+          }
+          console.warn("Failed to load a Chat outline window", error);
+          onJumpError();
+        })
+        .finally(() => {
+          setPendingJump((current) => {
+            if (current?.requestId !== requestId) return current;
+            return { ...current, fetchSettled: true };
+          });
+        });
+    },
+  );
+
+  const applyOrRefetchJump = useStableEvent(
+    (
+      requestId: number,
+      seq: number,
+      request: PromptJumpRequest,
+      prefetched: PrefetchedTimelinePage,
+      mode: "start" | "settle-existing",
+    ) => {
+      const outcome = getHostRuntimeStore().applyAgentTimelinePage(serverId, agentId, prefetched);
+      if (outcome === "applied") {
+        setPendingJump((current) => {
+          if (mode === "start") return { requestId, seq, fetchSettled: true };
+          return current?.requestId === requestId ? { ...current, fetchSettled: true } : current;
+        });
+        return;
+      }
+      startLiveFetchJump(requestId, seq, request);
+    },
+  );
+
+  const prefetchPromptJump = useStableEvent((seq: number) => {
+    if (!enabled || !index || !client || !isConnected || timelineEpoch === null) return;
+    if (index.epoch !== timelineEpoch) return;
+    if (
+      findLoadedItem(loadedTail, loadedHead, (item) =>
+        matchesPromptCursor(item, seq, timelineEpoch),
+      )
+    ) {
+      return;
+    }
+    const request = planTimelinePromptJump({ epoch: index.epoch, seq });
+    prefetchBuffer.start(index.epoch, seq, () =>
+      getHostRuntimeStore().prefetchAgentTimelinePage(serverId, agentId, request),
+    );
+  });
+
   const jumpToPrompt = useStableEvent((seq: number) => {
     nextJumpRequestIdRef.current += 1;
     setPendingJump(null);
-    const loaded = findLoadedItem(
-      loadedTail,
-      loadedHead,
-      (item) => item.timelineCursor?.seq === seq,
+    const loaded = findLoadedItem(loadedTail, loadedHead, (item) =>
+      matchesPromptCursor(item, seq, timelineEpoch),
     );
     if (loaded) {
       if (revealLoadedMessage?.(loaded.id)) {
         const requestId = nextJumpRequestIdRef.current;
-        setPendingJump({ requestId, seq, fetchSettled: true, hasScrolled: false });
+        setPendingJump({ requestId, seq, fetchSettled: true });
         return;
       }
       viewportRef.current?.scrollToMessage(loaded.id);
       return;
     }
-    if (!index) return;
+    if (!index || (timelineEpoch !== null && index.epoch !== timelineEpoch)) return;
     const requestId = nextJumpRequestIdRef.current;
-    setPendingJump({ requestId, seq, fetchSettled: false, hasScrolled: false });
-    void getHostRuntimeStore()
-      .fetchAgentTimeline(serverId, agentId, planTimelinePromptJump({ epoch: index.epoch, seq }))
-      .catch((error: unknown) => {
-        console.warn("Failed to load a Chat outline window", error);
-        onJumpError();
-      })
-      .finally(() => {
-        setPendingJump((current) => {
-          if (current?.requestId !== requestId) return current;
-          return { ...current, fetchSettled: true };
-        });
-      });
+    const request = planTimelinePromptJump({ epoch: index.epoch, seq });
+    const buffered = prefetchBuffer.take(index.epoch, seq);
+    if (buffered !== null) {
+      applyOrRefetchJump(requestId, seq, request, buffered, "start");
+      return;
+    }
+    const inFlight = prefetchBuffer.getInFlight(index.epoch, seq);
+    if (inFlight) {
+      const chatVersion = activeChatVersionRef.current;
+      const cacheVersion = prefetchBuffer.getVersion();
+      const targetEpoch = index.epoch;
+      setPendingJump({ requestId, seq, fetchSettled: false });
+      void inFlight.then(
+        (page) => {
+          if (
+            chatVersion !== activeChatVersionRef.current ||
+            requestId !== nextJumpRequestIdRef.current
+          ) {
+            return undefined;
+          }
+          if (cacheVersion !== prefetchBuffer.getVersion()) {
+            startLiveFetchJump(requestId, seq, request);
+            return undefined;
+          }
+          prefetchBuffer.deleteBuffered(targetEpoch, seq);
+          applyOrRefetchJump(requestId, seq, request, page, "settle-existing");
+          return undefined;
+        },
+        () => {
+          if (
+            chatVersion !== activeChatVersionRef.current ||
+            requestId !== nextJumpRequestIdRef.current
+          ) {
+            return undefined;
+          }
+          // A speculative hover prefetch may inherit a timeout or transient disconnect; retry once
+          // with a fresh live fetch before surfacing an error to the user.
+          startLiveFetchJump(requestId, seq, request);
+          return undefined;
+        },
+      );
+      return;
+    }
+    startLiveFetchJump(requestId, seq, request);
   });
 
-  return { prompts, activePrompt, jumpToPrompt, reportReadingPosition };
+  return {
+    prompts,
+    activePrompt,
+    hasPendingJumpTarget,
+    prefetchPromptJump,
+    jumpToPrompt,
+    reportReadingPosition,
+  };
 }

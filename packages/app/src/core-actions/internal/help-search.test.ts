@@ -5,6 +5,7 @@ import { createCoreRegistries } from "./provider";
 import { buildShortcutSections } from "./sections";
 
 const MAC_DESKTOP = { isMac: true, usesDesktopBindings: true };
+const NON_MAC_DESKTOP = { isMac: false, usesDesktopBindings: true };
 const NEW_WORKSPACE_BINDING = "workspace-new-cmd-n-mac";
 const NEW_WORKSPACE = "paseo.workspace.new";
 
@@ -23,26 +24,30 @@ function translate(key: string): string {
   return EN[key] ?? key;
 }
 
-function sections(overrides: ShortcutOverrides = {}) {
+function sections(overrides: ShortcutOverrides = {}, platform = MAC_DESKTOP) {
   const { keybindings } = createCoreRegistries();
   keybindings.setOverrides(overrides);
   return buildShortcutSections({
     bindings: keybindings.getBindings(),
-    platform: MAC_DESKTOP,
+    platform,
     translate,
   });
 }
 
-function filter(query: string, overrides: ShortcutOverrides = {}) {
+function filter(query: string, overrides: ShortcutOverrides = {}, platform = MAC_DESKTOP) {
   return filterShortcutHelpSections({
-    sections: sections(overrides),
+    sections: sections(overrides, platform),
     query,
-    shortcutOs: "mac",
+    shortcutOs: platform.isMac ? "mac" : "non-mac",
   });
 }
 
-function matchedRowIds(query: string, overrides: ShortcutOverrides = {}): string[] {
-  return filter(query, overrides).flatMap((section) => section.rows.map((row) => row.id));
+function matchedRowIds(
+  query: string,
+  overrides: ShortcutOverrides = {},
+  platform = MAC_DESKTOP,
+): string[] {
+  return filter(query, overrides, platform).flatMap((section) => section.rows.map((row) => row.id));
 }
 
 describe("shortcutSearchText", () => {
@@ -127,17 +132,21 @@ describe("filterShortcutHelpSections", () => {
   });
 
   it("finds a shortcut on Windows and Linux by its modifiers in any order", () => {
-    const { keybindings } = createCoreRegistries();
-    const windows = buildShortcutSections({
-      bindings: keybindings.getBindings(),
-      platform: { isMac: false, usesDesktopBindings: true },
-      translate,
-    });
-    const search = (query: string) =>
-      filterShortcutHelpSections({ sections: windows, query, shortcutOs: "non-mac" });
+    expect(filter("ctrl shift p", {}, NON_MAC_DESKTOP)).not.toEqual([]);
+    expect(filter("shift+control+p", {}, NON_MAC_DESKTOP)).toEqual(
+      filter("ctrl shift p", {}, NON_MAC_DESKTOP),
+    );
+  });
 
-    expect(search("ctrl shift p")).not.toEqual([]);
-    expect(search("shift+control+p")).toEqual(search("ctrl shift p"));
+  it("matches explicit Meta (Cmd) overrides by Win and not Ctrl on Windows and Linux", () => {
+    const overrides = { "workspace-tab-navigate-relative-alt-shift-left": "Cmd+[" };
+
+    expect(matchedRowIds("win+[", overrides, NON_MAC_DESKTOP)).toContain(
+      "paseo.workspace.tab.previous",
+    );
+    expect(matchedRowIds("ctrl+[", overrides, NON_MAC_DESKTOP)).not.toContain(
+      "paseo.workspace.tab.previous",
+    );
   });
 
   it("still finds an unassigned row by its label", () => {

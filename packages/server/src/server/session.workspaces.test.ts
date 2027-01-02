@@ -50,7 +50,7 @@ import type {
   SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
-import { createTerminalManager } from "../terminal/terminal-manager.js";
+import { createNodePtyTerminalManager as createTerminalManager } from "../terminal/test-utils/node-pty-terminal.js";
 import { AgentManager, type AgentManagerEvent, type ManagedAgent } from "./agent/agent-manager.js";
 import type { ProviderSubagentDescriptor } from "./agent/provider-subagents/store.js";
 import { WorkspaceProvisioningError } from "./session/workspace-provisioning/workspace-provisioning-service.js";

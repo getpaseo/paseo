@@ -4,7 +4,7 @@ import {
   AgentTurnBusyError,
   AgentTurnChangedError,
 } from "../agent-prompt.js";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -288,7 +288,7 @@ test("canceling a completion wait leaves queued delivery intact", async () => {
 test("batches retain each sender's attachment context and image order", async () => {
   let prompt: AgentPromptInput = "";
   const clock = createClock();
-  const paseoHome = await mkdtemp(join(tmpdir(), "paseo-delivery-images-"));
+  const paseoHome = await realpath(await mkdtemp(join(tmpdir(), "paseo-delivery-images-")));
   onTestFinished(() => rm(paseoHome, { recursive: true, force: true }));
   const delivery = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
@@ -304,13 +304,14 @@ test("batches retain each sender's attachment context and image order", async ()
   });
   const firstImage = { type: "image" as const, data: "Zmlyc3Q=", mimeType: "image/png" };
   const secondImage = { type: "image" as const, data: "c2Vjb25k", mimeType: "image/png" };
+  const firstUpload = await writeUploadedImage({ paseoHome, ...firstImage });
   const secondUpload = await writeUploadedImage({ paseoHome, ...secondImage });
   const first = await delivery.enqueue({
     recipientId: "parent",
     messageId: "first",
     source: { kind: "agent-message", agentId: "one" },
     text: "First",
-    attachments: [await writeUploadedImage({ paseoHome, ...firstImage })],
+    attachments: [firstUpload],
   });
   const second = await delivery.enqueue({
     recipientId: "parent",
@@ -332,25 +333,34 @@ test("batches retain each sender's attachment context and image order", async ()
   clock.advance(2000);
   await Promise.all([first.dispatched, second.dispatched]);
   await delivery.close();
-  expect(prompt).toEqual([
-    {
-      type: "text",
-      text: 'First\n\n<paseo-message kind="agent-message" message-id="first" source-agent-id="one" length="5"/>',
-    },
-    firstImage,
-    {
-      type: "text",
-      text: 'Second\n\nGitHub Issue #42: Context\nhttps://example.com/42\n\nAttached\n\n<paseo-message kind="agent-message" message-id="second" source-agent-id="two" length="66"/>',
-    },
-    secondImage,
-  ]);
+  const firstBody = "First";
+  const firstPaths = `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${firstUpload.path}\n</paseo-image-paths>`;
+  const secondBody = "Second\n\nGitHub Issue #42: Context\nhttps://example.com/42\n\nAttached";
+  const secondPaths = `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${secondUpload.path}\n</paseo-image-paths>`;
+  if (!Array.isArray(prompt)) {
+    throw new Error("Expected block array prompt");
+  }
+  expect(prompt).toHaveLength(4);
+  expect(prompt[0]).toMatchObject({ type: "text" });
+  expect(prompt[1]).toEqual(firstImage);
+  expect(prompt[2]).toMatchObject({ type: "text" });
+  expect(prompt[3]).toEqual(secondImage);
+  if (prompt[0]?.type !== "text" || prompt[2]?.type !== "text") {
+    throw new Error("Expected text blocks");
+  }
+  expect(prompt[0].text).toContain(firstPaths);
+  expect(prompt[2].text).toContain(secondPaths);
+  const parsed = parseAgentMessages([prompt[0].text, prompt[2].text].join("\n"));
   expect(
-    parseAgentMessages(
-      (prompt as Exclude<AgentPromptInput, string>)
-        .flatMap((block) => (block.type === "text" ? [block.text] : []))
-        .join("\n"),
-    )?.map((message) => message.source?.agentId),
-  ).toEqual(["one", "two"]);
+    parsed?.map((message) => ({
+      id: message.id,
+      agentId: message.source?.agentId,
+      text: message.text,
+    })),
+  ).toEqual([
+    { id: "first", agentId: "one", text: firstBody },
+    { id: "second", agentId: "two", text: secondBody },
+  ]);
 });
 
 test("runtime safety sees queued messages until provider dispatch settles", async () => {
@@ -626,6 +636,37 @@ test("each interrupt releases at admission and keeps its own mode choice", async
   await delivery.close();
 });
 
+test("a held retry does not hide a rejected mode from the dispatch wait", async () => {
+  const clock = createClock();
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    onError: () => {},
+    dispatch: async (request) => {
+      if (request.sessionMode) throw new AgentModeUnavailableError("Invalid mode");
+      throw new Error("Temporary failure");
+    },
+  });
+  const message = {
+    recipientId: "agent",
+    source: { kind: "agent-message" as const, agentId: "sender" },
+    activeTurnBehavior: "queue" as const,
+  };
+  const bad = await delivery.enqueue({
+    ...message,
+    messageId: "bad",
+    text: "bad",
+    sessionMode: "missing",
+  });
+  await delivery.enqueue({ ...message, messageId: "retry", text: "retry" });
+  const wait = delivery.waitForDispatch("agent", new AbortController().signal);
+  clock.advance(2000);
+  await expect(bad.dispatched).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  clock.advance(2000);
+  await expect(wait).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  await delivery.close();
+});
+
 test("a queued message whose session mode the agent rejects is dropped alone and later messages still deliver", async () => {
   const clock = createClock();
   const store = createMemoryAgentMessageQueueStore();
@@ -657,11 +698,19 @@ test("a queued message whose session mode the agent rejects is dropped alone and
     sessionMode: "code",
   });
   const rejection = expect(bad.dispatched).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  const rejectedWait = expect(
+    delivery.waitForDispatch("agent", new AbortController().signal),
+  ).rejects.toBeInstanceOf(AgentModeUnavailableError);
   const good = await delivery.enqueue({ ...message, messageId: "good", text: "good" });
+  const drained = expect(
+    delivery.waitForDispatch("agent", new AbortController().signal),
+  ).resolves.toBeUndefined();
   clock.advance(2000);
   await rejection;
   clock.advance(2000);
   await good.dispatched;
+  await rejectedWait;
+  await drained;
 
   await delivery.close();
   expect(sent).toEqual([{ ids: ["good"], mode: undefined }]);

@@ -209,7 +209,6 @@ import {
 import {
   archiveAgentCommand,
   cancelAgentRunCommand,
-  closeAgentCommand,
   detachAgentCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
@@ -228,6 +227,7 @@ import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
 import {
   buildAgentPrompt,
   resolveAgentPrompt,
+  stripImagePathsAttachment,
   type ResolvedAgentPrompt,
   type WorkspaceNamingContext,
 } from "./agent/prompt-attachments.js";
@@ -482,23 +482,6 @@ function clientUsesLegacyWorkspaceRestore(appVersion: string | null): boolean {
   return (
     appVersion !== null && !isAppVersionAtLeast(appVersion, MIN_VERSION_EXPLICIT_WORKSPACE_RECOVERY)
   );
-}
-
-type DeleteFencedAgentStorage = AgentStorage & {
-  beginDelete(agentId: string): void;
-  abandonDelete(agentId: string): void;
-};
-
-function beginAgentDeleteIfSupported(agentStorage: AgentStorage, agentId: string): void {
-  if ("beginDelete" in agentStorage && typeof agentStorage.beginDelete === "function") {
-    (agentStorage as DeleteFencedAgentStorage).beginDelete(agentId);
-  }
-}
-
-function abandonAgentDeleteIfSupported(agentStorage: AgentStorage, agentId: string): void {
-  if ("abandonDelete" in agentStorage && typeof agentStorage.abandonDelete === "function") {
-    (agentStorage as DeleteFencedAgentStorage).abandonDelete(agentId);
-  }
 }
 
 export function resolveWaitForFinishError(options: {
@@ -4800,58 +4783,7 @@ export class Session {
   private async handleDeleteAgentRequest(agentId: string, requestId: string): Promise<void> {
     this.sessionLogger.info({ agentId }, `Deleting agent ${agentId} from registry`);
 
-    const knownAgent =
-      this.agentManager.getAgent(agentId) ?? (await this.agentStorage.get(agentId));
-    const preClosure = this.agentManager.capturePreClosureActiveState(agentId);
-    const releaseTeardownGuard = this.agentManager.beginAgentArchive(agentId);
-
-    // File-backed storage still needs an early delete fence before closeAgent().
-    beginAgentDeleteIfSupported(this.agentStorage, agentId);
-
-    try {
-      try {
-        await closeAgentCommand({ agentManager: this.agentManager }, agentId, {
-          caller: this.currentCaller(),
-        });
-      } catch (error) {
-        this.sessionLogger.warn(
-          { err: error, agentId },
-          `Failed to close agent ${agentId} during delete`,
-        );
-      }
-
-      // Drain queued persistence from the just-closed agent before removing its
-      // durable snapshot, otherwise an in-flight background write can recreate it.
-      await this.agentManager.flush();
-
-      // History goes before the record: if it cannot be removed, the request fails and the record
-      // stays, so the user still sees the agent, can keep using it, and can delete it again.
-      try {
-        await this.agentManager.deleteAgentState(agentId);
-      } catch (error) {
-        abandonAgentDeleteIfSupported(this.agentStorage, agentId);
-        throw error;
-      }
-      await this.agentStorage.remove(agentId);
-      // Directory removal is daemon-wide; agent_deleted below stays a source-scoped RPC reply.
-      if (knownAgent) {
-        const title =
-          "lifecycle" in knownAgent
-            ? (knownAgent.config.title ?? null)
-            : (knownAgent.title ?? null);
-        await this.agentManager.notifyAgentRemoved(
-          {
-            id: knownAgent.id,
-            workspaceId: knownAgent.workspaceId,
-            internal: knownAgent.internal,
-            title,
-          },
-          preClosure,
-        );
-      }
-    } finally {
-      releaseTeardownGuard();
-    }
+    await this.agentManager.deleteAgent(agentId, { caller: this.currentCaller() });
 
     this.emit({
       type: "agent_deleted",
@@ -7252,7 +7184,7 @@ export class Session {
         query,
         pathFormat: searchesWorkspace ? "relative" : "absolute",
         pathQueryPolicy: searchesWorkspace ? "slashes" : "rooted",
-        blankQueryBehavior: searchesWorkspace ? "children" : "none",
+        blankQueryBehavior: searchesWorkspace ? "tree" : "none",
         rootAliases: searchesWorkspace ? [] : ["~"],
         traversableHiddenDirectoryNames: searchesWorkspace
           ? WORKSPACE_SEARCH_HIDDEN_DIRECTORIES
@@ -11050,7 +10982,7 @@ export class Session {
       modeId: msg.modeId ?? null,
       thinkingOptionId: msg.thinkingOptionId ?? null,
       providerOptions: msg.providerOptions ?? null,
-      prompt,
+      prompt: stripImagePathsAttachment(prompt),
       ...(clientUploadedImages.length > 0 ? { uploadedImages: clientUploadedImages } : {}),
     };
     const fingerprint = fingerprintRequest(request);
@@ -11249,7 +11181,7 @@ export class Session {
       );
       const requested = msg.activeTurnBehavior;
       const request = {
-        prompt,
+        prompt: stripImagePathsAttachment(prompt),
         ...(clientUploadedImages.length > 0 ? { uploadedImages: clientUploadedImages } : {}),
         sourceAgentId: msg.sourceAgentId,
         sourceAgentServerId: msg.sourceAgentServerId,

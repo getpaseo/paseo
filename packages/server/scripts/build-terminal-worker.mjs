@@ -8,11 +8,14 @@
 
 import { cp, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 import { build } from "esbuild";
+import { getServerRuntimeAsset, SERVER_PACKAGE_ROOT } from "./runtime-assets.mjs";
 
-const packageRoot = fileURLToPath(new URL("..", import.meta.url));
+const workerAsset = getServerRuntimeAsset("terminal-worker");
+const shellIntegrationAsset = getServerRuntimeAsset("terminal-shell-integration");
+const ghosttyWasmAsset = getServerRuntimeAsset("ghostty-vt-wasm");
 
 export const TERMINAL_WORKER_BUNDLE_NAME = "terminal-worker.mjs";
 
@@ -20,7 +23,7 @@ export async function buildTerminalWorkerBundle({ outDir }) {
   await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
   await build({
-    entryPoints: [path.join(packageRoot, "src/terminal/terminal-worker-process.ts")],
+    entryPoints: [path.resolve(SERVER_PACKAGE_ROOT, workerAsset.source)],
     bundle: true,
     format: "esm",
     platform: "node",
@@ -36,19 +39,19 @@ export async function buildTerminalWorkerBundle({ outDir }) {
   });
   // terminal.ts resolves the zsh integration relative to its own module, which is the bundle.
   await cp(
-    path.join(packageRoot, "src/terminal/shell-integration"),
+    path.resolve(SERVER_PACKAGE_ROOT, shellIntegrationAsset.source),
     path.join(outDir, "shell-integration"),
     { recursive: true },
   );
   // ghostty-vt resolves ./wasm/ relative to its own module, which is the bundle.
-  await cp(path.join(packageRoot, "src/terminal/ghostty-vt/wasm"), path.join(outDir, "wasm"), {
+  await cp(path.resolve(SERVER_PACKAGE_ROOT, ghosttyWasmAsset.source), path.join(outDir, "wasm"), {
     recursive: true,
   });
 }
 
 function readOutDir(argv) {
   const index = argv.indexOf("--outdir");
-  if (index === -1) return path.join(packageRoot, "dist/server/terminal-worker");
+  if (index === -1) return path.resolve(SERVER_PACKAGE_ROOT, workerAsset.destination);
   const value = argv[index + 1];
   if (!value) throw new Error("--outdir requires a directory");
   return path.resolve(value);

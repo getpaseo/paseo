@@ -6,7 +6,7 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
-import { SplitResizeHandle } from "@/components/resize-handle";
+import { SplitResizeHandle, type ResizeAxis } from "@/components/resize-handle";
 import { RetainedPanel } from "@/components/retained-panel";
 import { splitNodeContainsPane } from "@/components/split-layout-focus";
 import { isWeb } from "@/constants/platform";
@@ -131,7 +131,7 @@ function resolveVisibleGroupFlex(
   children: SplitNode[],
   sizes: number[],
   maximizedPaneId: string | null,
-): number[] {
+): { visibleFlex: number[]; visibleTotal: number } {
   const visibleTotal = children.reduce(
     (total, child, index) =>
       isSplitNodeHiddenForPresentation(child, maximizedPaneId)
@@ -140,12 +140,76 @@ function resolveVisibleGroupFlex(
     0,
   );
   if (visibleTotal <= 0) {
-    return children.map(() => 0);
+    return { visibleFlex: children.map(() => 0), visibleTotal: 0 };
   }
-  return children.map((child, index) =>
-    isSplitNodeHiddenForPresentation(child, maximizedPaneId)
-      ? 0
-      : (sizes[index] ?? 1) / visibleTotal,
+  return {
+    visibleFlex: children.map((child, index) =>
+      isSplitNodeHiddenForPresentation(child, maximizedPaneId)
+        ? 0
+        : (sizes[index] ?? 1) / visibleTotal,
+    ),
+    visibleTotal,
+  };
+}
+
+function SplitGroupDivider({
+  axis,
+  groupId,
+  index,
+  sizes,
+  visibleFlex,
+  visibleTotal,
+  containerSize,
+  measureContainerSize,
+  resizeFlex,
+  onResize,
+}: {
+  axis: ResizeAxis;
+  groupId: string;
+  index: number;
+  sizes: number[];
+  visibleFlex: number[];
+  visibleTotal: number;
+  containerSize: SharedValue<number>;
+  measureContainerSize?: () => number;
+  resizeFlex: SharedValue<number[]>;
+  onResize: (groupId: string, sizes: number[]) => void;
+}) {
+  const handlePreview = useCallback(
+    (nextSizes: number[]) => {
+      "worklet";
+      if (visibleTotal <= 0) {
+        return;
+      }
+      const nextFlex = visibleFlex.slice();
+      nextFlex[index] = (nextSizes[index] ?? 0) / visibleTotal;
+      nextFlex[index + 1] = (nextSizes[index + 1] ?? 0) / visibleTotal;
+      resizeFlex.value = nextFlex;
+    },
+    [index, resizeFlex, visibleFlex, visibleTotal],
+  );
+  const handleResize = useCallback(
+    (nextSizes: number[]) => {
+      onResize(groupId, nextSizes);
+    },
+    [groupId, onResize],
+  );
+  const handleCancel = useCallback(() => {
+    resizeFlex.value = visibleFlex;
+  }, [resizeFlex, visibleFlex]);
+
+  return (
+    <SplitResizeHandle
+      testID="workspace-split-resize-handle"
+      axis={axis}
+      index={index}
+      sizes={sizes}
+      containerSize={containerSize}
+      measureContainerSize={measureContainerSize}
+      onPreview={handlePreview}
+      onResize={handleResize}
+      onCancel={handleCancel}
+    />
   );
 }
 
@@ -176,10 +240,9 @@ function SplitGroupView({
   onResize,
 }: Omit<SplitNodeViewProps, "node"> & { group: SplitGroup }) {
   const groupRef = useRef<View>(null);
-  // The group's size is read when a split drag starts. Held in state it would re-render the pane
-  // tree at every step of a sidebar resize, which changes the group's width continuously.
-  const groupContainerSize = useRef(0);
-  const readGroupContainerSize = useCallback(() => groupContainerSize.current, []);
+  // The group's size lives in a SharedValue so the UI-thread worklet reads it synchronously at drag
+  // start without React state re-renders during continuous sidebar resizes.
+  const groupContainerSize = useSharedValue(0);
   const groupChildren = group.children;
   const groupDirection = group.direction;
 
@@ -187,7 +250,7 @@ function SplitGroupView({
   // panes are added or removed. A list of the wrong length would leave the dividers past its end
   // unable to move.
   const groupSizes = resolveGroupSizes(group, savedSizes?.[group.id]);
-  const visibleFlex = useMemo(
+  const { visibleFlex, visibleTotal } = useMemo(
     () => resolveVisibleGroupFlex(groupChildren, groupSizes, maximizedPaneId),
     [groupChildren, groupSizes, maximizedPaneId],
   );
@@ -195,20 +258,14 @@ function SplitGroupView({
   useEffect(() => {
     resizeFlex.value = visibleFlex;
   }, [resizeFlex, visibleFlex]);
-  const previewResizeSplit = useCallback(
-    (_groupId: string, sizes: number[]) => {
-      resizeFlex.value = resolveVisibleGroupFlex(groupChildren, sizes, maximizedPaneId);
-    },
-    [groupChildren, maximizedPaneId, resizeFlex],
-  );
   const handleGroupLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      groupContainerSize.current =
+      groupContainerSize.value =
         groupDirection === "horizontal"
           ? event.nativeEvent.layout.width
           : event.nativeEvent.layout.height;
     },
-    [groupDirection],
+    [groupContainerSize, groupDirection],
   );
 
   const measureGroupForDrag = useCallback(() => {
@@ -270,15 +327,17 @@ function SplitGroupView({
             {index < groupChildren.length - 1 &&
             !isSplitNodeHiddenForPresentation(child, maximizedPaneId) &&
             !isSplitNodeHiddenForPresentation(groupChildren[index + 1], maximizedPaneId) ? (
-              <SplitResizeHandle
-                testID="workspace-split-resize-handle"
-                direction={groupDirection}
+              <SplitGroupDivider
+                axis={groupDirection}
                 groupId={group.id}
                 index={index}
                 sizes={groupSizes}
-                readContainerSize={isWeb ? measureGroupForDrag : readGroupContainerSize}
-                onPreviewResizeSplit={previewResizeSplit}
-                onResizeSplit={onResize}
+                visibleFlex={visibleFlex}
+                visibleTotal={visibleTotal}
+                containerSize={groupContainerSize}
+                measureContainerSize={isWeb ? measureGroupForDrag : undefined}
+                resizeFlex={resizeFlex}
+                onResize={onResize}
               />
             ) : null}
           </Fragment>

@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
-import { request as httpRequest } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { connect } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { ed25519 } from "@noble/curves/ed25519.js";
@@ -1137,14 +1137,55 @@ describe("daemon accounts & admission integration", () => {
     ownerIpc.ws.close();
   });
 
-  test("a collaborator lists a host's plugins and is refused every change to them", async () => {
+  test("a collaborator lists a host's plugins and reads its registry, and is refused every change to them", async () => {
     const version = resolveDaemonVersion(import.meta.url);
     const pluginDir = await writeTestPlugin(
       "shared",
       version,
       "export default function contribute() {\n  return () => {};\n}\n",
     );
-    const daemon = await bootDaemon({ daemonVersion: version, pluginsEnabled: true });
+    const listing = {
+      id: "acme/notes",
+      name: "Notes",
+      description: "Test notes plugin",
+      categories: [],
+      author: { github: "acme" },
+      repository: { url: "https://github.com/acme/notes" },
+      artifact: {
+        kind: "git",
+        remote: "https://github.com/acme/notes.git",
+        commit: "a".repeat(40),
+      },
+      media: [],
+      submittedAt: "2026-10-01T00:00:00.000Z",
+      reviewedAt: "2026-10-02T00:00:00.000Z",
+      updatedAt: "2026-10-02T00:00:00.000Z",
+      publishedAt: "2026-10-02T00:00:00.000Z",
+    };
+    const registryDocuments: Record<string, unknown> = {
+      "/index.json": {
+        schemaVersion: 1,
+        generatedAt: "2026-10-02T00:00:00.000Z",
+        registry: { name: "Test", url: "http://registry.test" },
+        categories: [],
+        plugins: [listing],
+        featured: [],
+      },
+      "/plugins/acme/notes.json": { ...listing, readme: "# Notes" },
+    };
+    const registryServer = createServer((req, res) => {
+      const doc = req.url ? registryDocuments[req.url] : undefined;
+      if (!doc) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(doc));
+    });
+    const closeRegistryServer = () =>
+      registryServer.listening
+        ? new Promise<void>((resolve) => registryServer.close(() => resolve()))
+        : Promise.resolve();
     const clients: DaemonClient[] = [];
     const connected = async (client: DaemonClient) => {
       clients.push(client);
@@ -1152,6 +1193,22 @@ describe("daemon accounts & admission integration", () => {
       return client;
     };
     try {
+      await new Promise<void>((resolve, reject) => {
+        registryServer.once("error", reject);
+        registryServer.listen(0, "127.0.0.1", () => {
+          registryServer.off("error", reject);
+          resolve();
+        });
+      });
+      const registryAddress = registryServer.address();
+      if (!registryAddress || typeof registryAddress === "string") {
+        throw new Error("Missing registry server address");
+      }
+      const daemon = await bootDaemon({
+        daemonVersion: version,
+        pluginsEnabled: true,
+        pluginRegistryUrl: `http://127.0.0.1:${registryAddress.port}/`,
+      });
       const owner = await connected(makeOwnerIpcClient(daemon.ownerEndpoint!, version, "owner"));
       await owner.installDirectoryPlugin(pluginDir);
       const signIn = async (label: string, permissions: readonly DaemonPermission[]) => {
@@ -1170,20 +1227,26 @@ describe("daemon accounts & admission integration", () => {
 
       const collaborator = await signIn("Collaborator", ACCESS_PERMISSION_PRESETS.collaborator);
       const installed = await owner.listPlugins();
+      const registryIndex = await owner.listPluginRegistry();
+      const registryDetail = await owner.getRegistryPlugin("acme/notes");
       expect(await collaborator.listPlugins()).toEqual(installed);
-      // Either permission alone is enough to list.
+      expect(await collaborator.listPluginRegistry()).toEqual(registryIndex);
+      expect(await collaborator.getRegistryPlugin("acme/notes")).toEqual(registryDetail);
+      // Either permission alone is enough to list plugins and read the registry.
       const reader = await signIn("Reader", ["daemon.read"]);
       expect(await reader.listPlugins()).toEqual(installed);
+      expect(await reader.listPluginRegistry()).toEqual(registryIndex);
+      expect(await reader.getRegistryPlugin("acme/notes")).toEqual(registryDetail);
       const manager = await signIn("Manager", ["daemon.manage"]);
       expect(await manager.listPlugins()).toEqual(installed);
+      expect(await manager.listPluginRegistry()).toEqual(registryIndex);
+      expect(await manager.getRegistryPlugin("acme/notes")).toEqual(registryDetail);
 
       const changes: Record<string, () => Promise<unknown>> = {
         installDirectory: () => collaborator.installDirectoryPlugin(pluginDir),
         inspectDirectory: () => collaborator.inspectDirectoryPlugin(pluginDir),
         installSource: () => collaborator.installPluginSource({ source: pluginDir }),
         sourceStatus: () => collaborator.getPluginSourceStatus(),
-        registryList: () => collaborator.listPluginRegistry(),
-        registryGet: () => collaborator.getRegistryPlugin("acme/notes"),
         updatePreview: () => collaborator.previewPluginUpdates(),
         updateApply: () =>
           collaborator.applyPluginUpdates([
@@ -1213,8 +1276,13 @@ describe("daemon accounts & admission integration", () => {
       const outsider = await signIn("Outsider", ["workspace.read"]);
       await expect(outsider.getPluginCatalog()).rejects.toMatchObject({ code: "access_denied" });
       await expect(outsider.listPlugins()).rejects.toMatchObject({ code: "access_denied" });
+      await expect(outsider.listPluginRegistry()).rejects.toMatchObject({ code: "access_denied" });
+      await expect(outsider.getRegistryPlugin("acme/notes")).rejects.toMatchObject({
+        code: "access_denied",
+      });
     } finally {
       await Promise.all(clients.map((client) => client.close()));
+      await closeRegistryServer();
     }
   });
 

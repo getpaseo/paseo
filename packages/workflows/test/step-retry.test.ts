@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineWorkflow, step, terminal, type StepBlueprint } from "../src/dsl.js";
+import { defineWorkflow, step, finish, type StepBlueprint } from "../src/dsl.js";
 import {
   createWorkflowEngine,
   validateWorkflowIR,
@@ -103,7 +103,7 @@ states:
     retry:
       max: 2
     on:
-      ok: done
+      ok: success
 `);
     const dslIr = defineWorkflow({
       id: "retry-defaults",
@@ -113,7 +113,7 @@ states:
         work: step.agent({
           prompt: "do work",
           retry: { max: 2 },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -161,13 +161,13 @@ states:
       max_backoff: 0s
     input: {}
     on:
-      ok: done
+      ok: success
     on_error: escalate
   escalate:
     kind: agent
     prompt: escalate
     on:
-      ok: done
+      ok: success
 `);
     const dslIr = defineWorkflow({
       id: "retry-full",
@@ -195,12 +195,12 @@ states:
             maxBackoff: "0s",
           },
           input: {},
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
           onError: "escalate",
         }),
         escalate: step.agent({
           prompt: "escalate",
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -219,48 +219,40 @@ states:
     }
   });
 
-  it("refuses retry and on_error on sleep, gate, and wait_workflow steps", () => {
+  it("refuses retry and on_error on sleep and gate steps, and retry on workflow steps", () => {
     const unsupportedKinds = [
       `
   s:
     kind: sleep
     duration: 1m
     retry: { max: 1 }
-    on: { done: done }`,
+    on: { done: success }`,
       `
   s:
     kind: sleep
     duration: 1m
-    on_error: done
-    on: { done: done }`,
+    on_error: success
+    on: { done: success }`,
       `
   s:
     kind: gate
     title: approve
     choices: [{ id: yes, label: Yes }]
     retry: { max: 1 }
-    on: { yes: done }`,
+    on: { yes: success }`,
       `
   s:
     kind: gate
     title: approve
     choices: [{ id: yes, label: Yes }]
-    on_error: done
-    on: { yes: done }`,
+    on_error: success
+    on: { yes: success }`,
       `
   s:
-    kind: wait_workflow
+    kind: workflow
     workflow: other
-    output_key: k
     retry: { max: 1 }
-    on: { done: done }`,
-      `
-  s:
-    kind: wait_workflow
-    workflow: other
-    output_key: k
-    on_error: done
-    on: { done: done }`,
+    on: { done: success }`,
     ];
 
     for (const body of unsupportedKinds) {
@@ -281,7 +273,7 @@ states:
     expect(issuesOf(() => withUntypedRetry(step.sleep({ duration: "1m", ...extraRetry })))).toEqual(
       [
         expect.stringContaining(
-          "retry and on_error are only supported on agent and integration steps",
+          "retry is only supported on agent and integration steps, and on_error on those and workflow steps",
         ),
       ],
     );
@@ -293,16 +285,14 @@ states:
       ),
     ).toEqual([
       expect.stringContaining(
-        "retry and on_error are only supported on agent and integration steps",
+        "retry is only supported on agent and integration steps, and on_error on those and workflow steps",
       ),
     ]);
     expect(
-      issuesOf(() =>
-        withUntypedRetry(step.waitWorkflow({ workflow: "other", outputKey: "k", ...extraRetry })),
-      ),
+      issuesOf(() => withUntypedRetry(step.workflow({ workflow: "other", ...extraRetry }))),
     ).toEqual([
       expect.stringContaining(
-        "retry and on_error are only supported on agent and integration steps",
+        "retry is only supported on agent and integration steps, and on_error on those and workflow steps",
       ),
     ]);
 
@@ -318,7 +308,7 @@ states:
           kind: "sleep",
           durationMs: 1_000,
           retry: { max: 1, backoffMs: 1_000, strategy: "fixed" },
-          on: { done: { terminal: "done" } },
+          on: { done: { finish: "success" } },
         },
       },
     };
@@ -349,7 +339,7 @@ states:
     kind: agent
     prompt: hi
     ${retryYaml}
-    on: { ok: done }
+    on: { ok: success }
 `),
         retryYaml,
       ).toThrow(WorkflowYamlError);
@@ -364,7 +354,7 @@ states:
           s: step.agent({
             prompt: "hi",
             retry: { max: 2, backoff: "30s", maxBackoff: "10s" },
-            on: { ok: terminal.done() },
+            on: { ok: finish.success() },
           }),
         },
       }),
@@ -379,7 +369,7 @@ states:
           s: step.agent({
             prompt: "hi",
             retry: { max: 0 },
-            on: { ok: terminal.done() },
+            on: { ok: finish.success() },
           }),
         },
       }),
@@ -394,7 +384,7 @@ states:
           s: step.agent({
             prompt: "hi",
             retry: { max: 1, backoff: "-5s" },
-            on: { ok: terminal.done() },
+            on: { ok: finish.success() },
           }),
         },
       }),
@@ -415,7 +405,7 @@ states:
               kind: "agent",
               prompt: { kind: "literal", value: "hi" },
               retry: { max: 2, backoffMs: 30_000, strategy: "exponential", maxBackoffMs: 10_000 },
-              on: { ok: { terminal: "done" } },
+              on: { ok: { finish: "success" } },
             },
           },
         }),
@@ -434,9 +424,38 @@ states:
     kind: agent
     prompt: hi
     retry: { max: 1, strategy: null }
-    on: { ok: done }
+    on: { ok: success }
 `),
     ).toThrow(WorkflowYamlError);
+  });
+
+  it("refuses unknown retry properties in YAML and accepts every known spelling", () => {
+    const compile = (retryYaml: string) =>
+      compileWorkflowYaml(`
+id: retry-keys
+on: [{ event: manual.run, next: s }]
+states:
+  s:
+    kind: agent
+    prompt: hi
+    retry: ${retryYaml}
+    on: { ok: success }
+`);
+
+    for (const key of ["max_backof", "retries", "delay"]) {
+      expect(() => compile(`{ max: 2, ${key}: 5m }`), key).toThrow(
+        new WorkflowYamlError(`states.s.retry.${key}`, `unknown retry property "${key}"`),
+      );
+    }
+
+    for (const capKey of ["max_backoff", "maxBackoff"]) {
+      const stepIr = compile(`{ max: 2, backoff: 10s, strategy: fixed, ${capKey}: 1m }`).states[
+        "s"
+      ];
+      expect(stepIr, capKey).toMatchObject({
+        retry: { max: 2, backoffMs: 10_000, strategy: "fixed", maxBackoffMs: 60_000 },
+      });
+    }
   });
 
   it("validates on_error targets and cycles through on_error", () => {
@@ -449,7 +468,7 @@ states:
   a:
     kind: agent
     prompt: work
-    on: { ok: done }
+    on: { ok: success }
     on_error: ghost
 `),
       ),
@@ -464,7 +483,7 @@ states:
   a:
     kind: agent
     prompt: a
-    on: { ok: done }
+    on: { ok: success }
     on_error: b
   b:
     kind: agent
@@ -481,7 +500,7 @@ states:
   a:
     kind: agent
     prompt: a
-    on: { ok: done }
+    on: { ok: success }
     on_error: b
   b:
     kind: agent
@@ -504,8 +523,8 @@ states:
     kind: agent
     prompt: a
     on:
-      ok: done
-      error: done
+      ok: success
+      error: success
 `),
       ),
     ).toEqual([expect.stringContaining("route errors with on_error")]);
@@ -522,7 +541,7 @@ describe("supportsStepRetry capability", () => {
         work: step.agent({
           prompt: "work",
           retry: { max: 1 },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -533,8 +552,8 @@ describe("supportsStepRetry capability", () => {
       steps: {
         work: step.agent({
           prompt: "work",
-          on: { ok: terminal.done() },
-          onError: terminal.done("handled"),
+          on: { ok: finish.success() },
+          onError: finish.success("handled"),
         }),
       },
     });
@@ -573,7 +592,7 @@ describe("step retry backoff execution", () => {
           prompt: "work",
           auth: { vault: {} },
           retry: { max: 3, backoff: "10s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -638,7 +657,7 @@ describe("step retry backoff execution", () => {
     host.clock.advance(40 * SECOND);
     await host.engine.tick();
     const finished = await host.load(run);
-    expect(finished.status).toBe("done");
+    expect(finished.status).toBe("succeeded");
     expect(finished.attempts.map((a) => a.status)).toEqual([
       "failed",
       "failed",
@@ -658,7 +677,7 @@ describe("step retry backoff execution", () => {
         work: step.agent({
           prompt: "work",
           retry: { max: 3, backoff: "10s", strategy: "exponential", maxBackoff: "25s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -670,7 +689,7 @@ describe("step retry backoff execution", () => {
         work: step.agent({
           prompt: "work",
           retry: { max: 2, backoff: "15s", strategy: "fixed" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -733,7 +752,7 @@ describe("step retry backoff execution", () => {
         call: step.integration("acme.flaky", {
           retry: { max: 2, backoff: "0s" },
           input: {},
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -741,7 +760,7 @@ describe("step retry backoff execution", () => {
     const host = createHost([workflow], { integrations: [integration] });
     const run = await host.start(workflow);
 
-    expect(run.status).toBe("done");
+    expect(run.status).toBe("succeeded");
     expect(run.attempts.map((a) => a.status)).toEqual(["failed", "failed", "completed"]);
     expect(host.wakeups).toEqual([]);
   });
@@ -756,7 +775,7 @@ describe("step retry backoff execution", () => {
           prompt: "work",
           auth: { vault: {} },
           retry: { max: 1, backoff: "30s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -768,7 +787,7 @@ describe("step retry backoff execution", () => {
         work: step.agent({
           prompt: "work",
           retry: { max: 1, backoff: "0s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -794,7 +813,7 @@ describe("step retry backoff execution", () => {
       executionId: afterWake.attempts[1]!.executionId,
       outcome: "ok",
     });
-    expect(done1.status).toBe("done");
+    expect(done1.status).toBe("succeeded");
 
     const run2 = await host.start(immediate);
     const retried2 = await host.engine.completeAgentStep({
@@ -820,7 +839,7 @@ describe("retry interaction with concurrency, pace, and max_loops", () => {
           prompt: "work",
           concurrency: 1,
           retry: { max: 1, backoff: "10s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -887,7 +906,7 @@ describe("retry interaction with concurrency, pace, and max_loops", () => {
           prompt: "work",
           pace: "2 / 1h",
           retry: { max: 2, backoff: "0s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -919,7 +938,7 @@ describe("retry interaction with concurrency, pace, and max_loops", () => {
     host.clock.advance(SECOND);
     await host.engine.tick();
     expect(calls).toBe(3);
-    expect((await host.load(run)).status).toBe("done");
+    expect((await host.load(run)).status).toBe("succeeded");
   });
 
   it("does not consume max_loops on retries and gives a fresh budget per loop visit", async () => {
@@ -934,8 +953,8 @@ describe("retry interaction with concurrency, pace, and max_loops", () => {
           maxLoops: 2,
           retry: { max: 1, backoff: "0s" },
           outcomes: ["rework", "ok"],
-          on: { rework: "work", ok: terminal.done() },
-          onMaxLoopsExceeded: terminal.failed("max_loops"),
+          on: { rework: "work", ok: finish.success() },
+          onMaxLoopsExceeded: finish.failed("max_loops"),
         }),
       },
     });
@@ -949,7 +968,7 @@ describe("retry interaction with concurrency, pace, and max_loops", () => {
     });
 
     const run = await host.start(workflow);
-    expect(run.status).toBe("done");
+    expect(run.status).toBe("succeeded");
     expect(run.loopCounts["work"]).toBe(2);
     expect(calls).toBe(4);
     expect(run.attempts.map((a) => a.status)).toEqual([
@@ -971,9 +990,9 @@ describe("retry interaction with concurrency, pace, and max_loops", () => {
           prompt: "work",
           maxLoops: 2,
           retry: { max: 1, backoff: "0s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
           onError: "work",
-          onMaxLoopsExceeded: terminal.failed("exhausted_loops"),
+          onMaxLoopsExceeded: finish.failed("exhausted_loops"),
         }),
       },
     });
@@ -1008,7 +1027,7 @@ describe("pause, resume, and cancel during backoff", () => {
         work: step.agent({
           prompt: "work",
           retry: { max: 1, backoff: "30s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1035,7 +1054,7 @@ describe("pause, resume, and cancel during backoff", () => {
     await host.engine.pause(run.id);
     host.clock.advance(25 * SECOND);
     const resumedLate = await host.engine.resume(run.id);
-    expect(resumedLate.status).toBe("done");
+    expect(resumedLate.status).toBe("succeeded");
     expect(calls).toBe(2);
   });
 
@@ -1048,7 +1067,7 @@ describe("pause, resume, and cancel during backoff", () => {
         work: step.agent({
           prompt: "work",
           retry: { max: 2, backoff: "30s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1089,7 +1108,7 @@ describe("pause, resume, and cancel during backoff", () => {
         call: step.integration("acme.failAfterCancel", {
           retry: { max: 2, backoff: "30s" },
           input: {},
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1097,8 +1116,8 @@ describe("pause, resume, and cancel during backoff", () => {
     const accepted = await host.store.acceptRun({
       workflowId: workflow.id,
       initialState: "call",
-      subjectData: {},
       inputs: {},
+      onConflict: { active: "keep", success: "replace" },
       now: host.clock.now(),
     });
     if (accepted.action !== "started") {
@@ -1113,7 +1132,7 @@ describe("pause, resume, and cancel during backoff", () => {
     expect(host.wakeups).toEqual([]);
   });
 
-  it("refuses parking a retry atomically if cancelled at the park write", async () => {
+  it("parks no retry if cancelled at the failure write", async () => {
     const workflow = defineWorkflow({
       id: "race-cancel-at-park",
       on: [{ event: "manual.run", next: "work" }],
@@ -1122,7 +1141,7 @@ describe("pause, resume, and cancel during backoff", () => {
         work: step.agent({
           prompt: "work",
           retry: { max: 2, backoff: "30s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1132,12 +1151,12 @@ describe("pause, resume, and cancel during backoff", () => {
     const host = createHost([workflow], {
       storeOverride: {
         ...baseStore,
-        async beginStepAttempt(input) {
-          if (input.park !== undefined && !cancelledOnce && engineRef !== undefined) {
+        async settleStepAttempt(input) {
+          if (input.next.kind === "retry" && !cancelledOnce && engineRef !== undefined) {
             cancelledOnce = true;
             await engineRef.cancel(input.runId, "cancel_at_park");
           }
-          return baseStore.beginStepAttempt(input);
+          return baseStore.settleStepAttempt(input);
         },
       },
     });
@@ -1147,7 +1166,7 @@ describe("pause, resume, and cancel during backoff", () => {
     const run = await host.start(workflow);
     expect(run.status).toBe("cancelled");
     expect(run.attempts.some((a) => a.status === "waiting")).toBe(false);
-    expect(run.attempts.map((a) => a.status)).toEqual(["failed", "cancelled"]);
+    expect(run.attempts.map((a) => a.status)).toEqual(["cancelled"]);
     expect(host.wakeups).toEqual([]);
   });
 });
@@ -1176,7 +1195,7 @@ describe("non-retryable errors and on_error routing", () => {
         work: step.agent({
           prompt: "work",
           retry: { max: 3, backoff: "0s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1188,8 +1207,8 @@ describe("non-retryable errors and on_error routing", () => {
         call: step.integration("acme.denied", {
           retry: { max: 3, backoff: "0s" },
           input: {},
-          on: { ok: terminal.done() },
-          onError: terminal.done("handled"),
+          on: { ok: finish.success() },
+          onError: finish.success("handled"),
         }),
       },
     });
@@ -1222,7 +1241,7 @@ describe("non-retryable errors and on_error routing", () => {
 
     // 3. Integration throws retryable: false -> skips retry, follows onError
     const run3 = await host.start(intWf);
-    expect(run3.status).toBe("done");
+    expect(run3.status).toBe("succeeded");
     expect(run3.terminalReason).toBe("handled");
     expect(intCalls).toBe(1);
     expect(run3.attempts).toHaveLength(1);
@@ -1269,7 +1288,7 @@ describe("non-retryable errors and on_error routing", () => {
         call: step.integration("acme.missing", {
           retry: { max: 3, backoff: "0s" },
           input: {},
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1281,7 +1300,7 @@ describe("non-retryable errors and on_error routing", () => {
         call: step.integration("acme.badOutcome", {
           retry: { max: 3, backoff: "0s" },
           input: { n: "not-a-number" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1293,7 +1312,7 @@ describe("non-retryable errors and on_error routing", () => {
         call: step.integration("acme.badOutcome", {
           retry: { max: 3, backoff: "0s" },
           input: { n: 1 },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1305,7 +1324,7 @@ describe("non-retryable errors and on_error routing", () => {
         call: step.integration("acme.badOutput", {
           retry: { max: 3, backoff: "0s" },
           input: {},
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1318,7 +1337,7 @@ describe("non-retryable errors and on_error routing", () => {
           prompt: "work",
           auth: { acme: { scope: 123 } },
           retry: { max: 3, backoff: "0s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1331,7 +1350,7 @@ describe("non-retryable errors and on_error routing", () => {
           prompt: "work",
           output: z.object({ score: z.number() }),
           retry: { max: 3, backoff: "0s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1344,7 +1363,7 @@ describe("non-retryable errors and on_error routing", () => {
           prompt: "work",
           outcomes: ["ok"],
           retry: { max: 3, backoff: "0s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1399,7 +1418,7 @@ describe("non-retryable errors and on_error routing", () => {
         work: step.agent({
           prompt: "work",
           retry: { max: 2, backoff: "30s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1413,8 +1432,8 @@ describe("non-retryable errors and on_error routing", () => {
     const accepted = await host.store.acceptRun({
       workflowId: workflow.id,
       initialState: "work",
-      subjectData: {},
       inputs: {},
+      onConflict: { active: "keep", success: "replace" },
       now: host.clock.now(),
     });
     if (accepted.action !== "started") {
@@ -1455,7 +1474,7 @@ describe("non-retryable errors and on_error routing", () => {
         call: step.integration("acme.sideEffect", {
           retry: { max: 2, backoff: "0s" },
           input: {},
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1464,12 +1483,12 @@ describe("non-retryable errors and on_error routing", () => {
       integrations: [integration],
       storeOverride: {
         ...baseStore,
-        async completeStepAttempt(input) {
+        async settleStepAttempt(input) {
           if (failCompleteOnce) {
             failCompleteOnce = false;
             throw new Error("db timeout");
           }
-          return baseStore.completeStepAttempt(input);
+          return baseStore.settleStepAttempt(input);
         },
       },
     });
@@ -1488,7 +1507,7 @@ describe("non-retryable errors and on_error routing", () => {
           prompt: "work",
           auth: { vault: {} },
           output: z.object({ count: z.number() }),
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1517,7 +1536,7 @@ describe("non-retryable errors and on_error routing", () => {
           prompt: "work",
           concurrency: 1,
           retry: { max: 2, backoff: "0s" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -1536,7 +1555,7 @@ describe("non-retryable errors and on_error routing", () => {
     // The concurrency slot was released, so a subsequent run executes immediately.
     host.runner.setHandler(() => ({ status: "completed", outcome: "ok" }));
     const next = await host.start(workflow);
-    expect(next.status).toBe("done");
+    expect(next.status).toBe("succeeded");
   });
 
   it("routes exhausted retries to on_error without matching wildcard *", async () => {
@@ -1549,12 +1568,12 @@ describe("non-retryable errors and on_error routing", () => {
           prompt: "work",
           retry: { max: 1, backoff: "5s" },
           outcomes: ["ok"],
-          on: { "*": terminal.done("wildcard") },
+          on: { "*": finish.success("wildcard") },
           onError: "fallback",
         }),
         fallback: step.agent({
           prompt: "escalate",
-          on: { ok: terminal.done("escalated") },
+          on: { ok: finish.success("escalated") },
         }),
       },
     });
@@ -1572,7 +1591,7 @@ describe("non-retryable errors and on_error routing", () => {
     host.clock.advance(5 * SECOND);
     await host.engine.tick();
     const done = await host.load(run);
-    expect(done.status).toBe("done");
+    expect(done.status).toBe("succeeded");
     expect(done.terminalReason).toBe("escalated");
     expect(done.attempts.map((a) => [a.stepId, a.status])).toEqual([
       ["work", "failed"],
@@ -1605,8 +1624,8 @@ describe("non-retryable errors and on_error routing", () => {
       steps: {
         wait: step.integration("acme.awaitHook", {
           input: {},
-          on: { ok: terminal.done() },
-          onError: terminal.done("recovered_wait"),
+          on: { ok: finish.success() },
+          onError: finish.success("recovered_wait"),
         }),
       },
     });
@@ -1621,7 +1640,7 @@ describe("non-retryable errors and on_error routing", () => {
       occurredAt: host.clock.now(),
     });
     const finished = await host.load(run);
-    expect(finished.status).toBe("done");
+    expect(finished.status).toBe("succeeded");
     expect(finished.terminalReason).toBe("recovered_wait");
   });
 });
@@ -1636,7 +1655,7 @@ export const _retryTypeChecks = (): void => {
   step.sleep({
     duration: "1m",
     // @ts-expect-error sleep steps do not support onError
-    onError: terminal.done(),
+    onError: finish.success(),
   });
   step.gate({
     title: "approve",
@@ -1644,10 +1663,9 @@ export const _retryTypeChecks = (): void => {
     // @ts-expect-error gate steps do not support retry
     retry: { max: 1 },
   });
-  step.waitWorkflow({
+  step.workflow({
     workflow: "other",
-    outputKey: "k",
-    // @ts-expect-error waitWorkflow steps do not support onError
-    onError: terminal.done(),
+    // @ts-expect-error workflow steps do not support retry
+    retry: { max: 1 },
   });
 };

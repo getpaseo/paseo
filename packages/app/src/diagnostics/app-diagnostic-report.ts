@@ -5,6 +5,7 @@ import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import type { HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
 import { toErrorMessage } from "@/utils/error-messages";
+import type { DesktopDiagnosticCollectionResult } from "./desktop-diagnostic-report";
 
 interface DiagnosticEntry {
   label: string;
@@ -38,6 +39,42 @@ export function formatAppDiagnosticHeader(input: {
     { label: "Desktop app", value: String(input.isDesktopApp) },
     { label: "Saved hosts", value: String(input.hostCount) },
   ]);
+}
+
+export interface CollectAppDiagnosticSectionsInput {
+  appVersion: string | null;
+  platform: string;
+  isDesktopApp: boolean;
+  hostCount: number;
+  collectDesktopSections: (() => Promise<DesktopDiagnosticCollectionResult>) | null;
+  onClientStart?: () => void;
+  onClientDone?: () => void;
+  onDesktopStart?: () => void;
+  onDesktopDone?: (status: DesktopDiagnosticCollectionResult["status"]) => void;
+}
+
+export async function collectAppDiagnosticSections(
+  input: CollectAppDiagnosticSectionsInput,
+): Promise<string[]> {
+  input.onClientStart?.();
+  const sections = [
+    formatAppDiagnosticHeader({
+      appVersion: input.appVersion,
+      platform: input.platform,
+      isDesktopApp: input.isDesktopApp,
+      hostCount: input.hostCount,
+    }),
+  ];
+  input.onClientDone?.();
+
+  if (input.collectDesktopSections) {
+    input.onDesktopStart?.();
+    const desktopResult = await input.collectDesktopSections();
+    sections.push(...desktopResult.sections);
+    input.onDesktopDone?.(desktopResult.status);
+  }
+
+  return sections;
 }
 
 export function formatHostRuntimeSection(input: {

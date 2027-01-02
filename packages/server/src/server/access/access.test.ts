@@ -242,6 +242,255 @@ describe("AccessService", () => {
     );
   }
 
+  function credentialSummaryByKey(service: AccessService, publicKeyB64: string) {
+    for (const account of service.listAccounts(LOCAL_OWNER).accounts) {
+      const credential = account.credentials.find((entry) => entry.publicKeyB64 === publicKeyB64);
+      if (credential) {
+        return { label: credential.label, clientType: credential.clientType };
+      }
+    }
+    return null;
+  }
+
+  test("heals stored device label and clientType on reconnect and emits accounts_changed", async () => {
+    const { service } = await createHarness();
+    const events: unknown[] = [];
+    service.subscribe((event) => events.push(event));
+    service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+    const { token } = service.createInvitation(LOCAL_OWNER, {
+      targetKind: "new_account",
+      targetLabel: "Mo",
+      targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+    });
+    const key = makeDeviceKeyPair();
+    const initialChallenge = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-gpui",
+        clientType: "mobile",
+        capabilities: { device_auth: true },
+        invite: token,
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+        },
+      },
+    });
+    expect(initialChallenge.kind).toBe("challenge");
+    if (initialChallenge.kind !== "challenge") return;
+
+    const initialAdmission = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-gpui",
+        clientType: "mobile",
+        capabilities: { device_auth: true },
+        invite: token,
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+        },
+      },
+      proof: initialChallenge.proof,
+    });
+    expect(initialAdmission.kind).toBe("admitted");
+
+    expect(credentialSummaryByKey(service, key.publicKeyB64)).toEqual({
+      label: "mobile",
+      clientType: "mobile",
+    });
+    events.length = 0;
+
+    const reconnectChallenge = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-gpui",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+          label: "MacBook-Pro",
+        },
+      },
+    });
+    expect(reconnectChallenge.kind).toBe("challenge");
+    if (reconnectChallenge.kind !== "challenge") return;
+
+    const reconnect = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-gpui",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+          label: "MacBook-Pro",
+        },
+      },
+      proof: reconnectChallenge.proof,
+    });
+    expect(reconnect.kind).toBe("admitted");
+
+    expect(credentialSummaryByKey(service, key.publicKeyB64)).toEqual({
+      label: "MacBook-Pro",
+      clientType: "browser",
+    });
+    expect(events).toEqual([{ kind: "accounts_changed" }]);
+  });
+
+  test("preserves existing device label on reconnect and policy change when device.label is omitted or blank", async () => {
+    const { service } = await createHarness();
+    const events: unknown[] = [];
+    service.subscribe((event) => events.push(event));
+    service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+    const { token } = service.createInvitation(LOCAL_OWNER, {
+      targetKind: "existing_account",
+      targetAccountId: "owner",
+    });
+    const key = makeDeviceKeyPair();
+    const enrollChallenge = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-desktop",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        invite: token,
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+          label: "MacBook-Pro",
+        },
+      },
+    });
+    expect(enrollChallenge.kind).toBe("challenge");
+    if (enrollChallenge.kind !== "challenge") return;
+
+    const enrolled = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-desktop",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        invite: token,
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+          label: "MacBook-Pro",
+        },
+      },
+      proof: enrollChallenge.proof,
+    });
+    expect(enrolled.kind).toBe("admitted");
+    events.length = 0;
+
+    for (const label of [undefined, "   "]) {
+      const challenge = await service.resolveHello({
+        hello: {
+          type: "hello",
+          protocolVersion: 1,
+          clientId: "cid-desktop",
+          clientType: "browser",
+          capabilities: { device_auth: true },
+          device: {
+            alg: "ed25519",
+            publicKeyB64: key.publicKeyB64,
+            ...(label !== undefined ? { label } : {}),
+          },
+        },
+      });
+      expect(challenge.kind).toBe("challenge");
+      if (challenge.kind !== "challenge") return;
+
+      const reconnect = await service.resolveHello({
+        hello: {
+          type: "hello",
+          protocolVersion: 1,
+          clientId: "cid-desktop",
+          clientType: "browser",
+          capabilities: { device_auth: true },
+          device: {
+            alg: "ed25519",
+            publicKeyB64: key.publicKeyB64,
+            ...(label !== undefined ? { label } : {}),
+          },
+        },
+        proof: challenge.proof,
+      });
+      expect(reconnect.kind).toBe("admitted");
+    }
+
+    expect(credentialSummaryByKey(service, key.publicKeyB64)).toEqual({
+      label: "MacBook-Pro",
+      clientType: "browser",
+    });
+    expect(events).toEqual([]);
+
+    const typeChangeChallenge = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-desktop",
+        clientType: "cli",
+        capabilities: { device_auth: true },
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+          label: "   ",
+        },
+      },
+    });
+    expect(typeChangeChallenge.kind).toBe("challenge");
+    if (typeChangeChallenge.kind !== "challenge") return;
+
+    const clientTypeChange = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-desktop",
+        clientType: "cli",
+        capabilities: { device_auth: true },
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+          label: "   ",
+        },
+      },
+      proof: typeChangeChallenge.proof,
+    });
+    expect(clientTypeChange.kind).toBe("admitted");
+    expect(credentialSummaryByKey(service, key.publicKeyB64)).toEqual({
+      label: "MacBook-Pro",
+      clientType: "cli",
+    });
+    expect(events).toEqual([{ kind: "accounts_changed" }]);
+
+    // Policy changes that keep the caller signed in must not clobber the stored label either.
+    service.setPolicy(
+      {
+        accountId: "owner",
+        permissions: OWNER_PERMISSIONS,
+        credentialId:
+          clientTypeChange.kind === "admitted"
+            ? clientTypeChange.admission.credentialId
+            : undefined,
+        provenDevice: typeChangeChallenge.proof.device,
+      },
+      { mode: "protected", relayRequiresAuth: true },
+    );
+    expect(credentialSummaryByKey(service, key.publicKeyB64)).toEqual({
+      label: "MacBook-Pro",
+      clientType: "cli",
+    });
+  });
+
   test("runs two independent AccessService instances side-by-side without shared state", async () => {
     const a = await createHarness({ serverId: "srv-a" });
     const b = await createHarness({ serverId: "srv-b" });

@@ -2,7 +2,7 @@
 title: Mistral Vibe
 description: Run Mistral Vibe in Paseo with your installed vibe-acp command over ACP.
 nav: Mistral Vibe
-order: 127
+order: 128
 category: Features
 ---
 

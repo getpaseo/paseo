@@ -17,6 +17,7 @@ import type { AgentLaunchContext } from "../../agent-sdk-types.js";
 export type ClaudeOptions = Options;
 export type ClaudeQueryInput = Parameters<typeof query>[0] & { options: ClaudeOptions };
 export type ClaudeQueryFactory = (input: ClaudeQueryInput) => Query;
+export const MAX_CLAUDE_STDERR_CHARS = 4_000;
 
 /**
  * What one session starts every Claude process with. The keys are required so that a launch

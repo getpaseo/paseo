@@ -97,6 +97,7 @@ interface CreateBottomAnchorControllerDriverInput {
   isNearBottom: () => boolean;
   scrollToBottom: (animated: boolean) => void;
   onModeChange: (mode: BottomAnchorMode) => void;
+  endPinFollowsViewportResize?: boolean;
   scheduleFrame: (params: {
     kind: "attempt" | "verification";
     callback: () => void;
@@ -243,6 +244,7 @@ function createBottomAnchorControllerDriver(
   let stickyMeasurementRevision = 0;
   let lastVerifiedStickyMeasurementRevision = 0;
   let isUserScrollActive = false;
+  const endPinFollowsViewportResize = input.endPinFollowsViewportResize ?? false;
 
   const setBlockedReason = (nextBlockedReason: BottomAnchorBlockedReason | null) => {
     if (blockedReason === nextBlockedReason) {
@@ -557,6 +559,10 @@ function createBottomAnchorControllerDriver(
       evaluate(false, "disclosure_released");
     },
     handleViewportMetricsChange(params) {
+      const canSkipForNativeEndPin = endPinFollowsViewportResize && !pendingRequest;
+      if (canSkipForNativeEndPin && input.isNearBottom()) {
+        return;
+      }
       if (
         params.previousViewportWidth !== params.viewportWidth ||
         params.previousViewportHeight !== params.viewportHeight
@@ -699,6 +705,7 @@ export function useBottomAnchorController(input: {
   getMeasurementState: () => ControllerMeasurementState;
   isNearBottom: () => boolean;
   scrollToBottom: (animated: boolean) => void;
+  endPinFollowsViewportResize?: boolean;
 }) {
   const [mode, setMode] = useState<BottomAnchorMode>("sticky-bottom");
   const agentIdRef = useRef(input.agentId);
@@ -728,6 +735,7 @@ export function useBottomAnchorController(input: {
       isNearBottom: () => isNearBottomRef.current(),
       scrollToBottom: (animated) => scrollToBottomRef.current(animated),
       onModeChange: (nextMode) => setMode(nextMode),
+      endPinFollowsViewportResize: input.endPinFollowsViewportResize,
       scheduleFrame: ({ callback, delayFrames }) =>
         scheduleAnimationFrameWithDelay({ callback, delayFrames }),
       cancelFrame: (handle) => cancelScheduledAnimationFrame(handle),

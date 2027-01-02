@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { Pressable, ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cdp } from "vitest/browser";
+import { toTopPage } from "@/test/top-page";
 import {
   Draggable,
   DragHandle,
@@ -12,6 +14,7 @@ import {
   type DragPayload,
 } from "./index";
 import { measureViewNode } from "./internal/components";
+import { WEB_TOUCH_HOLD_MS } from "./internal/driver/controllers";
 import {
   DRAG_ACTIVATION_STEP_PX,
   dragElementTo,
@@ -65,6 +68,8 @@ const s = RNStyleSheet.create({
   scroller: { position: "absolute", left: 200, top: 180, width: 160, height: 80 },
   spacer: { height: 140 },
   row: { width: 140, height: 40 },
+  list: { width: 200, height: 200, flexGrow: 0 },
+  listContent: { height: 800 },
 });
 
 function Scrolled() {
@@ -188,6 +193,85 @@ const byId = (id: string) => {
   if (!(el instanceof HTMLElement)) throw new Error(`Missing data-testid="${id}"`);
   return el;
 };
+
+function ScrollingListScene() {
+  return (
+    <PortalProvider shouldAddRootHost={false}>
+      <DragProvider>
+        <ScrollView style={s.list} contentContainerStyle={s.listContent} testID="list">
+          <View style={s.spacer} />
+          <Draggable
+            id="f"
+            payload={FILE}
+            renderPreview={renderPreview}
+            style={s.row}
+            testID="list-row"
+          >
+            <Text>Row</Text>
+          </Draggable>
+        </ScrollView>
+        <PortalHost name="root" />
+      </DragProvider>
+    </PortalProvider>
+  );
+}
+
+/** Real touch input, so the browser decides for itself whether the finger scrolls the list. */
+async function slideUpFrom(row: HTMLElement, holdMs: number): Promise<void> {
+  const session = cdp();
+  const from = elementCenter(row);
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  const touch = (type: "touchStart" | "touchMove", dy: number) =>
+    session.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: [toTopPage(from.x, from.y + dy)],
+    });
+  await touch("touchStart", 0);
+  await wait(holdMs);
+  for (let step = 1; step <= 6; step += 1) {
+    await touch("touchMove", step * -20);
+    await wait(16);
+  }
+}
+
+async function liftFinger(): Promise<void> {
+  const session = cdp();
+  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+}
+
+function wait(ms: number): Promise<void> {
+  return act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+}
+
+describe("a draggable row in a scrolling list, under a real finger", () => {
+  afterEach(liftFinger);
+
+  it("drags the held row in the direction the list scrolls, and the list stays put", async () => {
+    act(() => root.render(<ScrollingListScene />));
+    await slideUpFrom(byId("list-row"), WEB_TOUCH_HOLD_MS + 70);
+    expect(byId("preview").textContent).toBe(FILE.path);
+    expect(byId("list").scrollTop).toBe(0);
+  });
+
+  it("can still take the finger from the browser after the hold", async () => {
+    act(() => root.render(<ScrollingListScene />));
+    // Chrome on Android decides when the finger lands whether the page may stop it from scrolling,
+    // and says so here. Listeners added later in the hold are too late.
+    let pageMayTakeTouch: boolean | null = null;
+    const onTouchStart = (event: Event) => void (pageMayTakeTouch = event.cancelable);
+    window.addEventListener("touchstart", onTouchStart, { once: true, passive: true });
+    await slideUpFrom(byId("list-row"), 0);
+    expect(pageMayTakeTouch).toBe(true);
+  });
+
+  it("scrolls the list when the finger swipes without holding", async () => {
+    act(() => root.render(<ScrollingListScene />));
+    await slideUpFrom(byId("list-row"), 0);
+    await expect.poll(() => byId("list").scrollTop).toBeGreaterThan(50);
+    expect(document.querySelector('[data-testid="preview"]')).toBeNull();
+  });
+});
 
 describe("@/dnd browser components", () => {
   it("supports DragHandle, 0 preview/provider re-renders across 25 moves, stateful onMove without looping, Context depth, mid-drag mount, ScrollScope clip, and Escape", async () => {

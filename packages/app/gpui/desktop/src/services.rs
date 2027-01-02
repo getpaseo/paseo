@@ -95,6 +95,11 @@ impl NativePaseoDesktopSpec for PaseoDesktop {
         }
         serde_json::to_string(&results).map_err(|e| ModuleError::new(e.to_string()))
     }
+    fn hostname(&self) -> Result<String, ModuleError> {
+        Ok(normalize_hostname(
+            &gethostname::gethostname().to_string_lossy(),
+        ))
+    }
     fn timezone(&self) -> Result<String, ModuleError> {
         if let Ok(zone) = std::env::var("TZ") {
             let trimmed = zone.trim();
@@ -284,6 +289,23 @@ fn inflate_raw_bytes(input: &[u8], max_output_bytes: usize) -> Result<ArrayBuffe
         )));
     }
     Ok(ArrayBuffer(output))
+}
+
+fn normalize_hostname(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_local = match trimmed.len().checked_sub(6).and_then(|i| trimmed.get(i..)) {
+        Some(suffix) if suffix.eq_ignore_ascii_case(".local") => {
+            trimmed[..trimmed.len() - 6].trim()
+        }
+        _ => trimmed,
+    };
+    // Match Electron's `hostname().replace(/\.local$/i, "").trim().slice(0, 120) || "Desktop"`.
+    let bounded: String = without_local.chars().take(120).collect();
+    if bounded.is_empty() {
+        "Desktop".to_string()
+    } else {
+        bounded
+    }
 }
 
 fn zoneinfo_name(path: &std::path::Path) -> Option<String> {
@@ -593,5 +615,22 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&result).unwrap(),
             serde_json::json!([{"key":"key","value":"quoted ' value"}])
         );
+    }
+
+    #[test]
+    fn hostname_strips_local_suffix_trims_and_falls_back_to_desktop() {
+        assert_eq!(normalize_hostname("MacBook-Pro.local"), "MacBook-Pro");
+        assert_eq!(normalize_hostname("  My-Mac.LOCAL  "), "My-Mac");
+        assert_eq!(normalize_hostname("host .local"), "host");
+        assert_eq!(normalize_hostname("host.local.domain"), "host.local.domain");
+        assert_eq!(normalize_hostname(""), "Desktop");
+        assert_eq!(normalize_hostname("   "), "Desktop");
+        assert_eq!(normalize_hostname(".local"), "Desktop");
+        assert_eq!(normalize_hostname("café"), "café");
+        assert_eq!(normalize_hostname(&"a".repeat(140)).chars().count(), 120);
+
+        let host = service().hostname().unwrap();
+        assert!(!host.is_empty());
+        assert!(!host.to_ascii_lowercase().ends_with(".local"));
     }
 }

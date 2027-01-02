@@ -8,9 +8,16 @@ const EMOJI_ROW = "A😀👍❤️👋🏽🇰🇷👨‍👩‍👧B";
 // A, six two-column emoji clusters, B.
 const EMOJI_ROW_END_COL = 1 + 6 * 2 + 1;
 
+const TEST_DARK_PALETTE = resolveTerminalPalette({
+  foreground: "#e6e6e6",
+  background: "#0b0b0b",
+  cursor: "#e6e6e6",
+})!;
+
 async function createEmulator(
   replies: string[] = [],
   extras: {
+    palette?: ReturnType<typeof resolveTerminalPalette>;
     programStatuses?: TerminalProgramStatus[];
     onPromptStart?: () => void;
     onCommandFinished?: (info: { exitCode: number | null }) => void;
@@ -19,7 +26,7 @@ async function createEmulator(
   return createHeadlessTerminalEmulator({
     rows: 4,
     cols: 20,
-    palette: resolveTerminalPalette(undefined),
+    palette: "palette" in extras ? extras.palette : TEST_DARK_PALETTE,
     callbacks: {
       onWritePty: (data) => replies.push(data),
       onTitleChange: () => {},
@@ -137,11 +144,30 @@ describe("createHeadlessTerminalEmulator", () => {
     }
   });
 
+  it("stays silent on OSC 10/11/12 and DSR 996 when created without a palette, then reports once setPalette runs", async () => {
+    const replies: string[] = [];
+    const terminal = await createEmulator(replies, { palette: undefined });
+    try {
+      terminal.write("\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07\x1b[?996n\x1b[5n");
+      expect(replies).toEqual(["\x1b[0n"]);
+
+      terminal.write("\x1b[?2031h");
+      const light = resolveTerminalPalette({ background: "#ffffff", foreground: "#1a1a1e" })!;
+      expect(terminal.setPalette(light)).toEqual({ report: "\x1b[?997;2n" });
+
+      replies.length = 0;
+      terminal.write("\x1b]11;?\x07\x1b[?996n");
+      expect(replies).toEqual(["\x1b]11;rgb:ffff/ffff/ffff\x1b\\", "\x1b[?997;2n"]);
+    } finally {
+      terminal.dispose();
+    }
+  });
+
   it("reports a color scheme change only while the program asked for reports", async () => {
     const terminal = await createEmulator();
     try {
-      const light = resolveTerminalPalette({ background: "#ffffff", foreground: "#000000" });
-      const dark = resolveTerminalPalette(undefined);
+      const light = resolveTerminalPalette({ background: "#ffffff", foreground: "#000000" })!;
+      const dark = TEST_DARK_PALETTE;
 
       expect(terminal.setPalette(light)).toEqual({});
       terminal.write("\x1b[?2031h");

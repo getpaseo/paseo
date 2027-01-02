@@ -48,7 +48,10 @@ export const NATIVE_ONLY_PROP_NAMES = {
   ellipsizeMode: true,
   findQuery: true,
   findActiveIndex: true,
-  onFindResult: true
+  onFindResult: true,
+  onImageContextMenu: true,
+  onLinkContextMenu: true,
+  onLinkHover: true
 };
 const NATIVE_ONLY_PROPS = new Set(Object.keys(NATIVE_ONLY_PROP_NAMES));
 

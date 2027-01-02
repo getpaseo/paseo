@@ -1,4 +1,4 @@
-import React, { act, Children, useCallback, type ReactNode } from "react";
+import React, { act, Children, useCallback, useRef, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { useContentDrag, withContentDrag } from "./content-drag";
@@ -34,14 +34,17 @@ function FakeScroll({ scrollEnabled, children }: FakeScrollProps) {
 const DragHostScroll = withContentDrag<FakeScrollProps, unknown>(FakeScroll);
 
 /** A row that holds a drag the way a draggable list does: active from press until release. */
-function DragRow() {
-  const { setActive } = useContentDrag();
-  const arm = useCallback(() => setActive(true), [setActive]);
-  const release = useCallback(() => setActive(false), [setActive]);
+function DragRow({ id = "row" }: { id?: string }) {
+  const { lockScroll } = useContentDrag();
+  const releaseRef = useRef<(() => void) | null>(null);
+  const arm = useCallback(() => {
+    releaseRef.current = lockScroll();
+  }, [lockScroll]);
+  const release = useCallback(() => releaseRef.current?.(), []);
   return (
     <>
-      <button type="button" data-testid="arm" onClick={arm} />
-      <button type="button" data-testid="release" onClick={release} />
+      <button type="button" data-testid={`arm-${id}`} onClick={arm} />
+      <button type="button" data-testid={`release-${id}`} onClick={release} />
     </>
   );
 }
@@ -74,9 +77,27 @@ describe("withContentDrag", () => {
     );
 
     expect(scroll().dataset.scrollEnabled).toBe("true");
-    press("arm");
+    press("arm-row");
     expect(scroll().dataset.scrollEnabled).toBe("false");
-    press("release");
+    press("release-row");
+    expect(scroll().dataset.scrollEnabled).toBe("true");
+  });
+
+  it("stays stopped until the last child drag lets go", () => {
+    mount(
+      <DragHostScroll>
+        <DragRow id="first" />
+        <DragRow id="second" />
+      </DragHostScroll>,
+    );
+
+    press("arm-first");
+    press("arm-second");
+    press("release-first");
+    expect(scroll().dataset.scrollEnabled).toBe("false");
+    press("release-first");
+    expect(scroll().dataset.scrollEnabled).toBe("false");
+    press("release-second");
     expect(scroll().dataset.scrollEnabled).toBe("true");
   });
 
@@ -87,8 +108,8 @@ describe("withContentDrag", () => {
       </DragHostScroll>,
     );
 
-    press("arm");
-    press("release");
+    press("arm-row");
+    press("release-row");
     expect(scroll().dataset.scrollEnabled).toBe("false");
   });
 

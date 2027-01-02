@@ -92,8 +92,9 @@ export function terminalWorkerLogPath(paseoHome: string): string {
 }
 
 export function writeTerminalWorkerRecord(paseoHome: string, record: TerminalWorkerRecord): string {
-  const recordPath = terminalWorkerRecordPath(paseoHome, record.pid);
-  writePrivateFileAtomicSync(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+  const validated = TerminalWorkerRecordSchema.parse(record);
+  const recordPath = terminalWorkerRecordPath(paseoHome, validated.pid);
+  writePrivateFileAtomicSync(recordPath, `${JSON.stringify(validated, null, 2)}\n`);
   return recordPath;
 }
 
@@ -102,11 +103,12 @@ export async function writeTerminalCleanupRecord(
   paseoHome: string,
   record: TerminalWorkerRecord & { closing: NonNullable<TerminalWorkerRecord["closing"]> },
 ): Promise<string> {
-  if (!RECORD_ID_PATTERN.test(record.recordId)) {
-    throw new Error(`Terminal worker record id is not a file name: ${record.recordId}`);
+  const validated = TerminalWorkerRecordSchema.parse(record);
+  if (!RECORD_ID_PATTERN.test(validated.recordId)) {
+    throw new Error(`Terminal worker record id is not a file name: ${validated.recordId}`);
   }
-  const recordPath = terminalCleanupRecordPath(paseoHome, record.recordId);
-  await writePrivateFileAtomic(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+  const recordPath = terminalCleanupRecordPath(paseoHome, validated.recordId);
+  await writePrivateFileAtomic(recordPath, `${JSON.stringify(validated, null, 2)}\n`);
   return recordPath;
 }
 

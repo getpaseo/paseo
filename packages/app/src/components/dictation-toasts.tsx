@@ -43,6 +43,15 @@ function describeNotice(
           : t("message.dictation.transcriptionFailed"),
         variant: "error",
       };
+    case "input_fallback_disconnected":
+      return { message: t("message.dictation.input.switchedToPhoneMic"), variant: "warning" };
+    case "input_fallback_connect_failed":
+      return {
+        message: notice.deviceName
+          ? t("message.dictation.input.couldNotConnect", { device: notice.deviceName })
+          : t("message.dictation.input.switchedToPhoneMic"),
+        variant: "warning",
+      };
   }
 }
 

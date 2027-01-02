@@ -15,6 +15,7 @@ import {
   type AccessibilityRole,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type PointerEvent as RNPointerEvent,
 } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ActionScope } from "@/actions";
@@ -64,6 +65,9 @@ export interface ChatOutlineListProps {
   /** Where the surface goes in the rail's own coordinates. */
   position: { left: number; top: number; height: number };
   onJumpToPrompt: (seq: number) => void;
+  onSchedulePrefetch: (seq: number) => void;
+  onImmediatePrefetch: (seq: number) => void;
+  onCancelPrefetch: () => void;
 }
 
 interface ScrollRequest {
@@ -78,6 +82,9 @@ export function ChatOutlineList({
   interaction,
   position,
   onJumpToPrompt,
+  onSchedulePrefetch,
+  onImmediatePrefetch,
+  onCancelPrefetch,
 }: ChatOutlineListProps) {
   const { prompts, ticks } = outline;
   const { height } = position;
@@ -100,6 +107,7 @@ export function ChatOutlineList({
       if (event.key === "Enter" && focusedSeq !== null) {
         handleSelect(focusedSeq);
       } else if (event.key === "Escape") {
+        onCancelPrefetch();
         interaction.dismiss();
       } else {
         return false;
@@ -108,7 +116,7 @@ export function ChatOutlineList({
       event.stopPropagation();
       return true;
     },
-    [focusedSeq, handleSelect, interaction],
+    [focusedSeq, handleSelect, interaction, onCancelPrefetch],
   );
   const overlay = useOverlayRegistration({
     name: "paseo.chat-outline-list",
@@ -187,11 +195,20 @@ export function ChatOutlineList({
     [height, requestScroll],
   );
 
+  const handleListGapEnter = useCallback(() => {
+    onCancelPrefetch();
+    interaction.enterListGap();
+  }, [interaction, onCancelPrefetch]);
+  const handleListLeave = useCallback(() => {
+    onCancelPrefetch();
+    interaction.leaveList();
+  }, [interaction, onCancelPrefetch]);
   const handlePointerEnter = useCallback(() => {
+    onCancelPrefetch();
     followsRequestRef.current = false;
     setReaderRequest(null);
     interaction.enterList();
-  }, [interaction]);
+  }, [interaction, onCancelPrefetch]);
   // GPUI does not scroll a focused row into view as a browser does.
   const handleRowFocus = useCallback(
     (index: number, seq: number) => {
@@ -239,8 +256,8 @@ export function ChatOutlineList({
         <View
           ref={overlay.ref}
           style={[styles.frame, frameStyle]}
-          onPointerEnter={interaction.enterListGap}
-          onPointerLeave={interaction.leaveList}
+          onPointerEnter={handleListGapEnter}
+          onPointerLeave={handleListLeave}
         >
           <View
             testID="chat-outline-list"
@@ -274,6 +291,9 @@ export function ChatOutlineList({
                     onFocus={handleRowFocus}
                     onBlur={handleRowBlur}
                     onSelect={handleSelect}
+                    onSchedulePrefetch={onSchedulePrefetch}
+                    onImmediatePrefetch={onImmediatePrefetch}
+                    onCancelPrefetch={onCancelPrefetch}
                   />
                 );
               })}
@@ -306,6 +326,9 @@ interface ChatOutlineRowProps {
   onFocus: (index: number, seq: number) => void;
   onBlur: () => void;
   onSelect: (seq: number) => void;
+  onSchedulePrefetch: (seq: number) => void;
+  onImmediatePrefetch: (seq: number) => void;
+  onCancelPrefetch: () => void;
 }
 
 const ChatOutlineRow = memo(function ChatOutlineRow({
@@ -318,10 +341,24 @@ const ChatOutlineRow = memo(function ChatOutlineRow({
   onFocus,
   onBlur,
   onSelect,
+  onSchedulePrefetch,
+  onImmediatePrefetch,
+  onCancelPrefetch,
 }: ChatOutlineRowProps) {
   const isActive = useIsReadingWithin(outline, activePrompt, index, index + 1);
   const [isFocused, setIsFocused] = useState(false);
 
+  const handlePointerEnter = useCallback(
+    (event: RNPointerEvent) => {
+      if (event.nativeEvent.pointerType === "touch") return;
+      onSchedulePrefetch(prompt.seq);
+    },
+    [onSchedulePrefetch, prompt.seq],
+  );
+  const handlePressIn = useCallback(
+    () => onImmediatePrefetch(prompt.seq),
+    [onImmediatePrefetch, prompt.seq],
+  );
   const handlePress = useCallback(() => onSelect(prompt.seq), [onSelect, prompt.seq]);
   const handleFocus = useCallback(
     (event: unknown) => {
@@ -346,11 +383,10 @@ const ChatOutlineRow = memo(function ChatOutlineRow({
   const rowStyle = useCallback(
     ({ hovered }: { hovered?: boolean }) => [
       styles.row,
-      placement,
       Boolean(hovered) && styles.rowHovered,
       isFocused && styles.rowFocused,
     ],
-    [isFocused, placement],
+    [isFocused],
   );
   const renderContent = useCallback(
     ({ hovered }: { hovered?: boolean }) => (
@@ -377,20 +413,28 @@ const ChatOutlineRow = memo(function ChatOutlineRow({
   );
 
   return (
-    <PressHighlight
-      onPress={handlePress}
-      onFocus={handleFocus}
-      onBlur={handleBlur}
-      tabIndex={takesFocus ? 0 : -1}
-      role="option"
-      aria-selected={isActive}
-      accessibilityLabel={`${index + 1} of ${outline.prompts.length}: ${prompt.preview}`}
-      testID={`chat-outline-list-row-${prompt.seq}`}
-      style={rowStyle}
-      highlightStyle={styles.rowHovered}
+    <View
+      style={[styles.rowSlot, placement]}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={onCancelPrefetch}
     >
-      {renderContent}
-    </PressHighlight>
+      <PressHighlight
+        delayPressIn={0}
+        onPressIn={handlePressIn}
+        onPress={handlePress}
+        onFocus={handleFocus}
+        onBlur={handleBlur}
+        tabIndex={takesFocus ? 0 : -1}
+        role="option"
+        aria-selected={isActive}
+        accessibilityLabel={`${index + 1} of ${outline.prompts.length}: ${prompt.preview}`}
+        testID={`chat-outline-list-row-${prompt.seq}`}
+        style={rowStyle}
+        highlightStyle={styles.rowHovered}
+      >
+        {renderContent}
+      </PressHighlight>
+    </View>
   );
 });
 
@@ -413,11 +457,14 @@ const styles = StyleSheet.create((theme) => ({
   scroller: {
     flex: 1,
   },
-  row: {
+  rowSlot: {
     position: "absolute",
     left: 0,
     right: 0,
     height: CHAT_OUTLINE_LIST_ROW_HEIGHT,
+  },
+  row: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],

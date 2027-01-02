@@ -21,6 +21,7 @@ import {
   readAllTestAgentRecords,
 } from "../test-utils/agent-storage.js";
 import { AgentStorageTable } from "./agent-storage-table.js";
+import { createStoredAgentTimeline, timelineSchema } from "./timeline/index.js";
 import { buildConfigOverrides, buildSessionConfig } from "../persistence-hooks.js";
 import { buildDefaultCapabilities, createManagedAgent } from "./test-utils/managed-agent.js";
 
@@ -302,6 +303,89 @@ describe("AgentStorage", () => {
       { previous: "Second", next: null },
     ]);
     expect(await Promise.all(seen.map(({ stored }) => stored))).toEqual(["First", "Second", null]);
+  });
+
+  test("a failed record delete rolls back parent and child history before any cache eviction", async () => {
+    const database = openDaemonDatabase({
+      path: ":memory:",
+      modules: [agentStorageSchema, timelineSchema],
+      logger,
+    });
+    opened.push(database);
+    const records = openStorage(database);
+    const timeline = createStoredAgentTimeline(database);
+    const root = { agentId: "a" };
+    const child = { ...root, subagentId: "child" };
+    await records.upsert({ ...storedRecord("a"), workspaceId: "one" });
+    const before = await records.get("a");
+    const history = await Promise.all(
+      [root, child].map((scope) =>
+        timeline.create(scope, {
+          entries: [{ item: { type: "assistant_message", text: "saved" } }],
+        }),
+      ),
+    );
+    const removed: string[] = [];
+    records.onRecordChange(({ previous, next }) => {
+      if (previous && !next) removed.push(previous.id);
+    });
+    database.write((sql) =>
+      sql.exec(`CREATE TRIGGER reject_delete BEFORE DELETE ON agents
+        BEGIN SELECT RAISE(ABORT, 'record delete failed'); END`),
+    );
+
+    const removeWithTimeline = () =>
+      records.remove("a", (deleteRecord) => timeline.delete({ agentId: "a" }, deleteRecord));
+
+    await expect(removeWithTimeline()).rejects.toThrow("record delete failed");
+    expect(await records.get("a")).toBe(before);
+    expect(await records.listByWorkspaces(["one"])).toEqual([before]);
+    expect(await openStorage(database).get("a")).toEqual(before);
+    expect(removed).toEqual([]);
+    for (const [index, scope] of [root, child].entries()) {
+      expect(timeline.residentSize(scope)).toBe(1);
+      expect(await timeline.describe(scope)).toEqual(history[index]);
+      expect(await timeline.lastAssistantMessage(scope)).toBe("saved");
+    }
+
+    await expect(records.remove("a", async () => undefined)).rejects.toThrow(
+      "History deletion did not delete the agent record",
+    );
+    expect(await openStorage(database).get("a")).toEqual(before);
+
+    await records.setTitle("a", "retry");
+    expect((await openStorage(database).get("a"))?.title).toBe("retry");
+    database.write((sql) => sql.exec("DROP TRIGGER reject_delete"));
+    await Promise.all([removeWithTimeline(), removeWithTimeline()]);
+    expect(removed).toEqual(["a"]);
+    expect(await records.listByWorkspaces(["one"])).toEqual([]);
+    for (const scope of [root, child]) {
+      expect(timeline.residentSize(scope)).toBeNull();
+      expect(await timeline.describe(scope)).toBeNull();
+    }
+    records.abandonDelete("a");
+    await records.upsert(storedRecord("a"));
+    expect(await openStorage(database).get("a")).toBeNull();
+  });
+
+  test("overlapping uncommitted delete guards keep writes fenced until every guard is released", async () => {
+    const database = openDatabase();
+    const records = openStorage(database);
+    await records.upsert({ ...storedRecord("a"), title: "Saved" });
+
+    records.beginDelete("a");
+    records.beginDelete("a");
+    records.abandonDelete("a");
+
+    await records.upsert({ ...storedRecord("a"), title: "Stale" });
+    await records.setTitle("a", "Still fenced");
+    expect((await records.get("a"))?.title).toBe("Saved");
+    expect((await openStorage(database).get("a"))?.title).toBe("Saved");
+
+    records.abandonDelete("a");
+    await records.setTitle("a", "Fresh");
+    expect((await records.get("a"))?.title).toBe("Fresh");
+    expect((await openStorage(database).get("a"))?.title).toBe("Fresh");
   });
 
   test("a listener that throws does not fail the write", async () => {

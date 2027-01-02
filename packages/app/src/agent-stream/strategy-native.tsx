@@ -26,7 +26,10 @@ import {
   useSyncLayout,
 } from "@legendapp/list/react-native";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { useChatFindSelectedMessageId } from "@/agent-stream/chat-find";
+import {
+  useChatFindHasPendingJumpTarget,
+  useChatFindSelectedMessageId,
+} from "@/agent-stream/chat-find";
 import { useChatColumnRailPadding } from "@/chat-rail";
 import { useNativeSplashHold } from "@/native-splash";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
@@ -46,6 +49,7 @@ import {
   type EndHoldDistance,
 } from "./native-disclosure-hold";
 import {
+  END_PIN_FOLLOWS_VIEWPORT_RESIZE,
   EndPinnedScrollView,
   getInitialEndPinMode,
   type EndPinMode,
@@ -208,6 +212,14 @@ export function resolveNativeReplacementIndex(
   return replacementId !== undefined ? rowIndexById.get(replacementId) : undefined;
 }
 
+export function shouldEnableMvcp(input: {
+  isEndPinned: boolean;
+  hasPendingJumpTarget: boolean;
+  isJumpSettling: boolean;
+}): boolean {
+  return !input.isEndPinned && !input.hasPendingJumpTarget && !input.isJumpSettling;
+}
+
 export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometry): {
   width: number;
   height: number;
@@ -263,6 +275,7 @@ function NativeStreamViewport(
     baseListContentContainerStyle,
     bottomOverlayInset = 0,
     bottomControlCover = 0,
+    hasPendingJumpTarget: hasPendingOutlineJumpTarget = false,
     strategy,
     afterPaint,
     resolveEndPinMode,
@@ -446,6 +459,7 @@ function NativeStreamViewport(
       bottomControlCover,
     }),
   );
+  const [isJumpSettling, setIsJumpSettling] = useState(false);
   const [messageJump] = useState(() =>
     createNativeMessageJump({
       getList: () => listRef.current,
@@ -453,6 +467,7 @@ function NativeStreamViewport(
       getGeometry: getPositionGeometry,
       requestFrame: (callback) => requestAnimationFrame(callback),
       cancelFrame: (frameId) => cancelAnimationFrame(frameId),
+      onActiveChange: setIsJumpSettling,
     }),
   );
   useEffect(() => () => messageJump.cancel(), [agentId, messageJump]);
@@ -502,6 +517,7 @@ function NativeStreamViewport(
       });
     },
     scrollToBottom,
+    endPinFollowsViewportResize: END_PIN_FOLLOWS_VIEWPORT_RESIZE,
   });
 
   const [rowLayoutSyncRegistry] = useState<RowLayoutSyncRegistry>(() => new Map());
@@ -627,9 +643,16 @@ function NativeStreamViewport(
   }
   const pinsEnd = endPinMode === "following";
   const initialPinsEnd = endPinMode === "initial";
+  const hasPendingFindJumpTarget = useChatFindHasPendingJumpTarget();
+  const hasPendingJumpTarget = hasPendingOutlineJumpTarget || hasPendingFindJumpTarget;
+  const mvcpEnabled = shouldEnableMvcp({
+    isEndPinned,
+    hasPendingJumpTarget,
+    isJumpSettling,
+  });
   const maintainVisibleContentPosition = useMemo(
-    () => (isEndPinned ? false : { data: true, size: true, shouldRestorePosition }),
-    [isEndPinned, shouldRestorePosition],
+    () => (mvcpEnabled ? { data: true, size: true, shouldRestorePosition } : false),
+    [mvcpEnabled, shouldRestorePosition],
   );
   // A new identity re-renders LegendList's scroll component, which is how the pin follows the mode.
   const renderScrollComponent = useCallback(
@@ -706,37 +729,38 @@ function NativeStreamViewport(
     return { keys: selected.map((row) => row.id) };
   }, [chatFindMessageId, rows]);
 
-  useEffect(() => {
-    const handle: StreamViewportHandle = {
-      scrollToBottom: (reason = "jump-to-bottom") => {
-        messageJump.cancel();
-        bottomAnchorController.requestLocalAnchor({
-          agentId,
-          reason,
-        });
-      },
-      prepareForViewportChange: () => {
-        bottomAnchorController.prepareForStickyViewportChange();
-      },
+  const scrollViewportToBottom = useStableEvent(
+    (reason: Parameters<StreamViewportHandle["scrollToBottom"]>[0] = "jump-to-bottom") => {
+      messageJump.cancel();
+      bottomAnchorController.requestLocalAnchor({
+        agentId,
+        reason,
+      });
+    },
+  );
+  const prepareViewportForChange = useStableEvent(() => {
+    bottomAnchorController.prepareForStickyViewportChange();
+  });
+  const viewportHandle = useMemo<StreamViewportHandle>(
+    () => ({
+      scrollToBottom: scrollViewportToBottom,
+      prepareForViewportChange: prepareViewportForChange,
       holdRow,
       collapseRow,
       scrollToMessage,
-    };
-    viewportRef.current = handle;
+    }),
+    [collapseRow, holdRow, prepareViewportForChange, scrollToMessage, scrollViewportToBottom],
+  );
+  // Keep one stable handle in viewportRef while mounted so layout-effect cleanups never null it
+  // out before child DisclosureRow layout effects run.
+  useLayoutEffect(() => {
+    viewportRef.current = viewportHandle;
     return () => {
-      if (viewportRef.current === handle) {
+      if (viewportRef.current === viewportHandle) {
         viewportRef.current = null;
       }
     };
-  }, [
-    agentId,
-    bottomAnchorController,
-    collapseRow,
-    holdRow,
-    messageJump,
-    scrollToMessage,
-    viewportRef,
-  ]);
+  }, [viewportHandle, viewportRef]);
 
   // The scroll-to-bottom button shows whenever following would not resume on its own. A detached
   // list resumes only from the end, so the button shows anywhere short of it. While following, the
@@ -804,11 +828,12 @@ function NativeStreamViewport(
   });
 
   useLayoutEffect(() => {
-    if (isEndPinned || !isListPlacedRef.current || disclosureHold.anchorRowId() !== null) {
-      lastReadingAnchorRef.current =
-        isEndPinned || !isListPlacedRef.current
-          ? null
-          : (listRef.current?.anchorVisibleContent({ hold: false }) ?? null);
+    if (!mvcpEnabled || !isListPlacedRef.current) {
+      lastReadingAnchorRef.current = null;
+      return;
+    }
+    if (disclosureHold.anchorRowId() !== null) {
+      lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
       return;
     }
     const previousAnchor = lastReadingAnchorRef.current;
@@ -825,7 +850,7 @@ function NativeStreamViewport(
       });
     }
     lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
-  }, [disclosureHold, isEndPinned, readingRowReplacements, rowIndexById, rows]);
+  }, [disclosureHold, mvcpEnabled, readingRowReplacements, rowIndexById, rows]);
 
   const handleScroll = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;

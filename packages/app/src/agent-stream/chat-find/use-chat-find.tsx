@@ -16,7 +16,12 @@ import { usePaneFocus } from "@/panels/pane-context";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelinePromptJump } from "@/timeline/timeline-sync-plan";
-import { ChatFindModel, type ChatFindFailure, type ChatFindOperations } from "./model";
+import {
+  ChatFindModel,
+  isFindJumpTargetLoaded,
+  type ChatFindFailure,
+  type ChatFindOperations,
+} from "./model";
 import type { ChatFindProps } from "./types";
 
 const FAILURE_TEXT: Record<ChatFindFailure, string> = {
@@ -45,6 +50,7 @@ export function useChatFind(
   canOpen: boolean;
   open(): boolean;
   selectedItemId: string | null;
+  hasPendingJumpTarget: boolean;
   /** How much of the top of the chat the widget covers. */
   coverHeight: number;
   bar: ReactNode;
@@ -125,10 +131,15 @@ export function useChatFind(
       )}
     </View>
   ) : null;
+  const hasPendingJumpTarget =
+    state.pendingJump !== null &&
+    (epoch === null || state.pendingJump.epoch === epoch) &&
+    isFindJumpTargetLoaded(items, state.pendingJump);
   return {
     canOpen: active && isInteractive,
     open,
     selectedItemId: state.selectedItemId,
+    hasPendingJumpTarget,
     coverHeight,
     bar,
   };

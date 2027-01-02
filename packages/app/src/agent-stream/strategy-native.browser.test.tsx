@@ -25,9 +25,13 @@ import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
 import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
 import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
-import { ChatFindSelectionProvider } from "@/agent-stream/chat-find";
+import { ChatFindPendingJumpProvider, ChatFindSelectionProvider } from "@/agent-stream/chat-find";
 import { StreamTopCoverProvider, StreamTopOverlayProvider } from "./top-overlay";
-import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
+import {
+  computeEstimatedNativeListSize,
+  createNativeStreamStrategy,
+  shouldEnableMvcp,
+} from "./strategy-native";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -226,6 +230,8 @@ describe("NativeStreamViewport", () => {
     topOverlayInset?: number;
     topCoverHeight?: number;
     findSelectedMessageId?: string | null;
+    findPendingJumpTarget?: boolean;
+    hasPendingJumpTarget?: boolean;
   }) {
     const viewportRef = options.viewportRef ?? createRef<StreamViewportHandle | null>();
     const rowStyle = options.rowStyle ?? ROW_STYLE;
@@ -237,17 +243,20 @@ describe("NativeStreamViewport", () => {
               <StreamTopOverlayProvider value={options.topOverlayInset ?? 0}>
                 <StreamTopCoverProvider value={options.topCoverHeight ?? 0}>
                   <ChatFindSelectionProvider value={options.findSelectedMessageId ?? null}>
-                    {renderNativeViewport({
-                      strategy: options.strategy,
-                      viewportRef,
-                      agentId: options.agentId,
-                      rows: options.rows,
-                      rowStyle,
-                      onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
-                      onNearBottomChange: options.onNearBottomChange,
-                      onReadingPositionChange: options.onReadingPositionChange,
-                      onRenderRow: options.onRenderRow,
-                    })}
+                    <ChatFindPendingJumpProvider value={options.findPendingJumpTarget ?? false}>
+                      {renderNativeViewport({
+                        strategy: options.strategy,
+                        viewportRef,
+                        agentId: options.agentId,
+                        rows: options.rows,
+                        rowStyle,
+                        hasPendingJumpTarget: options.hasPendingJumpTarget,
+                        onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
+                        onNearBottomChange: options.onNearBottomChange,
+                        onReadingPositionChange: options.onReadingPositionChange,
+                        onRenderRow: options.onRenderRow,
+                      })}
+                    </ChatFindPendingJumpProvider>
                   </ChatFindSelectionProvider>
                 </StreamTopCoverProvider>
               </StreamTopOverlayProvider>
@@ -430,11 +439,15 @@ describe("NativeStreamViewport", () => {
     let isNearBottom = true;
     let rows = makeRows(ROW_COUNT);
     let findSelectedMessageId: string | null = null;
+    let findPendingJumpTarget = false;
+    let hasPendingJumpTarget = false;
     let topCoverHeight = options.topCoverHeight;
     const render = (nextRows: StreamItem[] = rows) => {
       rows = nextRows;
       return renderMountedHistory({
         findSelectedMessageId,
+        findPendingJumpTarget,
+        hasPendingJumpTarget,
         strategy,
         viewportRef,
         agentId: options.agentId,
@@ -460,6 +473,11 @@ describe("NativeStreamViewport", () => {
       findSelectedMessageId = messageId;
       return render();
     };
+    const setJumpPending = (next: { outline?: boolean; find?: boolean; rows?: StreamItem[] }) => {
+      if (next.outline !== undefined) hasPendingJumpTarget = next.outline;
+      if (next.find !== undefined) findPendingJumpTarget = next.find;
+      return render(next.rows ?? rows);
+    };
     const coverTop = (height: number) => {
       topCoverHeight = height;
       return render();
@@ -468,6 +486,7 @@ describe("NativeStreamViewport", () => {
       render,
       coverTop,
       selectInFind,
+      setJumpPending,
       scroller,
       handle,
       isNearBottom: () => isNearBottom,
@@ -558,6 +577,44 @@ describe("NativeStreamViewport", () => {
     expect(rowTop("msg-5")).toBe(8);
   });
 
+  it("keeps detached reading position anchored on prepend unless an outline or find jump target is pending", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-mvcp-gate" });
+    const baseRows = makeRows(ROW_COUNT);
+    await act(async () => timeline.handle().scrollToMessage("msg-5"));
+    await expect.poll(() => rowTop("msg-5")).toBe(8);
+    await waitForCommitsToStop();
+    expect(timeline.readingRowId()).toBe("msg-5");
+
+    // Detached with no pending jump target (manual scroll-up / network wait) -> MVCP keeps the
+    // list's reading position anchored on the same row. (react-native-web ignores native scroll
+    // adjustments on the DOM element, so readingRowId observes LegendList's own offset.)
+    const batch1 = [...makeRows(5, "page1-"), ...baseRows];
+    await timeline.setJumpPending({ outline: false, find: false, rows: batch1 });
+    await waitForCommitsToStop();
+    expect(timeline.readingRowId()).toBe("msg-5");
+
+    // Outline jump target arrives -> MVCP is skipped, so the reading row shifts to the prepended rows.
+    const batch2 = [...makeRows(5, "page2-"), ...batch1];
+    await timeline.setJumpPending({ outline: true, find: false, rows: batch2 });
+    await waitForCommitsToStop();
+    expect(timeline.readingRowId()).toBe("msg-0");
+
+    // Chat find jump target arrives -> MVCP is skipped, so the reading row shifts again.
+    const batch3 = [...makeRows(5, "page3-"), ...batch2];
+    await timeline.setJumpPending({ outline: false, find: true, rows: batch3 });
+    await waitForCommitsToStop();
+    expect(timeline.readingRowId()).toBe("page1-0");
+
+    // Cleared -> detached MVCP keeps the reading row anchored across another prepend.
+    await timeline.setJumpPending({ outline: false, find: false, rows: batch3 });
+    await waitForCommitsToStop();
+    const anchoredRow = timeline.readingRowId();
+    const batch4 = [...makeRows(5, "page4-"), ...batch3];
+    await timeline.setJumpPending({ outline: false, find: false, rows: batch4 });
+    await waitForCommitsToStop();
+    expect(timeline.readingRowId()).toBe(anchoredRow);
+  });
+
   it("stops following the end after a jump until the reader jumps to the bottom", async () => {
     const timeline = await renderTimeline({ agentId: "agent-jump-detach" });
     const atEnd = timeline.scroller.scrollTop;
@@ -590,6 +647,7 @@ describe("NativeStreamViewport", () => {
       await act(async () => {
         timeline.handle().scrollToMessage("msg-5");
         triggerScrollDragEvent(timeline.scroller, "onScrollBeginDrag");
+        timeline.scroller.scrollTop = before;
       });
       await passFrames(30);
 
@@ -633,6 +691,7 @@ describe("NativeStreamViewport", () => {
       await act(async () => {
         timeline.handle().scrollToMessage("msg-5");
         triggerScrollDragEvent(timeline.scroller, "onMomentumScrollBegin");
+        timeline.scroller.scrollTop = before;
       });
       await passFrames(30);
 
@@ -1126,6 +1185,39 @@ describe("NativeStreamViewport", () => {
       pinObserver.disconnect();
       (Platform as { OS: string }).OS = originalOS;
     }
+  });
+});
+
+describe("shouldEnableMvcp", () => {
+  it("enables MVCP only when detached with no pending jump target and no active jump settle", () => {
+    expect(
+      shouldEnableMvcp({
+        isEndPinned: false,
+        hasPendingJumpTarget: false,
+        isJumpSettling: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldEnableMvcp({
+        isEndPinned: true,
+        hasPendingJumpTarget: false,
+        isJumpSettling: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldEnableMvcp({
+        isEndPinned: false,
+        hasPendingJumpTarget: true,
+        isJumpSettling: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldEnableMvcp({
+        isEndPinned: false,
+        hasPendingJumpTarget: false,
+        isJumpSettling: true,
+      }),
+    ).toBe(false);
   });
 });
 

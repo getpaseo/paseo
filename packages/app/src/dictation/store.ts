@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { AudioCaptureStartFailure } from "@/audio";
+import type { AudioCaptureStartFailure, DictationAudioInputFallback } from "@/audio";
 import type { OutputMute } from "@/audio/output-mute";
 import type { LocalFilePayload } from "@/utils/save-local-file";
 import type {
@@ -40,6 +40,10 @@ export interface DictationStoreDeps {
   ) => () => void;
   /** Drafts share their input's key; see `DictationTarget.key`. */
   appendToDraft: (input: { draftKey: string; text: string }) => void;
+  /** Optional platform audio-input fallback stream (disconnect / Bluetooth connect failure). */
+  subscribeInputFallback?: (
+    listener: (fallback: DictationAudioInputFallback) => void,
+  ) => () => void;
 }
 
 /** What is being dictated to. It outlives the composer that shows it. */
@@ -62,6 +66,7 @@ export interface StartDictationInput {
   target: DictationTarget;
   serverId: string;
   muteOutput: boolean;
+  inputDeviceId?: string | null;
 }
 
 export interface DictationComposer {
@@ -132,6 +137,18 @@ export function selectIsCapturePaused(state: DictationStoreState): boolean {
   return targetKey !== null && selectDictation(state, targetKey).status.kind === "paused";
 }
 
+/** Calls `onStart` as a dictation takes the microphone, before the microphone opens. */
+export function subscribeDictationStart(
+  store: Pick<DictationStore, "subscribe">,
+  onStart: () => void,
+): () => void {
+  return store.subscribe((state, previous) => {
+    if (previous.activeCaptureTargetKey === null && state.activeCaptureTargetKey !== null) {
+      onStart();
+    }
+  });
+}
+
 export function createDictationStore(deps: DictationStoreDeps): DictationStore {
   const state = createStore<DictationStoreState>(() => ({
     activeCaptureTargetKey: null,
@@ -153,6 +170,17 @@ export function createDictationStore(deps: DictationStoreDeps): DictationStore {
       listener(notice);
     }
   }
+
+  deps.subscribeInputFallback?.((fallback) => {
+    if (microphone.getHolderKey() === null) {
+      return;
+    }
+    notify(
+      fallback.reason === "connect_failed"
+        ? { kind: "input_fallback_connect_failed", deviceName: fallback.deviceName }
+        : { kind: "input_fallback_disconnected" },
+    );
+  });
 
   function publishSession(session: TargetDictationSession): void {
     state.setState(({ sessionsByTargetKey }) => ({
@@ -213,7 +241,7 @@ export function createDictationStore(deps: DictationStoreDeps): DictationStore {
     getInitialState: state.getInitialState,
     subscribe: state.subscribe,
 
-    async start({ target, serverId, muteOutput }) {
+    async start({ target, serverId, muteOutput, inputDeviceId }) {
       const targetKey = target.key;
       if (sessions.has(targetKey)) {
         return null;
@@ -225,6 +253,7 @@ export function createDictationStore(deps: DictationStoreDeps): DictationStore {
       const session = new DictationSession({
         targetKey,
         muteOutput,
+        inputDeviceId,
         microphone,
         subscribeClient: (listener) => deps.subscribeHostClient(serverId, listener),
         saveLocalFile: deps.saveLocalFile,

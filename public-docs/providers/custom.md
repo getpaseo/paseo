@@ -1,22 +1,22 @@
 ---
 title: Custom providers
-description: Configure custom providers, alternative endpoints, multiple provider profiles, custom binaries, and ACP agents in ~/.paseo/config.json.
+description: Configure custom providers, alternative endpoints, multiple provider accounts, custom binaries, and ACP agents in Settings or ~/.paseo/config.json.
 nav: Custom providers
-order: 132
+order: 133
 category: Features
 ---
 
 # Custom providers
 
-Configure custom providers, binary overrides, and unlisted ACP agents under `agents.providers` in [`~/.paseo/config.json`](/docs/reference/configuration#configjson). Anything beyond the built-in [providers](/docs/providers) lives there. You can:
+Add extra accounts, ACP agents, and custom commands from **Settings → your host → Providers**, or configure overrides under `agents.providers` in [`~/.paseo/config.json`](/docs/reference/configuration#configjson). Anything beyond the built-in [providers](/docs/providers) lives there. You can:
 
+- **Add multiple accounts or profiles**: duplicate a built-in provider in Settings with its own config folder and credentials, or define separate entries in `config.json`.
 - **Extend** a built-in provider to point at a different API, such as Z.AI, Alibaba Cloud Qwen, a proxy, or a self-hosted endpoint.
-- **Add multiple provider profiles**: create separate entries against the same underlying provider with different credentials or curated model lists.
 - **Override the binary**: run a nightly build, a wrapper script, or a Docker image instead of the installed CLI.
-- **Add ACP agents**: register Gemini CLI, Qwen Code, or any agent that speaks the Agent Client Protocol over stdio.
+- **Add ACP agents**: install from the registry or add a custom command in Settings, or register any stdio Agent Client Protocol agent in `config.json`.
 - **Disable** a provider that you do not use.
 
-After editing `~/.paseo/config.json`, run `paseo reload`. Provider changes apply to future launches without restarting the daemon.
+Changes saved in **Settings → your host → Providers** apply to future launches without restarting the daemon. After editing `~/.paseo/config.json` by hand, run `paseo reload`.
 
 Provider IDs must be lowercase alphanumeric with hyphens (`/^[a-z][a-z0-9-]*$/`). A new custom provider requires `extends` (a built-in provider ID or `"acp"`) and a `label`. To override a bundled provider plugin, use its provider ID and omit `extends`. For [Muse Code](/docs/providers/muse-code), set command or environment overrides under `agents.providers.muse`.
 
@@ -115,6 +115,29 @@ Alibaba Cloud's coding plan routes Claude Code to Qwen models through an Anthrop
 ## Multiple profiles
 
 Create as many entries as you need against the same built-in provider. Each entry appears as a separate provider option in the app with its own credentials and model list.
+
+### Add an account in Settings
+
+For most setups, add and manage extra accounts directly in **Settings → your host → Providers**:
+
+1. Select **Add provider**, choose **Duplicate one of your providers**, pick a **Provider**, enter a **Name**, and select **Create**. You can also open a built-in or plugin provider's action menu and select **Duplicate** (ACP command providers do not offer **Duplicate**).
+2. Paseo writes the new entry to `config.json` and opens its page.
+3. Configure the provider's settings and select **Save** to apply them.
+
+For **Claude** and **Codex** instances, the provider page includes dedicated multi-account controls:
+
+- **Config folder:** Choose **Managed** (creates an isolated folder at `$PASEO_HOME/providers/<id>/` that Paseo deletes when you remove the provider) or a distinct **Custom** folder (uses a folder path you manage yourself and keeps it when you remove the provider) whenever you want a separate CLI login. **Default** shares your main `~/.claude` or `~/.codex` folder and login.
+- **Share instructions and skills:** Available when **Config folder** is **Managed**. Links your main instructions, skills, and rules into the managed folder without sharing logins or session state.
+- **Credential source** and **Base URL:** Choose **CLI login**, **API key**, or (for Claude) **OAuth token**, and optionally set a custom endpoint. API keys and OAuth tokens saved in Settings live in `$PASEO_HOME/paseo.db`, not in `config.json`.
+- **Sign in from a terminal:** When **Credential source** is **CLI login**, Paseo shows the sign-in command to run on the daemon host. With **Managed** or **Custom**, the command sets the directory environment variables so the login applies only to that account. With **Default**, it runs the plain CLI login command and replaces your main CLI login.
+
+You can also add environment variables under **Advanced**, and rename, disable, or remove the provider from its action menu. Removing a provider deletes its `config.json` entry, its saved secrets in `paseo.db`, and any managed folder under `$PASEO_HOME/providers/<id>/` (and for macOS managed Claude instances, its Keychain login item).
+
+See [Multiple Claude accounts](/docs/providers/claude-code#multiple-claude-accounts) and [Multiple Codex accounts](/docs/providers/codex#multiple-codex-accounts) for provider-specific details.
+
+### Configure multiple profiles in config.json
+
+You can also declare multiple entries by hand in `~/.paseo/config.json`:
 
 ```json
 {
