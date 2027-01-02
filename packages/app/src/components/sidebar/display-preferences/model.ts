@@ -23,7 +23,9 @@ import { DEFAULT_SIDEBAR_ROW_ITEMS, type SidebarRowItem, type SidebarRowItems } 
 export type SidebarTrailingChoice = Exclude<SidebarWorkspaceTrailing, "none">;
 
 export interface SidebarDisplayPreferences {
+  showActivity: boolean;
   showBackground: boolean;
+  toggleActivity: () => void;
   toggleBackground: () => void;
   grouping: SidebarGroupMode;
   workspaceSort: SidebarSort;
@@ -63,7 +65,9 @@ export interface SidebarDisplayPreferences {
  * this for a value and set it; where it lands is this module's problem.
  */
 export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
+  const showActivity = useSidebarViewStore((state) => state.showActivity);
   const showBackground = useSidebarViewStore((state) => state.showBackground);
+  const toggleActivity = useSidebarViewStore((state) => state.toggleActivity);
   const toggleBackground = useSidebarViewStore((state) => state.toggleBackground);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const setWorkspaceSort = useSidebarViewStore((state) => state.setWorkspaceSort);
@@ -144,7 +148,9 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
 
   return useMemo(
     () => ({
+      showActivity,
       showBackground,
+      toggleActivity,
       toggleBackground,
       grouping,
       workspaceSort,
@@ -172,7 +178,9 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       clearLabelFilter,
     }),
     [
+      showActivity,
       showBackground,
+      toggleActivity,
       toggleBackground,
       grouping,
       workspaceSort,

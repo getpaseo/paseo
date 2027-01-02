@@ -107,6 +107,7 @@ function buildReuseIndex(previous: SidebarProjection | undefined): ProjectionReu
   for (const section of previous.sections) {
     visit(section);
   }
+  if (previous.activity) visit(previous.activity);
   return { sections, rows };
 }
 
@@ -737,6 +738,7 @@ export function buildSidebarProjection(
 
   const finalSections =
     previous && areArraysShallowEqual(previous.sections, sections) ? previous.sections : sections;
+  const activity = buildActivitySection({ input, reuse, rows });
   const scrollTestID =
     input.groupMode === "project"
       ? "sidebar-project-workspace-list-scroll"
@@ -745,6 +747,7 @@ export function buildSidebarProjection(
   if (
     previous &&
     previous.sections === finalSections &&
+    previous.activity === activity &&
     previous.shortcuts === shortcuts &&
     previous.scrollTestID === scrollTestID
   ) {
@@ -753,9 +756,100 @@ export function buildSidebarProjection(
 
   return {
     sections: finalSections,
+    activity,
     shortcuts,
     scrollTestID,
   };
+}
+
+/** The fold key of the Activity section; its status groups fold under `activity:<bucket>`. */
+export const ACTIVITY_GROUP_KEY = "activity";
+
+/**
+ * Every visible non-done workspace, pinned ones included, grouped by the Status grouping's
+ * buckets. Archiving rows leave at once. Null when off, outside Project grouping, or empty.
+ */
+function buildActivitySection(args: {
+  input: ProjectionInput;
+  reuse: ProjectionReuseIndex;
+  rows: RowBuilders;
+}): SidebarSection | null {
+  const { input, reuse, rows } = args;
+  if (!input.showActivity || input.groupMode !== "project") return null;
+  const active = Array.from(input.workspaceEntriesByKey.values()).filter(
+    (entry) => entry.statusBucket !== "done" && !entry.archivingAt,
+  );
+  if (active.length === 0) return null;
+  const groups = buildStatusGroups(active, input.projectNamesByViewKey, input.t);
+  const collapsed = input.collapsedWorkspaceGroupKeys.has(ACTIVITY_GROUP_KEY);
+  const sectionKey = "section:activity";
+  const title = input.t("sidebar.display.activityTitle");
+  const items = groups.map((group) => {
+    const key = `${ACTIVITY_GROUP_KEY}:${group.bucket}`;
+    const groupCollapsed = input.collapsedWorkspaceGroupKeys.has(key);
+    return reuseSection(reuse, {
+      key,
+      orderKey: null,
+      expandKey: key,
+      layout: "group",
+      header: {
+        level: "group",
+        title: group.label,
+        label: input.t("sidebar.statusGroupAccessibility", { label: group.label }),
+        mark: { kind: "bucket", bucket: group.bucket },
+        fold: { kind: "group", key },
+        collapsed: groupCollapsed,
+        chevron: "trailing",
+        displayMenu: false,
+        create: null,
+        menu: null,
+        testID: `sidebar-activity-group-${group.bucket}`,
+      },
+      rows: partitionSidebarGroupRows({
+        items: group.rows,
+        collapsed: groupCollapsed,
+        expanded: input.expanded.has(key),
+        policy: STATUS_GROUP_VISIBILITY_POLICY,
+        toRow: (entry) => rows.fromEntry(key, entry),
+        order: null,
+        listTestID: `sidebar-activity-rows-${group.bucket}`,
+        moreTestID: `sidebar-activity-show-more-${group.bucket}`,
+        leadingListTestID: `sidebar-activity-rows-${group.bucket}`,
+      }),
+      body: EMPTY_BLOCKS,
+    });
+  });
+  return reuseSection(reuse, {
+    key: sectionKey,
+    orderKey: null,
+    expandKey: null,
+    layout: "section",
+    testID: "sidebar-activity",
+    header: {
+      level: "section",
+      title,
+      label: title,
+      mark: null,
+      fold: { kind: "group", key: ACTIVITY_GROUP_KEY },
+      collapsed,
+      chevron: "afterTitle",
+      ruled: false,
+      showRule: false,
+      displayMenu: false,
+      create: null,
+      menu: null,
+      testID: "sidebar-activity-header",
+    },
+    // A folded Activity still shows the active workspace, as the folded project sections do.
+    rows: collapsed
+      ? {
+          kind: "collapsed",
+          hiddenItems: active.map((entry) => rows.fromEntry(sectionKey, entry)),
+        }
+      : null,
+    body: collapsed ? EMPTY_BLOCKS : [{ kind: "sections", items, order: null }],
+    bodySpacing: { first: "groupHeader" },
+  });
 }
 
 function makeWorkspacesHeader(input: {
