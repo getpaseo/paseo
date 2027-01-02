@@ -726,6 +726,7 @@ async function openSession(
       mutationLane: Promise.resolve(),
     });
     state.emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+    runtime.markReady();
   } catch (error) {
     await runtime.close();
     throw error;
@@ -942,7 +943,9 @@ class AcpRuntime {
   private readonly subagents: AcpSubagentSessions;
   private readonly childSessions = new Map<string, ChildSessionState>();
   private readonly openedSubagentIds = new Set<string>();
-  private readonly pendingSubagentEvents: SessionTreeEvent[] = [];
+  private readonly pendingReplaySubagentEvents: SessionTreeEvent[] = [];
+  private readonly pendingLiveSubagentEvents: SessionTreeEvent[] = [];
+  private readyEmitted = false;
   private sessionTree: ObserverSessionTree | null = null;
   private rootCwd: string;
   /**
@@ -1137,7 +1140,8 @@ class AcpRuntime {
         (message) => this.shouldBypassSessionUpdateRouter(message),
         (message) => this.observeWireMessage(message),
         options.options.acpOptions?.loadReplayEndsAtResponse ||
-          options.options.acpOptions?.deferTurnOnRunningTools
+          options.options.acpOptions?.deferTurnOnRunningTools ||
+          (this.acpSubagentsEnabled && !options.options.acpOptions?.loadReplayQuietPeriodMs)
           ? (message) => {
               const load = this.orderedLoad;
               if (
@@ -1286,9 +1290,10 @@ class AcpRuntime {
       this.sessionTree = new ObserverSessionTree(input.sessionId, (reason) => {
         this.reportObserverDrop(reason);
       });
-      this.flushPendingSubagentEvents();
+      this.flushPendingReplaySubagentEvents();
     } else {
-      this.pendingSubagentEvents.length = 0;
+      this.pendingReplaySubagentEvents.length = 0;
+      this.pendingLiveSubagentEvents.length = 0;
     }
     this.startSessionObservers(input, sessionCapabilities, isLoadedReplay);
     this.releaseOrderedLoad(true);
@@ -1357,7 +1362,10 @@ class AcpRuntime {
       this.subagents.beginReplay();
     }
     this.replayWindow = input.history === "replay" ? "replay" : "skip";
-    const load = this.loadReplayEndsAtResponse ? beginOrderedLoad(this.notificationLane) : null;
+    const usesOrderedLoad =
+      this.loadReplayEndsAtResponse ||
+      (this.acpSubagentsEnabled && !this.options.options.acpOptions?.loadReplayQuietPeriodMs);
+    const load = usesOrderedLoad ? beginOrderedLoad(this.notificationLane) : null;
     this.orderedLoad = load;
     const response = await this.withAuthentication(() => {
       // A refused attempt's response must not count as the end of the history.
@@ -2752,18 +2760,25 @@ class AcpRuntime {
     );
   }
 
+  private shouldSkipSubagentUpdate(): boolean {
+    return this.replayWindow === "skip" && this.subagents.isReplaying;
+  }
+
   private sessionUpdate(notification: SessionNotification, wireSeq: number): void {
     if (notification.sessionId !== this.nativeSessionId) return;
     if (this.replayWindow && !this.orderedLoad && isReplayHistoryUpdate(notification.update)) {
       this.lastLoadHistoryAt = performance.now();
     }
+    if (
+      !this.shouldSkipSubagentUpdate() &&
+      this.handleSubagentCoordinatorUpdate(notification.sessionId, notification.update)
+    ) {
+      return;
+    }
     if (this.replayWindow === "skip") {
       if (isSessionStateUpdate(notification.update)) {
         this.reduceStateUpdate(notification.update, wireSeq);
       }
-      return;
-    }
-    if (this.handleSubagentCoordinatorUpdate(notification.sessionId, notification.update)) {
       return;
     }
     if (this.acpSubagentsEnabled) {
@@ -2802,7 +2817,7 @@ class AcpRuntime {
     if (this.replayWindow && !this.orderedLoad && isReplayHistoryUpdate(update)) {
       this.lastLoadHistoryAt = performance.now();
     }
-    if (this.replayWindow === "skip") return;
+    if (this.shouldSkipSubagentUpdate()) return;
     if (this.handleSubagentCoordinatorUpdate(childSessionId, update)) return;
     this.subagents.flushSession(childSessionId);
     const child = this.childSessionState(childSessionId);
@@ -3622,7 +3637,16 @@ class AcpRuntime {
         fallbackChunkIds: this.fallbackChunkIds,
         row,
       });
-      this.emit({ type: "timeline.item", sessionId: this.options.boundarySessionId, item });
+      const event: SessionTreeEvent = {
+        type: "timeline.item",
+        sessionId: this.options.boundarySessionId,
+        item,
+      };
+      if (!this.subagents.isReplaying && !this.readyEmitted) {
+        this.emitSubagentEvent(event);
+      } else {
+        this.emit(event);
+      }
       return;
     }
     const child = this.childSessionState(childSessionId);
@@ -3650,11 +3674,28 @@ class AcpRuntime {
     return nonAssistantSubagentRowItem(`acp-subagent-row:${++this.messageSequence}`, row);
   }
 
+  /** Releases live subagent events buffered during open after `session.ready` is emitted. */
+  markReady(): void {
+    this.readyEmitted = true;
+    if (!this.sessionTree || this.pendingLiveSubagentEvents.length === 0) return;
+    for (const event of this.pendingLiveSubagentEvents.splice(0)) {
+      for (const admitted of this.sessionTree.admit(event)) {
+        this.emit(admitted);
+      }
+    }
+  }
+
   private emitSubagentEvent(event: SessionTreeEvent): void {
+    if (!this.subagents.isReplaying && !this.readyEmitted) {
+      // Live child updates arriving during session/resume or right after session/load must stay
+      // strictly after session.ready so the host never misclassifies them as replayed history.
+      this.pendingLiveSubagentEvents.push(event);
+      return;
+    }
     if (!this.sessionTree) {
       // Child replay arrives before root session.opened; hold until root opens so the
       // plugin host validates parentSessionId against the root's negotiated capabilities.
-      this.pendingSubagentEvents.push(event);
+      this.pendingReplaySubagentEvents.push(event);
       return;
     }
     for (const admitted of this.sessionTree.admit(event)) {
@@ -3662,9 +3703,9 @@ class AcpRuntime {
     }
   }
 
-  private flushPendingSubagentEvents(): void {
-    if (!this.sessionTree || this.pendingSubagentEvents.length === 0) return;
-    for (const event of this.pendingSubagentEvents.splice(0)) {
+  private flushPendingReplaySubagentEvents(): void {
+    if (!this.sessionTree || this.pendingReplaySubagentEvents.length === 0) return;
+    for (const event of this.pendingReplaySubagentEvents.splice(0)) {
       for (const admitted of this.sessionTree.admit(event)) {
         this.emit(admitted);
       }

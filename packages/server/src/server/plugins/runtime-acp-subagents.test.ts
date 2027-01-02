@@ -36,6 +36,18 @@ async function findSubagentById(manager: AgentManager, agentId: string, subagent
   return list.find((child) => child.id === subagentId);
 }
 
+async function subagentTimelineItems(input: {
+  manager: AgentManager;
+  agentId: string;
+  subagentId: string;
+}) {
+  const timeline = await input.manager.fetchProviderSubagentTimeline(
+    input.agentId,
+    input.subagentId,
+  );
+  return timeline.rows.map((row) => row.item);
+}
+
 async function closeManagerAgents(manager: AgentManager): Promise<void> {
   await Promise.allSettled(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
 }
@@ -987,4 +999,502 @@ export default function contribute(server: PluginServerContext) {
       await runtime.stopAll();
     }
   }, 20_000);
+
+  it("preserves 0 ms post-load live child updates across reload (running and cancelled), daemon restart, and import", async () => {
+    const modeFile = path.join(await createManagedTempDir("paseo-acp-post-load-"), "mode.json");
+    const setLoadMode = async (mode: {
+      title: string;
+      state: { state: "running" } | { state: "idle"; stopReason: "cancelled" };
+      liveRow: string;
+    }) => {
+      await writeFile(modeFile, JSON.stringify(mode), "utf8");
+    };
+
+    const { directory } = await createAcpPluginFixture({
+      pluginId: "acp-post-load-live",
+      providerId: "acp-post-load-live",
+      agentScript: String.raw`
+const fs = require("node:fs");
+const readline = require("node:readline");
+const modeFile = ${JSON.stringify(modeFile)};
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
+const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
+
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (msg.method === "session/new") {
+    send({ id: msg.id, result: { sessionId: "native-post-load" } });
+  } else if (msg.method === "session/prompt") {
+    update("native-post-load", {
+      sessionUpdate: "subagent_update",
+      sessionId: "child-1",
+      title: "Child",
+      state: { state: "running" },
+    });
+    update("child-1", {
+      sessionUpdate: "agent_message_chunk",
+      messageId: "m-old",
+      content: { type: "text", text: "OLD ROW" },
+    });
+    send({ id: msg.id, result: { stopReason: "end_turn" } });
+  } else if (msg.method === "session/load") {
+    update(msg.params.sessionId, {
+      sessionUpdate: "subagent_update",
+      sessionId: "child-1",
+      title: "Child",
+      state: { state: "running" },
+    });
+    update("child-1", {
+      sessionUpdate: "agent_message_chunk",
+      messageId: "m-old",
+      content: { type: "text", text: "OLD ROW" },
+    });
+    send({ id: msg.id, result: {} });
+    // Emit live current state 0 ms after the session/load response.
+    const mode = JSON.parse(fs.readFileSync(modeFile, "utf8"));
+    update(msg.params.sessionId, {
+      sessionUpdate: "subagent_update",
+      sessionId: "child-1",
+      title: mode.title,
+      state: mode.state,
+    });
+    update("child-1", {
+      sessionUpdate: "agent_message_chunk",
+      messageId: "m-live-" + mode.liveRow,
+      content: { type: "text", text: mode.liveRow },
+    });
+  } else if (msg.method === "session/close") {
+    send({ id: msg.id, result: {} });
+  }
+});
+`,
+    });
+
+    const storageDir = await createManagedTempDir("paseo-acp-post-load-storage-");
+    const logger = pino({ level: "silent" });
+    const storage = new AgentStorage(storageDir, logger);
+    const timelineBackend = new DeferredTimelineBackend();
+    const timeline = new AgentTimeline(timelineBackend);
+    const runtime1 = createTestRuntime();
+    await runtime1.startPlugin("acp-post-load-live", directory);
+    const host1 = await createHostedManager(runtime1, "acp-post-load-live", { storage, timeline });
+
+    try {
+      const agent = await host1.manager.createAgent(
+        { provider: host1.providerId, cwd: directory },
+        undefined,
+        { workspaceId: undefined },
+      );
+      await host1.manager.runAgent(agent.id, "Spawn child");
+      await expect
+        .poll(() => findSubagentById(host1.manager, agent.id, "child-1"), POLL_OPTIONS)
+        .toMatchObject({ id: "child-1", title: "Child", status: "running" });
+
+      // 1. Reload + running 0 ms after session/load response.
+      await setLoadMode({
+        title: "Renamed Running",
+        state: { state: "running" },
+        liveRow: "LIVE RUNNING",
+      });
+      await host1.manager.reloadAgentSession(agent.id);
+      await expect
+        .poll(() => findSubagentById(host1.manager, agent.id, "child-1"), POLL_OPTIONS)
+        .toMatchObject({ id: "child-1", title: "Renamed Running", status: "running" });
+      await expect
+        .poll(
+          () =>
+            subagentTimelineItems({
+              manager: host1.manager,
+              agentId: agent.id,
+              subagentId: "child-1",
+            }),
+          POLL_OPTIONS,
+        )
+        .toContainEqual(
+          expect.objectContaining({ type: "assistant_message", text: "LIVE RUNNING" }),
+        );
+
+      // 2. Reload + cancelled 0 ms after session/load response.
+      await setLoadMode({
+        title: "Renamed Canceled",
+        state: { state: "idle", stopReason: "cancelled" },
+        liveRow: "LIVE CANCELED",
+      });
+      await host1.manager.reloadAgentSession(agent.id);
+      await expect
+        .poll(() => findSubagentById(host1.manager, agent.id, "child-1"), POLL_OPTIONS)
+        .toMatchObject({ id: "child-1", title: "Renamed Canceled", status: "canceled" });
+      await expect
+        .poll(
+          () =>
+            subagentTimelineItems({
+              manager: host1.manager,
+              agentId: agent.id,
+              subagentId: "child-1",
+            }),
+          POLL_OPTIONS,
+        )
+        .toContainEqual(
+          expect.objectContaining({ type: "assistant_message", text: "LIVE CANCELED" }),
+        );
+
+      // 3. Import + running 0 ms after session/load response.
+      const persistence = host1.manager.getAgent(agent.id)!.persistence!;
+      await setLoadMode({
+        title: "Renamed Import",
+        state: { state: "running" },
+        liveRow: "LIVE IMPORT",
+      });
+      const imported = await host1.manager.importProviderSession({
+        provider: host1.providerId,
+        cwd: directory,
+        providerHandleId: persistence.sessionId,
+        workspaceId: "",
+        assertWorkspaceActive: async () => {},
+      });
+      await expect
+        .poll(() => findSubagentById(host1.manager, imported.id, "child-1"), POLL_OPTIONS)
+        .toMatchObject({
+          id: "child-1",
+          title: "Renamed Import",
+          status: "running",
+          subtitle: null,
+        });
+      await expect
+        .poll(
+          () =>
+            subagentTimelineItems({
+              manager: host1.manager,
+              agentId: imported.id,
+              subagentId: "child-1",
+            }),
+          POLL_OPTIONS,
+        )
+        .toContainEqual(
+          expect.objectContaining({ type: "assistant_message", text: "LIVE IMPORT" }),
+        );
+
+      // Seed agent in storage with child-1 stored as "running" (simulating daemon crash without close).
+      await setLoadMode({
+        title: "Child",
+        state: { state: "running" },
+        liveRow: "BEFORE RESTART",
+      });
+      await host1.manager.reloadAgentSession(agent.id);
+      await expect
+        .poll(() => findSubagentById(host1.manager, agent.id, "child-1"), POLL_OPTIONS)
+        .toMatchObject({ id: "child-1", status: "running" });
+
+      await host1.manager.flush();
+      await storage.flush();
+
+      const agentId = agent.id;
+      await host1.plugins.shutdown();
+      await runtime1.stopAll();
+
+      // 4. Daemon restart with child stored running + running 0 ms after session/load response.
+      await setLoadMode({
+        title: "Renamed Restart",
+        state: { state: "running" },
+        liveRow: "LIVE RESTART",
+      });
+      const runtime2 = createTestRuntime();
+      await runtime2.startPlugin("acp-post-load-live", directory);
+      const host2 = await createHostedManager(runtime2, "acp-post-load-live", {
+        storage,
+        timeline: new AgentTimeline(timelineBackend),
+      });
+      try {
+        await ensureAgentLoaded(agentId, {
+          agentManager: host2.manager,
+          agentStorage: storage,
+          logger,
+        });
+        await expect
+          .poll(() => findSubagentById(host2.manager, agentId, "child-1"), POLL_OPTIONS)
+          .toMatchObject({
+            id: "child-1",
+            title: "Renamed Restart",
+            status: "running",
+            subtitle: null,
+          });
+        await expect
+          .poll(
+            () =>
+              subagentTimelineItems({
+                manager: host2.manager,
+                agentId,
+                subagentId: "child-1",
+              }),
+            POLL_OPTIONS,
+          )
+          .toContainEqual(
+            expect.objectContaining({ type: "assistant_message", text: "LIVE RESTART" }),
+          );
+      } finally {
+        await closeManagerAgents(host2.manager);
+        await host2.plugins.shutdown();
+        await runtime2.stopAll();
+      }
+    } finally {
+      await closeManagerAgents(host1.manager);
+      await host1.plugins.shutdown();
+      await runtime1.stopAll();
+    }
+  }, 45_000);
+
+  it("preserves live child updates arriving before and right after session/resume response on resume-only agents", async () => {
+    const modeFile = path.join(await createManagedTempDir("paseo-acp-resume-live-"), "mode.json");
+    const setResumeMode = async (mode: {
+      timing: "before" | "after";
+      title: string;
+      liveRow: string;
+    }) => {
+      await writeFile(modeFile, JSON.stringify(mode), "utf8");
+    };
+
+    const { directory } = await createAcpPluginFixture({
+      pluginId: "acp-resume-live",
+      providerId: "acp-resume-live",
+      agentScript: String.raw`
+const fs = require("node:fs");
+const readline = require("node:readline");
+const modeFile = ${JSON.stringify(modeFile)};
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
+const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
+
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: false, sessionCapabilities: { resume: {} } },
+      },
+    });
+  } else if (msg.method === "session/new") {
+    send({ id: msg.id, result: { sessionId: "native-resume-only" } });
+  } else if (msg.method === "session/prompt") {
+    update("native-resume-only", {
+      sessionUpdate: "subagent_update",
+      sessionId: "child-1",
+      title: "Child",
+      state: { state: "running" },
+    });
+    update("child-1", {
+      sessionUpdate: "agent_message_chunk",
+      messageId: "m-old",
+      content: { type: "text", text: "OLD ROW" },
+    });
+    send({ id: msg.id, result: { stopReason: "end_turn" } });
+  } else if (msg.method === "session/resume") {
+    const mode = JSON.parse(fs.readFileSync(modeFile, "utf8"));
+    const emitLive = () => {
+      update(msg.params.sessionId, {
+        sessionUpdate: "subagent_update",
+        sessionId: "child-1",
+        title: mode.title,
+        state: { state: "running" },
+      });
+      update("child-1", {
+        sessionUpdate: "agent_message_chunk",
+        messageId: "m-live-" + mode.liveRow,
+        content: { type: "text", text: mode.liveRow },
+      });
+    };
+    if (mode.timing === "before") {
+      emitLive();
+      send({ id: msg.id, result: {} });
+    } else {
+      send({ id: msg.id, result: {} });
+      emitLive();
+    }
+  } else if (msg.method === "session/close") {
+    send({ id: msg.id, result: {} });
+  }
+});
+`,
+    });
+
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("acp-resume-live", directory);
+    const { providerId, plugins, manager } = await createHostedManager(runtime, "acp-resume-live");
+
+    try {
+      const agent = await manager.createAgent({ provider: providerId, cwd: directory }, undefined, {
+        workspaceId: undefined,
+      });
+      await manager.runAgent(agent.id, "Spawn child");
+      await expect
+        .poll(() => findSubagentById(manager, agent.id, "child-1"), POLL_OPTIONS)
+        .toMatchObject({ id: "child-1", title: "Child", status: "running" });
+
+      // 1. Live update BEFORE session/resume response.
+      await setResumeMode({
+        timing: "before",
+        title: "Renamed Before",
+        liveRow: "LIVE BEFORE",
+      });
+      await manager.reloadAgentSession(agent.id);
+      await expect
+        .poll(() => findSubagentById(manager, agent.id, "child-1"), POLL_OPTIONS)
+        .toMatchObject({ id: "child-1", title: "Renamed Before", status: "running" });
+      await expect
+        .poll(
+          () => subagentTimelineItems({ manager, agentId: agent.id, subagentId: "child-1" }),
+          POLL_OPTIONS,
+        )
+        .toContainEqual(
+          expect.objectContaining({ type: "assistant_message", text: "LIVE BEFORE" }),
+        );
+
+      // 2. Live update 0 ms AFTER session/resume response.
+      await setResumeMode({
+        timing: "after",
+        title: "Renamed After",
+        liveRow: "LIVE AFTER",
+      });
+      await manager.reloadAgentSession(agent.id);
+      await expect
+        .poll(() => findSubagentById(manager, agent.id, "child-1"), POLL_OPTIONS)
+        .toMatchObject({ id: "child-1", title: "Renamed After", status: "running" });
+      await expect
+        .poll(
+          () => subagentTimelineItems({ manager, agentId: agent.id, subagentId: "child-1" }),
+          POLL_OPTIONS,
+        )
+        .toContainEqual(expect.objectContaining({ type: "assistant_message", text: "LIVE AFTER" }));
+    } finally {
+      await closeManagerAgents(manager);
+      await plugins.shutdown();
+      await runtime.stopAll();
+    }
+  }, 30_000);
+
+  it("delivers post-quiet child updates before the first prompt when loadReplayQuietPeriodMs is configured", async () => {
+    const triggerFile = path.join(
+      await createManagedTempDir("paseo-acp-quiet-period-"),
+      "emit-live",
+    );
+    const { directory } = await createAcpPluginFixture({
+      pluginId: "acp-quiet-period",
+      providerId: "acp-quiet-period",
+      agentScript: String.raw`
+const fs = require("node:fs");
+const readline = require("node:readline");
+const triggerFile = ${JSON.stringify(triggerFile)};
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
+const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
+
+let timer = null;
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (msg.method === "session/new") {
+    send({ id: msg.id, result: { sessionId: "native-quiet" } });
+  } else if (msg.method === "session/prompt") {
+    update("native-quiet", {
+      sessionUpdate: "subagent_update",
+      sessionId: "child-1",
+      title: "Child",
+      state: { state: "running" },
+    });
+    update("child-1", {
+      sessionUpdate: "agent_message_chunk",
+      messageId: "m-old",
+      content: { type: "text", text: "OLD ROW" },
+    });
+    send({ id: msg.id, result: { stopReason: "end_turn" } });
+  } else if (msg.method === "session/load") {
+    send({ id: msg.id, result: {} });
+    // Late replay during the quiet period.
+    setTimeout(() => {
+      update("native-quiet", {
+        sessionUpdate: "subagent_update",
+        sessionId: "child-1",
+        title: "Child",
+        state: { state: "running" },
+      });
+      update("child-1", {
+        sessionUpdate: "agent_message_chunk",
+        messageId: "m-old",
+        content: { type: "text", text: "OLD ROW" },
+      });
+    }, 10);
+    // Watch for the host test to signal that reloadAgentSession finished (past quiet period, before any prompt).
+    timer = setInterval(() => {
+      if (!fs.existsSync(triggerFile)) return;
+      clearInterval(timer);
+      timer = null;
+      update("native-quiet", {
+        sessionUpdate: "subagent_update",
+        sessionId: "child-1",
+        title: "Post Quiet",
+        state: { state: "running" },
+      });
+      update("child-1", {
+        sessionUpdate: "agent_message_chunk",
+        messageId: "m-post-quiet",
+        content: { type: "text", text: "POST QUIET ROW" },
+      });
+    }, 15);
+  } else if (msg.method === "session/close") {
+    if (timer) clearInterval(timer);
+    send({ id: msg.id, result: {} });
+  }
+});
+`,
+      pluginSource: `import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { runAcpProvider } from "@getpaseo/plugin/server/acp";
+
+export default function contribute(server: PluginServerContext) {
+  server.registerProvider(runAcpProvider({
+    id: "acp-quiet-period",
+    label: "ACP Quiet Period",
+    command: [process.execPath, __AGENT_PATH__],
+    acpOptions: { loadReplayQuietPeriodMs: 60 },
+  }));
+  return () => {};
+}
+`,
+    });
+
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("acp-quiet-period", directory);
+    const { providerId, plugins, manager } = await createHostedManager(runtime, "acp-quiet-period");
+
+    try {
+      const agent = await manager.createAgent({ provider: providerId, cwd: directory }, undefined, {
+        workspaceId: undefined,
+      });
+      await manager.runAgent(agent.id, "Spawn child");
+      await expect
+        .poll(() => findSubagentById(manager, agent.id, "child-1"), POLL_OPTIONS)
+        .toMatchObject({ id: "child-1", title: "Child", status: "running" });
+
+      await manager.reloadAgentSession(agent.id);
+      // Reload finished past loadReplayQuietPeriodMs; trigger live child updates before any prompt.
+      await writeFile(triggerFile, "go", "utf8");
+
+      await expect
+        .poll(() => findSubagentById(manager, agent.id, "child-1"), POLL_OPTIONS)
+        .toMatchObject({ id: "child-1", title: "Post Quiet", status: "running" });
+      await expect
+        .poll(
+          () => subagentTimelineItems({ manager, agentId: agent.id, subagentId: "child-1" }),
+          POLL_OPTIONS,
+        )
+        .toContainEqual(
+          expect.objectContaining({ type: "assistant_message", text: "POST QUIET ROW" }),
+        );
+    } finally {
+      await closeManagerAgents(manager);
+      await plugins.shutdown();
+      await runtime.stopAll();
+    }
+  }, 30_000);
 });
