@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   AgentPermissionRequestPayloadSchema,
   AgentTimelineItemPayloadSchema,
+  ToolCallImageSchema,
   ToolCallTimelineItemPayloadSchema,
 } from "./messages.js";
+import { validateWSOutboundMessage } from "./validation/ws-outbound.js";
 
 function canonicalBase() {
   return {
@@ -256,5 +258,117 @@ describe("MCP tool identity on the wire", () => {
 
     expect(item).toMatchObject({ mcp });
     expect(request).toMatchObject({ mcp });
+  });
+});
+
+describe("tool_call images on the wire", () => {
+  it("parses tool_call items with images across statuses and optional fields", () => {
+    const images = [
+      { source: "/workspace/screenshot.png", mimeType: "image/png", alt: "Homepage" },
+      { source: "https://example.com/chart.webp" },
+    ];
+
+    for (const variant of [
+      { status: "running" as const, error: null },
+      { status: "completed" as const, error: null },
+      { status: "failed" as const, error: { message: "failed after capture" } },
+      { status: "canceled" as const, error: null },
+    ]) {
+      const parsed = AgentTimelineItemPayloadSchema.parse({
+        ...canonicalBase(),
+        ...variant,
+        images,
+      });
+      expect(parsed.type).toBe("tool_call");
+      if (parsed.type === "tool_call") {
+        expect(parsed.images).toEqual(images);
+      }
+    }
+  });
+
+  it("omits images cleanly for older daemons and strips unknown keys inside image entries", () => {
+    const withoutImages = ToolCallTimelineItemPayloadSchema.parse({
+      ...canonicalBase(),
+      status: "completed",
+      error: null,
+    });
+    expect(withoutImages.images).toBeUndefined();
+
+    const withExtraImageKey = ToolCallImageSchema.parse({
+      source: "/workspace/shot.png",
+      mimeType: "image/png",
+      futureField: 123,
+    });
+    expect(withExtraImageKey).toEqual({
+      source: "/workspace/shot.png",
+      mimeType: "image/png",
+    });
+  });
+
+  it("rejects malformed tool_call images entries", () => {
+    expect(
+      ToolCallTimelineItemPayloadSchema.safeParse({
+        ...canonicalBase(),
+        status: "completed",
+        error: null,
+        images: [{ mimeType: "image/png" }],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      ToolCallTimelineItemPayloadSchema.safeParse({
+        ...canonicalBase(),
+        status: "completed",
+        error: null,
+        images: "not-an-array",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates tool_call images through the zod-aot outbound WebSocket validator", () => {
+    const message = {
+      type: "session" as const,
+      message: {
+        type: "agent_stream" as const,
+        payload: {
+          agentId: "agent-1",
+          timestamp: "2027-01-02T08:00:00.000Z",
+          event: {
+            type: "timeline" as const,
+            provider: "claude",
+            item: {
+              ...canonicalBase(),
+              status: "completed" as const,
+              error: null,
+              images: [
+                {
+                  source: "/home/user/.paseo/paseo-attachments/deadbeef.png",
+                  mimeType: "image/png",
+                  alt: "Browser capture",
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+
+    const result = validateWSOutboundMessage(message);
+    expect(result.success).toBe(true);
+    if (
+      result.success &&
+      result.data.type === "session" &&
+      result.data.message.type === "agent_stream" &&
+      result.data.message.payload.event.type === "timeline" &&
+      result.data.message.payload.event.item.type === "tool_call"
+    ) {
+      expect(result.data.message.payload.event.item.images).toEqual([
+        {
+          source: "/home/user/.paseo/paseo-attachments/deadbeef.png",
+          mimeType: "image/png",
+          alt: "Browser capture",
+        },
+      ]);
+    }
   });
 });

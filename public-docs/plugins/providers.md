@@ -467,7 +467,29 @@ Publish complete snapshots through `timeline.item`. Reuse an item `id` when upda
 a running tool, or a todo list. Paseo derives the live delta and keeps the normal timeline.
 
 Built-in item types cover user and assistant messages, reasoning, tools, todos, errors,
-notifications, and compaction. Use a plugin item when your provider has a presentation that those
+notifications, and compaction. Attach `images` (`ProviderToolCallImage[]`) to a `tool_call` item
+when a tool reads, captures, or generates raster images; Paseo materializes `{ type: "inline" }`
+base64 bytes on disk and keeps earlier images when later updates for the same `callId` omit
+`images`:
+
+```ts
+emit({
+  type: "timeline.item",
+  sessionId,
+  item: {
+    type: "tool_call",
+    id: "capture-1",
+    callId: "capture-1",
+    name: "screenshot",
+    detail: { type: "read", filePath: "/workspace/screenshot.png" },
+    images: [{ type: "path", path: "/workspace/screenshot.png", mimeType: "image/png" }],
+    status: "completed",
+    error: null,
+  },
+});
+```
+
+Use a plugin item when your provider has a presentation that those
 types cannot express:
 
 ```ts

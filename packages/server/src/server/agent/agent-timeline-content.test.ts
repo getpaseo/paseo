@@ -291,4 +291,97 @@ describe("agent timeline content", () => {
     expect(kept.every(([, val]) => val.length === 50)).toBe(true);
     expect(limitAgentTimelineItemContent(denseItem)).toBe(denseItem);
   });
+
+  test("preserves intact tool_call.images sources when detail and metadata exceed 64 KiB", () => {
+    const images = [
+      {
+        source: "/home/user/.paseo/paseo-attachments/" + "a".repeat(64) + ".png",
+        mimeType: "image/png",
+        alt: "Browser screenshot",
+      },
+      {
+        source: "https://cdn.example.com/artifacts/2027/01/02/report-chart-final.webp?sig=abc123",
+        mimeType: "image/webp",
+        alt: "Chart",
+      },
+    ];
+    const item = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "call-images-large-detail",
+      name: "browser_screenshot",
+      status: "completed",
+      error: null,
+      detail: {
+        type: "shell",
+        command: "capture --full",
+        output: "x".repeat(200 * 1024),
+      },
+      images,
+      metadata: {
+        trace: "m".repeat(100 * 1024),
+      },
+    });
+
+    if (item.type !== "tool_call") throw new Error("shape");
+    expect(item.images).toEqual(images);
+    expect(serializedBytes(item)).toBeLessThanOrEqual(64 * 1024);
+    expect(AgentTimelineItemPayloadSchema.safeParse(item).success).toBe(true);
+    expect(limitAgentTimelineItemContent(item)).toBe(item);
+  });
+
+  test("truncates extreme image alt text without slicing source or mimeType", () => {
+    const source = "/home/user/.paseo/paseo-attachments/" + "b".repeat(64) + ".avif";
+    const item = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "call-huge-alt",
+      name: "read",
+      status: "completed",
+      error: null,
+      detail: { type: "read", filePath: source },
+      images: [
+        {
+          source,
+          mimeType: "image/avif",
+          alt: "A".repeat(100 * 1024),
+        },
+      ],
+    });
+
+    if (item.type !== "tool_call") throw new Error("shape");
+    expect(item.images).toHaveLength(1);
+    expect(item.images?.[0]?.source).toBe(source);
+    expect(item.images?.[0]?.mimeType).toBe("image/avif");
+    expect(item.images?.[0]?.alt).toMatch(/^A+…\[truncated /);
+    expect(serializedBytes(item)).toBeLessThanOrEqual(64 * 1024);
+    expect(AgentTimelineItemPayloadSchema.safeParse(item).success).toBe(true);
+    expect(limitAgentTimelineItemContent(item)).toBe(item);
+  });
+
+  test("drops trailing tool_call.images entries whole rather than slicing sources when extreme", () => {
+    const images = Array.from({ length: 1_000 }, (_, index) => ({
+      source: `/home/user/.paseo/paseo-attachments/${String(index).padStart(64, "0")}.png`,
+      mimeType: "image/png",
+      alt: `Shot ${index}`,
+    }));
+    const item = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "call-many-images",
+      name: "gallery",
+      status: "completed",
+      error: null,
+      detail: { type: "shell", command: "gallery", output: "o".repeat(100 * 1024) },
+      images,
+    });
+
+    if (item.type !== "tool_call") throw new Error("shape");
+    expect(item.images).toBeDefined();
+    expect(item.images!.length).toBeGreaterThan(100);
+    expect(item.images!.length).toBeLessThan(1_000);
+    for (let i = 0; i < item.images!.length; i += 1) {
+      expect(item.images![i]).toEqual(images[i]);
+    }
+    expect(serializedBytes(item)).toBeLessThanOrEqual(64 * 1024);
+    expect(AgentTimelineItemPayloadSchema.safeParse(item).success).toBe(true);
+    expect(limitAgentTimelineItemContent(item)).toBe(item);
+  });
 });

@@ -819,4 +819,93 @@ describe("selectProjectedTimelinePage", () => {
     expect(forward.endSeq).toBe(501);
     expect(forward.hasNewer).toBe(false);
   });
+
+  test("preserves existing tool_call images when a later update omits images", () => {
+    const initialImages = [
+      { source: "/workspace/screenshot.png", mimeType: "image/png", alt: "First" },
+    ];
+    const replacementImages = [
+      { source: "/workspace/screenshot-2.png", mimeType: "image/png", alt: "Updated" },
+    ];
+
+    const preserved = projectTimelineRows({
+      mode: "projected",
+      rows: [
+        {
+          seq: 1,
+          timestamp: "2027-01-02T00:00:00.000Z",
+          item: {
+            type: "tool_call",
+            callId: "call-img-1",
+            name: "read",
+            status: "running",
+            error: null,
+            detail: { type: "read", filePath: "/workspace/screenshot.png" },
+            images: initialImages,
+          },
+        },
+        {
+          seq: 2,
+          timestamp: "2027-01-02T00:00:01.000Z",
+          item: {
+            type: "tool_call",
+            callId: "call-img-1",
+            name: "read",
+            status: "completed",
+            error: null,
+            detail: { type: "read", filePath: "/workspace/screenshot.png" },
+            images: undefined,
+          },
+        },
+      ],
+    });
+
+    expect(preserved).toHaveLength(1);
+    expect(preserved[0]?.item).toMatchObject({
+      type: "tool_call",
+      callId: "call-img-1",
+      status: "completed",
+      images: initialImages,
+    });
+
+    const replaced = projectTimelineRows({
+      mode: "projected",
+      rows: [
+        {
+          seq: 1,
+          timestamp: "2027-01-02T00:00:00.000Z",
+          item: {
+            type: "tool_call",
+            callId: "call-img-2",
+            name: "read",
+            status: "running",
+            error: null,
+            detail: { type: "read", filePath: "/workspace/screenshot.png" },
+            images: initialImages,
+          },
+        },
+        {
+          seq: 2,
+          timestamp: "2027-01-02T00:00:01.000Z",
+          item: {
+            type: "tool_call",
+            callId: "call-img-2",
+            name: "read",
+            status: "completed",
+            error: null,
+            detail: { type: "read", filePath: "/workspace/screenshot-2.png" },
+            images: replacementImages,
+          },
+        },
+      ],
+    });
+
+    expect(replaced).toHaveLength(1);
+    expect(replaced[0]?.item).toMatchObject({
+      type: "tool_call",
+      callId: "call-img-2",
+      status: "completed",
+      images: replacementImages,
+    });
+  });
 });

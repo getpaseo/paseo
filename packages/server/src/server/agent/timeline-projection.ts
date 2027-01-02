@@ -119,6 +119,7 @@ export function mergeToolCallItems(
     existing.metadata || incoming.metadata
       ? { ...existing.metadata, ...incoming.metadata }
       : undefined;
+  const mergedImages = incoming.images !== undefined ? incoming.images : existing.images;
 
   const merged: Extract<AgentTimelineItem, { type: "tool_call" }> = {
     ...existing,
@@ -126,6 +127,12 @@ export function mergeToolCallItems(
     detail: mergedDetail,
     metadata: mergedMetadata,
   };
+
+  if (mergedImages !== undefined) {
+    merged.images = mergedImages;
+  } else {
+    delete merged.images;
+  }
 
   if (incoming.status === "failed") {
     merged.error = incoming.error;

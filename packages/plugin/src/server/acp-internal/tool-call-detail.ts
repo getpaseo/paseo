@@ -1,6 +1,6 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { AcpToolCallSnapshot } from "../acp.js";
-import type { ProviderToolCallDetail } from "../provider.js";
+import type { ProviderToolCallDetail, ProviderToolCallImage } from "../provider.js";
 
 type JsonRecord = Readonly<Record<string, JsonValue>>;
 
@@ -168,6 +168,26 @@ function contentText(content: JsonValue | undefined): string | undefined {
       : [];
   });
   return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
+/**
+ * Extracts inline raster images from ACP `ToolCallContent::Content(ImageContent)` blocks.
+ * Rejects `image/svg+xml`, non-image MIME types, and empty payloads.
+ */
+export function contentImages(content: JsonValue | undefined): ProviderToolCallImage[] {
+  const images: ProviderToolCallImage[] = [];
+  for (const block of contentBlocks(content)) {
+    if (block.type !== "content") continue;
+    const body = record(block.content ?? null);
+    if (body.type !== "image") continue;
+    const data = typeof body.data === "string" ? body.data.trim() : "";
+    const rawMimeType = typeof body.mimeType === "string" ? body.mimeType.trim() : "";
+    if (!data || !rawMimeType) continue;
+    const mimeType = rawMimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+    if (!mimeType.startsWith("image/") || mimeType === "image/svg+xml") continue;
+    images.push({ type: "inline", data, mimeType });
+  }
+  return images;
 }
 
 interface ContentDiff {

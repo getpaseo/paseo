@@ -479,6 +479,7 @@ import type {
   AgentTimelineItem,
   AgentProviderNotice,
   ToolCallDetail,
+  ToolCallImage,
   ToolCallTimelineItem,
   AgentUsage,
 } from "./agent-types.js";
@@ -913,6 +914,16 @@ const ToolCallDetailPayloadSchema: z.ZodType<ToolCallDetail, unknown> = z.discri
   ],
 );
 
+/**
+ * Wire schema for one image attached to a tool call.
+ * `source` is a host file path or `https://` URL (never `http://`, `data:`, `blob:`, `javascript:`, or `.svg`).
+ */
+export const ToolCallImageSchema: z.ZodType<ToolCallImage> = z.object({
+  source: z.string(),
+  mimeType: z.string().optional(),
+  alt: z.string().optional(),
+});
+
 const ToolCallBasePayloadSchema = z.object({
   agentMessage: AgentMessageSchema.optional(),
   type: z.literal("tool_call"),
@@ -920,6 +931,7 @@ const ToolCallBasePayloadSchema = z.object({
   name: z.string(),
   mcp: McpToolIdentitySchema.optional(),
   detail: ToolCallDetailPayloadSchema,
+  images: z.array(ToolCallImageSchema).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 

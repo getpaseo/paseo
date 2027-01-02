@@ -796,6 +796,11 @@ export type ProviderToolCallDetail =
   | { type: "plan"; text: string }
   | { type: "unknown"; input: JsonValue; output: JsonValue };
 
+export type ProviderToolCallImage =
+  | { type: "path"; path: string; mimeType?: string; alt?: string }
+  | { type: "url"; url: string; mimeType?: string; alt?: string }
+  | { type: "inline"; data: string; mimeType: string; alt?: string };
+
 type ProviderToolCallItem = ProviderTimelineIdentity & {
   type: "tool_call";
   callId: string;
@@ -803,6 +808,7 @@ type ProviderToolCallItem = ProviderTimelineIdentity & {
   /** Set when the call is to an MCP tool. */
   mcp?: McpToolIdentity;
   detail: ProviderToolCallDetail;
+  images?: ProviderToolCallImage[];
   metadata?: Readonly<Record<string, JsonValue>>;
 } & (
     | { status: "running" | "completed" | "canceled"; error: null }
@@ -1554,6 +1560,32 @@ const toolCallDetailSchema: z.ZodType<ProviderToolCallDetail> = z.discriminatedU
   z.object({ type: z.literal("plan"), text: z.string() }).strip(),
   z.object({ type: z.literal("unknown"), input: z.json(), output: z.json() }).strip(),
 ]);
+const toolCallImageSchema: z.ZodType<ProviderToolCallImage> = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("path"),
+      path: z.string(),
+      mimeType: z.string().optional(),
+      alt: z.string().optional(),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("url"),
+      url: z.string(),
+      mimeType: z.string().optional(),
+      alt: z.string().optional(),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("inline"),
+      data: z.string(),
+      mimeType: z.string(),
+      alt: z.string().optional(),
+    })
+    .strip(),
+]);
 const mcpToolIdentitySchema = z.object({ server: z.string(), tool: z.string() }).strip();
 const timelineIdentityShape = { id: idSchema, revertToken: z.json().optional() };
 const toolCallBaseShape = {
@@ -1563,9 +1595,16 @@ const toolCallBaseShape = {
   name: z.string(),
   mcp: mcpToolIdentitySchema.optional(),
   detail: toolCallDetailSchema,
+  images: z.array(toolCallImageSchema).optional(),
   metadata: jsonObjectSchema.optional(),
 };
-const timelineItemSchema: z.ZodType<ProviderTimelineItem> = z.union([
+const toolCallItemSchema = z.discriminatedUnion("status", [
+  z.object({ ...toolCallBaseShape, status: z.literal("running"), error: z.null() }).strip(),
+  z.object({ ...toolCallBaseShape, status: z.literal("completed"), error: z.null() }).strip(),
+  z.object({ ...toolCallBaseShape, status: z.literal("failed"), error: z.json() }).strip(),
+  z.object({ ...toolCallBaseShape, status: z.literal("canceled"), error: z.null() }).strip(),
+]);
+const timelineItemSchema: z.ZodType<ProviderTimelineItem> = z.discriminatedUnion("type", [
   z
     .object({
       ...timelineIdentityShape,
@@ -1584,10 +1623,7 @@ const timelineItemSchema: z.ZodType<ProviderTimelineItem> = z.union([
     })
     .strip(),
   z.object({ ...timelineIdentityShape, type: z.literal("reasoning"), text: z.string() }).strip(),
-  z.object({ ...toolCallBaseShape, status: z.literal("running"), error: z.null() }).strip(),
-  z.object({ ...toolCallBaseShape, status: z.literal("completed"), error: z.null() }).strip(),
-  z.object({ ...toolCallBaseShape, status: z.literal("failed"), error: z.json() }).strip(),
-  z.object({ ...toolCallBaseShape, status: z.literal("canceled"), error: z.null() }).strip(),
+  toolCallItemSchema,
   z
     .object({
       ...timelineIdentityShape,

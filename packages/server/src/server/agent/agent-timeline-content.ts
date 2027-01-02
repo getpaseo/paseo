@@ -1,4 +1,4 @@
-import type { AgentTimelineItem } from "./agent-sdk-types.js";
+import type { AgentTimelineItem, ToolCallImage } from "./agent-sdk-types.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 
@@ -8,6 +8,11 @@ export const PLUGIN_TIMELINE_DATA_MAX_BYTES = 64 * 1024;
 // Budgets are enforced in real serialized JSON UTF-8 bytes across strings, arrays, objects,
 // multi-byte UTF-8 text, and JSON-escaped control characters.
 const TOOL_CALL_BUDGET = 64 * 1024;
+const MIN_TOOL_CALL_BODY_RESERVE = 8 * 1024;
+// Serialized overhead of `,"images":` when attaching an images array to a non-empty tool_call object.
+const TOOL_CALL_IMAGES_FIELD_OVERHEAD = 10;
+// Serialized overhead of `,"alt":` inside a ToolCallImage object.
+const TOOL_CALL_IMAGE_ALT_FIELD_OVERHEAD = 7;
 const ITEM_BUDGET = 256 * 1024;
 // Ids, names, paths, queries, and small intact entries stay whole when dropping trailing siblings.
 const SHORT_STRING = 1024;
@@ -367,11 +372,110 @@ function fitValue(value: unknown, budget: number, depth: number): unknown {
   return value;
 }
 
+function fitToolCallImageEntry(
+  image: ToolCallImage,
+  available: number,
+): { value: ToolCallImage; size: number } | null {
+  const fullSize = measureJsonBytesUpTo(image, available, 1);
+  if (fullSize <= available) {
+    return { value: image, size: fullSize };
+  }
+  if (image.alt === undefined) {
+    return null;
+  }
+
+  // Never slice `source` or `mimeType` mid-string; only shrink or omit `alt`.
+  const base: ToolCallImage = {
+    source: image.source,
+    ...(image.mimeType !== undefined ? { mimeType: image.mimeType } : {}),
+  };
+  const baseSize = measureJsonBytesUpTo(base, available, 1);
+  if (baseSize > available) {
+    return null;
+  }
+
+  const altBudget = available - baseSize - TOOL_CALL_IMAGE_ALT_FIELD_OVERHEAD;
+  if (altBudget >= 2) {
+    const truncatedAlt = cutStringToBytes(image.alt, altBudget);
+    if (truncatedAlt.length > 0) {
+      const candidate: ToolCallImage = { ...base, alt: truncatedAlt };
+      const candidateSize = measureJsonBytesUpTo(candidate, available, 1);
+      if (candidateSize <= available) {
+        return { value: candidate, size: candidateSize };
+      }
+    }
+  }
+  return { value: base, size: baseSize };
+}
+
+function fitToolCallImages(images: readonly ToolCallImage[], budget: number): ToolCallImage[] {
+  const inner = Math.max(0, budget - 2);
+  let used = 0;
+  const output: ToolCallImage[] = [];
+
+  for (const image of images) {
+    const comma = output.length > 0 ? 1 : 0;
+    const available = inner - used - comma;
+    if (available <= 0) break;
+
+    const fitted = fitToolCallImageEntry(image, available);
+    if (!fitted) {
+      // Drop trailing entries whole once remaining space cannot hold another intact image.
+      if (output.length > 0) break;
+      continue;
+    }
+    output.push(fitted.value);
+    used += comma + fitted.size;
+  }
+
+  return output;
+}
+
+function limitToolCallWithImages(
+  item: Extract<AgentTimelineItem, { type: "tool_call" }>,
+): Extract<AgentTimelineItem, { type: "tool_call" }> {
+  const { images, ...withoutImages } = item;
+  if (!images || images.length === 0) {
+    return fitValue(item, TOOL_CALL_BUDGET, 0) as Extract<AgentTimelineItem, { type: "tool_call" }>;
+  }
+
+  const bodyBytes = measureJsonBytesUpTo(withoutImages, MIN_TOOL_CALL_BODY_RESERVE, 0);
+  const bodyReserve = Math.min(bodyBytes, MIN_TOOL_CALL_BODY_RESERVE);
+  const maxImagesBudget = Math.max(
+    0,
+    TOOL_CALL_BUDGET - bodyReserve - TOOL_CALL_IMAGES_FIELD_OVERHEAD,
+  );
+  const fittedImages = fitToolCallImages(images, maxImagesBudget);
+  const imagesFieldBytes =
+    fittedImages.length > 0
+      ? TOOL_CALL_IMAGES_FIELD_OVERHEAD + measureJsonBytesUpTo(fittedImages, maxImagesBudget, 0)
+      : 0;
+  const restBudget = Math.max(0, TOOL_CALL_BUDGET - imagesFieldBytes);
+  const fittedRest =
+    measureJsonBytesUpTo(withoutImages, restBudget, 0) <= restBudget
+      ? withoutImages
+      : (fitValue(withoutImages, restBudget, 0) as Omit<
+          Extract<AgentTimelineItem, { type: "tool_call" }>,
+          "images"
+        >);
+
+  if (fittedImages.length === 0) {
+    return fittedRest as Extract<AgentTimelineItem, { type: "tool_call" }>;
+  }
+  return {
+    ...fittedRest,
+    images: fittedImages,
+  } as Extract<AgentTimelineItem, { type: "tool_call" }>;
+}
+
 /** Returns the item itself when it fits its serialized JSON UTF-8 byte budget; otherwise a copy
  * bounded strictly within that budget. */
 export function limitAgentTimelineItemContent(item: AgentTimelineItem): AgentTimelineItem {
   const budget = item.type === "tool_call" ? TOOL_CALL_BUDGET : ITEM_BUDGET;
   if (measureJsonBytesUpTo(item, budget, 0) <= budget) return item;
+  if (item.type === "tool_call" && item.images && item.images.length > 0) {
+    return limitToolCallWithImages(item);
+  }
   return fitValue(item, budget, 0) as AgentTimelineItem;
 }
 

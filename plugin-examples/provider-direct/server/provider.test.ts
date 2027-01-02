@@ -150,6 +150,24 @@ describe("direct provider example", () => {
       expect.objectContaining({
         type: "timeline.item",
         sessionId: "session-complete",
+        item: expect.objectContaining({
+          type: "tool_call",
+          callId: "preview-1",
+          images: [
+            {
+              type: "path",
+              path: "/repo/preview.png",
+              mimeType: "image/png",
+              alt: "Example preview",
+            },
+          ],
+        }),
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline.item",
+        sessionId: "session-complete",
         item: expect.objectContaining({ type: "plugin", kind: "provider-result" }),
       }),
     );

@@ -12,7 +12,13 @@ import {
   providerImagesRoot,
 } from "../../attachment-files.js";
 import { resolvePaseoHome } from "../../paseo-home.js";
-import type { AgentTimelineItem } from "../agent-sdk-types.js";
+import {
+  getRasterImageExtension,
+  isSvgMimeType,
+  isSvgPath,
+  normalizeMimeType,
+} from "../../raster-image.js";
+import type { AgentTimelineItem, ToolCallImage } from "../agent-sdk-types.js";
 
 export interface ProviderImageOutput {
   path?: string | null;
@@ -52,22 +58,7 @@ function isMissingPath(error: unknown): boolean {
 }
 
 function getImageExtension(mimeType: string): string {
-  switch (mimeType) {
-    case "image/jpeg":
-      return "jpg";
-    case "image/png":
-      return "png";
-    case "image/webp":
-      return "webp";
-    case "image/gif":
-      return "gif";
-    case "image/bmp":
-      return "bmp";
-    case "image/tiff":
-      return "tiff";
-    default:
-      return "bin";
-  }
+  return getRasterImageExtension(mimeType) ?? "bin";
 }
 
 // 128 MiB admits the measured 64 MiB fixture with headroom while bounding disk
@@ -95,12 +86,18 @@ export async function materializeProviderImage(image: {
   }
   let data = image.data;
   let mimeType = image.mimeType ?? "image/png";
+  if (isSvgMimeType(mimeType)) {
+    throw new Error("SVG image attachments are not supported");
+  }
   if (data.startsWith("data:")) {
     const separator = data.indexOf(";base64,");
     if (separator >= 0 && separator < 256) {
       mimeType = data.slice(5, separator);
       data = data.slice(separator + 8);
     }
+  }
+  if (isSvgMimeType(mimeType)) {
+    throw new Error("SVG image attachments are not supported");
   }
   if (data.length > maxEncodedCharacters) {
     throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
@@ -336,4 +333,157 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
   return assistantMessage(
     `\n\n![${altText}](${escapeMarkdownImageSource(materializedSource)})\n\n`,
   );
+}
+
+export type ToolCallImageInput =
+  | { type: "path"; path: string; mimeType?: string; alt?: string }
+  | { type: "url"; url: string; mimeType?: string; alt?: string }
+  | { type: "inline"; data: string; mimeType: string; alt?: string };
+
+export interface MaterializeToolCallImagesOptions {
+  materialize?: (image: {
+    data: string;
+    mimeType: string | null;
+  }) => Promise<MaterializedProviderImage>;
+  onError?: (error: unknown, image: ToolCallImageInput) => void;
+}
+
+const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:[\\/]/;
+const URI_SCHEME_PREFIX = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+/**
+ * Validates and normalizes a local host file path (or `file://` URI) for `tool_call.images`.
+ * Rejects empty values, non-`file:` URI schemes (`http:`, `https:`, `data:`, `blob:`,
+ * `javascript:`, etc.), Win32 device paths, malformed `file:` URIs, and `.svg` paths.
+ */
+export function sanitizeToolCallImagePath(value: string | null | undefined): string | null {
+  const trimmed = nonEmptyString(value);
+  if (!trimmed) return null;
+
+  if (/^file:/i.test(trimmed)) {
+    const parsed = parseLocalImagePath(trimmed);
+    if (!parsed) return null;
+    const normalized = parsed.kind === "unc" ? parsed.canonical : parsed.path;
+    if (isSvgPath(normalized)) return null;
+    return normalized;
+  }
+
+  if (!WINDOWS_DRIVE_PREFIX.test(trimmed) && URI_SCHEME_PREFIX.test(trimmed)) {
+    return null;
+  }
+
+  if (isSvgPath(trimmed)) return null;
+  if (!parseLocalImagePath(trimmed)) return null;
+  return trimmed;
+}
+
+/**
+ * Validates an external URL for `tool_call.images`.
+ * Allows only `https://` URLs whose path does not end in `.svg` (rejecting `http://`,
+ * `data:`, `blob:`, `javascript:`, `file:`, and malformed URLs).
+ */
+export function sanitizeToolCallImageUrl(value: string | null | undefined): string | null {
+  const trimmed = nonEmptyString(value);
+  if (!trimmed) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (isSvgPath(parsed.pathname)) return null;
+  return trimmed;
+}
+
+function resolveNonInlineToolCallImage(
+  image: Extract<ToolCallImageInput, { type: "path" | "url" }>,
+): ToolCallImage | null {
+  if (isSvgMimeType(image.mimeType)) return null;
+  const source =
+    image.type === "path"
+      ? sanitizeToolCallImagePath(image.path)
+      : sanitizeToolCallImageUrl(image.url);
+  if (!source) return null;
+  const mimeType = normalizeMimeType(image.mimeType);
+  const alt = nonEmptyString(image.alt);
+  return {
+    source,
+    ...(mimeType ? { mimeType } : {}),
+    ...(alt ? { alt } : {}),
+  };
+}
+
+/**
+ * Synchronously validates non-inline (`path` / `url`) tool-call images without touching disk.
+ */
+export function resolveSyncToolCallImages(
+  images: readonly Extract<ToolCallImageInput, { type: "path" | "url" }>[],
+): ToolCallImage[] {
+  const resolved: ToolCallImage[] = [];
+  for (const image of images) {
+    const entry = resolveNonInlineToolCallImage(image);
+    if (entry) resolved.push(entry);
+  }
+  return resolved;
+}
+
+function extractInlineImageMimeType(data: string, declaredMimeType: string): string | null {
+  const declared = normalizeMimeType(declaredMimeType);
+  if (!declared || !declared.startsWith("image/") || declared === "image/svg+xml") {
+    return null;
+  }
+  if (data.startsWith("data:")) {
+    const separator = data.indexOf(";base64,");
+    if (separator < 0 || separator >= 256) return null;
+    const embedded = normalizeMimeType(data.slice(5, separator));
+    if (!embedded || !embedded.startsWith("image/") || embedded === "image/svg+xml") {
+      return null;
+    }
+    return embedded;
+  }
+  return declared;
+}
+
+/**
+ * Shared boundary for turning provider-supplied tool-call images (`path`, `url`, `inline`)
+ * into safe wire `ToolCallImage` entries. Materializes inline bytes to content-addressed files
+ * under `$PASEO_HOME/paseo-attachments/` and drops invalid, unsafe, or SVG entries.
+ */
+export async function materializeToolCallImages(
+  images: readonly ToolCallImageInput[],
+  options: MaterializeToolCallImagesOptions = {},
+): Promise<ToolCallImage[]> {
+  const materialize = options.materialize ?? materializeProviderImage;
+  const resolved: ToolCallImage[] = [];
+
+  for (const image of images) {
+    if (image.type === "path" || image.type === "url") {
+      const entry = resolveNonInlineToolCallImage(image);
+      if (entry) resolved.push(entry);
+      continue;
+    }
+
+    const data = nonEmptyString(image.data);
+    if (!data) continue;
+    const mimeType = extractInlineImageMimeType(data, image.mimeType);
+    if (!mimeType) continue;
+
+    try {
+      const materialized = await materialize({ data, mimeType });
+      const source = sanitizeToolCallImagePath(materialized.path);
+      if (!source) continue;
+      const alt = nonEmptyString(image.alt);
+      resolved.push({
+        source,
+        mimeType,
+        ...(alt ? { alt } : {}),
+      });
+    } catch (error) {
+      options.onError?.(error, image);
+    }
+  }
+
+  return resolved;
 }

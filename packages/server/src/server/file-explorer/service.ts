@@ -5,6 +5,7 @@ import { randomUUID } from "crypto";
 import pLimit from "p-limit";
 import { createKeyedSerializer } from "../keyed-serializer.js";
 import { expandUserPath, resolvePathFromBase } from "../path-utils.js";
+import { RASTER_IMAGE_MIME_TYPES } from "../raster-image.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
 
 export type ExplorerEntryKind = "file" | "directory";
@@ -142,11 +143,7 @@ function matchesExpectedRevision(
 const explorerWrites = createKeyedSerializer();
 
 const IMAGE_MIME_TYPES: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
+  ...RASTER_IMAGE_MIME_TYPES,
   ".svg": "image/svg+xml",
 };
 

@@ -15308,6 +15308,109 @@ describe("ACP tool call presenter for session observers", () => {
       { title: "two", input: { command: "two" } },
     ]);
   });
+
+  it("extracts inline raster ImageContent, rejects SVG, and deduplicates across subsequent updates", async () => {
+    const harness = connectorHarness();
+    const registration = runAcpProvider({
+      id: "sdk-acp-images",
+      label: "SDK ACP Images",
+      connector: harness.connector,
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    onTestFinished(() => connection.close());
+
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+
+    const agent = harness.instances[1]!;
+    const pngBase64 = Buffer.from("fake-png-bytes").toString("base64");
+    const svgBase64 = Buffer.from("<svg></svg>").toString("base64");
+    const updatedBase64 = Buffer.from("updated-webp-bytes").toString("base64");
+
+    // 1. Initial tool_call with raster ImageContent + SVG ImageContent (SVG must be dropped).
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "img-call-1",
+        title: "Read image",
+        kind: "read",
+        status: "in_progress",
+        rawInput: { path: "/workspace/shot.png" },
+        content: [
+          { type: "content", content: { type: "image", data: pngBase64, mimeType: "image/png" } },
+          {
+            type: "content",
+            content: { type: "image", data: svgBase64, mimeType: "image/svg+xml" },
+          },
+        ],
+      },
+    });
+
+    // 2. Follow-up tool_call_update without `content` (`contentUpdated === false`) must not re-send images.
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "img-call-1",
+        status: "in_progress",
+        title: "Read image (processing)",
+      },
+    });
+
+    // 3. Follow-up tool_call_update repeating the exact same `content` must also deduplicate by digest.
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "img-call-1",
+        status: "in_progress",
+        content: [
+          { type: "content", content: { type: "image", data: pngBase64, mimeType: "image/png" } },
+        ],
+      },
+    });
+
+    // 4. Follow-up tool_call_update with new image bytes emits the new image once.
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "img-call-1",
+        status: "completed",
+        content: [
+          {
+            type: "content",
+            content: { type: "image", data: updatedBase64, mimeType: "image/webp" },
+          },
+        ],
+      },
+    });
+
+    const toolRows = () =>
+      events.flatMap((event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "tool_call" &&
+        event.item.callId === "img-call-1"
+          ? [event.item]
+          : [],
+      );
+
+    await expect.poll(() => toolRows().length, { timeout: 3_000 }).toBe(4);
+    const rows = toolRows();
+
+    expect(rows[0]!.images).toEqual([{ type: "inline", data: pngBase64, mimeType: "image/png" }]);
+    expect(rows[1]!.images).toBeUndefined();
+    expect(rows[2]!.images).toBeUndefined();
+    expect(rows[3]!.images).toEqual([
+      { type: "inline", data: updatedBase64, mimeType: "image/webp" },
+    ]);
+  });
 });
 
 describe("ACP permission ownership, auto-accept, elicitations, and post-prompt updates", () => {

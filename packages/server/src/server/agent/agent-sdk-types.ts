@@ -39,6 +39,7 @@ import {
   type ProviderSwitchTimelineItem,
   type ToolCallDetail,
   type ToolCallIconName,
+  type ToolCallImage,
   type ToolCallTimelineItem,
 } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstallationInspection } from "@getpaseo/protocol/messages";
@@ -83,6 +84,7 @@ export type {
   ProviderSwitchTimelineItem,
   ToolCallDetail,
   ToolCallIconName,
+  ToolCallImage,
   ToolCallTimelineItem,
 };
 

@@ -214,6 +214,48 @@ describe("file explorer service", () => {
     }
   });
 
+  it("classifies aligned raster image extensions as images across version, read, and stream", async () => {
+    const root = await createTempDir("paseo-file-raster-mimes-");
+    const cases: Array<[string, string]> = [
+      ["sample.png", "image/png"],
+      ["sample.jpg", "image/jpeg"],
+      ["sample.jpeg", "image/jpeg"],
+      ["sample.gif", "image/gif"],
+      ["sample.webp", "image/webp"],
+      ["sample.bmp", "image/bmp"],
+      ["sample.tiff", "image/tiff"],
+      ["sample.tif", "image/tiff"],
+      ["sample.avif", "image/avif"],
+      ["sample.heic", "image/heic"],
+      ["sample.heif", "image/heif"],
+      ["sample.ico", "image/x-icon"],
+      ["vector.svg", "image/svg+xml"],
+    ];
+
+    try {
+      const payload = Buffer.from([0x00, 0x01, 0x02, 0x03]);
+      await Promise.all(cases.map(([name]) => writeFile(path.join(root, name), payload)));
+
+      for (const [relativePath, expectedMime] of cases) {
+        const version = await getExplorerFileVersion({ root, relativePath });
+        expect(version).toMatchObject({
+          status: "ready",
+          kind: "image",
+          mimeType: expectedMime,
+        });
+
+        const file = await readExplorerFile({ root, relativePath });
+        expect(file).toMatchObject({
+          kind: "image",
+          encoding: "base64",
+          mimeType: expectedMime,
+        });
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("writes base64 content as bytes, including over a binary file", async () => {
     const root = await createTempDir("paseo-file-write-bytes-");
     try {

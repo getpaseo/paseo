@@ -17,7 +17,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   MAX_PROVIDER_IMAGE_BYTES,
   isProviderImageMarkdown,
+  materializeToolCallImages,
   renderProviderImageOutputAsAssistantMarkdown,
+  sanitizeToolCallImagePath,
+  sanitizeToolCallImageUrl,
 } from "./provider-image-output.js";
 
 const HASH = "a".repeat(64);
@@ -554,4 +557,140 @@ test("derives a deterministic messageId from toolCallId and imageIndex", async (
     text: "\n\n![Image](file:///tmp/shots/tool-output-2.png)\n\n",
   });
   expect(sameAgain).toEqual(first);
+});
+
+describe("materializeToolCallImages and raster MIME alignment", () => {
+  test.each([
+    ["image/png", ".png"],
+    ["image/jpeg", ".jpg"],
+    ["image/webp", ".webp"],
+    ["image/gif", ".gif"],
+    ["image/bmp", ".bmp"],
+    ["image/tiff", ".tiff"],
+    ["image/avif", ".avif"],
+    ["image/heic", ".heic"],
+    ["image/heif", ".heif"],
+    ["image/x-icon", ".ico"],
+    ["image/vnd.microsoft.icon", ".ico"],
+  ])("materializes %s with extension %s", async (mimeType, expectedExt) => {
+    const result = await materializeProviderImage({
+      data: Buffer.from(`fixture-${mimeType}`).toString("base64"),
+      mimeType,
+    });
+    expect(path.extname(result.path)).toBe(expectedExt);
+    expect(existsSync(result.path)).toBe(true);
+  });
+
+  test("rejects SVG payloads in materializeProviderImage", async () => {
+    await expect(
+      materializeProviderImage({
+        data: Buffer.from("<svg></svg>").toString("base64"),
+        mimeType: "image/svg+xml",
+      }),
+    ).rejects.toThrow("SVG");
+
+    await expect(
+      materializeProviderImage({
+        data: `data:image/svg+xml;base64,${Buffer.from("<svg></svg>").toString("base64")}`,
+        mimeType: null,
+      }),
+    ).rejects.toThrow("SVG");
+  });
+
+  test("validates safe host paths and https URLs while rejecting unsafe schemes and SVG", async () => {
+    expect(sanitizeToolCallImagePath("/workspace/screenshot.avif")).toBe(
+      "/workspace/screenshot.avif",
+    );
+    expect(sanitizeToolCallImagePath("C:\\Users\\me\\shot.heic")).toBe("C:\\Users\\me\\shot.heic");
+    expect(sanitizeToolCallImagePath("file:///tmp/photo.bmp?v=1#top")).toBe("/tmp/photo.bmp");
+    expect(sanitizeToolCallImageUrl("https://cdn.example.com/chart.webp?w=640")).toBe(
+      "https://cdn.example.com/chart.webp?w=640",
+    );
+
+    for (const unsafePath of [
+      "",
+      "   ",
+      "http://example.com/a.png",
+      "https://example.com/a.png",
+      "data:image/png;base64,YWJj",
+      "blob:https://example.com/123",
+      "javascript:alert(1)",
+      "/workspace/icon.svg",
+      "/workspace/icon.SVG?v=1",
+      "file:///workspace/icon%2esvg",
+      "\\\\.\\pipe\\foo",
+      "file:/tmp/a.png",
+    ]) {
+      expect(sanitizeToolCallImagePath(unsafePath)).toBeNull();
+    }
+
+    for (const unsafeUrl of [
+      "",
+      "http://example.com/a.png",
+      "data:image/png;base64,YWJj",
+      "blob:https://example.com/123",
+      "javascript:alert(1)",
+      "file:///tmp/a.png",
+      "https://example.com/icon.svg",
+      "https://example.com/icon.svg?v=2#frag",
+      "https://example.com/icon%2esvg",
+      "not-a-url",
+    ]) {
+      expect(sanitizeToolCallImageUrl(unsafeUrl)).toBeNull();
+    }
+
+    const errors: unknown[] = [];
+    const resolved = await materializeToolCallImages(
+      [
+        { type: "path", path: "/workspace/a.png", mimeType: "image/png", alt: "Local" },
+        { type: "path", path: "/workspace/icon.svg" },
+        { type: "path", path: "/workspace/spoof.png", mimeType: "image/svg+xml" },
+        { type: "path", path: "http://example.com/bad.png" },
+        { type: "url", url: "https://example.com/b.webp", alt: "Remote" },
+        { type: "url", url: "http://example.com/cleartext.png" },
+        { type: "url", url: "data:image/png;base64,YWJj" },
+        { type: "url", url: "blob:https://example.com/id" },
+        { type: "url", url: "javascript:alert(1)" },
+        { type: "url", url: "https://example.com/logo.svg" },
+        {
+          type: "inline",
+          data: Buffer.from("inline-avif-bytes").toString("base64"),
+          mimeType: "image/avif",
+          alt: "Inline",
+        },
+        {
+          type: "inline",
+          data: Buffer.from("<svg/>").toString("base64"),
+          mimeType: "image/svg+xml",
+        },
+        {
+          type: "inline",
+          data: Buffer.from("not-an-image").toString("base64"),
+          mimeType: "text/html",
+        },
+      ],
+      {
+        materialize: materializeProviderImage,
+        onError: (error) => errors.push(error),
+      },
+    );
+
+    expect(errors).toEqual([]);
+    expect(resolved).toHaveLength(3);
+    expect(resolved[0]).toEqual({
+      source: "/workspace/a.png",
+      mimeType: "image/png",
+      alt: "Local",
+    });
+    expect(resolved[1]).toEqual({
+      source: "https://example.com/b.webp",
+      alt: "Remote",
+    });
+    expect(resolved[2]).toMatchObject({
+      mimeType: "image/avif",
+      alt: "Inline",
+    });
+    expect(path.extname(resolved[2]!.source)).toBe(".avif");
+    expect(existsSync(resolved[2]!.source)).toBe(true);
+  });
 });

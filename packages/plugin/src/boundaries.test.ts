@@ -3164,3 +3164,42 @@ describe("plugin menu UI SDK boundary", () => {
     ).toEqual([]);
   }, 30_000);
 });
+
+describe("plugin provider tool-call images SDK boundary", () => {
+  it("types ProviderToolCallImage variants on provider tool_call timeline items", () => {
+    expect(
+      typeErrors(`
+      import type {
+        ProviderTimelineItem,
+        ProviderToolCallImage,
+      } from "@getpaseo/plugin/server/provider";
+
+      const images: ProviderToolCallImage[] = [
+        { type: "path", path: "/workspace/screenshot.png", mimeType: "image/png", alt: "Shot" },
+        { type: "url", url: "https://example.com/chart.webp" },
+        { type: "inline", data: "YWJj", mimeType: "image/avif", alt: "Inline" },
+      ];
+
+      const item: ProviderTimelineItem = {
+        id: "call-1",
+        type: "tool_call",
+        callId: "call-1",
+        name: "capture",
+        detail: { type: "read", filePath: "/workspace/screenshot.png" },
+        images,
+        status: "completed",
+        error: null,
+      };
+
+      // @ts-expect-error inline images require mimeType
+      const missingMime: ProviderToolCallImage = { type: "inline", data: "YWJj" };
+      // @ts-expect-error path variant expects path, not url
+      const wrongPathKey: ProviderToolCallImage = { type: "path", url: "/workspace/a.png" };
+      // @ts-expect-error unknown image variant is rejected
+      const badVariant: ProviderToolCallImage = { type: "blob", id: "1" };
+
+      export { item, missingMime, wrongPathKey, badVariant };
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});

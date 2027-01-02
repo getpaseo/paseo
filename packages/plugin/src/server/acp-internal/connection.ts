@@ -1,4 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { matchesSessionQuery, normalizeImportSessionQuery } from "../session-search.js";
@@ -73,7 +74,7 @@ import {
 } from "./elicitation.js";
 import { ObserverSessionTree } from "./observer-session-tree.js";
 import { readSessionModels, type AcpSessionModels } from "./session-models.js";
-import { standardToolCallDetail } from "./tool-call-detail.js";
+import { contentImages, standardToolCallDetail } from "./tool-call-detail.js";
 import {
   PROVIDER_PROTOCOL_VERSION,
   ProviderEventSchema,
@@ -97,6 +98,7 @@ import {
   type ProviderPermissionResponse,
   type ProviderPrompt,
   type ProviderToolCallDetail,
+  type ProviderToolCallImage,
   type ProviderPersistence,
   type ProviderSessionConfig,
   type ProviderSetting,
@@ -829,6 +831,8 @@ interface AcpToolCallState extends AcpToolCallPresentation {
   included: boolean;
   /** True once a standard `tool_call` timeline row has been emitted for this call. */
   publishedToolRow: boolean;
+  /** Digest of the inline images last emitted for this call so unchanged updates never resend base64. */
+  emittedImagesDigest?: string;
 }
 
 interface OrderedLoad {
@@ -2824,6 +2828,9 @@ class AcpRuntime {
         presentation: completed,
         included: true,
         publishedToolRow: true,
+        ...(tool.emittedImagesDigest !== undefined
+          ? { emittedImagesDigest: tool.emittedImagesDigest }
+          : {}),
       });
       this.emit({
         type: "timeline.item",
@@ -2908,10 +2915,24 @@ class AcpRuntime {
     const rowTakesUpdate = included && replacement === undefined;
     const hadRow = tool?.publishedToolRow ?? false;
     const publishedToolRow = rowTakesUpdate || hadRow;
-    const state = { source, presentation, included, publishedToolRow };
+    const willEmitRow = rowTakesUpdate || (hadRow && isSettled(presentation));
+    const { images: imagesToEmit, emittedImagesDigest } = selectToolCallImages({
+      presentation,
+      context,
+      tool,
+      hadRow,
+      willEmitRow,
+    });
+    const state: AcpToolCallState = {
+      source,
+      presentation,
+      included,
+      publishedToolRow,
+      ...(emittedImagesDigest !== undefined ? { emittedImagesDigest } : {}),
+    };
     // A replaced call keeps its row off the timeline, except to settle one already there.
-    if (!rowTakesUpdate && !(hadRow && isSettled(presentation))) return { state, replacement };
-    return { state, replacement, row: toolTimelineItem(presentation) };
+    if (!willEmitRow) return { state, replacement };
+    return { state, replacement, row: toolTimelineItem(presentation, imagesToEmit) };
   }
 
   /** Another session's calls, presented as this session's are and remembered apart from them. */
@@ -2977,6 +2998,7 @@ class AcpRuntime {
     this.publishToolCallRow(
       update.sessionUpdate === "tool_call" || revealedAfterSuppression,
       state,
+      row!,
       wasOpenQualifying,
       wireSeq,
     );
@@ -2986,6 +3008,7 @@ class AcpRuntime {
   private publishToolCallRow(
     clearsFallbackChunks: boolean,
     state: AcpToolCallState,
+    row: ToolCallTimelineItem,
     wasOpenQualifying: boolean,
     wireSeq: number,
   ): void {
@@ -3002,7 +3025,7 @@ class AcpRuntime {
     this.emit({
       type: "timeline.item",
       sessionId: this.options.boundarySessionId,
-      item: toolTimelineItem(snapshot),
+      item: row,
     });
     for (const observer of this.observers) {
       this.runObserverSync("onToolCall", () => observer.onToolCall?.(snapshot));
@@ -4452,7 +4475,49 @@ function toolCallDetail(snapshot: AcpToolCallSnapshot): ProviderToolCallDetail {
   return snapshot.detail ?? standardToolCallDetail(snapshot);
 }
 
-function toolTimelineItem(snapshot: AcpToolCallSnapshot): ToolCallTimelineItem {
+function selectToolCallImages(input: {
+  presentation: AcpToolCallSnapshot;
+  context: AcpToolCallContext;
+  tool: AcpToolCallState | undefined;
+  hadRow: boolean;
+  willEmitRow: boolean;
+}): { images?: ProviderToolCallImage[]; emittedImagesDigest?: string } {
+  const previousDigest = input.tool?.emittedImagesDigest;
+  if (!input.willEmitRow) return { emittedImagesDigest: previousDigest };
+  const contentChanged =
+    !input.hadRow ||
+    input.context.contentUpdated === true ||
+    input.presentation.content !== input.tool?.presentation.content;
+  if (!contentChanged) return { emittedImagesDigest: previousDigest };
+
+  const extracted = contentImages(input.presentation.content);
+  if (extracted.length === 0) return { emittedImagesDigest: previousDigest };
+
+  const digest = digestInlineImages(extracted);
+  if (digest === previousDigest) return { emittedImagesDigest: previousDigest };
+  return { images: extracted, emittedImagesDigest: digest };
+}
+
+function digestInlineImages(images: readonly ProviderToolCallImage[]): string {
+  const hash = createHash("sha256");
+  for (const image of images) {
+    if (image.type !== "inline") continue;
+    hash.update(String(image.mimeType.length));
+    hash.update(":");
+    hash.update(image.mimeType);
+    hash.update(":");
+    hash.update(String(image.data.length));
+    hash.update(":");
+    hash.update(image.data);
+    hash.update("\n");
+  }
+  return hash.digest("hex");
+}
+
+function toolTimelineItem(
+  snapshot: AcpToolCallSnapshot,
+  images?: readonly ProviderToolCallImage[],
+): ToolCallTimelineItem {
   const detail = toolCallDetail(snapshot);
   const status =
     snapshot.status === "in_progress" || snapshot.status === "pending"
@@ -4465,6 +4530,7 @@ function toolTimelineItem(snapshot: AcpToolCallSnapshot): ToolCallTimelineItem {
     name: snapshot.name ?? snapshot.title,
     ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
     detail,
+    ...(images && images.length > 0 ? { images: [...images] } : {}),
   };
   if (status === "failed") {
     return { ...base, status, error: snapshot.output ?? { message: "Tool failed" } };

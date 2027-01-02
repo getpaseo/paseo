@@ -6218,3 +6218,521 @@ test("keeps non-root plugin ACP permission alive across parent turn end and canc
     await manager.flush();
   }
 });
+
+describe("plugin provider tool_call.images materialization and ordering", () => {
+  test("preserves strict event order across inline image materialization, updates, turn completion, streamHistory, and close", async () => {
+    const logger = createTestLogger();
+    const firstMaterializeGate = Promise.withResolvers<{ path: string }>();
+    const firstMaterializeStarted = Promise.withResolvers<void>();
+    let materializeCalls = 0;
+
+    let sessionId = "";
+    const harness = createProviderHarness({
+      capabilities: [...CAPABILITIES, "session.can_stop_runtime"],
+      completeTurn: false,
+      handleInput: async (input, emit) => {
+        if (input.type === "session.open") {
+          sessionId = input.sessionId;
+          return false;
+        }
+        if (input.type === "session.can_stop_runtime") {
+          emit({
+            type: "session.can_stop_runtime",
+            requestId: input.requestId,
+            sessionId: input.sessionId,
+            canStop: true,
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async ({ mimeType }) => {
+        materializeCalls += 1;
+        if (materializeCalls === 1) {
+          firstMaterializeStarted.resolve();
+          return await firstMaterializeGate.promise;
+        }
+        return {
+          path: `/tmp/paseo-attachments/${"b".repeat(64)}.${mimeType === "image/webp" ? "webp" : "png"}`,
+        };
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const session = await client.createSession({
+        provider: harness.registration.id,
+        cwd: "/repo",
+      });
+      const liveEvents: AgentStreamEvent[] = [];
+      session.subscribe((event) => liveEvents.push(event));
+
+      // Emit a turn with an inline-image tool call immediately followed by a status update
+      // and turn_completed before materialization resolves.
+      harness.emit({ type: "session.turn", sessionId, turnId: "turn-1", state: "started" });
+      harness.emit({
+        type: "timeline.item",
+        sessionId,
+        timestamp: "2027-01-02T00:00:01.000Z",
+        item: {
+          id: "call-1",
+          type: "tool_call",
+          callId: "call-1",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/shot.png" },
+          images: [
+            {
+              type: "inline",
+              data: Buffer.from("png-bytes").toString("base64"),
+              mimeType: "image/png",
+              alt: "Shot",
+            },
+            { type: "path", path: "/repo/keep.webp", mimeType: "image/webp" },
+            { type: "url", url: "https://example.com/chart.png" },
+            // Unsafe/SVG entries must be dropped at the boundary.
+            { type: "url", url: "http://example.com/cleartext.png" },
+            { type: "url", url: "data:image/png;base64,YWJj" },
+            { type: "url", url: "blob:https://example.com/id" },
+            { type: "url", url: "javascript:alert(1)" },
+            { type: "path", path: "/repo/icon.svg" },
+            {
+              type: "inline",
+              data: Buffer.from("<svg/>").toString("base64"),
+              mimeType: "image/svg+xml",
+            },
+          ],
+          status: "running",
+          error: null,
+        },
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId,
+        timestamp: "2027-01-02T00:00:02.000Z",
+        item: {
+          id: "call-1",
+          type: "tool_call",
+          callId: "call-1",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/shot.png" },
+          status: "completed",
+          error: null,
+        },
+      });
+      harness.emit({ type: "session.turn", sessionId, turnId: "turn-1", state: "completed" });
+
+      await firstMaterializeStarted.promise;
+
+      // While materialization is still pending, later events must wait behind it,
+      // and canStopRuntime must veto idle shutdown.
+      expect(liveEvents.map((event) => event.type)).toEqual(["turn_started"]);
+      expect(await session.canStopRuntime!()).toBe(false);
+
+      // streamHistory() must drain pending materialization before reading history.
+      const historyPromise = (async () => {
+        const collected: AgentStreamEvent[] = [];
+        for await (const event of session.streamHistory()) collected.push(event);
+        return collected;
+      })();
+
+      const materializedPath = `/tmp/paseo-attachments/${"a".repeat(64)}.png`;
+      firstMaterializeGate.resolve({ path: materializedPath });
+
+      const historyEvents = await historyPromise;
+      expect(liveEvents.map((event) => event.type)).toEqual([
+        "turn_started",
+        "timeline",
+        "timeline",
+        "turn_completed",
+      ]);
+
+      const firstToolEvent = liveEvents[1]!;
+      expect(firstToolEvent).toMatchObject({
+        type: "timeline",
+        turnId: "turn-1",
+        timestamp: "2027-01-02T00:00:01.000Z",
+        item: {
+          type: "tool_call",
+          callId: "call-1",
+          status: "running",
+          images: [
+            { source: materializedPath, mimeType: "image/png", alt: "Shot" },
+            { source: "/repo/keep.webp", mimeType: "image/webp" },
+            { source: "https://example.com/chart.png" },
+          ],
+        },
+      });
+      expect(liveEvents[2]).toMatchObject({
+        type: "timeline",
+        turnId: "turn-1",
+        item: { type: "tool_call", callId: "call-1", status: "completed" },
+      });
+      const turnHistory = historyEvents.filter(
+        (event) =>
+          event.type === "turn_started" ||
+          event.type === "timeline" ||
+          event.type === "turn_completed",
+      );
+      expect(turnHistory.map((event) => event.type)).toEqual([
+        "turn_started",
+        "timeline",
+        "turn_completed",
+      ]);
+      // PluginSessionHistory projects the running + completed updates into one completed
+      // tool_call while preserving the materialized images from the earlier update.
+      expect(turnHistory[1]).toMatchObject({
+        type: "timeline",
+        turnId: "turn-1",
+        item: {
+          type: "tool_call",
+          callId: "call-1",
+          status: "completed",
+          images: [
+            { source: materializedPath, mimeType: "image/png", alt: "Shot" },
+            { source: "/repo/keep.webp", mimeType: "image/webp" },
+            { source: "https://example.com/chart.png" },
+          ],
+        },
+      });
+      expect(await session.canStopRuntime!()).toBe(true);
+
+      // close() must drain any in-flight inline image materialization cleanly without emitting after close.
+      const closeGate = Promise.withResolvers<{ path: string }>();
+      const closeStarted = Promise.withResolvers<void>();
+      const secondRegistry = new PluginAgentClientRegistry(logger, {
+        materializeImage: async () => {
+          closeStarted.resolve();
+          return await closeGate.promise;
+        },
+      });
+      let closeSessionId = "";
+      const closeHarness = createProviderHarness({
+        handleInput: async (input) => {
+          if (input.type === "session.open") closeSessionId = input.sessionId;
+          return false;
+        },
+      });
+      secondRegistry.replace([closeHarness.registration]);
+      try {
+        const closeClient = secondRegistry.clients()[closeHarness.registration.id]!;
+        const closeSession = await closeClient.createSession({
+          provider: closeHarness.registration.id,
+          cwd: "/repo",
+        });
+        const emittedAfterStart: AgentStreamEvent[] = [];
+        closeSession.subscribe((event) => emittedAfterStart.push(event));
+
+        closeHarness.emit({
+          type: "timeline.item",
+          sessionId: closeSessionId,
+          item: {
+            id: "call-close",
+            type: "tool_call",
+            callId: "call-close",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/shot.png" },
+            images: [{ type: "inline", data: "YWJj", mimeType: "image/png" }],
+            status: "completed",
+            error: null,
+          },
+        });
+        await closeStarted.promise;
+
+        let closeResolved = false;
+        const closing = (async () => {
+          await closeSession.close();
+          closeResolved = true;
+        })();
+        await nextTurn();
+        expect(closeResolved).toBe(false);
+
+        closeGate.resolve({ path: `/tmp/paseo-attachments/${"c".repeat(64)}.png` });
+        await closing;
+        expect(closeResolved).toBe(true);
+        expect(emittedAfterStart).toEqual([]);
+      } finally {
+        await secondRegistry.shutdown();
+      }
+
+      await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("drains replayed inline images before importSession returns importedHistory and initialTimeline", async () => {
+    const logger = createTestLogger();
+    const materializedPath = `/tmp/paseo-attachments/${"d".repeat(64)}.png`;
+    const gate = Promise.withResolvers<{ path: string }>();
+    const started = Promise.withResolvers<void>();
+
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.open") return false;
+        emit({
+          type: "session.opened",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          capabilities: CAPABILITIES,
+          restoration: "core",
+          persistence: input.persistence ?? { version: 1, data: { id: "native-1" } },
+          cwd: input.config.cwd,
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          timestamp: "2027-01-02T00:00:00.000Z",
+          item: {
+            id: "replay-call-1",
+            type: "tool_call",
+            callId: "replay-call-1",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/shot.png" },
+            images: [{ type: "inline", data: "YWJj", mimeType: "image/png", alt: "Replayed" }],
+            status: "completed",
+            error: null,
+          },
+        });
+        emit({
+          type: "session.notice",
+          sessionId: input.sessionId,
+          notice: { id: "notice-1", severity: "info", title: "Restored" },
+        });
+        emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+        return true;
+      },
+    });
+
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => {
+        started.resolve();
+        return await gate.promise;
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const handleId = `plugin:${JSON.stringify({ version: 1, data: { id: "native-1" } })}`;
+      const importing = client.importSession!(
+        { providerHandleId: handleId, cwd: "/repo" },
+        {
+          config: { provider: harness.registration.id, cwd: "/repo" },
+          storedConfig: { provider: harness.registration.id, cwd: "/repo" },
+        },
+      );
+
+      await started.promise;
+      gate.resolve({ path: materializedPath });
+
+      const imported = await importing;
+      expect(imported.timeline).toHaveLength(2);
+      expect(imported.timeline[0]?.item).toMatchObject({
+        type: "tool_call",
+        callId: "replay-call-1",
+        images: [{ source: materializedPath, mimeType: "image/png", alt: "Replayed" }],
+      });
+      expect(imported.timeline[1]?.item).toMatchObject({
+        type: "notification",
+        message: "Restored",
+      });
+      expect(imported.session.initialTimeline).toHaveLength(1);
+      expect(imported.session.initialTimeline?.[0]?.item).toMatchObject({
+        type: "notification",
+        message: "Restored",
+      });
+      await imported.session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("preserves child attach order and drains rewind replay inline images through ensureReplay", async () => {
+    const logger = createTestLogger();
+    const rootGate = Promise.withResolvers<{ path: string }>();
+    const rootStarted = Promise.withResolvers<void>();
+    const replayGate = Promise.withResolvers<{ path: string }>();
+    const replayStarted = Promise.withResolvers<void>();
+    let openCount = 0;
+    let currentSessionId = "";
+
+    const harness = createProviderHarness({
+      capabilities: [...CAPABILITIES, "session.revert.conversation"],
+      handleInput: async (input, emit) => {
+        if (input.type === "session.open") {
+          openCount += 1;
+          currentSessionId = input.sessionId;
+          emit({
+            type: "session.opened",
+            requestId: input.requestId,
+            sessionId: input.sessionId,
+            capabilities: [...CAPABILITIES, "session.revert.conversation"],
+            restoration: "core",
+            persistence: input.persistence ?? { version: 1, data: { id: "rewind-1" } },
+            cwd: input.config.cwd,
+          });
+          if (openCount === 2 && input.history === "replay") {
+            emit({
+              type: "timeline.item",
+              sessionId: input.sessionId,
+              item: {
+                id: "replayed-after-rewind",
+                type: "tool_call",
+                callId: "replayed-after-rewind",
+                name: "capture",
+                detail: { type: "read", filePath: "/repo/rewound.png" },
+                images: [{ type: "inline", data: "cmVwbGF5", mimeType: "image/png" }],
+                status: "completed",
+                error: null,
+              },
+            });
+          }
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          return true;
+        }
+        if (input.type === "session.revert") {
+          emit({ type: "request.completed", requestId: input.requestId });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const rootImagePath = `/tmp/paseo-attachments/${"e".repeat(64)}.png`;
+    const childImagePath = `/tmp/paseo-attachments/${"f".repeat(64)}.webp`;
+    const replayImagePath = `/tmp/paseo-attachments/${"1".repeat(64)}.png`;
+    let callIndex = 0;
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async ({ data }) => {
+        callIndex += 1;
+        if (data === "cm9vdA==") {
+          rootStarted.resolve();
+          return await rootGate.promise;
+        }
+        if (data === "cmVwbGF5") {
+          replayStarted.resolve();
+          return await replayGate.promise;
+        }
+        return { path: childImagePath };
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const session = await client.createSession({
+        provider: harness.registration.id,
+        cwd: "/repo",
+      });
+      const liveEvents: AgentStreamEvent[] = [];
+      session.subscribe((event) => liveEvents.push(event));
+
+      harness.emit({
+        type: "timeline.item",
+        sessionId: currentSessionId,
+        item: {
+          id: "user-1",
+          revertToken: { turn: 1 },
+          type: "user_message",
+          text: "hello",
+        },
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId: currentSessionId,
+        item: {
+          id: "root-call",
+          type: "tool_call",
+          callId: "root-call",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/root.png" },
+          images: [{ type: "inline", data: "cm9vdA==", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      // Immediately attach a child session with its own inline image while the root image is pending.
+      harness.emit({
+        type: "session.opened",
+        sessionId: "child-native-1",
+        parentSessionId: currentSessionId,
+        capabilities: [],
+        restoration: "parent",
+        title: "Subagent",
+        cwd: "/repo",
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId: "child-native-1",
+        item: {
+          id: "child-call",
+          type: "tool_call",
+          callId: "child-call",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/child.webp" },
+          images: [{ type: "inline", data: "Y2hpbGQ=", mimeType: "image/webp" }],
+          status: "completed",
+          error: null,
+        },
+      });
+
+      await rootStarted.promise;
+      // Child upsert and child timeline must wait behind the pending root tool_call.
+      expect(liveEvents.map((event) => event.type)).toEqual(["timeline"]);
+
+      rootGate.resolve({ path: rootImagePath });
+      const preRewindHistory: AgentStreamEvent[] = [];
+      for await (const event of session.streamHistory()) preRewindHistory.push(event);
+
+      expect(liveEvents.map((event) => event.type)).toEqual([
+        "timeline",
+        "timeline",
+        "provider_subagent",
+        "provider_subagent",
+      ]);
+      expect(liveEvents[1]).toMatchObject({
+        type: "timeline",
+        item: { callId: "root-call", images: [{ source: rootImagePath, mimeType: "image/png" }] },
+      });
+      expect(liveEvents[3]).toMatchObject({
+        type: "provider_subagent",
+        event: {
+          type: "timeline",
+          id: "child-native-1",
+          item: {
+            callId: "child-call",
+            images: [{ source: childImagePath, mimeType: "image/webp" }],
+          },
+        },
+      });
+
+      // Rewind triggers ensureReplay() -> replayBinding() which must drain replayed inline images.
+      const rewinding = session.revertConversation!({ messageId: "user-1" });
+      await replayStarted.promise;
+      replayGate.resolve({ path: replayImagePath });
+      await rewinding;
+
+      const postRewindHistory: AgentStreamEvent[] = [];
+      for await (const event of session.streamHistory()) postRewindHistory.push(event);
+      expect(postRewindHistory).toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          item: expect.objectContaining({
+            type: "tool_call",
+            callId: "replayed-after-rewind",
+            images: [{ source: replayImagePath, mimeType: "image/png" }],
+          }),
+        }),
+      );
+      expect(callIndex).toBe(3);
+
+      await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+});

@@ -508,6 +508,24 @@ MCP calls another way, set `mcp` in `toolCall`, using `parseMcpToolName(name, se
 guess the server. A provider built without ACP sets `mcp` on its own `tool_call` items and
 permission requests.
 
+Attach image previews to a `tool_call` timeline item with `images?: ProviderToolCallImage[]`
+(imported from `@getpaseo/plugin/server/provider`). Each entry is one of three tagged shapes:
+
+```ts
+type ProviderToolCallImage =
+  | { type: "path"; path: string; mimeType?: string; alt?: string }
+  | { type: "url"; url: string; mimeType?: string; alt?: string }
+  | { type: "inline"; data: string; mimeType: string; alt?: string };
+```
+
+Paseo validates every entry at the daemon boundary: `path` must be a local file path, `url` must
+use `https://`, and `inline` base64 bytes are written to disk by the daemon so raw bytes never
+cross the client wire. Entries using `http://`, `data:`, `blob:`, `javascript:`, or SVG
+(`.svg` / `image/svg+xml`) are dropped. Subsequent `tool_call` updates that omit `images` keep the
+images already attached to that call, so providers only need to send `inline` bytes once.
+`runAcpProvider()` extracts inline raster `ImageContent` blocks from ACP tool calls automatically
+and skips unchanged payloads on later updates.
+
 Use `config(state, context)` to return the configuration snapshot that Paseo displays.
 Paseo calls this synchronous hook for initial, notification, and committed configuration snapshots.
 Use `configure` to send changes to the agent.

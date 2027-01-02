@@ -10,6 +10,7 @@ import {
   type ProviderPersistence,
   type ProviderRegistration,
   type ProviderSessionConfig,
+  type ProviderToolCallImage,
 } from "@getpaseo/plugin/server/provider";
 import { randomUUID } from "node:crypto";
 import { providerResultKind } from "../shared/provider-result.js";
@@ -310,6 +311,24 @@ function promptSession(
     result: { type: "turn", turnId },
   });
   state.emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "started" });
+  const previewPath = `${session.config.cwd}/preview.png`;
+  const previewImages: ProviderToolCallImage[] = [
+    { type: "path", path: previewPath, mimeType: "image/png", alt: "Example preview" },
+  ];
+  state.emit({
+    type: "timeline.item",
+    sessionId: input.sessionId,
+    item: {
+      type: "tool_call",
+      id: `preview-${session.turn}`,
+      callId: `preview-${session.turn}`,
+      name: "read",
+      detail: { type: "read", filePath: previewPath },
+      images: previewImages,
+      status: "completed",
+      error: null,
+    },
+  });
   const reply = `Echo: ${text}`;
   state.emit({
     type: "timeline.item",

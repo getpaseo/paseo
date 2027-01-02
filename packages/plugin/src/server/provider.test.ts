@@ -359,4 +359,75 @@ describe("Provider protocol evolvability", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("preserves tool_call images across path, url, and inline variants and skips unknown future variants", () => {
+    const row: ProviderEvent = {
+      type: "timeline.item",
+      sessionId: "session-1",
+      item: {
+        id: "call-img-1",
+        type: "tool_call",
+        callId: "call-img-1",
+        name: "capture",
+        detail: { type: "read", filePath: "/workspace/shot.png" },
+        images: [
+          { type: "path", path: "/workspace/shot.png", mimeType: "image/png", alt: "Shot" },
+          { type: "url", url: "https://example.com/chart.webp", alt: "Chart" },
+          { type: "inline", data: "YWJj", mimeType: "image/avif", alt: "Inline" },
+        ],
+        status: "completed",
+        error: null,
+      },
+    };
+    expect(ProviderEventSchema.parse(row)).toEqual(row);
+
+    const parsedWithFutureVariant = parseProviderEvent({
+      type: "timeline.item",
+      sessionId: "session-1",
+      item: {
+        id: "call-img-2",
+        type: "tool_call",
+        callId: "call-img-2",
+        name: "capture",
+        detail: { type: "read", filePath: "/workspace/shot.png" },
+        images: [
+          { type: "path", path: "/workspace/shot.png", futureField: true },
+          { type: "blob_handle", id: "blob-1" },
+        ],
+        status: "completed",
+        error: null,
+      },
+    });
+    expect(parsedWithFutureVariant).toEqual({
+      type: "timeline.item",
+      sessionId: "session-1",
+      item: {
+        id: "call-img-2",
+        type: "tool_call",
+        callId: "call-img-2",
+        name: "capture",
+        detail: { type: "read", filePath: "/workspace/shot.png" },
+        images: [{ type: "path", path: "/workspace/shot.png" }],
+        status: "completed",
+        error: null,
+      },
+    });
+
+    expect(
+      ProviderEventSchema.safeParse({
+        type: "timeline.item",
+        sessionId: "session-1",
+        item: {
+          id: "call-img-bad",
+          type: "tool_call",
+          callId: "call-img-bad",
+          name: "capture",
+          detail: { type: "read", filePath: "/workspace/shot.png" },
+          images: [{ type: "inline", data: "YWJj" }],
+          status: "completed",
+          error: null,
+        },
+      }).success,
+    ).toBe(false);
+  });
 });

@@ -39,6 +39,7 @@ import {
   type ProviderSessionConfig,
   type ProviderContent,
   type ProviderTimelineItem,
+  type ProviderToolCallImage,
 } from "@getpaseo/plugin/server/provider";
 import type {
   AgentCapabilityFlags,
@@ -95,6 +96,12 @@ import { LaunchWrapUnsupportedError } from "./provider-options.js";
 import { composeAgentSystemPrompt } from "./system-prompt.js";
 import { preapprovedMcpTools } from "./tool-policy.js";
 import type { RegisteredProviderDefinition } from "./provider-registry.js";
+import {
+  materializeProviderImage,
+  materializeToolCallImages,
+  resolveSyncToolCallImages,
+  type MaterializedProviderImage,
+} from "./providers/provider-image-output.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
@@ -1195,11 +1202,27 @@ interface AdaptedPluginProvider {
   clients: Set<PluginAgentClient>;
 }
 
+export interface PluginAgentClientRegistryOptions {
+  materializeImage?: (image: {
+    data: string;
+    mimeType: string | null;
+  }) => Promise<MaterializedProviderImage>;
+}
+
 /** Owns the complete plugin-provider adaptation behind the existing core provider boundary. */
 export class PluginAgentClientRegistry {
   private readonly providers = new Map<string, AdaptedPluginProvider>();
+  private readonly materializeImage: (image: {
+    data: string;
+    mimeType: string | null;
+  }) => Promise<MaterializedProviderImage>;
 
-  constructor(private readonly logger: Logger) {}
+  constructor(
+    private readonly logger: Logger,
+    options: PluginAgentClientRegistryOptions = {},
+  ) {
+    this.materializeImage = options.materializeImage ?? materializeProviderImage;
+  }
 
   replace(registrations: readonly HostedProviderRegistration[]): void {
     const incoming = new Map<string, HostedProviderRegistration>();
@@ -1228,7 +1251,13 @@ export class PluginAgentClientRegistry {
         });
       };
       const createClient = (runtimeSettings?: ProviderRuntimeSettings) => {
-        const created = new PluginAgentClient(registration, release, runtimeSettings);
+        const created = new PluginAgentClient(
+          registration,
+          release,
+          this.logger,
+          this.materializeImage,
+          runtimeSettings,
+        );
         clients.add(created);
         return created;
       };
@@ -1326,6 +1355,11 @@ class PluginAgentClient implements AgentClient {
     registration: ProviderRegistration,
     /** Stops this client and forgets it, once it is retired and idle. */
     private readonly release: (client: PluginAgentClient) => void,
+    private readonly logger: Logger,
+    private readonly materializeImage: (image: {
+      data: string;
+      mimeType: string | null;
+    }) => Promise<MaterializedProviderImage>,
     runtimeSettings?: ProviderRuntimeSettings,
   ) {
     this.provider = registration.id;
@@ -1555,6 +1589,8 @@ class PluginAgentClient implements AgentClient {
     const session = new PluginAgentSession(
       this.provider,
       bridge,
+      this.logger,
+      this.materializeImage,
       () => {
         forget();
         this.liveSessions.delete(session);
@@ -1587,6 +1623,7 @@ class PluginAgentClient implements AgentClient {
     );
     this.liveSessions.add(session);
     bind(bridge);
+    await session.drainOutput();
     return session;
   }
 
@@ -1642,7 +1679,7 @@ function isTextSnapshotItem(
 }
 
 class PluginAgentSession implements AgentSession {
-  readonly initialTimeline: ImportedProviderSession["timeline"];
+  private _initialTimeline: ImportedProviderSession["timeline"] = [];
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
   private readonly history = new PluginSessionHistory();
   private readonly pendingPermissions = new Map<
@@ -1670,6 +1707,8 @@ class PluginAgentSession implements AgentSession {
   /** While `applyOptions` waits on the plugin, its `session.config` answers that call. */
   private applyingOptions = false;
   private currentTurnId: string | null = null;
+  private pendingOutput: Promise<void> | null = null;
+  private outputGeneration = 0;
   private closed = false;
   private closePromise: Promise<void> | null = null;
   private heldDuringClose: AgentStreamEvent[] | null = null;
@@ -1685,6 +1724,11 @@ class PluginAgentSession implements AgentSession {
   constructor(
     readonly provider: string,
     private bridge: ProviderRuntimeSession,
+    private readonly logger: Logger,
+    private readonly materializeImage: (image: {
+      data: string;
+      mimeType: string | null;
+    }) => Promise<MaterializedProviderImage>,
     private readonly onClose: () => void,
     private readonly reopen: (
       persistence: ProviderPersistence,
@@ -1703,10 +1747,29 @@ class PluginAgentSession implements AgentSession {
     for (const event of bridge.history) this.accept(event, false);
     // Opening notices arrive before the manager subscribes to the session.
     // Commit them on registration and replay the same timestamps from history.
-    this.initialTimeline = this.timelineHistory().filter(
-      (entry) => entry.item.type === "notification",
-    );
+    if (this.pendingOutput) {
+      this.enqueueOutput(async () => {
+        this._initialTimeline = this.timelineHistory().filter(
+          (entry) => entry.item.type === "notification",
+        );
+        return [];
+      }, false);
+    } else {
+      this._initialTimeline = this.timelineHistory().filter(
+        (entry) => entry.item.type === "notification",
+      );
+    }
     this.unsubscribe = bridge.onEvent((event) => this.accept(event, true));
+  }
+
+  get initialTimeline(): ImportedProviderSession["timeline"] {
+    return this._initialTimeline;
+  }
+
+  async drainOutput(): Promise<void> {
+    while (this.pendingOutput) {
+      await this.pendingOutput;
+    }
   }
 
   usageSession() {
@@ -1812,12 +1875,16 @@ class PluginAgentSession implements AgentSession {
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
     await this.ensureReplay();
+    await this.drainOutput();
     for (const event of this.history.read(this.provider)) yield event;
   }
 
   get canStopRuntime(): (() => Promise<boolean>) | undefined {
     if (!this.bridge.negotiatedCapabilities.includes("session.can_stop_runtime")) return undefined;
-    return () => this.bridge.canStopRuntime();
+    return async () => {
+      if (this.pendingOutput !== null) return false;
+      return await this.bridge.canStopRuntime();
+    };
   }
 
   async getRuntimeInfo() {
@@ -1892,6 +1959,7 @@ class PluginAgentSession implements AgentSession {
   private async closeInternal(): Promise<void> {
     await this.replaying?.catch(() => undefined);
     await this.bridge.close();
+    await this.drainOutput();
     await this.clearBinding();
     this.replay = null;
     this.heldDuringClose = null;
@@ -2026,11 +2094,88 @@ class PluginAgentSession implements AgentSession {
   }
 
   private accept(event: ProviderEvent, live: boolean): void {
-    const translated = this.translate(event);
-    for (const next of translated) {
+    if (event.type === "timeline.item") {
+      this.acceptTimelineEvent(event, live);
+      return;
+    }
+    this.deliver(this.translate(event), live);
+  }
+
+  private deliver(events: readonly AgentStreamEvent[], live: boolean): void {
+    if (events.length === 0) return;
+    if (this.pendingOutput !== null) {
+      const queued = [...events];
+      this.enqueueOutput(() => Promise.resolve(queued), live);
+      return;
+    }
+    for (const next of events) {
       this.history.push(next);
       if (live) this.emit(next);
     }
+  }
+
+  // Keep timeline and turn order while inline tool-call images materialize to disk.
+  private enqueueOutput(render: () => Promise<AgentStreamEvent[]>, live: boolean): void {
+    const generation = this.outputGeneration;
+    const previous = this.pendingOutput;
+    const pending = this.runQueuedOutput(previous, generation, render, live);
+    this.pendingOutput = pending;
+    void pending.finally(() => {
+      if (this.pendingOutput === pending) this.pendingOutput = null;
+    });
+  }
+
+  private async runQueuedOutput(
+    previous: Promise<void> | null,
+    generation: number,
+    render: () => Promise<AgentStreamEvent[]>,
+    live: boolean,
+  ): Promise<void> {
+    try {
+      await previous;
+      if (generation !== this.outputGeneration) return;
+      const events = await render();
+      if (generation !== this.outputGeneration) return;
+      for (const streamEvent of events) {
+        this.history.push(streamEvent);
+        if (live) this.emit(streamEvent);
+      }
+    } catch (error: unknown) {
+      this.logger.error({ err: error, provider: this.provider }, "Plugin output rendering failed");
+    }
+  }
+
+  private acceptTimelineEvent(
+    event: Extract<ProviderEvent, { type: "timeline.item" }>,
+    live: boolean,
+  ): void {
+    const mapped = mapTimelineItem(event.item, this.timelineSnapshots, this.revertTokens);
+    if (!mapped) return;
+    const turnId = this.currentTurnId ?? undefined;
+    const timestamp = event.timestamp;
+    if (!mapped.pendingImages) {
+      this.deliver(
+        [{ type: "timeline", provider: this.provider, item: mapped.item, turnId, timestamp }],
+        live,
+      );
+      return;
+    }
+    const baseItem = mapped.item as Extract<AgentTimelineItem, { type: "tool_call" }>;
+    const rawImages = mapped.pendingImages;
+    this.enqueueOutput(async () => {
+      const resolved = await materializeToolCallImages(rawImages, {
+        materialize: this.materializeImage,
+        onError: (error) => {
+          this.logger.warn(
+            { err: error, provider: this.provider, callId: baseItem.callId },
+            "Failed to materialize plugin tool call image",
+          );
+        },
+      });
+      const item: AgentTimelineItem =
+        resolved.length > 0 ? { ...baseItem, images: resolved } : baseItem;
+      return [{ type: "timeline", provider: this.provider, item, turnId, timestamp }];
+    }, live);
   }
 
   private translate(event: ProviderEvent): AgentStreamEvent[] {
@@ -2054,8 +2199,6 @@ class PluginAgentSession implements AgentSession {
             metrics: event.metrics.map((metric) => ({ ...metric })),
           },
         ];
-      case "timeline.item":
-        return this.translateTimeline(event);
       case "session.permission":
         return [this.translatePermission(event)];
       case "session.permission_resolved":
@@ -2103,23 +2246,6 @@ class PluginAgentSession implements AgentSession {
       code: event.error?.code,
       diagnostic: event.error?.diagnostic,
     };
-  }
-
-  private translateTimeline(
-    event: Extract<ProviderEvent, { type: "timeline.item" }>,
-  ): AgentStreamEvent[] {
-    const item = mapTimelineItem(event.item, this.timelineSnapshots, this.revertTokens);
-    return item
-      ? [
-          {
-            type: "timeline",
-            provider: this.provider,
-            item,
-            turnId: this.currentTurnId ?? undefined,
-            timestamp: event.timestamp,
-          },
-        ]
-      : [];
   }
 
   private translatePermission(
@@ -2284,14 +2410,39 @@ class PluginAgentSession implements AgentSession {
     snapshots: Map<string, TimelineTextSnapshot>,
   ): void {
     if (event.type === "timeline.item") {
-      const item = mapTimelineItem(event.item, snapshots);
-      if (item) {
+      const mapped = mapTimelineItem(event.item, snapshots);
+      if (!mapped) return;
+      if (!mapped.pendingImages) {
         this.publish({
           type: "provider_subagent",
           provider: this.provider,
-          event: { type: "timeline", id: childId, item, timestamp: event.timestamp },
+          event: { type: "timeline", id: childId, item: mapped.item, timestamp: event.timestamp },
         });
+        return;
       }
+      const baseItem = mapped.item as Extract<AgentTimelineItem, { type: "tool_call" }>;
+      const rawImages = mapped.pendingImages;
+      const timestamp = event.timestamp;
+      this.enqueueOutput(async () => {
+        const resolved = await materializeToolCallImages(rawImages, {
+          materialize: this.materializeImage,
+          onError: (error) => {
+            this.logger.warn(
+              { err: error, provider: this.provider, callId: baseItem.callId, childId },
+              "Failed to materialize plugin child tool call image",
+            );
+          },
+        });
+        const item: AgentTimelineItem =
+          resolved.length > 0 ? { ...baseItem, images: resolved } : baseItem;
+        return [
+          {
+            type: "provider_subagent",
+            provider: this.provider,
+            event: { type: "timeline", id: childId, item, timestamp },
+          },
+        ];
+      }, true);
       return;
     }
     if (event.type === "session.turn") {
@@ -2336,6 +2487,8 @@ class PluginAgentSession implements AgentSession {
     }
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.outputGeneration += 1;
+    await this.drainOutput();
     this.subagentIdsBySession.clear();
     this.history.clear();
     this.timelineSnapshots.clear();
@@ -2379,6 +2532,7 @@ class PluginAgentSession implements AgentSession {
         this.pendingPermissions.delete(request.id);
         this.permissionResponses.delete(request.id);
       }
+      await this.drainOutput();
       await this.clearBinding();
       await this.bridge.close();
       replay.closed = true;
@@ -2389,6 +2543,7 @@ class PluginAgentSession implements AgentSession {
     for (const event of bridge.history) this.accept(event, false);
     this.unsubscribe = bridge.onEvent((event) => this.accept(event, true));
     this.onBind(bridge);
+    await this.drainOutput();
     this.replay = null;
   }
 
@@ -2434,8 +2589,7 @@ class PluginAgentSession implements AgentSession {
   }
 
   private publish(event: AgentStreamEvent): void {
-    this.history.push(event);
-    this.emit(event);
+    this.deliver([event], true);
   }
 
   private emit(event: AgentStreamEvent): void {
@@ -2552,11 +2706,16 @@ function mapPromptContent(prompt: AgentPromptInput): ProviderContent[] {
   return toJsonValue(content, "prompt content") as ProviderContent[];
 }
 
+interface MappedTimelineItem {
+  item: AgentTimelineItem;
+  pendingImages?: readonly ProviderToolCallImage[];
+}
+
 function mapTimelineItem(
   item: ProviderTimelineItem,
   snapshots: Map<string, TimelineTextSnapshot>,
   revertTokens?: Map<string, ProviderTimelineItem["revertToken"]>,
-): AgentTimelineItem | null {
+): MappedTimelineItem | null {
   const previous = snapshots.get(item.id);
   if (isTextSnapshotItem(item)) {
     snapshots.set(item.id, { type: item.type, text: item.text });
@@ -2573,30 +2732,61 @@ function mapTimelineItem(
     // cumulative IPC snapshot alive in the projected timeline. Preserve split surrogates.
     const text = Buffer.from(suffix, "utf16le").toString("utf16le");
     if (text.length === 0) return null;
-    return item.type === "assistant_message"
-      ? { type: "assistant_message", text, messageId: item.messageId ?? id }
-      : { type: "reasoning", text };
+    return {
+      item:
+        item.type === "assistant_message"
+          ? { type: "assistant_message", text, messageId: item.messageId ?? id }
+          : { type: "reasoning", text },
+    };
   }
   if (item.type === "user_message") {
     if (previous?.type === "user_message" && previous.text === item.text) return null;
     return {
-      type: "user_message",
-      text: item.text,
-      messageId: item.messageId ?? id,
-      clientMessageId: item.clientMessageId,
+      item: {
+        type: "user_message",
+        text: item.text,
+        messageId: item.messageId ?? id,
+        clientMessageId: item.clientMessageId,
+      },
     };
   }
   if (item.type === "plugin") {
     return {
-      type: "plugin",
-      id,
-      pluginId: item.pluginId,
-      kind: item.kind,
-      version: item.version,
-      data: item.data,
+      item: {
+        type: "plugin",
+        id,
+        pluginId: item.pluginId,
+        kind: item.kind,
+        version: item.version,
+        data: item.data,
+      },
     };
   }
-  return withoutIdentity as AgentTimelineItem;
+  if (item.type === "tool_call") {
+    return mapToolCallItem(
+      withoutIdentity as Extract<typeof withoutIdentity, { type: "tool_call" }>,
+    );
+  }
+  return { item: withoutIdentity as AgentTimelineItem };
+}
+
+function mapToolCallItem(
+  item: Omit<Extract<ProviderTimelineItem, { type: "tool_call" }>, "id" | "revertToken">,
+): MappedTimelineItem {
+  const { images, ...toolCallWithoutImages } = item;
+  const baseItem = toolCallWithoutImages as Extract<AgentTimelineItem, { type: "tool_call" }>;
+  if (!images || images.length === 0) {
+    return { item: baseItem };
+  }
+  if (images.some((image) => image.type === "inline")) {
+    return { item: baseItem, pendingImages: images };
+  }
+  const resolved = resolveSyncToolCallImages(
+    images as readonly Extract<ProviderToolCallImage, { type: "path" | "url" }>[],
+  );
+  return {
+    item: resolved.length > 0 ? { ...baseItem, images: resolved } : baseItem,
+  };
 }
 
 function rememberRevertToken(

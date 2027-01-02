@@ -382,6 +382,17 @@ export type ToolCallDetail =
       output: unknown;
     };
 
+/**
+ * One image attached to a tool call on the daemon-to-client wire.
+ * `source` is a host file path (workspace file or `$PASEO_HOME/paseo-attachments/<sha256>.<ext>`)
+ * or an `https://` URL — never `http://`, `data:`, `blob:`, `javascript:`, or `.svg`.
+ */
+export interface ToolCallImage {
+  source: string;
+  mimeType?: string;
+  alt?: string;
+}
+
 interface ToolCallBase {
   /** Set when the row is a delivered agent message rather than a provider tool call. */
   agentMessage?: AgentMessage;
@@ -393,6 +404,7 @@ interface ToolCallBase {
   /** Set when the call is to an MCP tool. */
   mcp?: McpToolIdentity;
   detail: ToolCallDetail;
+  images?: ToolCallImage[];
   metadata?: Record<string, unknown>;
 }
 
