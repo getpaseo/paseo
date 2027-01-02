@@ -13,7 +13,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { PromptReplaceOptions } from "@/rich-text";
 import { buildComposerTargetKey } from "@/composer/target-key";
-import type { DictationTarget } from "@/dictation";
+import { dictationStore, selectDictation, type DictationTarget } from "@/dictation";
 import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import { parseWorkspaceRef } from "@/workspace/ref";
 import { clearReloadFailure, useReloadFailure } from "@/workspace/use-reload-agent";
@@ -74,7 +74,7 @@ import {
   usePanelStore,
   type MobilePanelView,
 } from "@/stores/panel-store";
-import { hasSoftwareKeyboard } from "@/keyboard";
+import { hasSoftwareKeyboard, supportsConfigurableComposerSendKeys } from "@/keyboard";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useShallow } from "zustand/shallow";
 import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
@@ -107,6 +107,7 @@ import {
   type ComposerKeyPressEvent,
   type MessageInputRef,
 } from "./input/input";
+import { useComposerAutocompleteOverlay } from "./autocomplete-overlay";
 import type { ImageAttachment, MessagePayload, TextReplacement } from "./types";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { DraftCommandTarget } from "@/agent-commands";
@@ -675,6 +676,7 @@ function ComposerAutocompleteBindingInner({
   configuration,
   inputRef,
   show,
+  canClaimOverlayKeys,
   onKeyReservationChange,
   ref,
 }: {
@@ -687,6 +689,7 @@ function ComposerAutocompleteBindingInner({
   >;
   inputRef: React.RefObject<MessageInputRef | null>;
   show: boolean;
+  canClaimOverlayKeys: boolean;
   onKeyReservationChange: (keys: readonly PromptReservedKey[]) => void;
   ref: React.Ref<ComposerAutocompleteHandle>;
 }) {
@@ -713,6 +716,19 @@ function ComposerAutocompleteBindingInner({
     isShown,
     handleKeyPress,
   ]);
+  const getInputSnapshot = useCallback(() => {
+    const snapshot = inputRef.current?.getInputSnapshot();
+    if (snapshot) return snapshot;
+    const fallbackText = text.getSnapshot();
+    const pos = Math.min(cursor.getState(), fallbackText.length);
+    return { text: fallbackText, selection: { start: pos, end: pos } };
+  }, [cursor, inputRef, text]);
+  useComposerAutocompleteOverlay({
+    active: canClaimOverlayKeys && isShown,
+    keys: autocomplete.handledKeys,
+    getInputSnapshot,
+    onKeyPress: handleKeyPress,
+  });
   const selectOption = autocomplete.onSelectOption;
   const onSelect = useCallback(
     (option: AutocompleteOption) => {
@@ -2080,6 +2096,11 @@ function ComposerContentImpl({
   }, []);
 
   const isVoiceModeForAgent = resolveIsVoiceModeForAgent(voice, serverId, agentId);
+  const isDictationOverlayVisible = useStore(
+    dictationStore,
+    (state) => !readOnly && selectDictation(state, dictationTarget.key).status.kind !== "idle",
+  );
+  const isEditorCovered = isDictationOverlayVisible || isVoiceModeForAgent;
 
   const handleToggleRealtimeVoice = useCallback(() => {
     attemptStartRealtimeVoice({
@@ -2708,6 +2729,12 @@ function ComposerContentImpl({
                   recall={recall}
                   inputRef={messageInputRef}
                   show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
+                  canClaimOverlayKeys={
+                    !supportsConfigurableComposerSendKeys &&
+                    inputRevealed &&
+                    isInputFocused &&
+                    !isEditorCovered
+                  }
                   onKeyReservationChange={setAutocompleteKeys}
                   ref={autocompleteRef}
                   configuration={autocompleteConfiguration}

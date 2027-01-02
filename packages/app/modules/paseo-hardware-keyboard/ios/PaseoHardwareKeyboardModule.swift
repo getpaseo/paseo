@@ -18,6 +18,7 @@ private let namedKeyInputs: [String: String] = [
   "ArrowUp": UIKeyCommand.inputUpArrow,
   "ArrowDown": UIKeyCommand.inputDownArrow,
   "Enter": "\r",
+  "Tab": "\t",
 ]
 
 /// A shortcut the window takes from the focused text control: Shift+Tab would
@@ -94,7 +95,7 @@ public class PaseoHardwareKeyboardModule: Module {
 
     Function("setOverlayKeys") { (keys: [String]) in
       DispatchQueue.main.async {
-        overlayKeys = Set(keys).intersection(["Enter", "ArrowUp", "ArrowDown"])
+        overlayKeys = Set(keys).intersection(["Enter", "ArrowUp", "ArrowDown", "Tab"])
         UIMenuSystem.main.setNeedsRebuild()
       }
     }
@@ -133,6 +134,7 @@ public class PaseoHardwareKeyboardModule: Module {
     else if code.hasPrefix("Control") { keyName = "Control" }
     else if code.hasPrefix("Shift") { keyName = "Shift" }
     else if code.hasPrefix("Alt") { keyName = "Alt" }
+    else if namedKeyInputs[code] != nil { keyName = code }
     else { keyName = named ?? (characters.isEmpty ? code : characters) }
     guard !code.isEmpty else { return }
     sendEvent(hardwareShortcutEventName, [
