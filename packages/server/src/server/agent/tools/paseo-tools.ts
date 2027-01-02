@@ -4165,7 +4165,7 @@ function createToolCatalog(
         agentId: z.string(),
         updateCount: z.number().optional(),
         currentModeId: z.string().nullable(),
-        content: z.string(),
+        activity: z.string(),
       },
     },
     async ({ agentId: requestedAgentId, limit }) => {

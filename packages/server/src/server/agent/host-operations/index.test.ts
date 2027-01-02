@@ -1774,14 +1774,14 @@ test("remote getActivity matches local totalCount/header parity and falls back c
         {} as never,
       ),
     );
-    return res.structuredContent as { agentId: string; updateCount?: number; content: string };
+    return res.structuredContent as { agentId: string; updateCount?: number; activity: string };
   };
 
   // Current remote daemon emitting totalCount matches local get_agent_activity parity
   const defaultActivity = await callGetActivity();
   expect(timelineRequests).toEqual([expect.objectContaining({ direction: "tail", limit: 200 })]);
   expect(defaultActivity.updateCount).toBe(250);
-  const defaultLines = defaultActivity.content.split("\n");
+  const defaultLines = defaultActivity.activity.split("\n");
   expect(defaultLines[0]).toBe("Showing 200 of 250 activities (limited to 200)");
   expect(defaultLines.slice(2)).toEqual(
     Array.from({ length: 200 }, (_, offset) => `[User] remote-entry-${offset + 51}`),
@@ -1797,7 +1797,7 @@ test("remote getActivity matches local totalCount/header parity and falls back c
     }),
   ]);
   expect(fullActivity.updateCount).toBe(250);
-  const fullLines = fullActivity.content.split("\n");
+  const fullLines = fullActivity.activity.split("\n");
   expect(fullLines[0]).toBe("Showing all 250 activities");
   expect(fullLines.slice(2)).toEqual(
     Array.from({ length: 250 }, (_, offset) => `[User] remote-entry-${offset + 1}`),
@@ -1807,7 +1807,7 @@ test("remote getActivity matches local totalCount/header parity and falls back c
   expect(timelineRequests).toHaveLength(2);
   expect(timelineRequests.every((req) => req.limit !== 0)).toBe(true);
   expect(trimmedActivity.updateCount).toBe(250);
-  const trimmedLines = trimmedActivity.content.split("\n");
+  const trimmedLines = trimmedActivity.activity.split("\n");
   expect(trimmedLines[0]).toBe("Showing 225 of 250 activities (limited to 225)");
   expect(trimmedLines.slice(2)).toEqual(
     Array.from({ length: 225 }, (_, offset) => `[User] remote-entry-${offset + 26}`),
@@ -1817,11 +1817,11 @@ test("remote getActivity matches local totalCount/header parity and falls back c
   emitTotalCount = false;
   const legacyTruncated = await callGetActivity();
   expect(legacyTruncated).not.toHaveProperty("updateCount");
-  expect(legacyTruncated.content.split("\n")[0]).toBe(
+  expect(legacyTruncated.activity.split("\n")[0]).toBe(
     "Showing latest 200 activities (limited to 200; older activities exist)",
   );
 
   const legacyFull = await callGetActivity(250);
   expect(legacyFull.updateCount).toBe(250);
-  expect(legacyFull.content.split("\n")[0]).toBe("Showing all 250 activities");
+  expect(legacyFull.activity.split("\n")[0]).toBe("Showing all 250 activities");
 });

@@ -1737,7 +1737,7 @@ describe("Suite E: Workspace Tools", () => {
         agentId: caller.id,
       });
       expect(defaultActivity.updateCount).toBe(250);
-      const defaultLines = str(defaultActivity.content).split("\n");
+      const defaultLines = str(defaultActivity.activity).split("\n");
       expect(defaultLines[0]).toBe("Showing 200 of 250 activities (limited to 200)");
       expect(defaultLines.slice(2)).toEqual(
         Array.from({ length: 200 }, (_, offset) => `[User] entry-${offset + 51}`),
@@ -1748,7 +1748,7 @@ describe("Suite E: Workspace Tools", () => {
         limit: 250,
       });
       expect(fullActivity.updateCount).toBe(250);
-      const fullLines = str(fullActivity.content).split("\n");
+      const fullLines = str(fullActivity.activity).split("\n");
       expect(fullLines[0]).toBe("Showing all 250 activities");
       expect(fullLines.slice(2)).toEqual(
         Array.from({ length: 250 }, (_, offset) => `[User] entry-${offset + 1}`),

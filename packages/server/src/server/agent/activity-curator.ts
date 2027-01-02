@@ -299,19 +299,19 @@ export function formatRecentAgentActivity(input: {
   hasOlder: boolean;
   totalProjected: number;
   limit: number;
-}): { updateCount: number; content: string };
+}): { updateCount: number; activity: string };
 export function formatRecentAgentActivity(input: {
   items: readonly AgentTimelineItem[];
   hasOlder: boolean;
   totalProjected?: number;
   limit: number;
-}): { updateCount?: number; content: string };
+}): { updateCount?: number; activity: string };
 export function formatRecentAgentActivity(input: {
   items: readonly AgentTimelineItem[];
   hasOlder: boolean;
   totalProjected?: number;
   limit: number;
-}): { updateCount?: number; content: string } {
+}): { updateCount?: number; activity: string } {
   const shownProjected = input.items.length;
   let exactTotal: number | undefined;
   if (input.totalProjected !== undefined) {
@@ -331,7 +331,7 @@ export function formatRecentAgentActivity(input: {
     // emit totalCount on fetch_agent_timeline_response. When an older host truncates without
     // reporting totalCount, omit updateCount instead of reporting the window size as a total.
     ...(exactTotal !== undefined ? { updateCount: exactTotal } : {}),
-    content: `${countHeader}\n\n${body}`,
+    activity: `${countHeader}\n\n${body}`,
   };
 }
 
@@ -339,7 +339,7 @@ export async function summarizeRecentAgentActivity(input: {
   head: Pick<TimelineHead, "size" | "epoch" | "retirementCount">;
   walkBack: (options?: TimelineWalkBackOptions) => AsyncIterable<ProjectedTimelineRow>;
   limit?: number;
-}): Promise<{ updateCount: number; content: string }> {
+}): Promise<{ updateCount: number; activity: string }> {
   const effectiveLimit = normalizeAgentActivityLimit(input.limit);
   const collected: ProjectedTimelineRow[] = [];
   const walkOptions: TimelineWalkBackOptions = {
