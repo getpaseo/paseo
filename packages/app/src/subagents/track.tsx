@@ -38,6 +38,7 @@ import {
   buildSubagentPillPresentation,
   buildSubagentRowPresentationData,
   countFinishedSubagents,
+  sortSubagentRows,
 } from "./track-presentation";
 
 const ThemedArchive = withUnistyles(Archive);
@@ -108,6 +109,7 @@ function SubagentsTrackContent({
   onDetachSubagent,
 }: SubagentsTrackProps): ReactElement {
   const { t } = useTranslation();
+  const sortedRows = useMemo(() => sortSubagentRows(rows), [rows]);
   const sheetPanePage = useSheetPanePage();
   const hostBadges = useHostBadges({ enabled: true });
   const currentProjectId = useWorkspaceFields(serverId, workspaceId, selectProjectId);
@@ -118,6 +120,7 @@ function SubagentsTrackContent({
   const showArchiveFinished = finishedCount > 0 || isArchiveFinishedFailed;
   const closesOnArchiveFinished = rows.length === finishedCount;
   const sheets = rows.map(sheetTabFor);
+  const sheetByRow = new Map(rows.map((row, index) => [row, sheets[index]]));
   const pages = sheets.flatMap((sheet) => (sheet ? [sheetPanePage(sheet)] : []));
 
   return (
@@ -147,7 +150,7 @@ function SubagentsTrackContent({
             />
           </ComposerTrackActions>
         ) : null}
-        {rows.map((row, index) => (
+        {sortedRows.map((row) => (
           <SubagentsTrackRow
             key={row.kind === "paseo" ? `${row.address.serverId}:${row.id}` : row.id}
             row={row}
@@ -157,7 +160,7 @@ function SubagentsTrackContent({
             hostBadges={hostBadges}
             onOpenSubagent={onOpenSubagent}
             onOpenProviderSubagent={onOpenProviderSubagent}
-            sheetTabId={sheets[index]?.tab.tabId ?? null}
+            sheetTabId={sheetByRow.get(row)?.tab.tabId ?? null}
             onArchiveSubagent={onArchiveSubagent}
             onArchiveProviderSubagent={onArchiveProviderSubagent}
             onDetachSubagent={onDetachSubagent}
