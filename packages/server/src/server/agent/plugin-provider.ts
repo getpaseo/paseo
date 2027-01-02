@@ -745,18 +745,27 @@ class ProviderRuntime {
     tree.clear();
   }
 
-  removeSession(session: ProviderRuntimeSession): void {
-    const { id: sessionId, providerId: providerSessionId, ingressTree: tree } = session;
-    this.sessions.delete(sessionId);
-    if (tree.providerSessions.get(providerSessionId)?.id === sessionId) {
-      tree.providerSessions.delete(providerSessionId);
-    }
+  private releaseTreeMember(tree: SessionIngressTree, providerSessionId: string): void {
     if (
       tree.releaseMember(providerSessionId) &&
       this.ingressTrees.get(providerSessionId) === tree
     ) {
       this.ingressTrees.delete(providerSessionId);
     }
+  }
+
+  removeSession(session: ProviderRuntimeSession): void {
+    const { id: sessionId, providerId: providerSessionId, ingressTree: tree } = session;
+    if (!this.sessions.delete(sessionId)) {
+      if (tree.rootProviderSessionId === providerSessionId || tree.isEmpty) {
+        tree.releasePostReady();
+      }
+      return;
+    }
+    if (tree.providerSessions.get(providerSessionId)?.id === sessionId) {
+      tree.providerSessions.delete(providerSessionId);
+    }
+    this.releaseTreeMember(tree, providerSessionId);
     if (tree.rootProviderSessionId === providerSessionId || tree.isEmpty) {
       tree.releasePostReady();
     }
@@ -1042,11 +1051,22 @@ class ProviderRuntime {
   }
 
   private acceptProviderChild(event: ResolvedProviderEvent, tree: SessionIngressTree): boolean {
-    if (event.type !== "session.opened" || tree.providerSessions.has(event.sessionId)) return false;
+    if (event.type !== "session.opened") return false;
+    if (tree.providerSessions.has(event.sessionId)) {
+      if (event.parentSessionId) {
+        this.releaseTreeMember(tree, event.sessionId);
+      }
+      return false;
+    }
     const parent = event.parentSessionId
       ? tree.providerSessions.get(event.parentSessionId)
       : undefined;
-    if (!parent) return true;
+    if (!parent) {
+      if (event.parentSessionId) {
+        this.releaseTreeMember(tree, event.sessionId);
+      }
+      return true;
+    }
     const sessionId = randomUUID();
     const session = new ProviderRuntimeSession(
       this,

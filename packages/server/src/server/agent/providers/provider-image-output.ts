@@ -106,8 +106,9 @@ function parseInlineImageData(
   rawData: string,
   fallbackMimeType: string | null,
 ): ParsedInlineImageData | null {
-  if (rawData.startsWith("data:")) {
-    const separator = rawData.indexOf(";base64,");
+  if (rawData.slice(0, 5).toLowerCase() === "data:") {
+    const header = rawData.slice(0, MAX_DATA_URI_HEADER_CHARS + 8).toLowerCase();
+    const separator = header.indexOf(";base64,");
     if (separator < 0 || separator >= MAX_DATA_URI_HEADER_CHARS) {
       return null;
     }

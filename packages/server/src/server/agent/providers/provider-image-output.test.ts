@@ -605,8 +605,9 @@ describe("materializeToolCallImages and raster MIME alignment", () => {
     expect(toolImages).toEqual([]);
   });
 
-  test("parses inline data URIs once so wire mimeType matches materialized file extension", async () => {
+  test("parses inline data URIs once (case-insensitively) so wire mimeType matches materialized file extension", async () => {
     const payload = Buffer.from("inline-webp-from-data-uri").toString("base64");
+    const upperPayload = Buffer.from("inline-gif-from-upper-data-uri").toString("base64");
     const resolved = await materializeToolCallImages(
       [
         {
@@ -617,19 +618,31 @@ describe("materializeToolCallImages and raster MIME alignment", () => {
         },
         {
           type: "inline",
+          data: `DATA:IMAGE/GIF;BASE64,${upperPayload}`,
+          mimeType: "image/png",
+          alt: "Upper Data URI",
+        },
+        {
+          type: "inline",
           data: "data:image/png,not-base64",
           mimeType: "image/png",
         },
       ],
       { materialize: materializeProviderImage },
     );
-    expect(resolved).toHaveLength(1);
+    expect(resolved).toHaveLength(2);
     expect(resolved[0]).toMatchObject({
       mimeType: "image/webp",
       alt: "Data URI",
     });
     expect(path.extname(resolved[0]!.source)).toBe(".webp");
     expect(readFileSync(resolved[0]!.source).toString()).toBe("inline-webp-from-data-uri");
+    expect(resolved[1]).toMatchObject({
+      mimeType: "image/gif",
+      alt: "Upper Data URI",
+    });
+    expect(path.extname(resolved[1]!.source)).toBe(".gif");
+    expect(readFileSync(resolved[1]!.source).toString()).toBe("inline-gif-from-upper-data-uri");
   });
 
   test("validates safe host paths and https URLs while rejecting unsafe schemes and SVG", async () => {

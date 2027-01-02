@@ -8480,4 +8480,242 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       await registry.shutdown();
     }
   });
+
+  test("keeps a reopened restoration:'core' child routable and closable when the prior child closes via clearBinding", async () => {
+    const logger = createTestLogger();
+    const childImagePath = `/tmp/paseo-attachments/${"a".repeat(64)}.png`;
+    let rootSessionId = "";
+    const closedSessionIds: string[] = [];
+
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type === "session.open") {
+          rootSessionId = input.sessionId;
+          return false;
+        }
+        if (input.type === "session.close") {
+          closedSessionIds.push(input.sessionId);
+          emit({ type: "session.closed", sessionId: input.sessionId });
+          return true;
+        }
+        return false;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => ({ path: childImagePath }),
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const session = await client.createSession({
+        provider: harness.registration.id,
+        cwd: "/repo",
+      });
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+
+      // Child #1 opens, closes via provider session.closed (leaving its entry in PluginAgentSession.children),
+      // then child #2 opens with the same ID and restoration:"core".
+      harness.emit({
+        type: "session.opened",
+        sessionId: "core-reused-child",
+        parentSessionId: rootSessionId,
+        capabilities: CAPABILITIES,
+        restoration: "core",
+        cwd: "/repo",
+      });
+      harness.emit({ type: "session.closed", sessionId: "core-reused-child" });
+      harness.emit({
+        type: "session.opened",
+        sessionId: "core-reused-child",
+        parentSessionId: rootSessionId,
+        capabilities: CAPABILITIES,
+        restoration: "core",
+        cwd: "/repo",
+      });
+
+      const delivered = Promise.withResolvers<void>();
+      session.subscribe((event) => {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "tool_call" &&
+          event.event.item.callId === "core-child-img"
+        ) {
+          delivered.resolve();
+        }
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId: "core-reused-child",
+        item: {
+          id: "core-child-img",
+          type: "tool_call",
+          callId: "core-child-img",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/child.png" },
+          images: [{ type: "inline", data: "YWJj", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      await delivered.promise;
+
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            id: "core-reused-child",
+            item: expect.objectContaining({
+              type: "tool_call",
+              callId: "core-child-img",
+              images: [{ source: childImagePath, mimeType: "image/png" }],
+            }),
+          }),
+        }),
+      );
+
+      // Closing the root calls clearBinding(), which closes child #1 (already closed by provider -> idempotent removeSession)
+      // before closing child #2 (must still have its route so session.close completes cleanly without hanging).
+      await session.close();
+      expect(closedSessionIds).toEqual([rootSessionId, "core-reused-child"]);
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("releases provisional member counts when duplicate or orphaned child session.opened events are declined", async () => {
+    const logger = createTestLogger();
+    const rootGate = Promise.withResolvers<{ path: string }>();
+    const rootStarted = Promise.withResolvers<void>();
+    const materializedPayloads: string[] = [];
+    let rootSessionId = "";
+
+    const harness = createProviderHarness({
+      handleInput: async (input) => {
+        if (input.type === "session.open") rootSessionId = input.sessionId;
+        return false;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async ({ data }) => {
+        materializedPayloads.push(data);
+        if (data === "c3RhbGw=") {
+          rootStarted.resolve();
+          return await rootGate.promise;
+        }
+        return { path: `/tmp/paseo-attachments/${"b".repeat(64)}.png` };
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const session = await client.createSession({
+        provider: harness.registration.id,
+        cwd: "/repo",
+      });
+
+      // Open child-1, emit a duplicate session.opened for child-1, then close child-1.
+      harness.emit({
+        type: "session.opened",
+        sessionId: "dup-child",
+        parentSessionId: rootSessionId,
+        capabilities: CAPABILITIES,
+        restoration: "parent",
+        cwd: "/repo",
+      });
+      harness.emit({
+        type: "session.opened",
+        sessionId: "dup-child",
+        parentSessionId: rootSessionId,
+        capabilities: CAPABILITIES,
+        restoration: "parent",
+        cwd: "/repo",
+      });
+      harness.emit({ type: "session.closed", sessionId: "dup-child" });
+
+      // After child-1 closes, a stray inline image for dup-child must not materialize (duplicate open did not leak refcount).
+      harness.emit({
+        type: "timeline.item",
+        sessionId: "dup-child",
+        item: {
+          id: "after-dup-close",
+          type: "tool_call",
+          callId: "after-dup-close",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/dup.png" },
+          images: [{ type: "inline", data: "ZHVw", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      await nextTurn();
+      expect(materializedPayloads).toEqual([]);
+
+      // Stall root, queue parent child close followed by an orphaned grandchild session.opened referencing the closed parent.
+      harness.emit({
+        type: "session.opened",
+        sessionId: "mid-parent",
+        parentSessionId: rootSessionId,
+        capabilities: CAPABILITIES,
+        restoration: "parent",
+        cwd: "/repo",
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId: rootSessionId,
+        item: {
+          id: "stall-root",
+          type: "tool_call",
+          callId: "stall-root",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/stall.png" },
+          images: [{ type: "inline", data: "c3RhbGw=", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      await rootStarted.promise;
+
+      harness.emit({ type: "session.closed", sessionId: "mid-parent" });
+      harness.emit({
+        type: "session.opened",
+        sessionId: "orphan-grandchild",
+        parentSessionId: "mid-parent",
+        capabilities: CAPABILITIES,
+        restoration: "parent",
+        cwd: "/repo",
+      });
+
+      rootGate.resolve({ path: `/tmp/paseo-attachments/${"c".repeat(64)}.png` });
+      for await (const _ of session.streamHistory()) {
+        // Drain ingress after root unblocks.
+      }
+
+      // Stray inline image for orphan-grandchild must not materialize because its declined open released its route.
+      harness.emit({
+        type: "timeline.item",
+        sessionId: "orphan-grandchild",
+        item: {
+          id: "orphan-img",
+          type: "tool_call",
+          callId: "orphan-img",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/orphan.png" },
+          images: [{ type: "inline", data: "b3JwaGFu", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      await nextTurn();
+      expect(materializedPayloads).toEqual(["c3RhbGw="]);
+
+      await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
 });
