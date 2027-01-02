@@ -37,6 +37,7 @@ import { extraMutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 interface WorkspaceOpenInEditorButtonProps {
   serverId: string;
   cwd: string;
+  workspaceId: string;
   projectId: string | null;
   activeFile?: WorkspaceFileLocation | null;
   hideLabels?: boolean;
@@ -90,11 +91,13 @@ const OPEN_IN_EDITOR_PAGE_ID = "workspace-open-in-editor";
 function useWorkspaceOpenInEditorModel({
   serverId,
   cwd,
+  workspaceId,
   projectId,
   activeFile,
 }: {
   serverId: string;
   cwd: string;
+  workspaceId: string;
   projectId: string | null;
   activeFile?: WorkspaceFileLocation | null;
 }) {
@@ -102,7 +105,11 @@ function useWorkspaceOpenInEditorModel({
   const toast = useToast();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const isLocalDaemon = useIsLocalDaemon(serverId);
-  const { preferredEditorId, updatePreferredEditor } = usePreferredEditor({ serverId, projectId });
+  const { preferredEditorId, updatePreferredEditor } = usePreferredEditor({
+    serverId,
+    workspaceId,
+    projectId,
+  });
   const { targets: desktopOpenTargets, isAvailable: isDesktopOpenAvailable } =
     useDesktopOpenTargets({
       isLocalExecution: isLocalDaemon,
@@ -247,11 +254,13 @@ export interface WorkspaceOpenInEditorMenuPage {
 export function useWorkspaceOpenInEditorMenuPage({
   serverId,
   cwd,
+  workspaceId,
   projectId,
   activeFile,
 }: {
   serverId: string;
   cwd: string | null;
+  workspaceId: string;
   projectId: string | null;
   activeFile?: WorkspaceFileLocation | null;
 }): WorkspaceOpenInEditorMenuPage {
@@ -266,6 +275,7 @@ export function useWorkspaceOpenInEditorMenuPage({
   } = useWorkspaceOpenInEditorModel({
     serverId,
     cwd: cwd ?? "",
+    workspaceId,
     projectId,
     activeFile,
   });
@@ -329,6 +339,7 @@ export function useWorkspaceOpenInEditorMenuPage({
 export function WorkspaceOpenInEditorButton({
   serverId,
   cwd,
+  workspaceId,
   projectId,
   activeFile,
   hideLabels,
@@ -346,6 +357,7 @@ export function WorkspaceOpenInEditorButton({
   } = useWorkspaceOpenInEditorModel({
     serverId,
     cwd,
+    workspaceId,
     projectId,
     activeFile,
   });
