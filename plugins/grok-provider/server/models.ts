@@ -198,16 +198,14 @@ export function projectGrokModelId(
   activeContextWindow: number | undefined,
   models: readonly ProviderModel[],
 ): string | undefined {
-  if (!baseModelId) return baseModelId;
+  if (!baseModelId || !activeContextWindow) return baseModelId;
   const model = models.find((entry) => entry.id === baseModelId);
   if (!model) return baseModelId;
   const parsed = metadataSchema.safeParse(model.metadata ?? {});
   if (!parsed.success) return baseModelId;
   const windows = contextWindowOptions(parsed.data);
-  if (!windows) return baseModelId;
-  const effectiveWindow = activeContextWindow ?? windows.reportedWindow;
-  if (!effectiveWindow || !windows.larger.includes(effectiveWindow)) return baseModelId;
-  return contextWindowVariantId(baseModelId, effectiveWindow);
+  if (!windows || !windows.larger.includes(activeContextWindow)) return baseModelId;
+  return contextWindowVariantId(baseModelId, activeContextWindow);
 }
 
 /** Resolves the context window size for either a base model ID or a synthetic window variant ID. */

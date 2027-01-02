@@ -3018,6 +3018,28 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
     expect(latestContextWindow(session.events)).toBe(256000);
   });
 
+  it("does not leak a cached totalContextTokens window onto a session without inline metadata", async () => {
+    const session = await connect({
+      models: { currentModelId: "grok-5-beta", availableModels: [extendedGrok5] },
+      sessions: {
+        saved: {
+          configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
+          promptResult: { stopReason: "end_turn", _meta: { totalTokens: 30000 } },
+        },
+      },
+    });
+    await session.discover();
+    await session.open({ persistence: persistence("saved") });
+
+    expect(latestConfig(session.events)?.models.map((m) => m.id)).toEqual([
+      "grok-5-beta",
+      "grok-5-beta[576k]",
+    ]);
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta");
+    await session.prompt();
+    expect(latestContextWindow(session.events)).toBe(256000);
+  });
+
   it("selects a discovered 576k model even when the session config only lists grok-4.7", async () => {
     const session = await connect({
       models: { currentModelId: "grok-4.7", availableModels: [grok47, grok5] },
@@ -3111,7 +3133,7 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
       ["grok-5-beta[576k]", 111000],
       ["grok-fallback", 320000],
     ]);
-    const usage = createGrokTurnUsage((modelId) => (modelId ? fallback.get(modelId) : undefined));
+    const usage = createGrokTurnUsage((modelId) => fallback.get(modelId ?? ""));
     usage.recordSessionConfig("s", "grok-5-beta", [
       { id: "grok-5-beta", label: "Grok 5 Beta", contextWindowMaxTokens: 256000 },
       { id: "grok-5-beta[576k]", label: "Grok 5 Beta 576k", contextWindowMaxTokens: 576000 },

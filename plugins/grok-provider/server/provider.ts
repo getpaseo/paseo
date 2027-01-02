@@ -188,10 +188,10 @@ function createGrokTransformer() {
     config: (state, context) => {
       const rawModels = withKnownMetadata(state.models);
       const models = rawModels.flatMap(expandGrokModel);
-      // Preserve a larger live window reported via `_meta.totalContextTokens` for usage lookups.
+      // Only trust a live larger `_meta.totalContextTokens` when reported inline on this session.
       const usageModels = [
         ...models,
-        ...rawModels.flatMap((entry) => {
+        ...state.models.flatMap((entry) => {
           const reported = reportedGrokContextWindow(entry);
           return reported === undefined
             ? []
@@ -204,7 +204,9 @@ function createGrokTransformer() {
         state.model,
         usageModels,
       );
-      const model = projectGrokModelId(modelId, activeContextWindow, rawModels);
+      const inlineModel = state.models.find((entry) => entry.id === modelId);
+      const inlineReported = inlineModel ? reportedGrokContextWindow(inlineModel) : undefined;
+      const model = projectGrokModelId(modelId, activeContextWindow ?? inlineReported, rawModels);
       return { ...state, model, models };
     },
     command: (command) => {
