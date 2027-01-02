@@ -4,12 +4,71 @@ import type { StateStorage } from "zustand/middleware";
 import {
   createWorkspaceLayoutStore,
   collectAllTabs,
+  findPaneById,
   selectExplorerSidebarPaneId,
 } from "./workspace-layout-store";
 import { deriveWorkspacePaneState } from "../screens/workspace/workspace-pane-state";
 import { selectVisibleAgentIds } from "../screens/workspace/visible-agent-ids";
 
 Object.assign(globalThis, { indexedDB, IDBKeyRange });
+
+it.each([1, 2])("restores version %i panes that stored only tab IDs", async (version) => {
+  const workspaceKey = "server:legacy";
+  const values = new Map([
+    [
+      "workspace-layout-state",
+      JSON.stringify({
+        version,
+        state: {
+          layoutByWorkspace: {
+            [workspaceKey]: {
+              focusedPaneId: "drafts",
+              root: {
+                kind: "group",
+                group: {
+                  id: "split",
+                  direction: "horizontal",
+                  sizes: [0.6, 0.4],
+                  children: [
+                    {
+                      kind: "pane",
+                      pane: { id: "drafts", tabIds: ["draft-1"], focusedTabId: "draft-1" },
+                    },
+                    {
+                      kind: "pane",
+                      pane: { id: "empty", tabIds: [], focusedTabId: null },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      }),
+    ],
+  ]);
+  const storage: StateStorage = {
+    getItem: (name) => values.get(name) ?? null,
+    setItem: (name, value) => {
+      values.set(name, value);
+    },
+    removeItem: (name) => {
+      values.delete(name);
+    },
+  };
+  const store = createWorkspaceLayoutStore(undefined, storage);
+
+  await store.persist.rehydrate();
+
+  const layout = store.getState().layoutByWorkspace[workspaceKey];
+  expect(layout?.focusedPaneId).toBe("drafts");
+  expect(findPaneById(layout.root, "drafts")?.focusedTabId).toBe("draft-1");
+  expect(findPaneById(layout.root, "empty")?.tabIds).toHaveLength(1);
+  expect(collectAllTabs(layout.root)).toContainEqual(
+    expect.objectContaining({ tabId: "draft-1", target: { kind: "draft", draftId: "draft-1" } }),
+  );
+  expect(values.has("workspace-layout-state")).toBe(true);
+});
 
 it("skips unchanged reconciliations and immediately saves real layout changes", async () => {
   const values = new Map<string, string>();
