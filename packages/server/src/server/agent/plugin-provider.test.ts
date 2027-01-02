@@ -38,6 +38,7 @@ import {
   RewindNotAppliedError,
   type AgentClient,
   type AgentStreamEvent,
+  type AgentTimelineItem,
 } from "./agent-sdk-types.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";

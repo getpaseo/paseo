@@ -4535,15 +4535,16 @@ function selectToolCallImages(input: SelectToolCallImagesInput): SelectedToolCal
   const contentDiffersFromPrevious =
     input.context.contentUpdated === true ||
     input.presentation.content !== input.tool?.presentation.content;
+  const hasUnemittedContentChange =
+    input.tool?.emittedContentStale === true || contentDiffersFromPrevious;
   if (!input.willEmitRow) {
     return {
-      emittedContentStale: input.tool?.emittedContentStale === true || contentDiffersFromPrevious,
+      emittedContentStale: hasUnemittedContentChange,
       emittedImagesDigest: previousDigest,
     };
   }
-  const contentChanged =
-    !input.hadRow || input.tool?.emittedContentStale === true || contentDiffersFromPrevious;
-  if (!contentChanged) {
+  const shouldInspectImages = !input.hadRow || hasUnemittedContentChange;
+  if (!shouldInspectImages) {
     return { emittedImagesDigest: previousDigest };
   }
 
