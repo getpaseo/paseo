@@ -124,6 +124,11 @@ function decode(base64: string): {
   }
 }
 
+// A 96x96 HEIC photo (446 bytes, encoded with libheif) so the HEIF path is exercised
+// against a real container without a binary test asset.
+const TINY_HEIC_BASE64 =
+  "AAAAHGZ0eXBoZWljAAAAAG1pZjFoZWljbWlhZgAAAVZtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAABegABAAAAAAAAAEQAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAA5waXRtAAAAAAABAAAA1mlwcnAAAAC3aXBjbwAAAHhodmNDAQNwAAAAkAAAAAAAHvAA/P34+AAADwNgAAEAGEABDAH//wNwAAADAJAAAAMAAAMAHroCQGEAAQArQgEBA3AAAAMAkAAAAwAAAwAeoDCBhZbqSSmubgIaDAgAAAMAyAAAAwAIQGIAAQAHRAHBcrAiQAAAABNjb2xybmNseAABAA0ABoAAAAAUaXNwZQAAAAAAAABgAAAAYAAAABBwaXhpAAAAAAMICAgAAAAXaXBtYQAAAAAAAAABAAEEgQIDBAAAAExtZGF0AAAAQCgBr1j5MlUVxar69O93hJZkwYnX2RZxARhI77Az8NGAaNsJDJlQb53s68oANSvDhRV3VOigVyuf4m+saqxdQcA=";
+
 describe("preprocessImage", () => {
   test("leaves an image that is already within both ceilings byte-identical", async () => {
     const image = { data: makePng(800, 600), mimeType: "image/png" };
@@ -273,6 +278,47 @@ describe("preprocessImage", () => {
     const result = await preprocessImage({ image });
 
     expect(result).toBe(image);
+  });
+
+  test("converts a HEIC photo to a JPEG attachment the agent provider accepts", async () => {
+    const image = { data: TINY_HEIC_BASE64, mimeType: "image/heic" };
+
+    const result = await preprocessImage({ image });
+
+    expect(result.mimeType).toBe("image/jpeg");
+    expect(result.data).not.toBe(image.data);
+    expect(decode(result.data)).toMatchObject({ width: 96, height: 96 });
+  });
+
+  test("detects a HEIC container whose MIME label says JPEG", async () => {
+    const image = { data: TINY_HEIC_BASE64, mimeType: "image/jpeg" };
+
+    const result = await preprocessImage({ image });
+
+    expect(result.mimeType).toBe("image/jpeg");
+    expect(result.data).not.toBe(image.data);
+    expect(decode(result.data).width).toBe(96);
+  });
+
+  test("clamps a converted HEIC photo to the dimension limit", async () => {
+    const image = { data: TINY_HEIC_BASE64, mimeType: "image/heif" };
+
+    const result = await preprocessImage({ image, limits: { maxDimension: 48 } });
+
+    expect(result.mimeType).toBe("image/jpeg");
+    expect(decode(result.data)).toMatchObject({ width: 48, height: 48 });
+  });
+
+  test("reports a HEIC attachment that cannot be converted", async () => {
+    const header = Buffer.alloc(24);
+    header.writeUInt32BE(24, 0);
+    header.write("ftyp", 4, "ascii");
+    header.write("heic", 8, "ascii");
+    const image = { data: header.toString("base64"), mimeType: "image/heic" };
+
+    await expect(preprocessImage({ image })).rejects.toThrow(
+      "Could not convert image/heic attachment to JPEG",
+    );
   });
 });
 

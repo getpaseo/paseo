@@ -1966,7 +1966,10 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
-  async function captureSdkUserMessage(prompt: AgentPromptInput): Promise<SDKUserMessage> {
+  async function captureSdkUserMessage(
+    prompt: AgentPromptInput,
+    sessionLogger: pino.Logger = logger,
+  ): Promise<SDKUserMessage> {
     const { queryFactory, queryMock } = createQueryMock();
     let resolveSent: ((message: SDKUserMessage) => void) | null = null;
     const sent = new Promise<SDKUserMessage>((resolve) => {
@@ -1982,7 +1985,7 @@ describe("ClaudeAgentSession features", () => {
       return queryMock;
     });
     const session = await new ClaudeAgentClient({
-      logger,
+      logger: sessionLogger,
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     }).createSession({ provider: "claude", cwd: process.cwd() });
@@ -2026,6 +2029,26 @@ describe("ClaudeAgentSession features", () => {
       { type: "image", source: { type: "base64", media_type: "image/png", data: "aGk=" } },
       { type: "text", text: "/hello please" },
     ]);
+  });
+
+  test("logs a warning when an unsupported image attachment is skipped", async () => {
+    const logs: Array<Record<string, unknown>> = [];
+    const captureLogger = pino(
+      { level: "warn" },
+      { write: (line: string) => logs.push(JSON.parse(line)) },
+    );
+    const message = await captureSdkUserMessage(
+      buildAgentPrompt("please look", [{ data: "aGk=", mimeType: "image/heic" }], undefined),
+      captureLogger,
+    );
+
+    expect(message.message.content).toEqual([{ type: "text", text: "please look" }]);
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        msg: "Skipping image attachment with unsupported MIME type",
+        mimeType: "image/heic",
+      }),
+    );
   });
 
   test("sends a typed slash command last when an image and image_paths attachment follow it and replays cleanly", async () => {
