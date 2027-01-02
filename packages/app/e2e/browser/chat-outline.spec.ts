@@ -103,8 +103,15 @@ test.describe("desktop chat outline", () => {
 
       await clickChatOutlineListPrompt(page, 40, 80);
       await expectTimelinePromptLandedBelowTop(page, agent.prompts[39]);
-      await expect.poll(() => jumps.requests()).toHaveLength(1);
-      expect(jumps.requests()[0]).toMatchObject({ limit: 40, mergeWindow: true });
+      await expect.poll(() => jumps.requests().length).toBeGreaterThanOrEqual(1);
+      // Opening the list hovers a range tick and may briefly rest on a neighbor row before click,
+      // so speculative dwell prefetches can appear alongside the clicked prompt. Every request must
+      // use the narrower jump window and each cursor must be fetched at most once.
+      for (const request of jumps.requests()) {
+        expect(request).toMatchObject({ limit: 12, mergeWindow: true });
+      }
+      const requestedCursors = jumps.requests().map((request) => request.cursorSeq);
+      expect(new Set(requestedCursors).size).toBe(requestedCursors.length);
 
       await page.getByTestId("scroll-to-bottom-button").click();
       await expectTimelinePromptVisible(page, agent.newestPrompt);

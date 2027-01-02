@@ -2,14 +2,13 @@ import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Animated,
   Easing,
-  // oxlint-disable-next-line paseo/no-raw-pressable -- The pill is the tick's own press and hover feedback.
-  Pressable,
   View,
   type GestureResponderEvent,
   type PointerEvent as RNPointerEvent,
 } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { focusCameFromKeyboard } from "@/components/ui/focus-origin";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { useReducedMotion } from "@/hooks/use-reduced-motion";
 import { CHAT_OUTLINE_RAIL_WIDTH, CHAT_OUTLINE_SLOT_HEIGHT } from "../geometry";
@@ -35,6 +34,8 @@ export interface ChatOutlineTickProps {
   activePrompt: ActivePromptSource;
   interaction: OutlineInteraction;
   onJumpToPrompt: (seq: number) => void;
+  onSchedulePrefetch: (seq: number) => void;
+  onImmediatePrefetch: (seq: number) => void;
 }
 
 /**
@@ -47,6 +48,8 @@ export const ChatOutlineTick = memo(function ChatOutlineTick({
   activePrompt,
   interaction,
   onJumpToPrompt,
+  onSchedulePrefetch,
+  onImmediatePrefetch,
 }: ChatOutlineTickProps) {
   const { index, jumpSeq, preview } = tick;
   const isActive = useIsReadingWithin(outline, activePrompt, tick.start, tick.end);
@@ -61,8 +64,16 @@ export const ChatOutlineTick = memo(function ChatOutlineTick({
     (event: RNPointerEvent) => {
       if (event.nativeEvent.pointerType === "touch") return;
       interaction.enterTick(index);
+      onSchedulePrefetch(jumpSeq);
     },
-    [index, interaction],
+    [index, interaction, jumpSeq, onSchedulePrefetch],
+  );
+  const handlePressIn = useCallback(
+    (event: GestureResponderEvent) => {
+      if (outline.opensList && isTouchOutlinePress(event, hasFinePointer())) return;
+      onImmediatePrefetch(jumpSeq);
+    },
+    [jumpSeq, onImmediatePrefetch, outline.opensList],
   );
   const handleFocus = useCallback(
     (event: unknown) => {
@@ -85,8 +96,10 @@ export const ChatOutlineTick = memo(function ChatOutlineTick({
 
   return (
     <View style={styles.slot} onPointerEnter={handlePointerEnter}>
-      <Pressable
+      <PressHighlight
+        delayPressIn={0}
         style={styles.target}
+        onPressIn={handlePressIn}
         onPress={handlePress}
         onFocus={handleFocus}
         onBlur={handleBlur}
@@ -100,7 +113,7 @@ export const ChatOutlineTick = memo(function ChatOutlineTick({
           hasAttention={hasAttention}
           magnification={promptTickMagnification(distance)}
         />
-      </Pressable>
+      </PressHighlight>
       {hasAttention && preview !== null ? (
         <ChatOutlinePreview text={preview} onDismiss={interaction.dismiss} />
       ) : null}

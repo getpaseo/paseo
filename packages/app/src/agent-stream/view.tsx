@@ -784,6 +784,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       agentId,
       serverId: resolvedServerId,
       timelineEpoch,
+      rewindSeq: timelineRewindSeq,
       tail: effectiveStreamItems,
       head: effectiveStreamHead,
       enabled: outlineRail.enabled,
@@ -1448,6 +1449,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                   prompts={chatOutline.prompts}
                   activePrompt={chatOutline.activePrompt}
                   onJumpToPrompt={chatOutline.jumpToPrompt}
+                  onPrefetchPrompt={chatOutline.prefetchPromptJump}
                 />
               ) : null}
               <ScrollToBottomButton

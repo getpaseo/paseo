@@ -49,6 +49,7 @@ function mountRail(options: {
   count: number;
   activePromptIndex?: number;
   onJumpToPrompt?: (seq: number) => void;
+  onPrefetchPrompt?: (seq: number) => void;
   paneHeight?: number;
 }) {
   const prompts = makePrompts(options.count);
@@ -58,6 +59,7 @@ function mountRail(options: {
     if (prompt) activePrompt.publish(prompt.seq);
   }
   const onJumpToPrompt = options.onJumpToPrompt ?? vi.fn();
+  const onPrefetchPrompt = options.onPrefetchPrompt ?? vi.fn();
   const resolvedPaneStyle = paneStyle(options.paneHeight ?? 640);
 
   const container = document.createElement("div");
@@ -71,6 +73,7 @@ function mountRail(options: {
             prompts={prompts}
             activePrompt={activePrompt}
             onJumpToPrompt={onJumpToPrompt}
+            onPrefetchPrompt={onPrefetchPrompt}
           />
           <View testID="outside-transcript" style={OUTSIDE_TRANSCRIPT_STYLE} />
         </View>
@@ -79,7 +82,7 @@ function mountRail(options: {
   });
   mounted.push({ root, container });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
-  return { prompts, activePrompt, onJumpToPrompt };
+  return { prompts, activePrompt, onJumpToPrompt, onPrefetchPrompt };
 }
 
 function mountRailInPanel(count: number) {
@@ -662,6 +665,115 @@ describe("shared ChatOutlineRail", () => {
       await expect.poll(() => pill.getBoundingClientRect().width).toBe(26);
     } finally {
       await emulateReducedMotion("");
+    }
+  });
+
+  it("fires prefetch only after a 65 ms dwell and cancels on fast sweeps and rail leave", async () => {
+    const onPrefetchPrompt = vi.fn();
+    const { prompts } = mountRail({ count: 12, onPrefetchPrompt });
+    await page.getByTestId("outside-transcript").hover();
+
+    const outsideEl = page.getByTestId("outside-transcript").element();
+    const slotOf = (index: number) =>
+      page.getByTestId(`chat-outline-tick-${prompts[index]!.seq}`).element().parentElement!;
+    const movePointer = (from: Element, to: Element) =>
+      from.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: to }));
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // Fast sweep across 6 ticks at 20 ms each: 0 prefetch callbacks.
+      let prev: Element = outsideEl;
+      for (let index = 0; index < 6; index += 1) {
+        const next = slotOf(index);
+        movePointer(prev, next);
+        prev = next;
+        await vi.advanceTimersByTimeAsync(20);
+      }
+      expect(onPrefetchPrompt).not.toHaveBeenCalled();
+
+      // Leaving the rail before 65 ms cancels the last pending dwell timer.
+      movePointer(prev, outsideEl);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(onPrefetchPrompt).not.toHaveBeenCalled();
+
+      // Resting on a tick for 65 ms triggers exactly one prefetch for that prompt.
+      movePointer(outsideEl, slotOf(4));
+      await vi.advanceTimersByTimeAsync(64);
+      expect(onPrefetchPrompt).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onPrefetchPrompt).toHaveBeenCalledExactlyOnceWith(prompts[4]!.seq);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("triggers immediate prefetch on press-in for both ticks and popover list rows", async () => {
+    const onPrefetchPrompt = vi.fn();
+    const { prompts } = mountRail({ count: 12, onPrefetchPrompt });
+    await page.getByTestId("outside-transcript").hover();
+
+    const outsideEl = page.getByTestId("outside-transcript").element();
+    const tickEl = page.getByTestId(`chat-outline-tick-${prompts[3]!.seq}`).element();
+    const slotEl = tickEl.parentElement!;
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // Dwell starts on enter, press-in cancels dwell and fires immediately once.
+      outsideEl.dispatchEvent(
+        new PointerEvent("pointerout", { bubbles: true, relatedTarget: slotEl }),
+      );
+      tickEl.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1 }));
+      expect(onPrefetchPrompt).toHaveBeenCalledExactlyOnceWith(prompts[3]!.seq);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(onPrefetchPrompt).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Also verify popover list rows dwell-prefetch and press-in prefetch.
+    const listPrefetch = vi.fn();
+    const longChat = mountRail({ count: 80, onPrefetchPrompt: listPrefetch });
+    await page.getByTestId("chat-outline-range-tick-5").hover();
+    const list = page.getByTestId("chat-outline-list");
+    await expect.element(list).toBeVisible();
+    listPrefetch.mockClear();
+
+    const targetPrompt = longChat.prompts[17]!;
+    const rowEl = page.getByTestId(`chat-outline-list-row-${targetPrompt.seq}`).element();
+    const rowOuter = rowEl.parentElement!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // Hover row for 65 ms fires once; leaving list before 65 ms cancels.
+      list
+        .element()
+        .dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: rowOuter }));
+      await vi.advanceTimersByTimeAsync(20);
+      expect(listPrefetch).not.toHaveBeenCalled();
+      rowOuter.dispatchEvent(
+        new PointerEvent("pointerout", {
+          bubbles: true,
+          relatedTarget: list.element().parentElement!,
+        }),
+      );
+      // Leaving list cancels dwell.
+      list
+        .element()
+        .parentElement!.dispatchEvent(
+          new PointerEvent("pointerout", { bubbles: true, relatedTarget: outsideEl }),
+        );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(listPrefetch).not.toHaveBeenCalled();
+
+      // Re-entering and pressing down fires immediately and cancels dwell.
+      outsideEl.dispatchEvent(
+        new PointerEvent("pointerout", { bubbles: true, relatedTarget: rowOuter }),
+      );
+      rowEl.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1 }));
+      expect(listPrefetch).toHaveBeenCalledExactlyOnceWith(targetPrompt.seq);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(listPrefetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

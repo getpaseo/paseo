@@ -145,10 +145,13 @@ import {
   createViewedTimelineOwner,
   type TimelineReplica,
   type TimelineFetchOptions,
+  type TimelineResponseApplyOptions,
+  type TimelineResponseOutcome,
   type TimelineSettledOutcome,
   type ViewedTimelineOwner,
   type ViewedTimelineOwnerPorts,
 } from "@/timeline/viewed-timeline-sync";
+import type { TimelineReadOptions } from "@/timeline/fetch-agent-timeline-once";
 import { projectIconCache } from "@/projects/icon-cache";
 import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
@@ -4059,6 +4062,30 @@ export class HostRuntimeStore {
         throw new Error(`Timeline page for ${agentId} stayed behind a rewind`);
       }
     }
+  }
+
+  /** Fetches a timeline page with in-flight deduplication without mutating the session store. */
+  async prefetchAgentTimelinePage(
+    serverId: string,
+    agentId: string,
+    request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+    options?: TimelineReadOptions,
+  ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
+    const directory = this.directorySyncByServer.get(serverId);
+    if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
+    return directory.fetchTimeline(agentId, request, options);
+  }
+
+  /** Applies a previously fetched page to the viewed timeline and reports whether it landed. */
+  applyAgentTimelinePage(
+    serverId: string,
+    agentId: string,
+    page: Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>,
+    options?: TimelineResponseApplyOptions,
+  ): TimelineResponseOutcome {
+    const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
+    if (!owner || page.agentId !== agentId) return "discarded";
+    return owner.applyTimelineResponse(page, options);
   }
 
   async fetchAgentTimeline(
