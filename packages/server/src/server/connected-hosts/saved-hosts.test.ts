@@ -3,7 +3,7 @@ import { join } from "node:path";
 import pino from "pino";
 import { afterEach, expect, test } from "vitest";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
-import { openDaemonDatabase } from "../database/index.js";
+import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import { connectedHostsSchema, SavedHosts, type SavedHost } from "./saved-hosts.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -16,19 +16,23 @@ async function createHome() {
   const home = await createTempDir("paseo-saved-hosts-", { cleanup: "manual" });
   cleanups.push(() => removeTempDir(home));
   const hostsJson = join(home, "hosts.json");
-  let close = () => {};
-  cleanups.push(() => close());
+  let database: DaemonDatabase | undefined;
+  cleanups.push(() => database?.close());
   return {
     restart(): SavedHosts {
-      close();
-      const database = openDaemonDatabase({
+      database?.close();
+      database = openDaemonDatabase({
         path: join(home, "paseo.db"),
         modules: [connectedHostsSchema],
         logger: pino({ level: "silent" }),
       });
-      close = () => database.close();
       return new SavedHosts({ database, home });
     },
+    /** What is on disk, which `load()` would filter through the schema. */
+    storedRecords: () =>
+      database!
+        .read((sql) => sql.all<{ record_json: string }>("SELECT record_json FROM connected_hosts"))
+        .map((row) => JSON.parse(row.record_json)),
     writeHostsJson: (value: unknown) =>
       writeFile(hostsJson, typeof value === "string" ? value : JSON.stringify(value)),
     readHostsJson: () => readFile(hostsJson, "utf8"),
@@ -98,7 +102,7 @@ test("does not store connection status", async () => {
   const live = { ...SSH_HOST, status: "online", nextRetryAt: null, error: null, version: "9.9.9" };
   saved.save(live);
 
-  expect(await home.restart().load()).toEqual([SSH_HOST]);
+  expect(home.storedRecords()).toStrictEqual([SSH_HOST]);
 });
 
 test("imports every host in hosts.json, in order, and leaves the file as it was", async () => {
@@ -136,6 +140,7 @@ test.each([
   await home.writeHostsJson(content);
   await expect(home.restart().load()).rejects.toThrow("Cannot read saved connected hosts");
 
-  await home.writeHostsJson(HOSTS_JSON);
-  expect(await home.restart().load()).toEqual([SSH_HOST, PLUGIN_HOST]);
+  // The repair drops the readable first host, which must not have been imported already.
+  await home.writeHostsJson([HOSTS_JSON[1]]);
+  expect(await home.restart().load()).toEqual([PLUGIN_HOST]);
 });
