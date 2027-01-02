@@ -36,6 +36,7 @@ Do not "fix" same-`cwd` sharing away. Re-keying directory-backed queries by `wor
 
 ## Desktop and supervisor invariants
 
+- **GUI or CLI:** On Windows one executable is both, so the desktop and the `paseo` CLI decide what an argument list asks for with the same function, `packages/cli/src/classify.ts`. Change the rules there, never in a desktop-only check. `packages/desktop/src/desktop-launch-args.ts` removes the executable, the development entrypoint and Electron's own switches first.
 - **`desktopManaged` flag:** Only Desktop launch writes `desktopManaged: true` to `paseo.pid`; CLI strips it. Bundled CLIs before v0.9.0 exported it, so Desktop replaces those daemons on update. Quit, Settings, and host removal stop only daemons launched by the current session, matched by `{pid, startedAt}`.
 - **Supervisor `paseo.pid` trust boundary:** Only the supervisor publishes its ready worker's endpoint in `paseo.pid`, clearing it before respawn. `config.json` expresses desired state, never an endpoint fallback. This metadata is not cryptographic listener ownership (edited endpoints, PID reuse, and address takeover races remain outside it). A stale heartbeat never reclaims a live lock.
 - **In-app browser partitions and ownership:** Partition names `(route, profile)` are identity (`persist:paseo-browser` and `persist:paseo-browser-host-<16hex>` predate profiles; never rename them). Active browser state is keyed by `(host window, workspace)`. Agent keys use `skipIfUnhandled` so unhandled Enter stops in the guest instead of reaching the host composer.
