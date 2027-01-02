@@ -235,6 +235,78 @@ function install(root, PATH = `${bin}${path.delimiter}${process.env.PATH}`) {
   });
 }
 
+// The React Native headers PasteInputModule.mm includes. ReactNativeHost.h declares what it uses.
+const pasteInputHostHeaders = [
+  "PasteTextInputSpecs/PasteTextInputSpecs.h",
+  "React/RCTBridgeModule.h",
+  "React/RCTComponentViewRegistry.h",
+  "React/RCTEventEmitter.h",
+  "React/RCTFabricSurface.h",
+  "React/RCTMountingManager.h",
+  "React/RCTSurfacePresenter.h",
+  "React/RCTSurfacePresenterBridgeAdapter.h",
+  "React/RCTUIManager.h",
+  "React-RCTAppDelegate/RCTRootViewFactory.h",
+];
+
+test(
+  "an image pasted on iOS goes to the input that now holds a recycled native view",
+  { skip: process.platform !== "darwin" },
+  () => {
+    const output = mkdtempSync(path.join(tmpdir(), "paste-input-routing-"));
+    const ios = path.resolve("node_modules/@mattermost/react-native-paste-input/ios");
+    const nativeTest = path.resolve("packages/app/native-tests/react-native-paste-input");
+    const binary = path.join(output, "test");
+    try {
+      for (const header of pasteInputHostHeaders) {
+        const file = path.join(output, "include", header);
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, '#import "ReactNativeHost.h"\n');
+      }
+      const sdk = spawnSync("xcrun", ["--sdk", "macosx", "--show-sdk-path"], { encoding: "utf8" });
+      assert.equal(sdk.status, 0, sdk.stderr);
+      const arch = process.arch === "arm64" ? "arm64" : "x86_64";
+      // Mac Catalyst supplies the real UIKit without a simulator.
+      const compiled = spawnSync(
+        "xcrun",
+        [
+          "clang++",
+          "-std=c++20",
+          "-fobjc-arc",
+          "-target",
+          `${arch}-apple-ios16.0-macabi`,
+          "-isysroot",
+          sdk.stdout.trim(),
+          "-iframework",
+          path.join(sdk.stdout.trim(), "System/iOSSupport/System/Library/Frameworks"),
+          "-DRCT_NEW_ARCH_ENABLED=1",
+          "-Wno-arc-performSelector-leaks",
+          "-I",
+          path.join(output, "include"),
+          "-I",
+          nativeTest,
+          "-I",
+          ios,
+          path.join(ios, "PasteInputModule.mm"),
+          path.join(nativeTest, "PasteRoutingTest.mm"),
+          "-framework",
+          "UIKit",
+          "-framework",
+          "Foundation",
+          "-o",
+          binary,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(compiled.status, 0, compiled.stderr);
+      const result = spawnSync(binary, { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr || `killed by ${result.signal}`);
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  },
+);
+
 test("a patch that changed since it was applied removes the package for a clean reinstall", () => {
   const { root, packageDir } = createCheckout();
   try {
