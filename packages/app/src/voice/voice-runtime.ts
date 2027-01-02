@@ -852,7 +852,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         deps.engine.clearQueue();
         activeSession?.adapter.setAssistantAudioPlaying(false);
         try {
-          if (activeSession) {
+          if (activeSession?.connected) {
             await activeSession.adapter.setVoiceMode(false);
           }
         } finally {

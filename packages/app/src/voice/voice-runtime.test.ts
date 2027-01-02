@@ -713,6 +713,35 @@ describe("voice runtime", () => {
     );
   });
 
+  it("stops locally while disconnected without sending setVoiceMode and stays disabled on reconnect", async () => {
+    const adapter = createSessionAdapter();
+    const { runtime, engine, deactivateKeepAwake } = createRuntime();
+    runtime.registerSession(adapter);
+
+    await runtime.startVoice("server-1", "agent-1");
+    vi.mocked(adapter.setVoiceMode).mockClear();
+
+    runtime.updateSessionConnection("server-1", false);
+    await runtime.stopVoice();
+
+    expect(adapter.setVoiceMode).not.toHaveBeenCalled();
+    expect(engine.stopCapture).toHaveBeenCalled();
+    expect(deactivateKeepAwake).toHaveBeenCalled();
+    expect(runtime.getSnapshot()).toMatchObject({
+      phase: "disabled",
+      isVoiceMode: false,
+      isVoiceSwitching: false,
+      activeServerId: null,
+      activeAgentId: null,
+    });
+
+    runtime.updateSessionConnection("server-1", true);
+    await Promise.resolve();
+
+    expect(adapter.setVoiceMode).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot().phase).toBe("disabled");
+  });
+
   it("resyncs voice mode after connection recovers", async () => {
     const adapter = createSessionAdapter();
     const { runtime } = createRuntime();
