@@ -8,7 +8,6 @@ import type {
   ProviderToolCallDetail,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
-import { grokPlanTimeline } from "./plan.js";
 
 const text = z.string().optional().catch(undefined);
 const count = z.number().int().optional().catch(undefined);
@@ -24,9 +23,18 @@ const taskResultSchema = z.object({
 });
 
 const todoEntrySchema = z.object({
-  id: z.union([z.string(), z.number()]).optional().catch(undefined),
   content: text,
   status: text,
+});
+
+const todoOutputSchema = z.object({
+  type: text,
+  TodosUpdated: z
+    .object({
+      todos: z.array(todoEntrySchema).optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
 });
 
 const inputSchema = z.object({
@@ -40,6 +48,8 @@ const inputSchema = z.object({
   query: text,
   offset: count,
   limit: count,
+  subagent_type: text,
+  description: text,
   task_ids: z.array(z.string()).optional().catch(undefined),
 });
 
@@ -67,12 +77,6 @@ const outputSchema = z.object({
     })
     .optional()
     .catch(undefined),
-  TodosUpdated: z
-    .object({
-      todos: z.array(todoEntrySchema).optional().catch(undefined),
-    })
-    .optional()
-    .catch(undefined),
   Result: taskResultSchema.optional().catch(undefined),
   MultiResult: z
     .object({
@@ -90,13 +94,6 @@ const outputSchema = z.object({
     )
     .optional()
     .catch(undefined),
-});
-
-const subagentSchema = z.object({
-  subagent_type: text,
-  description: text,
-  subagent_id: text,
-  text,
 });
 
 const diffDetailSchema = z.object({
@@ -361,9 +358,7 @@ function taskOutputDetail(parts: Parts): ProviderToolCallDetail {
 }
 
 // The row for the call that starts a subagent; the subagent's own session holds its transcript.
-function subagentDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail {
-  const input = subagentSchema.safeParse(call.input).data ?? {};
-  const output = subagentSchema.safeParse(call.output).data ?? {};
+function subagentDetail({ call, input, output }: Parts): ProviderToolCallDetail {
   const idFromText = /^subagent_id:\s*(\S+)/m.exec(
     output.text ?? toolCallText(call.content) ?? "",
   )?.[1];
@@ -401,7 +396,7 @@ function detailFor(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefine
     input.variant === "Task" ||
     output.type === "SubagentCompleted"
   ) {
-    return subagentDetail(call);
+    return subagentDetail(parts);
   }
   const key = output.type ?? input.variant ?? call.name ?? "";
   return Object.hasOwn(DETAILS, key) ? DETAILS[key](parts) : undefined;
@@ -441,21 +436,23 @@ function mapTodoStatus(raw: string | undefined): Pick<TodoItem, "status" | "comp
 }
 
 function mapTodoItems(todos: ReadonlyArray<z.infer<typeof todoEntrySchema>>): TodoItem[] {
-  return todos.flatMap((todo, index) => {
+  const items: TodoItem[] = [];
+  for (const todo of todos) {
     const label = todo.content?.trim();
-    if (!label) return [];
-    const id = todo.id !== undefined ? String(todo.id) : String(index);
-    return [{ id, text: label, ...mapTodoStatus(todo.status) }];
-  });
+    if (!label) continue;
+    // Match ACP's positional entry IDs so paired native plan and todo_write updates reconcile.
+    items.push({ id: String(items.length), text: label, ...mapTodoStatus(todo.status) });
+  }
+  return items;
 }
 
-export function grokToolCallTimeline(
-  call: AcpToolCallSnapshot,
-): AcpToolCallTimelineResult | undefined {
-  const plan = grokPlanTimeline(call);
-  if (plan !== undefined) return plan;
-  const output = outputSchema.safeParse(call.output).data;
-  if (call.name !== "todo_write" && output?.type !== "Todo") return undefined;
+export function grokTodoTimeline(call: AcpToolCallSnapshot): AcpToolCallTimelineResult | undefined {
+  const isTodoCall = call.name === "todo_write";
+  const output =
+    call.output && typeof call.output === "object" && !Array.isArray(call.output)
+      ? todoOutputSchema.safeParse(call.output).data
+      : undefined;
+  if (!isTodoCall && output?.type !== "Todo") return undefined;
   if (call.status === "failed") return undefined;
   const todos = output?.TodosUpdated?.todos;
   if (todos) {

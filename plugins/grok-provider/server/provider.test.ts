@@ -8,6 +8,7 @@ import type {
   ProviderInstallationLaunch,
   ProviderPermissionResponse,
   ProviderPersistence,
+  ProviderTimelineItem,
   ProviderUpdateReport,
 } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
@@ -657,15 +658,17 @@ describe("Grok Build tool calls", () => {
   // Grok's tool call IDs contain a newline.
   const id = (name: string) => `call-${name}\nfc_0`;
 
-  async function rows(toolUpdates: unknown[]) {
+  async function timeline(toolUpdates: unknown[]) {
     const session = await connect({ toolUpdates });
     await session.open();
     await session.prompt();
-    const latest = new Map<string, unknown>();
-    for (const event of session.events) {
-      if (event.type === "timeline.item" && event.item.type === "tool_call") {
-        latest.set(event.item.callId, event.item);
-      }
+    return session.events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []));
+  }
+
+  async function rows(toolUpdates: unknown[]) {
+    const latest = new Map<string, Extract<ProviderTimelineItem, { type: "tool_call" }>>();
+    for (const item of await timeline(toolUpdates)) {
+      if (item.type === "tool_call") latest.set(item.callId, item);
     }
     return latest;
   }
@@ -803,13 +806,6 @@ describe("Grok Build tool calls", () => {
     });
   });
 
-  async function timeline(toolUpdates: unknown[]) {
-    const session = await connect({ toolUpdates });
-    await session.open();
-    await session.prompt();
-    return session.events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []));
-  }
-
   it("advertises x.ai/bashOutputNoColor during initialize", async () => {
     const session = await connect({});
     await session.open();
@@ -886,22 +882,20 @@ describe("Grok Build tool calls", () => {
       },
     ]);
 
-    const glob = calls.get(id("glob")) as { detail: Record<string, unknown> };
-    expect(glob.detail).toEqual({
+    const glob = calls.get(id("glob"));
+    expect(glob?.detail).toEqual({
       type: "search",
       toolName: "glob",
       query: "*.txt",
       filePaths: ["a.txt", "del.txt"],
       numFiles: 2,
     });
-    expect(glob.detail).not.toHaveProperty("content");
+    expect(glob?.detail).not.toHaveProperty("content");
 
     expect(calls.get(id("empty-glob"))).toMatchObject({
       detail: { type: "search", toolName: "glob", query: "*.none", content: "" },
     });
-    expect(
-      (calls.get(id("empty-glob")) as { detail: Record<string, unknown> }).detail,
-    ).not.toHaveProperty("filePaths");
+    expect(calls.get(id("empty-glob"))?.detail).not.toHaveProperty("filePaths");
   });
 
   it("builds SearchReplace unified diffs with surrounding context and normalizes CRLF", async () => {
@@ -943,8 +937,9 @@ describe("Grok Build tool calls", () => {
       },
     ]);
 
-    const edit = calls.get(id("edit")) as { detail: { type: string; unifiedDiff: string } };
-    expect(edit.detail.type).toBe("edit");
+    const edit = calls.get(id("edit"));
+    expect(edit?.detail.type).toBe("edit");
+    if (edit?.detail.type !== "edit") return;
     expect(edit.detail.unifiedDiff).toBe(
       [
         "--- a//tmp/ws/a.txt",
@@ -981,13 +976,25 @@ describe("Grok Build tool calls", () => {
       },
     ]);
 
-    const row = calls.get(id("delete")) as { name: string; detail: { type: string } };
-    expect(row.name).not.toBe("Delete");
-    expect(row.detail.type).not.toBe("plain_text");
+    const row = calls.get(id("delete"));
+    expect(row?.name).not.toBe("Delete");
+    expect(row?.detail).toMatchObject({
+      type: "edit",
+      filePath: "/tmp/ws/del.txt",
+      newString: "",
+    });
   });
 
-  it("maps todo_write to the canonical acp-plan todo card and keeps failed calls visible", async () => {
+  it("reconciles todo_write with native ACP plan updates using matching entry IDs and keeps failed calls visible", async () => {
     const items = await timeline([
+      {
+        sessionUpdate: "plan",
+        entries: [
+          { content: "Inspect bug", status: "completed", priority: "medium" },
+          { content: "Apply fix", status: "in_progress", priority: "medium" },
+          { content: "Run tests", status: "pending", priority: "medium" },
+        ],
+      },
       {
         sessionUpdate: "tool_call",
         toolCallId: id("todo-pending"),
@@ -1036,18 +1043,17 @@ describe("Grok Build tool calls", () => {
     const toolCallIds = items.flatMap((item) => (item.type === "tool_call" ? [item.callId] : []));
     expect(toolCallIds).toEqual([id("todo-failed")]);
 
+    const expectedPlan = {
+      type: "todo",
+      id: "acp-plan",
+      items: [
+        { id: "0", text: "Inspect bug", status: "completed", completed: true },
+        { id: "1", text: "Apply fix", status: "in_progress", completed: false },
+        { id: "2", text: "Run tests", status: "pending", completed: false },
+      ],
+    };
     const todos = items.filter((item) => item.type === "todo");
-    expect(todos).toEqual([
-      {
-        type: "todo",
-        id: "acp-plan",
-        items: [
-          { id: "1", text: "Inspect bug", status: "completed", completed: true },
-          { id: "2", text: "Apply fix", status: "in_progress", completed: false },
-          { id: "3", text: "Run tests", status: "pending", completed: false },
-        ],
-      },
-    ]);
+    expect(todos).toEqual([expectedPlan, expectedPlan]);
   });
 
   it("maps SearchTool results to a readable plain_text list", async () => {
@@ -1231,8 +1237,8 @@ describe("Grok Build tool calls", () => {
       },
     ]);
 
-    const row = calls.get(id("mcp-code")) as { detail: { type: string } };
-    expect(row.detail.type).not.toBe("shell");
+    const row = calls.get(id("mcp-code"));
+    expect(row?.detail.type).not.toBe("shell");
   });
 });
 

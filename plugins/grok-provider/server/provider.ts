@@ -18,12 +18,12 @@ import { grokEnv } from "./cli.js";
 import { mapGrokError } from "./errors.js";
 import { createGrokInstallation } from "./installation.js";
 import { decorateGrokModel, readGrokModelList } from "./models.js";
-import { approveGrokPlan } from "./plan.js";
+import { approveGrokPlan, grokPlanTimeline } from "./plan.js";
 import { askGrokQuestions } from "./questions.js";
 import { checkGrokStatus } from "./status.js";
 import { steerGrokPrompt } from "./steer.js";
 import { createGrokSubagentObserver } from "./subagents.js";
-import { mapGrokToolCall, grokToolCallTimeline } from "./tool-calls.js";
+import { grokTodoTimeline, mapGrokToolCall } from "./tool-calls.js";
 import { createGrokTurnUsage } from "./turn-usage.js";
 
 const GROK_DOCS_URL = "https://paseo.sh/docs/providers/grok";
@@ -145,7 +145,7 @@ function createGrokTransformer() {
       return { ...command, kind };
     },
     toolCall: mapGrokToolCall,
-    toolCallTimeline: grokToolCallTimeline,
+    toolCallTimeline: (call) => grokPlanTimeline(call) ?? grokTodoTimeline(call),
     createSessionObserver: createGrokSubagentObserver,
     turnEnd: turnUsage.turnEnd,
     error: mapGrokError,
