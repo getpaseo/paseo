@@ -125,3 +125,98 @@ test("streams chunks without joining and ignores released slots during replay", 
   });
   expect(events.slice(2).map((event) => event.subscriptionId)).toEqual(["new", "new", "new"]);
 });
+
+function sendReplay(router: TerminalStreamRouter, slot: number, beginPayload: string): void {
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayBegin,
+    slot,
+    payload: new TextEncoder().encode(beginPayload),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayData,
+    slot,
+    payload: new TextEncoder().encode("restored screen"),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayEnd,
+    slot,
+    payload: new Uint8Array(),
+  });
+}
+
+const SANE_REPLAY = { rows: 24, cols: 80, retainedHistoryLines: 1000 };
+
+function expectRecoveredReplay(events: TerminalStreamEvent[]): void {
+  expect(events.map((event) => (event.type === "replay" ? event.replay.type : event.type))).toEqual(
+    ["begin", "data", "end"],
+  );
+  expect(events[0]).toMatchObject({ replay: { type: "begin", ...SANE_REPLAY } });
+}
+
+test.each([
+  [
+    "an oversized ReplayBegin",
+    JSON.stringify({ rows: 1_000_000_000, cols: 80, retainedHistoryLines: 0 }),
+  ],
+  ["a ReplayBegin with malformed JSON", '{"rows":24,"cols":'],
+])("%s suppresses its whole replay, then a sane one recovers", (_name, rejectedPayload) => {
+  const router = new TerminalStreamRouter();
+  const events: TerminalStreamEvent[] = [];
+  router.attach("subscription-1", "term-1", 4, (event) => events.push(event));
+
+  // The rejected begin's data/end chunks must be dropped with it:
+  // consumers reset on begin, so forwarding them would write restored
+  // text over existing terminal state without a reset. (The cap boundary
+  // itself is pinned in the protocol suite; one extreme frame suffices
+  // here.)
+  sendReplay(router, 4, rejectedPayload);
+  expect(events).toEqual([]);
+
+  sendReplay(router, 4, JSON.stringify(SANE_REPLAY));
+  expectRecoveredReplay(events);
+});
+
+test("suppression survives releasing one of two listeners sharing a slot", () => {
+  const router = new TerminalStreamRouter();
+  const a: TerminalStreamEvent[] = [];
+  const b: TerminalStreamEvent[] = [];
+  const releaseA = router.attach("subscription-a", "term-1", 1, (event) => a.push(event));
+  router.attach("subscription-b", "term-1", 1, (event) => b.push(event));
+
+  const extreme = { rows: 1_000_000_000, cols: 80, retainedHistoryLines: 0 };
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayBegin,
+    slot: 1,
+    payload: new TextEncoder().encode(JSON.stringify(extreme)),
+  });
+  expect(a).toEqual([]);
+  expect(b).toEqual([]);
+
+  releaseA();
+
+  // Suppression is per-slot: a valid replay on slot 2 in between must not
+  // clear slot 1's flag (only slot 2's listener receives it), and slot 1's
+  // rejected data/end that follow must still be dropped for B.
+  const slot2: TerminalStreamEvent[] = [];
+  router.attach("subscription-c", "term-2", 2, (event) => slot2.push(event));
+  sendReplay(router, 2, JSON.stringify(SANE_REPLAY));
+  expectRecoveredReplay(slot2);
+  expect(b).toEqual([]);
+
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayData,
+    slot: 1,
+    payload: new TextEncoder().encode("restored screen"),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayEnd,
+    slot: 1,
+    payload: new Uint8Array(),
+  });
+  expect(b).toEqual([]);
+
+  // Recovery through the shared helpers: event names AND the begin
+  // metadata (dimensions) are asserted, exactly like the other cases.
+  sendReplay(router, 1, JSON.stringify(SANE_REPLAY));
+  expectRecoveredReplay(b);
+});
