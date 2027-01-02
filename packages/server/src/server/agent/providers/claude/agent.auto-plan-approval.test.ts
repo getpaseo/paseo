@@ -175,6 +175,92 @@ test.each([
   ],
   ["a compound command with an ask rule in one part", { decisionReasonType: "subcommandResults" }],
   [
+    "a compound command whose subcommand reason includes an ask rule",
+    {
+      decisionReasonType: "subcommandResults",
+      decisionReasonCode: "subcommands:bashMiss:no-rule-match+rule",
+    },
+  ],
+  [
+    "a compound command whose subcommand reason includes a hook",
+    {
+      decisionReasonType: "subcommandResults",
+      decisionReasonCode: "subcommands:bashMiss:no-rule-match+hook",
+    },
+  ],
+  [
+    "a compound command whose subcommand reason includes a blocked outside read",
+    {
+      decisionReasonType: "subcommandResults",
+      decisionReasonCode: "subcommands:bashMiss:no-rule-match+outside_reads_blocked",
+    },
+  ],
+  [
+    "a compound command whose subcommand reason includes an organization ask limit",
+    {
+      decisionReasonType: "subcommandResults",
+      decisionReasonCode: "subcommands:bashMiss:no-rule-match+org_ask_ceiling",
+    },
+  ],
+  [
+    "a compound command whose subcommand reason includes a sandbox override",
+    {
+      decisionReasonType: "subcommandResults",
+      decisionReasonCode: "subcommands:bashMiss:no-rule-match+sandboxOverride",
+    },
+  ],
+  [
+    "a compound command with an unknown subcommand reason",
+    {
+      decisionReasonType: "subcommandResults",
+      decisionReasonCode: "subcommands:bashMiss:no-rule-match+unknownCheck",
+    },
+  ],
+  [
+    "a compound command with only bashMiss and no Claude own check",
+    {
+      decisionReasonType: "subcommandResults",
+      decisionReasonCode: "subcommands:bashMiss:no-rule-match",
+    },
+  ],
+  [
+    "a compound command with an empty subcommand code",
+    {
+      decisionReasonType: "subcommandResults",
+      decisionReasonCode: "subcommands:",
+    },
+  ],
+  [
+    "a compound command with a malformed trailing delimiter in subcommand code",
+    {
+      decisionReasonType: "subcommandResults",
+      decisionReasonCode: "subcommands:safetyCheck+",
+    },
+  ],
+  [
+    "a compound command with an unprefixed subcommand code",
+    {
+      decisionReasonType: "subcommandResults",
+      decisionReasonCode: "safetyCheck",
+    },
+  ],
+  [
+    "a compound command with matchedAskRule alongside Claude's own safety check",
+    {
+      decisionReasonType: "subcommandResults",
+      decisionReasonCode: "subcommands:bashMiss:no-rule-match+safetyCheck",
+      matchedAskRule: { source: "policySettings", toolName: "Bash", ruleContent: "rm *" },
+    },
+  ],
+  [
+    "a compound command requiring user interaction alongside Claude's own safety check",
+    {
+      decisionReasonType: "subcommandResults",
+      decisionReasonCode: "subcommands:bashMiss:no-rule-match+safetyCheck",
+      requiresUserInteraction: true,
+    },
+  ],
+  [
     "a read the user blocked outside the working directories",
     { decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" },
   ],
@@ -199,3 +285,38 @@ test.each([
     await session.close();
   }
 });
+
+test.each([
+  [
+    "dangerousRemoval safetyCheck alongside bashMiss",
+    "subcommands:bashMiss:no-rule-match+safetyCheck",
+  ],
+  ["multiple Claude own checks across subcommands", "subcommands:safetyCheck+workingDir"],
+  [
+    "bashMiss combined with workingDir and safetyCheck",
+    "subcommands:bashMiss:no-rule-match+workingDir+safetyCheck",
+  ],
+] as const)(
+  "bypass approves compound Bash commands when subcommandResults contains only %s",
+  async (_label, decisionReasonCode) => {
+    const { session, events, requestPermission } = await createBypassSession();
+    try {
+      const controller = new AbortController();
+      const input = { command: "cd /tmp/work && rm ../probe/*; ls" };
+      const result = requestPermission("Bash", input, {
+        signal: controller.signal,
+        toolUseID: "compound-execution",
+        decisionReason: "Dangerous rm operation on '../probe/*'",
+        decisionReasonType: "subcommandResults",
+        decisionReasonCode,
+        requiresUserInteraction: false,
+      });
+      // Abort also settles a prompting callback, so this test never hangs.
+      controller.abort();
+      await expect(result).resolves.toMatchObject({ behavior: "allow", updatedInput: input });
+      expect(events.filter((event) => event.type.startsWith("permission_"))).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  },
+);
