@@ -7,6 +7,7 @@ import { userEvent } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
 import { defaultWorkspaceImageReadCoordinator } from "@/assistant-image/file-acquisition";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { PermissionRequestCard } from "@/agent-stream/view";
 import { ToolCall } from "@/components/message";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
 import { ToolCallSheetProvider } from "@/components/tool-call-sheet";
@@ -136,12 +137,32 @@ const SVG_READ_DETAIL = {
   content: '<svg viewBox="0 0 10 10"><circle r="4"/></svg>',
 };
 
-const PERMISSION_IMAGES = [{ source: "assets/secret.png", mimeType: "image/png" }];
-
 const PERMISSION_DETAIL = {
   type: "read" as const,
   filePath: "assets/secret.png",
   content: "Permission preview text",
+};
+
+const REAL_PERMISSION_REQUEST = {
+  key: "perm-read-image",
+  agentId: "agent-1",
+  request: {
+    id: "req-1",
+    provider: "claude" as const,
+    name: "read_file",
+    kind: "tool" as const,
+    title: "Read assets/secret.png",
+    description: "Allow reading image file",
+    detail: PERMISSION_DETAIL,
+  },
+};
+
+const REMOTE_EXTENSIONLESS_SVG_IMAGES = [{ source: "https://cdn.example.test/extensionless-svg" }];
+
+const EMPTY_UNKNOWN_DETAIL = {
+  type: "unknown" as const,
+  input: null,
+  output: null,
 };
 
 describe("Tool call image previews in the browser", () => {
@@ -255,7 +276,7 @@ describe("Tool call image previews in the browser", () => {
     expect(container.textContent).toContain("Partial capture warning");
   });
 
-  it("keeps .svg reads as XML text with zero image fetches and disables previews on permission cards", async () => {
+  it("keeps .svg reads as XML text with zero image fetches and disables previews on real PermissionRequestCard", async () => {
     const pngBytes = await createPngBytes(200, 200, "#d69e2e");
     const client = createFakeClient({
       "assets/logo.svg": { bytes: pngBytes, mime: "image/svg+xml" },
@@ -271,14 +292,7 @@ describe("Tool call image previews in the browser", () => {
           status="completed"
           detail={SVG_READ_DETAIL}
         />
-        <ToolCallDetailsContent
-          serverId="srv_test"
-          cwd="/repo"
-          status="completed"
-          images={PERMISSION_IMAGES}
-          detail={PERMISSION_DETAIL}
-          disableImagePreviews
-        />
+        <PermissionRequestCard permission={REAL_PERMISSION_REQUEST} client={null} />
       </>,
     );
 
@@ -286,5 +300,36 @@ describe("Tool call image previews in the browser", () => {
     expect(container.textContent).toContain("<svg");
     expect(container.textContent).toContain("Permission preview text");
     expect(client.reads).toEqual([]);
+  });
+
+  it("rejects extensionless remote HTTPS SVG responses without decoding", async () => {
+    const client = createFakeClient({});
+    const fetchCalls: string[] = [];
+
+    const fetchRemoteImage = (async (input: RequestInfo | URL) => {
+      fetchCalls.push(String(input));
+      return new Response(null, {
+        status: 200,
+        headers: { "content-type": "image/svg+xml" },
+      });
+    }) as typeof fetch;
+
+    renderWithHost(
+      client,
+      <ToolCallDetailsContent
+        serverId="srv_test"
+        cwd="/repo"
+        status="completed"
+        images={REMOTE_EXTENSIONLESS_SVG_IMAGES}
+        detail={EMPTY_UNKNOWN_DETAIL}
+        fetchRemoteImage={fetchRemoteImage}
+      />,
+    );
+
+    await expect
+      .poll(() => document.querySelector('[data-testid="tool-call-image-unavailable-0"]') !== null)
+      .toBe(true);
+    expect(document.querySelector('[data-testid="tool-call-image-trigger-0"]')).toBeNull();
+    expect(fetchCalls).toEqual(["https://cdn.example.test/extensionless-svg"]);
   });
 });

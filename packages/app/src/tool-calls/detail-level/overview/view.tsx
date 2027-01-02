@@ -8,7 +8,7 @@ import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { IndentRail } from "@/components/indent-rail";
 import { ExpandableBadge } from "@/components/message";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
-import { useToolCallSheet } from "@/components/tool-call-sheet";
+import { useToolCallSheet, type ToolCallSheetData } from "@/components/tool-call-sheet";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import { useToolCallExpanded, useToolCallExpansion } from "@/tool-calls/expansion-context";
@@ -143,8 +143,48 @@ function useToolCallRunPresentation(input: {
   };
 }
 
-function resolveOccurrenceKey(agentId: string | undefined, itemId: string): string | undefined {
-  return agentId ? createAssistantImageOccurrenceKey({ agentId, itemId }) : undefined;
+function buildLoneToolCallSheetData(input: {
+  itemId: string;
+  descriptor: ReturnType<typeof getLoneItemDescriptor>;
+  presentation: ToolCallRowPresentation;
+  serverId: string | undefined;
+  cwd: string | undefined;
+  occurrenceKey: string | undefined;
+  itemTimestampMs: number;
+}): ToolCallSheetData {
+  return {
+    itemId: input.itemId,
+    toolName: input.descriptor.toolName,
+    mcp: input.descriptor.mcp,
+    displayName: input.presentation.displayName,
+    summary: input.presentation.summary,
+    detail: input.presentation.detail,
+    images: input.descriptor.images,
+    status: input.descriptor.status,
+    serverId: input.serverId,
+    cwd: input.cwd,
+    occurrenceKey: input.occurrenceKey,
+    itemTimestampMs: input.itemTimestampMs,
+    errorText: input.presentation.errorText,
+    icon: input.presentation.icon,
+    showLoadingSkeleton: input.presentation.isLoadingDetails,
+  };
+}
+
+function resolveRowExpansionState(input: {
+  isGrouped: boolean;
+  isCompact: boolean;
+  isThought: boolean;
+  autoExpandReasoning: boolean;
+  isGroupExpanded: boolean;
+  loneExpanded: boolean;
+}) {
+  const isThoughtForceInline = !input.isGrouped && input.isThought && input.autoExpandReasoning;
+  const shouldRenderInline = !input.isCompact || isThoughtForceInline;
+  const isExpanded =
+    shouldRenderInline && (input.isGrouped ? input.isGroupExpanded : input.loneExpanded);
+  const isInlineLoneExpanded = shouldRenderInline && !input.isGrouped && input.loneExpanded;
+  return { shouldRenderInline, isExpanded, isInlineLoneExpanded };
 }
 
 /**
@@ -168,10 +208,12 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
 }: ToolCallRunRowProps) {
   const isCompact = useIsCompactFormFactor();
   const hold = useDisclosureHold();
-  const { openToolCall } = useToolCallSheet();
+  const { openToolCall, syncToolCall } = useToolCallSheet();
   const expansion = useToolCallExpansion();
   const itemTimestampMs = item.timestamp.getTime();
-  const occurrenceKey = resolveOccurrenceKey(agentId, item.id);
+  const occurrenceKey = agentId
+    ? createAssistantImageOccurrenceKey({ agentId, itemId: item.id })
+    : undefined;
 
   const { expanded: loneExpanded, toggle: toggleLoneExpanded } = useToolCallExpanded({
     callId: item.id,
@@ -187,13 +229,14 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
   });
 
   const isGrouped = group !== undefined;
-  const isThoughtForceInline = !isGrouped && item.kind === "thought" && autoExpandReasoning;
-  const shouldRenderInline = !isCompact || isThoughtForceInline;
-  const isExpanded = isGrouped
-    ? shouldRenderInline && isGroupExpanded
-    : shouldRenderInline && loneExpanded;
-
-  const isInlineLoneExpanded = shouldRenderInline && !isGrouped && loneExpanded;
+  const { shouldRenderInline, isExpanded, isInlineLoneExpanded } = resolveRowExpansionState({
+    isGrouped,
+    isCompact,
+    isThought: item.kind === "thought",
+    autoExpandReasoning,
+    isGroupExpanded,
+    loneExpanded,
+  });
   useEffect(() => {
     onInlineDetailsExpandedChangeByItemId?.(item.id, isInlineLoneExpanded);
   }, [isInlineLoneExpanded, item.id, onInlineDetailsExpandedChangeByItemId]);
@@ -210,6 +253,26 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
     return () => onOpenFilePath(openFilePath);
   }, [isGrouped, lonePresentation.openFilePath, onOpenFilePath]);
 
+  const loneSheetData = useMemo(
+    () =>
+      buildLoneToolCallSheetData({
+        itemId: item.id,
+        descriptor: loneDescriptor,
+        presentation: lonePresentation,
+        serverId,
+        cwd,
+        occurrenceKey,
+        itemTimestampMs,
+      }),
+    [cwd, item.id, itemTimestampMs, loneDescriptor, lonePresentation, occurrenceKey, serverId],
+  );
+
+  useEffect(() => {
+    if (!isGrouped && !shouldRenderInline) {
+      syncToolCall(loneSheetData);
+    }
+  }, [isGrouped, loneSheetData, shouldRenderInline, syncToolCall]);
+
   const groupId = group?.run.id ?? item.id;
   const handleToggle = useCallback(() => {
     if (isGrouped) {
@@ -219,47 +282,19 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
       return;
     }
     if (!shouldRenderInline) {
-      openToolCall({
-        toolName: loneDescriptor.toolName,
-        mcp: loneDescriptor.mcp,
-        displayName: lonePresentation.displayName,
-        summary: lonePresentation.summary,
-        detail: lonePresentation.detail,
-        images: loneDescriptor.images,
-        status: loneDescriptor.status,
-        serverId,
-        cwd,
-        occurrenceKey,
-        itemTimestampMs,
-        errorText: lonePresentation.errorText,
-        icon: lonePresentation.icon,
-        showLoadingSkeleton: lonePresentation.isLoadingDetails,
-      });
+      openToolCall(loneSheetData);
     } else {
       hold(toggleLoneExpanded);
     }
   }, [
-    cwd,
     groupId,
     hold,
     isCompact,
     isGroupExpanded,
     isGrouped,
-    itemTimestampMs,
-    loneDescriptor.images,
-    loneDescriptor.mcp,
-    loneDescriptor.status,
-    loneDescriptor.toolName,
-    lonePresentation.detail,
-    lonePresentation.displayName,
-    lonePresentation.errorText,
-    lonePresentation.icon,
-    lonePresentation.isLoadingDetails,
-    lonePresentation.summary,
-    occurrenceKey,
+    loneSheetData,
     onGroupExpandedChange,
     openToolCall,
-    serverId,
     shouldRenderInline,
     toggleLoneExpanded,
   ]);

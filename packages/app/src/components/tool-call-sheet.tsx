@@ -33,6 +33,7 @@ import {
 // ----- Types -----
 
 export interface ToolCallSheetData {
+  itemId?: string;
   toolName: string;
   mcp?: McpToolIdentity;
   displayName: string;
@@ -51,6 +52,8 @@ export interface ToolCallSheetData {
 
 interface ToolCallSheetContextValue {
   openToolCall: (data: ToolCallSheetData) => void;
+  /** Updates the currently open sheet when its bound tool call receives live updates. */
+  syncToolCall: (data: ToolCallSheetData) => void;
   closeToolCall: () => void;
 }
 
@@ -100,6 +103,28 @@ export const ToolCallSheetModal = withUnistyles(IsolatedBottomSheetModal, (theme
   },
 }));
 
+const SHEET_DATA_KEYS = [
+  "itemId",
+  "toolName",
+  "mcp",
+  "displayName",
+  "summary",
+  "detail",
+  "images",
+  "status",
+  "serverId",
+  "cwd",
+  "occurrenceKey",
+  "itemTimestampMs",
+  "errorText",
+  "icon",
+  "showLoadingSkeleton",
+] as const satisfies readonly (keyof ToolCallSheetData)[];
+
+function areToolCallSheetDataEqual(previous: ToolCallSheetData, next: ToolCallSheetData): boolean {
+  return SHEET_DATA_KEYS.every((key) => previous[key] === next[key]);
+}
+
 // ----- Provider Component -----
 
 interface ToolCallSheetProviderProps {
@@ -111,6 +136,7 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
   const [isSheetOpen, setIsSheetOpen] = React.useState(false);
   const [nestedOverlayCount, setNestedOverlayCount] = React.useState(0);
   const nestedOverlaysRef = useRef<Set<() => void>>(new Set());
+  const openItemIdRef = useRef<string | undefined>(undefined);
 
   const panelActive = useRetainedPanelActive({ subscribe: isSheetOpen });
   const sheetLayer = useGlobalOverlayLayer("modal", isSheetOpen);
@@ -119,16 +145,31 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
   const snapPoints = useMemo(() => ["60%", "95%"], []);
 
   const openToolCall = useCallback((data: ToolCallSheetData) => {
+    openItemIdRef.current = data.itemId;
     setSheetData(data);
     setIsSheetOpen(true);
   }, []);
 
+  const syncToolCall = useCallback((data: ToolCallSheetData) => {
+    if (!data.itemId || openItemIdRef.current !== data.itemId) {
+      return;
+    }
+    setSheetData((current) => {
+      if (!current || current.itemId !== data.itemId) {
+        return current;
+      }
+      return areToolCallSheetDataEqual(current, data) ? current : data;
+    });
+  }, []);
+
   const closeToolCall = useCallback(() => {
+    openItemIdRef.current = undefined;
     setIsSheetOpen(false);
   }, []);
 
   useEffect(() => {
     if (!panelActive && isSheetOpen) {
+      openItemIdRef.current = undefined;
       setIsSheetOpen(false);
     }
   }, [isSheetOpen, panelActive]);
@@ -142,15 +183,17 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
     };
   }, []);
 
-  const closeTopNestedOverlay = useCallback(() => {
-    const latest = Array.from(nestedOverlaysRef.current).at(-1);
-    latest?.();
-  }, []);
+  const closeNestedOverlaysAndSheet = useCallback(() => {
+    for (const close of Array.from(nestedOverlaysRef.current)) {
+      close();
+    }
+    closeToolCall();
+  }, [closeToolCall]);
 
-  // When a nested overlay (such as AttachmentLightbox) is open above the sheet, yield Back and
-  // Escape to it and register the nested close with OverlayDismissalScope so dismissing the
-  // lightbox returns to ToolCallSheet instead of closing both.
-  useDismissibleOverlay(isSheetOpen && hasNestedOverlay, closeTopNestedOverlay);
+  // Single-layer Back and Escape yield to the nested lightbox so pressing Back/Escape returns to
+  // ToolCallSheet. Scope-wide dismissal (e.g. focusing the composer) must uncover the composer,
+  // so it clears both the nested lightbox and ToolCallSheet together.
+  useDismissibleOverlay(isSheetOpen && hasNestedOverlay, closeNestedOverlaysAndSheet);
 
   const handleSheetKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
@@ -180,6 +223,7 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
   });
 
   const handleToolCallSheetDismiss = useCallback(() => {
+    openItemIdRef.current = undefined;
     handleSheetDismiss();
     setSheetData(null);
   }, [handleSheetDismiss]);
@@ -198,8 +242,8 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
   );
 
   const contextValue = useMemo(
-    () => ({ openToolCall, closeToolCall }),
-    [openToolCall, closeToolCall],
+    () => ({ openToolCall, syncToolCall, closeToolCall }),
+    [openToolCall, syncToolCall, closeToolCall],
   );
 
   return (

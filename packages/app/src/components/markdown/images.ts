@@ -4,6 +4,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   retainEphemeralImageOccurrence,
   useAcquiredImages,
+  type AcquiredImageRequest,
 } from "@/assistant-image/use-acquired-images";
 import type { RasterImageDimensions } from "@/assistant-image/raster-dimensions";
 import type { MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
@@ -15,6 +16,8 @@ import {
 } from "./source";
 
 const EMPTY_IMAGE_SOURCES: Record<string, string> = Object.freeze({});
+const DIRECT_URL_SCHEME = /^(https?:|data:|blob:)/i;
+const HTTPS_URL_SCHEME = /^https:\/\//i;
 
 export function retainEphemeralMarkdownOccurrence(scopeKey: string): () => void {
   return retainEphemeralImageOccurrence(scopeKey);
@@ -91,6 +94,33 @@ export function finalizeImageFreeMarkdownSource(
   };
 }
 
+function buildMarkdownImageRequest(input: {
+  source: string;
+  httpsOnly: boolean;
+  filePath: string | undefined;
+  workspaceRoot: string | undefined;
+}): AcquiredImageRequest {
+  const { source, httpsOnly, filePath, workspaceRoot } = input;
+  if (httpsOnly) {
+    if (HTTPS_URL_SCHEME.test(source)) {
+      return { kind: "direct", source, url: source };
+    }
+    return { kind: "blocked", source };
+  }
+  if (DIRECT_URL_SCHEME.test(source)) {
+    return { kind: "direct", source, url: source };
+  }
+  const resolved = resolveMarkdownPreviewImageSource({
+    source,
+    markdownPath: filePath ?? "",
+    workspaceRoot,
+  });
+  if (!resolved) {
+    return { kind: "blocked", source };
+  }
+  return { kind: "file", source, resolvedSource: resolved };
+}
+
 export function useResolvedMarkdownImages(
   prepared: PreparedMarkdownSource,
   context: MarkdownImageContext,
@@ -104,16 +134,14 @@ export function useResolvedMarkdownImages(
 ): ResolvedMarkdownSource {
   const httpsOnly = destinations === "https";
   const sources = [...new Set(prepared.images.map((image) => image.source))];
-  const requests = sources.map((source) => ({
-    source,
-    resolvedSource: httpsOnly
-      ? null
-      : resolveMarkdownPreviewImageSource({
-          source,
-          markdownPath: context.filePath ?? "",
-          workspaceRoot: context.workspaceRoot,
-        }),
-  }));
+  const requests = sources.map((source) =>
+    buildMarkdownImageRequest({
+      source,
+      httpsOnly,
+      filePath: context.filePath,
+      workspaceRoot: context.workspaceRoot,
+    }),
+  );
 
   const entries = useAcquiredImages({
     requests,

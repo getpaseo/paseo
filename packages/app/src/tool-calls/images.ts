@@ -1,9 +1,9 @@
 import type { ToolCallDetail, ToolCallImage } from "@getpaseo/protocol/agent-types";
 import {
-  getRasterImageMimeTypeFromPath,
   isSafeToolCallImageSource,
   normalizeRasterImageMimeType,
 } from "@getpaseo/protocol/raster-image";
+import { isRasterImagePath } from "@/attachments/file-types";
 
 export type ToolCallImageStatus = "executing" | "running" | "completed" | "failed" | "canceled";
 
@@ -15,12 +15,12 @@ const HTTP_URL_SCHEME_PATTERN = /^https?:/i;
  * Returns true when `filePath` is a safe local raster image path (not `.svg`, not an HTTP(S) URL,
  * and not an unsafe URI scheme or Win32 device path).
  */
-export function isRasterImagePath(filePath: string | null | undefined): boolean {
+export function isLocalRasterImagePath(filePath: string | null | undefined): boolean {
   const trimmed = filePath?.trim();
   if (!trimmed || HTTP_URL_SCHEME_PATTERN.test(trimmed)) {
     return false;
   }
-  return getRasterImageMimeTypeFromPath(trimmed) !== null;
+  return isRasterImagePath(trimmed);
 }
 
 /**
@@ -60,7 +60,7 @@ export interface ResolveToolCallImagesInput {
  *
  * Uses explicit `toolCall.images` when present (filtering out SVG and unsafe entries). When
  * absent or empty, falls back to `detail.filePath` strictly for completed `read` tool calls on a
- * connected host (`serverId` present) targeting a raster image path.
+ * connected host (`serverId` present) targeting a local raster image path.
  */
 export function resolveToolCallImages(input: ResolveToolCallImagesInput): ToolCallImage[] {
   if (input.disableImagePreviews) {
@@ -72,7 +72,7 @@ export function resolveToolCallImages(input: ResolveToolCallImagesInput): ToolCa
   if (input.status !== "completed" || !input.serverId?.trim()) {
     return [];
   }
-  if (input.detail?.type === "read" && isRasterImagePath(input.detail.filePath)) {
+  if (input.detail?.type === "read" && isLocalRasterImagePath(input.detail.filePath)) {
     return [{ source: input.detail.filePath }];
   }
   return [];
@@ -138,30 +138,29 @@ export function sanitizeDetailForRenderedImages(
 }
 
 const SINGLE_IMAGE_MAX_HEIGHT = 280;
-const SINGLE_IMAGE_FALLBACK_WIDTH = 320;
-const SINGLE_IMAGE_FALLBACK_ASPECT_RATIO = 16 / 9;
+const SINGLE_IMAGE_FALLBACK_FRAME = {
+  width: 320,
+  aspectRatio: 16 / 9,
+} as const;
 
 const MULTI_IMAGE_MAX_HEIGHT = 160;
 const MULTI_IMAGE_MAX_WIDTH = 260;
-const MULTI_IMAGE_SKELETON_WIDTH = 180;
-const MULTI_IMAGE_SKELETON_HEIGHT = 128;
+const MULTI_IMAGE_FALLBACK_FRAME = {
+  width: 180,
+  aspectRatio: 180 / 128,
+} as const;
 
 export function computeToolCallImageFrameSize(
   dimensions: { width: number; height: number } | null,
   multiple: boolean,
 ): { width: number; aspectRatio: number } {
-  const maxHeight = multiple ? MULTI_IMAGE_MAX_HEIGHT : SINGLE_IMAGE_MAX_HEIGHT;
   if (!dimensions || dimensions.width <= 0 || dimensions.height <= 0) {
-    return multiple
-      ? {
-          width: MULTI_IMAGE_SKELETON_WIDTH,
-          aspectRatio: MULTI_IMAGE_SKELETON_WIDTH / MULTI_IMAGE_SKELETON_HEIGHT,
-        }
-      : {
-          width: SINGLE_IMAGE_FALLBACK_WIDTH,
-          aspectRatio: SINGLE_IMAGE_FALLBACK_ASPECT_RATIO,
-        };
+    if (multiple) {
+      return { ...MULTI_IMAGE_FALLBACK_FRAME };
+    }
+    return { ...SINGLE_IMAGE_FALLBACK_FRAME };
   }
+  const maxHeight = multiple ? MULTI_IMAGE_MAX_HEIGHT : SINGLE_IMAGE_MAX_HEIGHT;
   const aspectRatio = dimensions.width / dimensions.height;
   // Never upscale small raster images past their natural size; cap height to keep details compact.
   let width = Math.min(dimensions.width, Math.round(maxHeight * aspectRatio));

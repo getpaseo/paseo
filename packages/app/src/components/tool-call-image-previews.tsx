@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { Image as ExpoImage } from "expo-image";
 import ImageOff from "lucide-react-native/icons/image-off";
@@ -22,6 +22,7 @@ import { computeToolCallImageFrameSize } from "@/tool-calls/images";
 import { getCodeInsets } from "./code-insets";
 import { useToolCallSheetNestedOverlay } from "./tool-call-sheet-overlay";
 
+const HTTPS_URL_SCHEME = /^https:\/\//i;
 const PreviewImage = withUnistyles(ExpoImage);
 const ThemedImageOff = withUnistyles(ImageOff);
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -29,7 +30,7 @@ const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMute
 function resolveDisplayFileName(source: string): string | null {
   const trimmed = source.trim();
   if (!trimmed) return null;
-  if (/^https:\/\//i.test(trimmed)) {
+  if (HTTPS_URL_SCHEME.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);
       return getFileNameFromPath(decodeURIComponent(parsed.pathname));
@@ -38,6 +39,14 @@ function resolveDisplayFileName(source: string): string | null {
     }
   }
   return getFileNameFromPath(trimmed);
+}
+
+function buildToolCallImageRequest(image: ToolCallImage): AcquiredImageRequest {
+  const trimmed = image.source.trim();
+  if (HTTPS_URL_SCHEME.test(trimmed)) {
+    return { kind: "direct", source: image.source, url: trimmed };
+  }
+  return { kind: "file", source: image.source, resolvedSource: image.source };
 }
 
 export interface ToolCallImagePreviewsProps {
@@ -52,6 +61,8 @@ export interface ToolCallImagePreviewsProps {
   client?: Pick<DaemonClient, "readFileConditional"> | null;
   /** Optional dimension measurer override (defaults to `measureImage`). */
   measureImage?: (uri: string) => Promise<RasterImageDimensions>;
+  /** Optional fetch implementation override for remote raster Content-Type verification. */
+  fetchRemoteImage?: typeof fetch;
 }
 
 export const ToolCallImagePreviews = memo(function ToolCallImagePreviews({
@@ -63,6 +74,7 @@ export const ToolCallImagePreviews = memo(function ToolCallImagePreviews({
   hasFollowingSections = false,
   client,
   measureImage,
+  fetchRemoteImage,
 }: ToolCallImagePreviewsProps) {
   const { t } = useTranslation();
   // External store lookup works across portals such as ToolCallSheetModal.
@@ -87,7 +99,7 @@ export const ToolCallImagePreviews = memo(function ToolCallImagePreviews({
   }, [images]);
 
   const requests = useMemo<AcquiredImageRequest[]>(
-    () => images.map((image) => ({ source: image.source, resolvedSource: image.source })),
+    () => images.map(buildToolCallImageRequest),
     [images],
   );
 
@@ -102,6 +114,7 @@ export const ToolCallImagePreviews = memo(function ToolCallImagePreviews({
     queryKeyPrefix: "toolCallImage",
     unavailableMessage: t("message.attachments.imageUnavailable"),
     measureImage,
+    fetchRemoteImage,
   });
 
   const [lightboxSource, setLightboxSource] = useState<ImageLightboxSource | null>(null);
@@ -161,12 +174,6 @@ const ToolCallImageTile = memo(function ToolCallImageTile({
   const [failedUri, setFailedUri] = useState<string | null>(null);
   const fileName = useMemo(() => resolveDisplayFileName(image.source), [image.source]);
   const imageSource = useMemo(() => (entry.uri ? { uri: entry.uri } : undefined), [entry.uri]);
-
-  useEffect(() => {
-    if (failedUri !== null && failedUri !== entry.uri) {
-      setFailedUri(null);
-    }
-  }, [entry.uri, failedUri]);
 
   const handleImageError = useCallback(() => {
     if (entry.uri) {

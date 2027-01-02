@@ -25,25 +25,42 @@ interface AcquiredPreviewImage {
 
 const MAX_DECODED_IMAGE_URLS = 256;
 const MAX_DECODED_CACHE_KEY_LENGTH = 4096;
-const decodedImageDimensions = new Map<string, RasterImageDimensions>();
+interface DecodedImageCacheEntry {
+  dimensions: RasterImageDimensions;
+  rasterVerified: boolean;
+}
 
-function rememberDecodedImageDimensions(uri: string, dimensions: RasterImageDimensions): void {
+const decodedImageDimensions = new Map<string, DecodedImageCacheEntry>();
+
+function rememberDecodedImageDimensions(
+  uri: string,
+  dimensions: RasterImageDimensions,
+  rasterVerified: boolean,
+): void {
   if (uri.length > MAX_DECODED_CACHE_KEY_LENGTH) return;
-  if (decodedImageDimensions.has(uri)) {
+  const previous = decodedImageDimensions.get(uri);
+  if (previous) {
     decodedImageDimensions.delete(uri);
   } else if (decodedImageDimensions.size >= MAX_DECODED_IMAGE_URLS) {
     const oldest = decodedImageDimensions.keys().next().value;
     if (oldest !== undefined) decodedImageDimensions.delete(oldest);
   }
-  decodedImageDimensions.set(uri, dimensions);
+  decodedImageDimensions.set(uri, {
+    dimensions,
+    rasterVerified: rasterVerified || previous?.rasterVerified === true,
+  });
 }
 
-function peekDecodedImageDimensions(uri: string): RasterImageDimensions | undefined {
+function peekDecodedImageDimensions(
+  uri: string,
+  rasterOnly: boolean,
+): RasterImageDimensions | undefined {
   const existing = decodedImageDimensions.get(uri);
   if (!existing) return undefined;
+  if (rasterOnly && !existing.rasterVerified) return undefined;
   decodedImageDimensions.delete(uri);
   decodedImageDimensions.set(uri, existing);
-  return existing;
+  return existing.dimensions;
 }
 
 function retainAcquiredImage({ uri, attachment }: AcquiredPreviewImage) {
@@ -70,12 +87,15 @@ export function retainEphemeralImageOccurrence(scopeKey: string): () => void {
   return ephemeralUrls.retainScope(scopeKey);
 }
 
-export interface AcquiredImageRequest {
-  /** Original source identifier (local path, `file:` URI, or remote URL). */
-  source: string;
-  /** Resolved source passed to `resolveAssistantImageSource`, or `null` when blocked. */
-  resolvedSource: string | null;
-}
+/**
+ * Caller-resolved image acquisition target. Callers distinguish file reads, permitted direct URLs,
+ * and blocked sources explicitly so blocked sources never reach file RPCs, network probes, or
+ * image decoders.
+ */
+export type AcquiredImageRequest =
+  | { kind: "file"; source: string; resolvedSource: string }
+  | { kind: "direct"; source: string; url: string }
+  | { kind: "blocked"; source: string };
 
 export interface UseAcquiredImagesOptions {
   requests: readonly AcquiredImageRequest[];
@@ -88,13 +108,15 @@ export interface UseAcquiredImagesOptions {
   itemTimestampMs?: number;
   /** Force ephemeral cache (evicts on unmount). */
   ephemeral?: boolean;
-  /** Reject fetched files whose MIME type fails `normalizeRasterImageMimeType`. */
+  /** Reject fetched local and remote responses whose MIME type fails `normalizeRasterImageMimeType`. */
   rasterOnly?: boolean;
   /** Query key prefix for TanStack local queries. Defaults to `"assistantImage"`. */
   queryKeyPrefix?: string;
   unavailableMessage?: string;
   /** Image dimension measurer override (defaults to `measureImage` from zoomable-viewport). */
   measureImage?: (uri: string) => Promise<RasterImageDimensions>;
+  /** Fetch implementation override for remote raster Content-Type verification. */
+  fetchRemoteImage?: typeof fetch;
 }
 
 export interface AcquiredImageEntry {
@@ -105,19 +127,69 @@ export interface AcquiredImageEntry {
   dimensions: RasterImageDimensions | null;
 }
 
-const DIRECT_URL_SCHEME = /^(https?:|data:|blob:)/i;
 const REMOTE_HTTP_SCHEME = /^https?:/i;
+const REMOTE_HTTPS_SCHEME = /^https:\/\//i;
 
-function resolveImageStatus(state: {
+export interface AcquiredImageLoadState {
   canAcquire: boolean;
   url: string | undefined;
   acquisitionFailed: boolean;
   decodeFailed: boolean;
   decoded: boolean;
-}): "pending" | "ready" | "unavailable" {
+}
+
+export function resolveAcquiredImageStatus(
+  state: AcquiredImageLoadState,
+): "pending" | "ready" | "unavailable" {
   const cannotResolve = !state.canAcquire && state.url === undefined;
   if (cannotResolve || state.acquisitionFailed || state.decodeFailed) return "unavailable";
   return state.decoded ? "ready" : "pending";
+}
+
+async function verifyRemoteRasterContentType(input: {
+  uri: string;
+  fetchImpl: typeof fetch;
+  signal?: AbortSignal;
+  unavailableMessage: string;
+}): Promise<void> {
+  const { uri, fetchImpl, signal, unavailableMessage } = input;
+  let response = await fetchImpl(uri, { method: "HEAD", signal });
+  if (response.status === 405 || response.status === 501) {
+    response = await fetchImpl(uri, {
+      method: "GET",
+      headers: { Range: "bytes=0-63" },
+      signal,
+    });
+    void response.body?.cancel?.();
+  }
+  if (!response.ok || response.type === "opaque") {
+    throw new Error(unavailableMessage);
+  }
+  const contentType = response.headers.get("content-type");
+  if (normalizeRasterImageMimeType(contentType) === null) {
+    throw new Error(unavailableMessage);
+  }
+}
+
+function resolveDisplayUrl(
+  request: AcquiredImageRequest,
+  acquiredUri: string | undefined,
+  invalidRasterMime: boolean,
+  rasterOnly: boolean,
+): string | undefined {
+  if (invalidRasterMime || request.kind === "blocked") {
+    return undefined;
+  }
+  if (acquiredUri) {
+    return acquiredUri;
+  }
+  if (request.kind === "direct") {
+    if (rasterOnly && !REMOTE_HTTPS_SCHEME.test(request.url)) {
+      return undefined;
+    }
+    return request.url;
+  }
+  return undefined;
 }
 
 /**
@@ -136,6 +208,7 @@ export function useAcquiredImages(options: UseAcquiredImagesOptions): AcquiredIm
     queryKeyPrefix = "assistantImage",
     unavailableMessage = "Image unavailable",
     measureImage = defaultMeasureImage,
+    fetchRemoteImage = fetch,
   } = options;
   const ownOccurrence = useId();
   const occurrenceContext = useMarkdownOccurrenceContext();
@@ -151,7 +224,7 @@ export function useAcquiredImages(options: UseAcquiredImagesOptions): AcquiredIm
   const itemTimestampMs = options.itemTimestampMs ?? occurrenceContext.itemTimestampMs;
 
   const acquisitions = requests.map((request) => {
-    if (request.resolvedSource === null) return null;
+    if (request.kind !== "file") return null;
     const resolution = resolveAssistantImageSource({
       source: request.resolvedSource,
       workspaceRoot,
@@ -251,26 +324,29 @@ export function useAcquiredImages(options: UseAcquiredImagesOptions): AcquiredIm
     (result, index) => !invalidRasterMimeFlags[index] && result.data?.preDecoded === true,
   );
 
-  const displayUrls = requests.map((request, index) => {
-    if (invalidRasterMimeFlags[index]) return undefined;
-    const acquiredUri = results[index]?.data?.uri;
-    if (acquiredUri) return acquiredUri;
-    const candidate = request.resolvedSource ?? request.source;
-    if (rasterOnly) {
-      return /^https:\/\//i.test(candidate) ? candidate : undefined;
-    }
-    return DIRECT_URL_SCHEME.test(candidate) ? candidate : undefined;
-  });
+  const displayUrls = requests.map((request, index) =>
+    resolveDisplayUrl(
+      request,
+      results[index]?.data?.uri,
+      invalidRasterMimeFlags[index]!,
+      rasterOnly,
+    ),
+  );
 
   const decoded = useLocalQueries(
     displayUrls.map((uri, index) => {
       const isRemoteUrl = uri !== undefined && REMOTE_HTTP_SCHEME.test(uri);
       const cachedDimensions =
         uri !== undefined && !preDecodedFlags[index] && !isEphemeral
-          ? peekDecodedImageDimensions(uri)
+          ? peekDecodedImageDimensions(uri, rasterOnly)
           : undefined;
       return {
-        queryKey: [`${queryKeyPrefix}Decode`, occurrenceKey, uri ?? requests[index]!.source],
+        queryKey: [
+          `${queryKeyPrefix}Decode`,
+          occurrenceKey,
+          rasterOnly ? "raster" : "any",
+          uri ?? requests[index]!.source,
+        ],
         refetchOnReconnect: true,
         refetchOnWindowFocus: false,
         enabled: uri !== undefined && !preDecodedFlags[index],
@@ -281,14 +357,24 @@ export function useAcquiredImages(options: UseAcquiredImagesOptions): AcquiredIm
         dataShape: "value" as const,
         gcTime: 0,
         ...(cachedDimensions !== undefined ? { initialData: cachedDimensions } : {}),
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
           if (!uri) throw new Error("No image URL to decode");
           try {
+            if (rasterOnly && isRemoteUrl) {
+              await verifyRemoteRasterContentType({
+                uri,
+                fetchImpl: fetchRemoteImage,
+                signal,
+                unavailableMessage,
+              });
+            }
             const dimensions = await measureImage(uri);
             if (dimensions.width <= 0 || dimensions.height <= 0) {
               throw new Error("Image has no decodable dimensions");
             }
-            if (!isEphemeral) rememberDecodedImageDimensions(uri, dimensions);
+            if (!isEphemeral) {
+              rememberDecodedImageDimensions(uri, dimensions, rasterOnly);
+            }
             return dimensions;
           } catch (error) {
             decodedImageDimensions.delete(uri);
@@ -304,7 +390,7 @@ export function useAcquiredImages(options: UseAcquiredImagesOptions): AcquiredIm
     const uri = displayUrls[index];
     const dimensions =
       (preDecodedFlags[index] ? acquired?.dimensions : undefined) ?? decoded[index]?.data ?? null;
-    const status = resolveImageStatus({
+    const status = resolveAcquiredImageStatus({
       canAcquire: acquisitions[index] !== null,
       url: uri,
       acquisitionFailed: results[index]!.isError || invalidRasterMimeFlags[index]!,

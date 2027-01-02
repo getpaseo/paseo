@@ -1964,12 +1964,14 @@ describe("cached tool_call timeline validation", () => {
     id: string,
     detail: AgentToolCallData["detail"],
     status: "running" | "completed" | "failed" | "canceled" = "completed",
+    images?: AgentToolCallData["images"],
   ): StreamItem {
     const base = {
       provider: "codex" as const,
       callId: id,
       name: detail.type,
       detail,
+      ...(images !== undefined ? { images } : {}),
     };
     return {
       kind: "tool_call",
@@ -2063,6 +2065,40 @@ describe("cached tool_call timeline validation", () => {
     const storage = await seedRawTimeline(items);
     const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
     expect(restored?.items).toEqual(items);
+  });
+
+  it("round-trips tool_call images including non-empty arrays and explicit empty clears", async () => {
+    const withImages = makeToolCallRow(
+      "tc-img",
+      { type: "unknown", input: null, output: null },
+      "completed",
+      [
+        { source: "/paseo-attachments/a.png", mimeType: "image/png", alt: "Preview A" },
+        { source: "https://cdn.example.com/b.webp" },
+      ],
+    );
+    const clearedImages = makeToolCallRow(
+      "tc-cleared",
+      { type: "read", filePath: "shot.png" },
+      "completed",
+      [],
+    );
+
+    const storage = await seedRawTimeline([withImages, clearedImages]);
+    const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+    expect(restored?.items).toEqual([withImages, clearedImages]);
+  });
+
+  it("rejects malformed tool_call images arrays in cached timeline rows", async () => {
+    const storage = await seedRawTimeline([
+      makeToolCallRow("tc-bad-images", { type: "unknown", input: null, output: null }),
+    ]);
+    rewriteStoredItem(storage, (stored) => {
+      const item = stored.item as Record<string, unknown>;
+      item.images = [{ source: 123 }];
+    });
+
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
   });
 
   it("rejects non-tool_call payloads in a tool_call slot", async () => {

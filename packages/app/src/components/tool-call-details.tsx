@@ -86,6 +86,8 @@ interface ToolCallDetailsContentProps {
   imageClient?: Pick<DaemonClient, "readFileConditional"> | null;
   /** Optional dimension measurer override for image preview tests. */
   measureImage?: (uri: string) => Promise<RasterImageDimensions>;
+  /** Optional fetch implementation override for remote raster Content-Type verification. */
+  fetchRemoteImage?: typeof fetch;
   errorText?: string;
   maxHeight?: number;
   fillAvailableHeight?: boolean;
@@ -111,13 +113,13 @@ function resolveIsFullBleed(detail: ToolCallDetail | undefined): boolean {
   return detail?.type === "edit" || detail?.type === "shell" || detail?.type === "write";
 }
 
-function resolveShouldFill(
-  detail: ToolCallDetail | undefined,
-  fillAvailableHeight: boolean,
-  hasImages: boolean,
-): boolean {
-  if (!fillAvailableHeight || hasImages) return false;
-  const t = detail?.type;
+function resolveShouldFill(input: {
+  detail: ToolCallDetail | undefined;
+  fillAvailableHeight: boolean;
+  hasImages: boolean;
+}): boolean {
+  if (!input.fillAvailableHeight || input.hasImages) return false;
+  const t = input.detail?.type;
   return t === "shell" || t === "edit" || t === "write" || t === "read";
 }
 
@@ -133,7 +135,7 @@ function useDetailStyles({
   hasImages: boolean;
 }): DetailStyles {
   const isFullBleed = resolveIsFullBleed(detail);
-  const shouldFill = resolveShouldFill(detail, fillAvailableHeight, hasImages);
+  const shouldFill = resolveShouldFill({ detail, fillAvailableHeight, hasImages });
   const sectionScrollsVertically = fillAvailableHeight && !hasImages;
   const codeBlockStyle = isFullBleed ? styles.fullBleedBlock : styles.diffContainer;
 
@@ -608,6 +610,7 @@ export function ToolCallDetailsContent({
   disableImagePreviews = false,
   imageClient,
   measureImage,
+  fetchRemoteImage,
   errorText,
   maxHeight,
   borderless = false,
@@ -650,6 +653,7 @@ export function ToolCallDetailsContent({
         hasFollowingSections={detailSections.length > 0 || Boolean(errorText)}
         client={imageClient}
         measureImage={measureImage}
+        fetchRemoteImage={fetchRemoteImage}
       />,
     );
   }

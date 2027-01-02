@@ -4,14 +4,14 @@ import {
   computeToolCallImageFrameSize,
   filterSafeToolCallImages,
   isGeminiReadImageStatusLine,
-  isRasterImagePath,
+  isLocalRasterImagePath,
   isSyntheticImagePlaceholderText,
   resolveToolCallImages,
   sanitizeDetailForRenderedImages,
 } from "./images";
 
 describe("tool-call image helpers", () => {
-  describe("isRasterImagePath", () => {
+  describe("isLocalRasterImagePath", () => {
     it("accepts local raster paths across supported formats", () => {
       for (const filePath of [
         "/repo/shot.png",
@@ -29,7 +29,7 @@ describe("tool-call image helpers", () => {
         "C:\\repo\\shot.png",
         "file:///tmp/shot.png",
       ]) {
-        expect(isRasterImagePath(filePath), filePath).toBe(true);
+        expect(isLocalRasterImagePath(filePath), filePath).toBe(true);
       }
     });
 
@@ -51,7 +51,7 @@ describe("tool-call image helpers", () => {
         "javascript:alert(1)",
         "\\\\.\\pipe\\foo.png",
       ]) {
-        expect(isRasterImagePath(filePath), String(filePath)).toBe(false);
+        expect(isLocalRasterImagePath(filePath), String(filePath)).toBe(false);
       }
     });
   });

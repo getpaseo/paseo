@@ -2171,7 +2171,7 @@ export const ToolCall = memo(function ToolCall({
   itemId,
   standalone = true,
 }: ToolCallProps) {
-  const { openToolCall } = useToolCallSheet();
+  const { openToolCall, syncToolCall } = useToolCallSheet();
   const { expanded: isExpanded, toggle: toggleExpanded } = useToolCallExpanded({
     callId: itemId,
     defaultExpanded: defaultExpanded ?? false,
@@ -2215,47 +2215,56 @@ export const ToolCall = memo(function ToolCall({
     return () => onOpenFilePath(openFilePath);
   }, [presentation.openFilePath, onOpenFilePath]);
 
+  const sheetData = useMemo(
+    () => ({
+      itemId,
+      toolName,
+      mcp,
+      displayName: presentation.displayName,
+      summary: presentation.summary,
+      detail: presentation.detail,
+      images,
+      status,
+      serverId,
+      cwd,
+      occurrenceKey,
+      itemTimestampMs,
+      errorText: presentation.errorText,
+      icon: presentation.icon,
+      showLoadingSkeleton: presentation.isLoadingDetails,
+    }),
+    [
+      cwd,
+      images,
+      itemId,
+      itemTimestampMs,
+      mcp,
+      occurrenceKey,
+      presentation.detail,
+      presentation.displayName,
+      presentation.errorText,
+      presentation.icon,
+      presentation.isLoadingDetails,
+      presentation.summary,
+      serverId,
+      status,
+      toolName,
+    ],
+  );
+
+  useEffect(() => {
+    if (!shouldRenderInline) {
+      syncToolCall(sheetData);
+    }
+  }, [sheetData, shouldRenderInline, syncToolCall]);
+
   const handleToggle = useCallback(() => {
     if (!shouldRenderInline) {
-      openToolCall({
-        toolName,
-        mcp,
-        displayName: presentation.displayName,
-        summary: presentation.summary,
-        detail: presentation.detail,
-        images,
-        status,
-        serverId,
-        cwd,
-        occurrenceKey,
-        itemTimestampMs,
-        errorText: presentation.errorText,
-        icon: presentation.icon,
-        showLoadingSkeleton: presentation.isLoadingDetails,
-      });
+      openToolCall(sheetData);
     } else {
       hold(toggleExpanded);
     }
-  }, [
-    hold,
-    shouldRenderInline,
-    toggleExpanded,
-    openToolCall,
-    toolName,
-    mcp,
-    images,
-    status,
-    serverId,
-    cwd,
-    occurrenceKey,
-    itemTimestampMs,
-    presentation.detail,
-    presentation.displayName,
-    presentation.summary,
-    presentation.errorText,
-    presentation.icon,
-    presentation.isLoadingDetails,
-  ]);
+  }, [hold, openToolCall, sheetData, shouldRenderInline, toggleExpanded]);
 
   useEffect(() => {
     if (!onInlineDetailsExpandedChange) {
