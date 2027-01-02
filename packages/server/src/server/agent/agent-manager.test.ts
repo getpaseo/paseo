@@ -15215,79 +15215,107 @@ async function setupPendingPermissionForRejectionTest(request: AgentPermissionRe
   };
 }
 
-test.each([true, false])(
-  "a failed question response keeps the request only if the provider still has it (%s)",
-  async (stillPending) => {
-    const question: AgentPermissionRequest = {
-      id: "question-1",
-      provider: "codex",
-      name: "request_user_input",
-      kind: "question",
-      input: {},
-    };
-    const {
-      manager,
-      storage,
-      agentId,
-      session,
-      writesDuring,
-      callerB,
-      resolvedCallers,
-      finishTurn,
-    } = await setupPendingPermissionForRejectionTest(question);
+test("a failed question response keeps the request and restores caller when the provider still has it", async () => {
+  const question: AgentPermissionRequest = {
+    id: "question-1",
+    provider: "codex",
+    name: "request_user_input",
+    kind: "question",
+    input: {},
+  };
+  const { manager, storage, agentId, session, writesDuring, callerB, resolvedCallers, finishTurn } =
+    await setupPendingPermissionForRejectionTest(question);
+  const storedUpdatedAtBefore = (await storage.get(agentId))?.updatedAt;
 
-    session.respondToPermission = async () => {
-      if (!stillPending) {
-        session.pendingRequests.splice(0);
+  session.respondToPermission = async () => {
+    throw new Error("Answer rejected");
+  };
+
+  const advertised: boolean[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.id === agentId) {
+        advertised.push(event.agent.pendingPermissions.has(question.id));
       }
-      throw new Error("Answer rejected");
-    };
+    },
+    { replayState: false },
+  );
 
-    const advertised: boolean[] = [];
-    manager.subscribe(
-      (event) => {
-        if (event.type === "agent_state" && event.agent.id === agentId) {
-          advertised.push(event.agent.pendingPermissions.has(question.id));
-        }
-      },
-      { replayState: false },
-    );
+  const writes = await writesDuring(async () => {
+    await expect(
+      manager.respondToPermission(agentId, question.id, { behavior: "allow" }, { caller: callerB }),
+    ).rejects.toThrow("Answer rejected");
+  });
 
-    const writes = await writesDuring(async () => {
-      await expect(
-        manager.respondToPermission(
-          agentId,
-          question.id,
-          { behavior: "allow" },
-          { caller: callerB },
-        ),
-      ).rejects.toThrow("Answer rejected");
-    });
+  expect(manager.getAgent(agentId)?.pendingPermissions.has(question.id)).toBe(true);
+  expect(advertised).toEqual([]);
+  expect(writes).toBe(0);
+  expect((await storage.get(agentId))?.updatedAt).toBe(storedUpdatedAtBefore);
 
-    const agent = manager.getAgent(agentId)!;
-    expect(agent.pendingPermissions.has(question.id)).toBe(stillPending);
-    expect(advertised).toEqual(stillPending ? [] : [false]);
-    expect(writes).toBe(stillPending ? 0 : 1);
-    if (!stillPending) {
-      expect((await storage.get(agentId))?.updatedAt).toBe(agent.updatedAt.toISOString());
-    }
+  // Finish the turn so turn-caller fallback cannot mask permissionCallers: an independent
+  // resolution after a transient rejection must still carry callerA.
+  await finishTurn();
+  session.pendingRequests.splice(0);
+  session.pushEvent({
+    type: "permission_resolved",
+    provider: "codex",
+    requestId: question.id,
+    resolution: { behavior: "deny" },
+  });
+  await expect.poll(() => resolvedCallers.length).toBe(1);
+  expect(resolvedCallers).toEqual([{ requestId: question.id, accountId: "caller-a" }]);
+});
 
-    // Finish the turn so caller fallback cannot mask permissionCallers: an independent resolution
-    // after a transient rejection must still carry callerA; after a stale clear, callerA is gone.
-    await finishTurn();
+test("a failed question response clears the stale request, persists once, and drops caller when the provider no longer has it", async () => {
+  const question: AgentPermissionRequest = {
+    id: "question-1",
+    provider: "codex",
+    name: "request_user_input",
+    kind: "question",
+    input: {},
+  };
+  const { manager, storage, agentId, session, writesDuring, callerB, resolvedCallers, finishTurn } =
+    await setupPendingPermissionForRejectionTest(question);
+
+  session.respondToPermission = async () => {
     session.pendingRequests.splice(0);
-    session.pushEvent({
-      type: "permission_resolved",
-      provider: "codex",
-      requestId: question.id,
-      resolution: { behavior: "deny" },
-    });
-    await expect.poll(() => resolvedCallers.length).toBe(1);
-    expect(resolvedCallers).toEqual([
-      { requestId: question.id, accountId: stillPending ? "caller-a" : "system" },
-    ]);
-  },
-);
+    throw new Error("Answer rejected");
+  };
+
+  const advertised: boolean[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.id === agentId) {
+        advertised.push(event.agent.pendingPermissions.has(question.id));
+      }
+    },
+    { replayState: false },
+  );
+
+  const writes = await writesDuring(async () => {
+    await expect(
+      manager.respondToPermission(agentId, question.id, { behavior: "allow" }, { caller: callerB }),
+    ).rejects.toThrow("Answer rejected");
+  });
+
+  const agent = manager.getAgent(agentId)!;
+  expect(agent.pendingPermissions.has(question.id)).toBe(false);
+  expect(advertised).toEqual([false]);
+  expect(writes).toBe(1);
+  expect((await storage.get(agentId))?.updatedAt).toBe(agent.updatedAt.toISOString());
+
+  // Finish the turn so turn-caller fallback cannot mask permissionCallers: after a stale clear,
+  // callerA must be removed so a late resolution falls back to system.
+  await finishTurn();
+  session.pushEvent({
+    type: "permission_resolved",
+    provider: "codex",
+    requestId: question.id,
+    resolution: { behavior: "deny" },
+  });
+  await expect.poll(() => resolvedCallers.length).toBe(1);
+  expect(resolvedCallers).toEqual([{ requestId: question.id, accountId: "system" }]);
+});
 
 test("a failed permission response keeps the request and restores caller when getPendingPermissions throws", async () => {
   const request: AgentPermissionRequest = {
