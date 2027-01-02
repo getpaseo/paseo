@@ -274,51 +274,42 @@ describe("signalProcessTree", () => {
 type ExecFile = NonNullable<KillProcessTreeDeps["execFile"]>;
 
 describe("killProcessTree on Windows", () => {
-  test("runs System32 taskkill.exe with windowsHide and timeout", async () => {
-    const calls: Parameters<ExecFile>[] = [];
-    const execFile: ExecFile = (...args) => {
-      calls.push(args);
-      args[3](null);
-    };
-
-    await killProcessTree(4242, "SIGKILL", {
-      platform: "win32",
+  test.each([
+    {
+      label: "configured SystemRoot",
       env: { SystemRoot: "D:\\Windows" },
-      execFile,
-    });
-
-    expect(calls).toEqual([
-      [
-        "D:\\Windows\\System32\\taskkill.exe",
-        ["/pid", "4242", "/T", "/F"],
-        { windowsHide: true, timeout: 5_000 },
-        expect.any(Function),
-      ],
-    ]);
-  });
-
-  test("falls back to C:\\Windows when SystemRoot is unset or blank", async () => {
-    const calls: Parameters<ExecFile>[] = [];
-    const execFile: ExecFile = (...args) => {
-      calls.push(args);
-      args[3](null);
-    };
-
-    await killProcessTree(4242, "SIGKILL", {
-      platform: "win32",
+      expectedPath: "D:\\Windows\\System32\\taskkill.exe",
+    },
+    {
+      label: "unset or blank SystemRoot fallback",
       env: { SystemRoot: "   ", SYSTEMROOT: "" },
-      execFile,
-    });
+      expectedPath: "C:\\Windows\\System32\\taskkill.exe",
+    },
+  ])(
+    "runs System32 taskkill.exe with windowsHide and timeout ($label)",
+    async ({ env, expectedPath }) => {
+      const calls: Parameters<ExecFile>[] = [];
+      const execFile: ExecFile = (...args) => {
+        calls.push(args);
+        args[3](null);
+      };
 
-    expect(calls).toEqual([
-      [
-        "C:\\Windows\\System32\\taskkill.exe",
-        ["/pid", "4242", "/T", "/F"],
-        { windowsHide: true, timeout: 5_000 },
-        expect.any(Function),
-      ],
-    ]);
-  });
+      await killProcessTree(4242, "SIGKILL", {
+        platform: "win32",
+        env,
+        execFile,
+      });
+
+      expect(calls).toEqual([
+        [
+          expectedPath,
+          ["/pid", "4242", "/T", "/F"],
+          { windowsHide: true, timeout: 5_000 },
+          expect.any(Function),
+        ],
+      ]);
+    },
+  );
 
   test("treats taskkill exit code 128 as already exited", async () => {
     const notFound = Object.assign(new Error("process not found"), { code: 128 });
