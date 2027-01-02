@@ -1760,6 +1760,7 @@ test("a pending native restore excludes a fresh import from a shared profile", a
 test("a failed fresh import releases the handle for a subsequent restore", async () => {
   const { manager, storage, clients, owner, cwd } = await codexProfiles();
   await storage.upsert({ ...owner, archivedAt: "2026-04-30T12:00:00.000Z" });
+  vi.spyOn(clients.work!, "isAvailable").mockResolvedValue(true);
   const restore = vi.spyOn(clients.codex!, "unarchiveNativeSession").mockResolvedValue(undefined);
   vi.spyOn(clients.work!, "importSession").mockImplementation(async () => {
     await expect(manager.unarchiveSnapshot(owner.id)).rejects.toThrow(/already being|in progress/i);
