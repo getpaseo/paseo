@@ -63,9 +63,9 @@ async function reportFromDaemonWorker({
   const supervisor = spawnIsolatedSupervisor({
     home: root,
     env: { ...env, NODE_OPTIONS: `--import=${pathToFileURL(preloadPath).href}` },
-    ...(entry ? { entry } : {}),
-    ...(execArgv ? { execArgv } : {}),
-    ...(args ? { args } : {}),
+    entry,
+    execArgv,
+    args,
   });
   const child = supervisor.process;
   let hasClosed = false;
@@ -244,6 +244,6 @@ test("supervisor forks daemon-worker directly under ELECTRON_RUN_AS_NODE=1 witho
     expect(report.args).toEqual(["--no-relay"]);
     expect(report.electronRunAsNode).toBe("1");
   } finally {
-    await rm(linkedServerDir, { force: true }).catch(() => undefined);
+    await rm(linkedServerDir, { force: true });
   }
 }, 60_000);
