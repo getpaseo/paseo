@@ -40,8 +40,28 @@ export function directorySuffix(path: string): string {
 export function diffFileChangeKind(file: {
   isNew: boolean;
   isDeleted: boolean;
-}): "added" | "deleted" | "modified" {
+  oldPath?: string;
+}): "added" | "deleted" | "renamed" | "modified" {
   if (file.isNew) return "added";
   if (file.isDeleted) return "deleted";
+  if (file.oldPath) return "renamed";
   return "modified";
+}
+
+function fileDirectory(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash === -1 ? "" : path.slice(0, slash);
+}
+
+export function diffFileOldPathLabel(file: {
+  isNew: boolean;
+  isDeleted: boolean;
+  oldPath?: string;
+  path: string;
+}): string | null {
+  if (diffFileChangeKind(file) !== "renamed" || !file.oldPath) return null;
+  const oldDirectory = fileDirectory(file.oldPath);
+  const targetDirectory = fileDirectory(file.path);
+  if (!targetDirectory || targetDirectory === oldDirectory) return `← ${file.oldPath}`;
+  return `${targetDirectory} ← ${file.oldPath}`;
 }
