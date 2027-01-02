@@ -124,6 +124,19 @@ test.each([
   expect(buildDaemonConnectionCommandError({ target, error: result })).toEqual(result);
 });
 
+test.each(["EPERM", "EACCES"])(
+  "a structured %s error code gets permission advice without matching message text",
+  (code) => {
+    const target = { kind: "instance", home: "/tmp/paseo/home" } as const;
+    const error = Object.assign(new Error("operation not permitted"), { code });
+    const result = buildDaemonConnectionCommandError({ target, error });
+    expect(result.details).toBe(
+      "This process is not permitted to reach the daemon. If it runs in a sandbox, run the command outside it.",
+    );
+    expect(buildDaemonConnectionCommandError({ target, error: result })).toEqual(result);
+  },
+);
+
 test("a path that only mentions EPERM keeps the usual advice", () => {
   const target = { kind: "instance", home: "/tmp/EPERM" } as const;
   const error = new Error("connect ENOENT /tmp/EPERM/owner.sock");

@@ -50,8 +50,29 @@ export function getDaemonHost(options: ConnectOptions): string {
   return describeDaemonTarget(options.target);
 }
 
+const DAEMON_CONNECTION_COMMAND_ERROR = Symbol("daemonConnectionCommandError");
+
+interface DaemonConnectionCommandError {
+  code: string;
+  message: string;
+  details: string;
+  readonly [DAEMON_CONNECTION_COMMAND_ERROR]?: true;
+}
+
+function isDaemonConnectionCommandError(error: unknown): error is DaemonConnectionCommandError {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    DAEMON_CONNECTION_COMMAND_ERROR in error &&
+    (error as DaemonConnectionCommandError)[DAEMON_CONNECTION_COMMAND_ERROR] === true
+  );
+}
+
 export function buildDaemonConnectionCommandError(options: ConnectOptions & { error: unknown }) {
   const error = options.error;
+  if (isDaemonConnectionCommandError(error)) {
+    return error;
+  }
   let message = error instanceof Error ? error.message : String(error);
   if (error && typeof error === "object" && "message" in error) message = String(error.message);
   if (options.target.kind === "endpoint")
@@ -60,13 +81,15 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
   const rejection = getDaemonHelloRejection(error);
   if (typeof error === "object" && error !== null && "code" in error) code = String(error.code);
   else if (rejection) code = HELLO_REJECTION_CODES[rejection.reason] ?? code;
-  return {
+  const result: DaemonConnectionCommandError = {
     code,
     message: message.startsWith("Cannot connect to daemon at ")
       ? message
       : `Cannot connect to daemon at ${describeDaemonTarget(options.target)}: ${message}`,
     details: describeConnectionRemedy(code, options.target, message),
   };
+  Object.defineProperty(result, DAEMON_CONNECTION_COMMAND_ERROR, { value: true });
+  return result;
 }
 
 // The hello rejection reasons a CLI user can act on.
@@ -94,8 +117,7 @@ function describeConnectionRemedy(code: string, target: DaemonTarget, message: s
   if (code === "AUTH_FAILED")
     return "The daemon rejected the password. Check PASEO_PASSWORD and retry.";
   // The system refused this process, as Codex's sandbox does, so the daemon may well be running.
-  // Some commands wrap the error twice, which puts "Cannot connect to daemon at …: " before the code.
-  if (/(?:^|: )(?:connect )?(?:EPERM|EACCES)\b/.test(message))
+  if (code === "EPERM" || code === "EACCES" || /^(?:connect )?(?:EPERM|EACCES)\b/.test(message))
     return "This process is not permitted to reach the daemon. If it runs in a sandbox, run the command outside it.";
   if (target.kind === "instance")
     return `Start with: paseo daemon start --home ${JSON.stringify(target.home)}`;

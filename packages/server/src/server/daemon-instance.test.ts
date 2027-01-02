@@ -50,6 +50,19 @@ function lockFor(pid: number, startedAt: Date): PidLockInfo {
   };
 }
 
+function spawnBystander(): ChildProcess {
+  return spawn(process.execPath, ["-e", `process.on("message", () => process.send("alive"))`], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+  });
+}
+
+// An answer to a later message rules out a signal that was sent but not yet delivered.
+async function pingBystander(child: ChildProcess): Promise<unknown> {
+  const answer = Promise.race([once(child, "message"), once(child, "exit")]);
+  child.send("ping");
+  return (await answer)[0];
+}
+
 describe("daemon instance identity across a reboot", () => {
   let paseoHome: string;
   let bystander: ChildProcess | undefined;
@@ -87,30 +100,15 @@ describe("daemon instance identity across a reboot", () => {
   });
 
   test("stopping a lock stamped before this boot leaves the process holding that pid alone", async () => {
-    // Records delivery rather than dying of it, so a signal cannot be missed by arriving late.
-    const signalMarker = join(paseoHome, "bystander-signalled");
-    bystander = spawn(
-      process.execPath,
-      [
-        "-e",
-        `process.on("SIGTERM", () => require("node:fs").writeFileSync(${JSON.stringify(signalMarker)}, "SIGTERM"));` +
-          `setTimeout(() => {}, 120_000);`,
-      ],
-      { stdio: "ignore" },
-    );
+    bystander = spawnBystander();
     const bystanderPid = bystander.pid;
     if (bystanderPid === undefined) throw new Error("bystander process did not start");
-    let exited = false;
-    bystander.once("exit", () => {
-      exited = true;
-    });
 
     await writeLock(paseoHome, lockFor(bystanderPid, new Date(bootedAt() - 60 * 60_000)));
 
     expect(await stopDaemonInstance(paseoHome)).toMatchObject({ action: "not_running" });
 
-    expect(existsSync(signalMarker)).toBe(false);
-    expect(exited).toBe(false);
+    expect(await pingBystander(bystander)).toBe("alive");
     await expect(readFile(join(paseoHome, "paseo.pid"), "utf-8")).rejects.toThrow(/ENOENT/);
   });
 });
@@ -148,19 +146,6 @@ describe("daemon instance identity when the system hides its boot time", () => {
     syncBuiltinESMExports();
   }
 
-  function spawnBystander(): ChildProcess {
-    return spawn(process.execPath, ["-e", `process.on("message", () => process.send("alive"))`], {
-      stdio: ["ignore", "ignore", "ignore", "ipc"],
-    });
-  }
-
-  // An answer to a later message rules out a signal that was sent but not yet delivered.
-  async function pingBystander(child: ChildProcess): Promise<unknown> {
-    const answer = Promise.race([once(child, "message"), once(child, "exit")]);
-    child.send("ping");
-    return (await answer)[0];
-  }
-
   test("a lock whose pid is alive has a running owner", async () => {
     await writeLock(paseoHome, lockFor(process.pid, new Date()));
 
@@ -193,9 +178,9 @@ describe("daemon instance identity when the system hides its boot time", () => {
     const lock = lockFor(process.pid, new Date());
     await writeLock(paseoHome, lock);
 
-    await expect(acquirePidLock(paseoHome, null, { ownerPid: process.pid })).rejects.toMatchObject({
-      code: "ERR_SYSTEM_ERROR",
-    });
+    await expect(acquirePidLock(paseoHome, null, { ownerPid: process.pid })).rejects.toThrow(
+      /Cannot confirm that PID \d+ still owns the daemon lock/,
+    );
 
     expect(await getPidLockInfo(paseoHome)).toEqual(lock);
   });

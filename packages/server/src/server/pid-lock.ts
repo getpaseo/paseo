@@ -148,7 +148,7 @@ export function writtenDuringThisBoot(stamp: {
  * Which boot a record was written during. "unknown" where the system hides its boot time from this
  * process: Codex's macOS sandbox refuses it, and `uptime()` then throws.
  */
-export function bootOf(stamp: {
+function bootOf(stamp: {
   startedAt: string;
   bootId?: string | null;
 }): "current" | "earlier" | "unknown" {
@@ -160,30 +160,38 @@ export function bootOf(stamp: {
   }
 }
 
+export type StampedProcessState = "running" | "unverified" | "absent";
+
 /**
- * Whether the process that wrote this lock is still running.
+ * Ownership state of a PID lock.
  *
  * A PID alone does not identify the supervisor: the operating system hands the number to
  * something else once the supervisor is gone, and a reboot reassigns it freely. A process
- * cannot predate the boot it runs under, so a lock written during another boot is abandoned
+ * cannot predate the boot it runs under, so a lock written during another boot is absent
  * however alive its PID looks.
  */
-export function isPidLockOwnerRunning(lock: PidLockInfo): boolean {
-  return isStampedProcessRunning(lock);
+export function getPidLockOwnerState(lock: PidLockInfo): StampedProcessState {
+  return getStampedProcessState(lock);
 }
 
 /**
- * Whether the process that stamped a record with its PID during this boot is still running. Where
- * the boot is unknown, any live PID counts: enough to report a daemon or to refuse its lock, never
- * to signal it.
+ * Whether the process that stamped a record with its PID is still running.
+ *
+ * - `"running"`: written during the current boot and the PID is alive.
+ * - `"unverified"`: the PID is alive, but the system hides its boot time so ownership cannot be
+ *   confirmed against a reboot. Safe for discovery or refusing to overwrite a lock, never for
+ *   signaling or adopting it.
+ * - `"absent"`: written during an earlier boot or the PID is gone.
  */
-export function isStampedProcessRunning(stamp: {
+export function getStampedProcessState(stamp: {
   pid: number;
   startedAt: string;
   bootId?: string | null;
-}): boolean {
-  if (bootOf(stamp) === "earlier") return false;
-  return isPidRunning(stamp.pid);
+}): StampedProcessState {
+  const boot = bootOf(stamp);
+  if (boot === "earlier") return "absent";
+  if (!isPidRunning(stamp.pid)) return "absent";
+  return boot === "current" ? "running" : "unverified";
 }
 
 function getPidFilePath(paseoHome: string): string {
@@ -250,24 +258,28 @@ async function clearExistingPidLock(
   existingLock: PidLockInfo,
   lockOwnerPid: number,
 ): Promise<"already_owned" | "cleared"> {
-  const lockOwnerRunning = isPidLockOwnerRunning(existingLock);
-  // An older lock can name this PID by coincidence. Adopted, it would make this daemon look
-  // abandoned to others, so the boot is not guessed here either.
-  if (
-    existingLock.pid === lockOwnerPid &&
-    lockOwnerRunning &&
-    writtenDuringThisBoot(existingLock)
-  ) {
+  const ownerState = getPidLockOwnerState(existingLock);
+  // An older lock can name this PID by coincidence. Only a confirmed current-boot owner can be
+  // adopted; an unverified live PID must neither be adopted nor evicted.
+  if (existingLock.pid === lockOwnerPid && ownerState === "running") {
     await touchPidLockFile(pidPath);
     return "already_owned";
   }
 
-  if (lockOwnerRunning) throw createLockHeldError(existingLock);
+  if (ownerState !== "absent") {
+    if (existingLock.pid === lockOwnerPid) {
+      throw new PidLockError(
+        `Cannot confirm that PID ${existingLock.pid} still owns the daemon lock: the system boot time is hidden from this process.`,
+        existingLock,
+      );
+    }
+    throw createLockHeldError(existingLock);
+  }
   const confirmedLock = await readPidLock(pidPath);
   if (
     !confirmedLock ||
     !isSamePidLock(existingLock, confirmedLock) ||
-    isPidLockOwnerRunning(confirmedLock)
+    getPidLockOwnerState(confirmedLock) !== "absent"
   ) {
     throw new PidLockError("PID lock changed while checking whether it was abandoned");
   }
@@ -507,7 +519,7 @@ export async function isLocked(
   if (!info) {
     return { locked: false };
   }
-  if (!isPidLockOwnerRunning(info)) {
+  if (getPidLockOwnerState(info) === "absent") {
     return { locked: false, info };
   }
   return { locked: true, info };
