@@ -2414,18 +2414,22 @@ export function DraftAgentControls({
     }),
     [onApplyAgentProfile],
   );
+  // The composer already carries the host this draft submits to; when the model's host is
+  // unresolved (null) the profile picker must still read that host, or it stays null forever
+  // and the picker hides profiles entirely.
+  const profileServerId = modelSelectorServerId ?? serverId;
   const agentProfiles = useAgentProfilePicker({
-    serverId: modelSelectorServerId,
+    serverId: profileServerId,
     availableProviders: profileProviders,
     target: profileTarget,
   });
   const handleEditAgentProfiles = useEditAgentProfilesNavigation(
-    modelSelectorServerId,
+    profileServerId,
     agentProfiles !== null,
   );
   const profileEditor = useAgentProfileEditor(
-    modelSelectorServerId,
-    buildComposerTargetKey(modelSelectorServerId ?? serverId, draftId),
+    profileServerId,
+    buildComposerTargetKey(profileServerId, draftId),
   );
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
 

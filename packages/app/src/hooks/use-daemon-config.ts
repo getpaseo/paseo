@@ -1,9 +1,11 @@
 import { useCallback } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 import { useHostQueries, useHostQuery, type HostQueriesInput } from "@/data/host-query";
 import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
+import { queryClient as singletonQueryClient } from "@/data/query-client";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 
 interface UseDaemonConfigResult {
@@ -65,4 +67,21 @@ export function useDaemonConfigMutation(serverId: string) {
 export function useDaemonConfigs(serverIds: readonly string[]): (MutableDaemonConfig | null)[] {
   const queries = useHostQueries(serverIds.map((serverId) => daemonConfigQueryInput(serverId)));
   return queries.map((query) => query.data ?? null);
+}
+
+/**
+ * Warms a host's config cache outside render, the same way the providers snapshot is prefetched
+ * for the focused workspace. The daemon config gates agent profiles in every composer, but no
+ * surface read it before the new-workspace draft mounted its picker, so a draft opened for a
+ * host whose config had never been fetched (or had been invalidated while unobserved) showed no
+ * profiles until something else happened to read the config. Prefetching with the workspace —
+ * staleTime Infinity, like the snapshot — fills the cache ahead of that mount.
+ */
+export function prefetchDaemonConfig(serverId: string, client: DaemonClient): void {
+  void singletonQueryClient.prefetchQuery({
+    queryKey: daemonConfigQueryKey(serverId),
+    staleTime: Infinity,
+    gcTime: Infinity,
+    queryFn: async () => (await client.getDaemonConfig()).config,
+  });
 }
