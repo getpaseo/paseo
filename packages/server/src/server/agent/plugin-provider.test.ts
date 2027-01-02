@@ -6913,7 +6913,8 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
         { workspaceId: undefined },
       );
       const run = await startAgentRun(manager, agent.id, "Capture a screenshot", logger);
-      if (run.disposition === "turn_started") await run.started;
+      expect(run.disposition).toBe("turn_started");
+      await (run as Extract<typeof run, { disposition: "turn_started" }>).started;
       await expect
         .poll(() => manager!.getAgent(agent.id)?.lifecycle, { timeout: 3_000 })
         .toBe("idle");
@@ -7962,7 +7963,7 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
     }
   });
 
-  test("acknowledges prompt_result without waiting on pending image writes, skips queued writes on shutdown, and preserves reopened child images", async () => {
+  test("acknowledges prompt_result without waiting on pending image writes and preserves same-root reopened child images", async () => {
     const logger = createTestLogger();
     const firstGate = Promise.withResolvers<{ path: string }>();
     const firstStarted = Promise.withResolvers<void>();
@@ -8093,72 +8094,260 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
         }),
       );
 
-      // Verify shutdown skips queued-but-not-started inline image writes.
-      const shutdownGate = Promise.withResolvers<{ path: string }>();
-      const shutdownStarted = Promise.withResolvers<void>();
-      let shutdownWrites = 0;
-      let shutdownSessionId = "";
-      const shutdownHarness = createProviderHarness({
-        handleInput: async (input) => {
-          if (input.type === "session.open") shutdownSessionId = input.sessionId;
-          return false;
-        },
-      });
-      const shutdownRegistry = new PluginAgentClientRegistry(logger, {
-        materializeImage: async () => {
-          shutdownWrites += 1;
-          if (shutdownWrites === 1) {
-            shutdownStarted.resolve();
-            return await shutdownGate.promise;
-          }
-          return { path: `/tmp/paseo-attachments/${"6".repeat(64)}.png` };
-        },
-      });
-      shutdownRegistry.replace([shutdownHarness.registration]);
-      try {
-        const shutdownClient = shutdownRegistry.clients()[shutdownHarness.registration.id]!;
-        await shutdownClient.createSession({
-          provider: shutdownHarness.registration.id,
-          cwd: "/repo",
-        });
-        shutdownHarness.emit({
-          type: "timeline.item",
-          sessionId: shutdownSessionId,
-          item: {
-            id: "active-write",
-            type: "tool_call",
-            callId: "active-write",
-            name: "capture",
-            detail: { type: "read", filePath: "/repo/1.png" },
-            images: [{ type: "inline", data: "YWJj", mimeType: "image/png" }],
-            status: "completed",
-            error: null,
-          },
-        });
-        shutdownHarness.emit({
-          type: "timeline.item",
-          sessionId: shutdownSessionId,
-          item: {
-            id: "queued-write",
-            type: "tool_call",
-            callId: "queued-write",
-            name: "capture",
-            detail: { type: "read", filePath: "/repo/2.png" },
-            images: [{ type: "inline", data: "ZGVm", mimeType: "image/png" }],
-            status: "completed",
-            error: null,
-          },
-        });
-        await shutdownStarted.promise;
-        await shutdownRegistry.shutdown();
-        shutdownGate.resolve({ path: `/tmp/paseo-attachments/${"5".repeat(64)}.png` });
-        await nextTurn();
-        expect(shutdownWrites).toBe(1);
-      } finally {
-        await shutdownRegistry.shutdown();
-      }
-
       await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("skips queued-but-not-started inline image writes after runtime shutdown", async () => {
+    const logger = createTestLogger();
+    const shutdownGate = Promise.withResolvers<{ path: string }>();
+    const shutdownStarted = Promise.withResolvers<void>();
+    let shutdownWrites = 0;
+    let shutdownSessionId = "";
+
+    const shutdownHarness = createProviderHarness({
+      handleInput: async (input) => {
+        if (input.type === "session.open") shutdownSessionId = input.sessionId;
+        return false;
+      },
+    });
+    const shutdownRegistry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => {
+        shutdownWrites += 1;
+        if (shutdownWrites === 1) {
+          shutdownStarted.resolve();
+          return await shutdownGate.promise;
+        }
+        return { path: `/tmp/paseo-attachments/${"6".repeat(64)}.png` };
+      },
+    });
+    shutdownRegistry.replace([shutdownHarness.registration]);
+
+    try {
+      const shutdownClient = shutdownRegistry.clients()[shutdownHarness.registration.id]!;
+      await shutdownClient.createSession({
+        provider: shutdownHarness.registration.id,
+        cwd: "/repo",
+      });
+      shutdownHarness.emit({
+        type: "timeline.item",
+        sessionId: shutdownSessionId,
+        item: {
+          id: "active-write",
+          type: "tool_call",
+          callId: "active-write",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/1.png" },
+          images: [{ type: "inline", data: "YWJj", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      shutdownHarness.emit({
+        type: "timeline.item",
+        sessionId: shutdownSessionId,
+        item: {
+          id: "queued-write",
+          type: "tool_call",
+          callId: "queued-write",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/2.png" },
+          images: [{ type: "inline", data: "ZGVm", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      await shutdownStarted.promise;
+      await shutdownRegistry.shutdown();
+      shutdownGate.resolve({ path: `/tmp/paseo-attachments/${"5".repeat(64)}.png` });
+      await nextTurn();
+      expect(shutdownWrites).toBe(1);
+    } finally {
+      await shutdownRegistry.shutdown();
+    }
+  });
+
+  test("isolates child ID reuse across two roots when the first root is stalled on an inline image write", async () => {
+    const logger = createTestLogger();
+    const rootAGate = Promise.withResolvers<{ path: string }>();
+    const rootAStarted = Promise.withResolvers<void>();
+    const openedRootIds: string[] = [];
+
+    const harness = createProviderHarness({
+      handleInput: async (input) => {
+        if (input.type === "session.open") openedRootIds.push(input.sessionId);
+        return false;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async ({ data }) => {
+        if (data === "cm9vdEE=") {
+          rootAStarted.resolve();
+          return await rootAGate.promise;
+        }
+        return { path: `/tmp/paseo-attachments/${"4".repeat(64)}.png` };
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const sessionA = await client.createSession({ provider: harness.registration.id, cwd: "/a" });
+      const sessionB = await client.createSession({ provider: harness.registration.id, cwd: "/b" });
+      const [rootAId, rootBId] = openedRootIds;
+
+      const eventsA: AgentStreamEvent[] = [];
+      const eventsB: AgentStreamEvent[] = [];
+      sessionA.subscribe((event) => eventsA.push(event));
+      sessionB.subscribe((event) => eventsB.push(event));
+
+      // Open child C under root A, then stall root A on a slow inline image write.
+      harness.emit({
+        type: "session.opened",
+        sessionId: "shared-child",
+        parentSessionId: rootAId!,
+        title: "Child under A",
+        capabilities: CAPABILITIES,
+        restoration: "parent",
+        cwd: "/a",
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId: rootAId!,
+        item: {
+          id: "stall-a",
+          type: "tool_call",
+          callId: "stall-a",
+          name: "capture",
+          detail: { type: "read", filePath: "/a/shot.png" },
+          images: [{ type: "inline", data: "cm9vdEE=", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      await rootAStarted.promise;
+
+      // Provider closes child C under A (queued behind A's image write), then immediately reuses
+      // the same child ID under root B and emits timeline events for B's child.
+      harness.emit({ type: "session.closed", sessionId: "shared-child" });
+      harness.emit({
+        type: "session.opened",
+        sessionId: "shared-child",
+        parentSessionId: rootBId!,
+        title: "Child under B",
+        capabilities: CAPABILITIES,
+        restoration: "parent",
+        cwd: "/b",
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId: "shared-child",
+        item: { type: "assistant_message", id: "b-child-msg", text: "Belongs to B" },
+      });
+
+      // Root B receives its child immediately while root A is still stalled.
+      expect(eventsB).toEqual([
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "upsert",
+            id: "shared-child",
+            title: "Child under B",
+            status: "running",
+          }),
+        }),
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            id: "shared-child",
+            item: expect.objectContaining({ text: "Belongs to B" }),
+          }),
+        }),
+      ]);
+
+      // Unblock root A so its queued close for the old child runs; root B's child must keep working.
+      const rootAClosedChild = Promise.withResolvers<void>();
+      sessionA.subscribe((event) => {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "upsert" &&
+          event.event.id === "shared-child" &&
+          event.event.status === "completed"
+        ) {
+          rootAClosedChild.resolve();
+        }
+      });
+      rootAGate.resolve({ path: `/tmp/paseo-attachments/${"3".repeat(64)}.png` });
+      await rootAClosedChild.promise;
+
+      // Subsequent inline image from root B's child must still route to root B and never to root A.
+      const bFollowUp = Promise.withResolvers<void>();
+      sessionB.subscribe((event) => {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "tool_call" &&
+          event.event.item.callId === "b-child-img"
+        ) {
+          bFollowUp.resolve();
+        }
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId: "shared-child",
+        item: {
+          id: "b-child-img",
+          type: "tool_call",
+          callId: "b-child-img",
+          name: "capture",
+          detail: { type: "read", filePath: "/b/shot.png" },
+          images: [{ type: "inline", data: "Y2hpbGRC", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      await bFollowUp.promise;
+
+      expect(eventsA).not.toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            item: expect.objectContaining({ text: "Belongs to B" }),
+          }),
+        }),
+      );
+      expect(eventsA).not.toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            item: expect.objectContaining({ callId: "b-child-img" }),
+          }),
+        }),
+      );
+      expect(eventsB).toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            id: "shared-child",
+            item: expect.objectContaining({
+              type: "tool_call",
+              callId: "b-child-img",
+              images: [
+                { source: `/tmp/paseo-attachments/${"4".repeat(64)}.png`, mimeType: "image/png" },
+              ],
+            }),
+          }),
+        }),
+      );
+
+      await sessionA.close();
+      await sessionB.close();
     } finally {
       await registry.shutdown();
     }

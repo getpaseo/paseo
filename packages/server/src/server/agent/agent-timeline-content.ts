@@ -374,12 +374,20 @@ function fitValue(value: unknown, budget: number, depth: number): unknown {
 
 const NORMAL_IMAGE_ALT_BYTES = 256;
 
-function fitToolCallImageEntry(
-  image: ToolCallImage,
-  available: number,
-  remaining: number,
-  hasKeptImages: boolean,
-): { value: ToolCallImage; size: number } | null {
+interface FitToolCallImageEntryInput {
+  image: ToolCallImage;
+  available: number;
+  remaining: number;
+  hasKeptImages: boolean;
+}
+
+interface FittedToolCallImage {
+  value: ToolCallImage;
+  size: number;
+}
+
+function fitToolCallImageEntry(input: FitToolCallImageEntryInput): FittedToolCallImage | null {
+  const { image, available, remaining, hasKeptImages } = input;
   const base: ToolCallImage = {
     source: image.source,
     ...(image.mimeType !== undefined ? { mimeType: image.mimeType } : {}),
@@ -442,7 +450,12 @@ function fitToolCallImages(images: readonly ToolCallImage[], budget: number): To
     if (available <= 0) break;
 
     const remaining = images.length - index - 1;
-    const fitted = fitToolCallImageEntry(images[index], available, remaining, output.length > 0);
+    const fitted = fitToolCallImageEntry({
+      image: images[index],
+      available,
+      remaining,
+      hasKeptImages: output.length > 0,
+    });
     if (!fitted) {
       // Drop trailing entries whole once remaining space cannot hold another intact image.
       if (output.length > 0) break;

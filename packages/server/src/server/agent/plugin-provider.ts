@@ -232,8 +232,19 @@ function userLocalBinDirs(env: Readonly<Record<string, string>>): string[] {
   return dirs;
 }
 
+type PreparedIngressEvent =
+  | { status: "ready"; event: ResolvedProviderEvent }
+  | { status: "deferred"; sessionId: string; resolve: () => Promise<ResolvedProviderEvent> };
+
+interface EnqueueIngressEventInput {
+  tree: SessionIngressTree;
+  prepared: PreparedIngressEvent;
+  postReadyGate: Promise<void> | null;
+}
+
 class SessionIngressTree {
   readonly queue = new OrderedAsyncQueue();
+  readonly providerSessions = new Map<string, ProviderRuntimeSession>();
   private readonly memberCounts = new Map<string, number>();
   private postReadyGate: Deferred<void> | null = null;
   private queuedPostReadyCount = 0;
@@ -250,6 +261,10 @@ class SessionIngressTree {
     this.memberCounts.set(providerSessionId, (this.memberCounts.get(providerSessionId) ?? 0) + 1);
   }
 
+  hasMember(providerSessionId: string): boolean {
+    return this.memberCounts.has(providerSessionId);
+  }
+
   /** Decrements a member's active count and returns true once no open instance remains. */
   releaseMember(providerSessionId: string): boolean {
     const remaining = (this.memberCounts.get(providerSessionId) ?? 0) - 1;
@@ -261,15 +276,12 @@ class SessionIngressTree {
     return true;
   }
 
-  get memberIds(): IterableIterator<string> {
-    return this.memberCounts.keys();
-  }
-
   get isEmpty(): boolean {
     return this.memberCounts.size === 0;
   }
 
-  clearMembers(): void {
+  clear(): void {
+    this.providerSessions.clear();
     this.memberCounts.clear();
   }
 
@@ -334,7 +346,6 @@ class ProviderRuntime {
   private closePromise: Promise<void> | null = null;
   private unsubscribe: (() => void) | null = null;
   private readonly sessions = new Map<string, ProviderRuntimeSession>();
-  private readonly providerSessions = new Map<string, ProviderRuntimeSession>();
   private readonly ingressTrees = new Map<string, SessionIngressTree>();
   private readonly sessionListeners = new Set<
     (
@@ -344,7 +355,6 @@ class ProviderRuntime {
   >();
   private readonly requests = new Map<string, PendingRequest>();
   private readonly sessionRequests = new Map<string, string>();
-  private readonly pendingOpenDescendants = new Map<string, PendingOpenDescendantState>();
   private readonly pendingOpenDescendantsByRoot = new Map<
     ProviderRuntimeSession,
     PendingOpenDescendantState
@@ -603,7 +613,7 @@ class ProviderRuntime {
       ingressTree,
     );
     this.sessions.set(input.sessionId, session);
-    this.providerSessions.set(input.sessionId, session);
+    ingressTree.providerSessions.set(input.sessionId, session);
     this.ingressTrees.set(input.sessionId, ingressTree);
     const requestId = randomUUID();
     const ready = session.beginOpen(requestId);
@@ -622,7 +632,7 @@ class ProviderRuntime {
     } catch (error) {
       this.sessionRequests.delete(requestId);
       this.discardPendingOpenDescendants(session);
-      this.removeSession(input.sessionId, input.sessionId);
+      this.removeSession(input.sessionId, input.sessionId, ingressTree);
       throw error;
     }
   }
@@ -651,11 +661,12 @@ class ProviderRuntime {
     this.unsubscribe?.();
     this.unsubscribe = null;
     for (const session of this.sessions.values()) session.connectionClosed();
-    for (const tree of new Set(this.ingressTrees.values())) tree.releasePostReady();
+    for (const tree of new Set(this.ingressTrees.values())) {
+      tree.releasePostReady();
+      tree.clear();
+    }
     this.sessions.clear();
-    this.providerSessions.clear();
     this.ingressTrees.clear();
-    this.pendingOpenDescendants.clear();
     this.pendingOpenDescendantsByRoot.clear();
     this.sessionListeners.clear();
     for (const request of this.requests.values()) request.reject(new Error("Provider closed"));
@@ -682,7 +693,7 @@ class ProviderRuntime {
       kind: input.type,
       sessionId:
         "sessionId" in input
-          ? (this.providerSessions.get(input.sessionId)?.id ?? input.sessionId)
+          ? (this.providerSessionFor(input.sessionId)?.id ?? input.sessionId)
           : undefined,
       resolve: pending.resolve,
       reject: pending.reject,
@@ -711,25 +722,22 @@ class ProviderRuntime {
     }
   }
 
-  removeSession(sessionId: string, providerSessionId: string): void {
+  private providerSessionFor(providerSessionId: string): ProviderRuntimeSession | undefined {
+    return this.ingressTrees.get(providerSessionId)?.providerSessions.get(providerSessionId);
+  }
+
+  removeSession(sessionId: string, providerSessionId: string, tree: SessionIngressTree): void {
     this.sessions.delete(sessionId);
-    this.providerSessions.delete(providerSessionId);
-    const tree = this.ingressTrees.get(providerSessionId);
-    if (!tree) return;
-    if (tree.rootProviderSessionId === providerSessionId) {
-      tree.releasePostReady();
-      for (const memberId of tree.memberIds) {
-        if (this.ingressTrees.get(memberId) === tree) {
-          this.ingressTrees.delete(memberId);
-        }
-      }
-      tree.clearMembers();
-      return;
+    if (tree.providerSessions.get(providerSessionId)?.id === sessionId) {
+      tree.providerSessions.delete(providerSessionId);
     }
-    if (tree.releaseMember(providerSessionId)) {
+    if (
+      tree.releaseMember(providerSessionId) &&
+      this.ingressTrees.get(providerSessionId) === tree
+    ) {
       this.ingressTrees.delete(providerSessionId);
     }
-    if (tree.isEmpty) {
+    if (tree.rootProviderSessionId === providerSessionId || tree.isEmpty) {
       tree.releasePostReady();
     }
   }
@@ -867,11 +875,7 @@ class ProviderRuntime {
     return tree.trackPostReadyGate();
   }
 
-  private prepareIngressEvent(
-    event: ProviderEvent,
-  ):
-    | { status: "ready"; event: ResolvedProviderEvent }
-    | { status: "deferred"; sessionId: string; resolve: () => Promise<ResolvedProviderEvent> } {
+  private prepareIngressEvent(event: ProviderEvent): PreparedIngressEvent {
     if (event.type !== "timeline.item") {
       return { status: "ready", event };
     }
@@ -914,18 +918,15 @@ class ProviderRuntime {
     };
   }
 
-  private enqueueIngressEvent(
-    tree: SessionIngressTree,
-    prepared: ReturnType<ProviderRuntime["prepareIngressEvent"]>,
-    postReadyGate: Promise<void> | null,
-  ): void {
+  private enqueueIngressEvent(input: EnqueueIngressEventInput): void {
+    const { tree, prepared, postReadyGate } = input;
     if (prepared.status === "deferred") {
       tree.queue.enqueue(async () => {
         if (postReadyGate) await postReadyGate;
-        if (this.closed || !this.ingressTrees.has(prepared.sessionId)) return;
+        if (this.closed || !tree.hasMember(prepared.sessionId)) return;
         const resolved = await prepared.resolve();
         if (this.closed) return;
-        this.accept(resolved);
+        this.accept(resolved, tree);
       }, this.handleIngressError);
       return;
     }
@@ -933,26 +934,28 @@ class ProviderRuntime {
       tree.queue.enqueue(async () => {
         await postReadyGate;
         if (this.closed) return;
-        this.accept(prepared.event);
+        this.accept(prepared.event, tree);
       }, this.handleIngressError);
       return;
     }
     tree.queue.runOrEnqueue(() => {
       if (this.closed) return;
-      this.accept(prepared.event);
+      this.accept(prepared.event, tree);
     }, this.handleIngressError);
   }
 
   private ingest(event: ProviderEvent): void {
-    // RPC replies, failures, and idle-safety probes never wait behind a session's image writes.
+    // Non-terminal RPC replies, failures, and idle-safety probes never wait behind image writes.
+    // `session.prompt_result` with `completed` stays queued so command output lands before turn end.
     if (
       event.type === "request.failed" ||
       event.type === "catalog" ||
       event.type === "sessions" ||
       event.type === "session.can_stop_runtime" ||
-      event.type === "session.prompt_result"
+      (event.type === "session.prompt_result" && event.result.type !== "completed")
     ) {
-      this.accept(event);
+      const tree = "sessionId" in event ? this.ingressTrees.get(event.sessionId) : undefined;
+      this.accept(event, tree);
       return;
     }
     const tree = this.resolveIngressTree(event);
@@ -962,10 +965,10 @@ class ProviderRuntime {
     }
     const postReadyGate = this.trackIngressPostReadyGate(tree, event);
     const prepared = this.prepareIngressEvent(event);
-    this.enqueueIngressEvent(tree, prepared, postReadyGate);
+    this.enqueueIngressEvent({ tree, prepared, postReadyGate });
   }
 
-  private accept(event: ResolvedProviderEvent): void {
+  private accept(event: ResolvedProviderEvent, tree?: SessionIngressTree): void {
     if (event.type === "request.failed") {
       this.failRequest(event);
       return;
@@ -975,34 +978,37 @@ class ProviderRuntime {
       return;
     }
     this.finishSessionReadyRequest(event);
-    if (this.holdPendingOpenDescendant(event)) return;
-    if (this.acceptProviderChild(event)) return;
-    if ("sessionId" in event) {
-      const session = this.providerSessions.get(event.sessionId);
-      if (!session) return;
-      event = {
-        ...event,
-        sessionId: session.id,
-        ...(event.type === "session.opened" && event.parentSessionId
-          ? { parentSessionId: this.providerSessions.get(event.parentSessionId)?.id }
-          : {}),
-      } as ResolvedProviderEvent;
-    }
-    if (event.type === "session.runtime_failed") {
-      this.failSessionRequests(event.sessionId, providerError(event.error));
-    } else if (event.type === "session.closed") {
+    if (!tree || !("sessionId" in event)) return;
+    this.acceptSessionEvent(event, tree);
+  }
+
+  private acceptSessionEvent(
+    event: Extract<ResolvedProviderEvent, { sessionId: string }>,
+    tree: SessionIngressTree,
+  ): void {
+    if (this.holdPendingOpenDescendant(event, tree)) return;
+    if (this.acceptProviderChild(event, tree)) return;
+    const session = tree.providerSessions.get(event.sessionId);
+    if (!session) return;
+    const mapped = {
+      ...event,
+      sessionId: session.id,
+      ...(event.type === "session.opened" && event.parentSessionId
+        ? { parentSessionId: tree.providerSessions.get(event.parentSessionId)?.id }
+        : {}),
+    } as Extract<ResolvedProviderEvent, { sessionId: string }>;
+    if (mapped.type === "session.runtime_failed") {
+      this.failSessionRequests(mapped.sessionId, providerError(mapped.error));
+    } else if (mapped.type === "session.closed") {
       this.settleClosedSessionRequests(
-        event.sessionId,
-        new Error(event.error?.message ?? `Provider session ${event.sessionId} closed`),
-        event,
+        mapped.sessionId,
+        new Error(mapped.error?.message ?? `Provider session ${mapped.sessionId} closed`),
+        mapped,
       );
     }
-    if ("sessionId" in event) {
-      const session = this.sessions.get(event.sessionId);
-      session?.accept(event);
-      if (event.type === "session.closed" && session) {
-        this.removeSession(session.id, session.providerId);
-      }
+    session.accept(mapped);
+    if (mapped.type === "session.closed") {
+      this.removeSession(session.id, session.providerId, session.ingressTree);
     }
   }
 
@@ -1015,10 +1021,10 @@ class ProviderRuntime {
     request.resolve(event);
   }
 
-  private acceptProviderChild(event: ResolvedProviderEvent): boolean {
-    if (event.type !== "session.opened" || this.providerSessions.has(event.sessionId)) return false;
+  private acceptProviderChild(event: ResolvedProviderEvent, tree: SessionIngressTree): boolean {
+    if (event.type !== "session.opened" || tree.providerSessions.has(event.sessionId)) return false;
     const parent = event.parentSessionId
-      ? this.providerSessions.get(event.parentSessionId)
+      ? tree.providerSessions.get(event.parentSessionId)
       : undefined;
     if (!parent) return true;
     const sessionId = randomUUID();
@@ -1028,30 +1034,34 @@ class ProviderRuntime {
       sessionId,
       event.sessionId,
       event.restoration,
-      parent.ingressTree,
+      tree,
     );
     this.sessions.set(sessionId, session);
-    this.providerSessions.set(event.sessionId, session);
+    tree.providerSessions.set(event.sessionId, session);
     const mappedEvent = { ...event, sessionId, parentSessionId: parent.id };
     session.accept(mappedEvent);
     for (const listener of this.sessionListeners) listener(session, mappedEvent);
     return true;
   }
 
-  private holdPendingOpenDescendant(event: ResolvedProviderEvent): boolean {
+  private holdPendingOpenDescendant(
+    event: ResolvedProviderEvent,
+    tree: SessionIngressTree,
+  ): boolean {
     if (!("sessionId" in event)) return false;
-    let state = this.pendingOpenDescendants.get(event.sessionId);
+    const root = tree.providerSessions.get(tree.rootProviderSessionId);
+    if (!root?.hasPendingOpen()) return false;
+    let state = this.pendingOpenDescendantsByRoot.get(root);
     if (event.type === "session.opened" && event.parentSessionId) {
-      const parent = this.providerSessions.get(event.parentSessionId);
-      state =
-        this.pendingOpenDescendants.get(event.parentSessionId) ??
-        (parent?.hasPendingOpen() ? this.pendingOpenDescendantStateFor(parent) : undefined);
-      if (state) {
+      if (
+        event.parentSessionId === tree.rootProviderSessionId ||
+        state?.providerSessionIds.has(event.parentSessionId)
+      ) {
+        state ??= this.pendingOpenDescendantStateFor(root);
         state.providerSessionIds.add(event.sessionId);
-        this.pendingOpenDescendants.set(event.sessionId, state);
       }
     }
-    if (!state) return false;
+    if (!state?.providerSessionIds.has(event.sessionId)) return false;
     state.events.push(event);
     return true;
   }
@@ -1067,7 +1077,7 @@ class ProviderRuntime {
   releasePendingOpenDescendants(root: ProviderRuntimeSession): void {
     const state = this.takePendingOpenDescendants(root);
     if (!state) return;
-    for (const event of state.events) this.accept(event);
+    for (const event of state.events) this.accept(event, root.ingressTree);
   }
 
   discardPendingOpenDescendants(root: ProviderRuntimeSession): void {
@@ -1080,11 +1090,6 @@ class ProviderRuntime {
     const state = this.pendingOpenDescendantsByRoot.get(root);
     if (!state) return undefined;
     this.pendingOpenDescendantsByRoot.delete(root);
-    for (const providerSessionId of state.providerSessionIds) {
-      if (this.pendingOpenDescendants.get(providerSessionId) === state) {
-        this.pendingOpenDescendants.delete(providerSessionId);
-      }
-    }
     return state;
   }
 
@@ -1135,7 +1140,7 @@ class ProviderRuntime {
     if (!request) return;
     if (
       event.type === "session.can_stop_runtime" &&
-      this.providerSessions.get(event.sessionId)?.id !== request.sessionId
+      this.providerSessionFor(event.sessionId)?.id !== request.sessionId
     ) {
       this.requests.delete(event.requestId);
       request.reject(new Error("Runtime safety response belongs to another session"));
@@ -1301,7 +1306,7 @@ class ProviderRuntimeSession {
     this.releasePostReady();
     if (this.restoration === "parent" || this.closedByProvider) {
       await this.drainIngress();
-      this.runtime.removeSession(this.id, this.providerSessionId);
+      this.runtime.removeSession(this.id, this.providerSessionId, this.ingressTree);
       return;
     }
     this.closePromise ??= this.closeNativeSession().catch((error) => {
@@ -1341,7 +1346,7 @@ class ProviderRuntimeSession {
     }
     this.closeFailure = null;
     // A failed close still needs its routing for a subsequent session.closed ack.
-    this.runtime.removeSession(this.id, this.providerSessionId);
+    this.runtime.removeSession(this.id, this.providerSessionId, this.ingressTree);
   }
 
   beginOpen(requestId: string): Promise<void> {
