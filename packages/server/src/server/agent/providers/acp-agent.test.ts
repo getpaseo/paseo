@@ -8280,8 +8280,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     session.subscribe((event) => events.push(event));
     try {
       await session.initializeNewSession();
-      await session.startTurn("trigger-eof");
-      await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(1));
+      const { turnId: firstTurnId } = await session.startTurn("trigger-eof");
+      const firstTurnCompleted = () =>
+        events.some((event) => event.type === "turn_completed" && event.turnId === firstTurnId);
+      await vi.waitFor(() => {
+        expect(firstTurnCompleted()).toBe(true);
+        expect(session.getPendingPermissions()).toHaveLength(1);
+      });
       await session.startTurn("end-stdout");
       await vi.waitFor(() => expect(session.getPendingPermissions()).toEqual([]));
       expect(events).toContainEqual(expect.objectContaining({ type: "permission_resolved" }));
