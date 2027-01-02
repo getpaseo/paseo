@@ -4916,54 +4916,59 @@ export function parseStatusCheckRollup(value: unknown, nowMs = Date.now()): Pull
     return parseStatusCheckRollup(legacyContexts.data.contexts, nowMs);
   }
 
-  const dedupedChecks = new Map<string, PullRequestCheck & GitHubCheckPrecedence>();
+  const dedupedChecks = new Map<
+    string,
+    { check: PullRequestCheck; precedence: GitHubCheckPrecedence }
+  >();
   for (const entry of directContexts.data) {
     const parsed = PullRequestStatusCheckRollupNodeSchema.safeParse(entry);
     if (!parsed.success) {
       continue;
     }
-    const check = buildPullRequestCheck(parsed.data, nowMs);
-    if (!check) {
+    const candidate = buildPullRequestCheck(parsed.data, nowMs);
+    if (!candidate) {
       continue;
     }
-    if (shouldReplaceGitHubCheck(dedupedChecks.get(check.name), check)) {
-      dedupedChecks.set(check.name, check);
+    const existing = dedupedChecks.get(candidate.check.name);
+    if (shouldReplaceGitHubCheck(existing?.precedence, candidate.precedence)) {
+      dedupedChecks.set(candidate.check.name, candidate);
     }
   }
 
-  return Array.from(
-    dedupedChecks.values(),
-    ({ recency: _recency, skipped: _skipped, ...check }) => check,
-  );
+  return Array.from(dedupedChecks.values(), ({ check }) => check);
 }
 
 function buildPullRequestCheck(
   context: z.infer<typeof PullRequestStatusCheckRollupNodeSchema>,
   nowMs: number,
-): (PullRequestCheck & GitHubCheckPrecedence) | null {
+): { check: PullRequestCheck; precedence: GitHubCheckPrecedence } | null {
   const precedence = githubCheckPrecedence(context);
   if (context.__typename === "CheckRun") {
     return {
-      name: context.name,
-      status: mapCheckRunStatus(context.status, context.conclusion),
-      url: typeof context.detailsUrl === "string" ? context.detailsUrl : null,
-      ...(typeof context.workflowName === "string" && context.workflowName.trim().length > 0
-        ? { workflow: context.workflowName }
-        : {}),
-      ...(typeof context.databaseId === "number" ? { checkRunId: context.databaseId } : {}),
-      ...(typeof context.checkSuite?.workflowRun?.databaseId === "number"
-        ? { workflowRunId: context.checkSuite.workflowRun.databaseId }
-        : {}),
-      ...formatCheckRunDuration(context, nowMs),
-      ...precedence,
+      precedence,
+      check: {
+        name: context.name,
+        status: mapCheckRunStatus(context.status, context.conclusion),
+        url: typeof context.detailsUrl === "string" ? context.detailsUrl : null,
+        ...(typeof context.workflowName === "string" && context.workflowName.trim().length > 0
+          ? { workflow: context.workflowName }
+          : {}),
+        ...(typeof context.databaseId === "number" ? { checkRunId: context.databaseId } : {}),
+        ...(typeof context.checkSuite?.workflowRun?.databaseId === "number"
+          ? { workflowRunId: context.checkSuite.workflowRun.databaseId }
+          : {}),
+        ...formatCheckRunDuration(context, nowMs),
+      },
     };
   }
   if (context.__typename === "StatusContext") {
     return {
-      name: context.context,
-      status: mapStatusContextState(context.state),
-      url: typeof context.targetUrl === "string" ? context.targetUrl : null,
-      ...precedence,
+      precedence,
+      check: {
+        name: context.context,
+        status: mapStatusContextState(context.state),
+        url: typeof context.targetUrl === "string" ? context.targetUrl : null,
+      },
     };
   }
   return null;
