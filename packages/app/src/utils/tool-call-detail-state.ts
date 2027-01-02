@@ -57,7 +57,7 @@ export function hasMeaningfulToolCallDetail(detail: ToolCallDetail | undefined):
 
   switch (detail.type) {
     case "shell":
-      return Boolean(detail.command.trim() || detail.output);
+      return detail.exitCode != null || Boolean(detail.command.trim() || detail.output);
     case "read":
       return hasMeaningfulReadLikeDetail(detail);
     case "edit":

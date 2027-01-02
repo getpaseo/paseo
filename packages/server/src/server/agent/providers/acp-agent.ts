@@ -944,6 +944,7 @@ export interface ACPToolSnapshot {
   locations?: ToolCallLocation[] | null;
   rawInput?: unknown;
   rawOutput?: unknown;
+  releasedTerminal?: { id: string; output: string; exitCode: number | null };
 }
 
 interface PendingPermission {
@@ -4022,6 +4023,16 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     if (entry.running) {
       await this.terminateProcess(entry.child, { gracefulTimeoutMs: 2_000, forceTimeoutMs: 2_000 });
     }
+    // Some providers release a terminal before sending the tool's completed update.
+    for (const snapshot of this.toolCalls.values()) {
+      if (linkedTerminalId(snapshot.content) === params.terminalId) {
+        snapshot.releasedTerminal = {
+          id: params.terminalId,
+          output: entry.output,
+          exitCode: entry.exit?.exitCode ?? null,
+        };
+      }
+    }
     this.terminalEntries.delete(params.terminalId);
   }
 
@@ -5315,6 +5326,8 @@ function mergeToolSnapshot({
   previous?: ACPToolSnapshot;
   mcpServerNames: readonly string[];
 }): ACPToolSnapshot {
+  const linkedId = linkedTerminalId(update.content);
+  const released = previous?.releasedTerminal;
   return {
     toolCallId,
     ...readToolIdentity({ update, previous, mcpServerNames }),
@@ -5325,6 +5338,7 @@ function mergeToolSnapshot({
     locations: coalesceDefined(update.locations, previous?.locations, null),
     rawInput: update.rawInput !== undefined ? update.rawInput : previous?.rawInput,
     rawOutput: update.rawOutput !== undefined ? update.rawOutput : previous?.rawOutput,
+    releasedTerminal: linkedId && linkedId !== released?.id ? undefined : released,
   };
 }
 
@@ -5427,7 +5441,7 @@ function mapToolDetail({ snapshot, terminals, subagents }: ToolSnapshotContext):
     firstLocation: snapshot.locations?.[0]?.path,
     textContent: extractToolText(snapshot.content),
     diffContent: extractDiffContent(snapshot.content),
-    terminalContent: extractTerminalContent(snapshot.content, terminals),
+    terminalContent: extractTerminalContent(snapshot, terminals),
     rawInput: readRecord(snapshot.rawInput),
     rawOutput: readRecord(snapshot.rawOutput),
   };
@@ -5628,8 +5642,14 @@ function extractDiffContent(
   return diff ? { oldText: diff.oldText ?? undefined, newText: diff.newText } : null;
 }
 
+function linkedTerminalId(content: ACPToolSnapshot["content"]): string | undefined {
+  return content?.find(
+    (item): item is Extract<ToolCallContent, { type: "terminal" }> => item.type === "terminal",
+  )?.terminalId;
+}
+
 function extractTerminalContent(
-  content: ToolCallContent[] | null | undefined,
+  snapshot: ACPToolSnapshot,
   terminals: Map<string, TerminalEntry>,
 ):
   | {
@@ -5639,15 +5659,13 @@ function extractTerminalContent(
       exitCode?: number | null;
     }
   | undefined {
-  const terminal = content?.find(
-    (item): item is Extract<ToolCallContent, { type: "terminal" }> => item.type === "terminal",
-  );
-  if (!terminal) {
-    return undefined;
+  const terminalId = linkedTerminalId(snapshot.content);
+  if (!terminalId) {
+    return snapshot.content?.length ? undefined : snapshot.releasedTerminal;
   }
-  const entry = terminals.get(terminal.terminalId);
+  const entry = terminals.get(terminalId);
   if (!entry) {
-    return undefined;
+    return snapshot.releasedTerminal?.id === terminalId ? snapshot.releasedTerminal : undefined;
   }
   return {
     output: entry.output,
