@@ -1,11 +1,9 @@
 import type { Logger } from "pino";
 
 import {
-  deleteSherpaOnnxModel,
-  ensureSherpaOnnxModel,
-  isSherpaOnnxModelInstalled,
-} from "./sherpa/model-downloader.js";
-import {
+  deleteLocalModel,
+  ensureLocalModel,
+  isLocalModelInstalled,
   listLocalSpeechModels,
   type LocalSpeechModelId,
   type LocalSpeechModelSpec,
@@ -67,7 +65,7 @@ export class LocalSpeechModelLibrary {
 
   async listMissing(modelIds: LocalSpeechModelId[]): Promise<LocalSpeechModelId[]> {
     const installed = await Promise.all(
-      modelIds.map((modelId) => isSherpaOnnxModelInstalled(this.modelsDir, modelId)),
+      modelIds.map((modelId) => isLocalModelInstalled(this.modelsDir, modelId)),
     );
     return modelIds.filter((_modelId, index) => !installed[index]);
   }
@@ -82,7 +80,7 @@ export class LocalSpeechModelLibrary {
       state: { status: "downloading", receivedBytes: 0, totalBytes: 0 },
       promise: Promise.resolve(""),
     };
-    entry.promise = ensureSherpaOnnxModel({
+    entry.promise = ensureLocalModel({
       modelsDir: this.modelsDir,
       modelId,
       logger: this.logger,
@@ -114,7 +112,7 @@ export class LocalSpeechModelLibrary {
       throw new LocalSpeechModelBusyError(modelId);
     }
     this.failures.delete(modelId);
-    await deleteSherpaOnnxModel(this.modelsDir, modelId);
+    await deleteLocalModel(this.modelsDir, modelId);
     this.logger.info({ modelId }, "Deleted local speech model");
   }
 
@@ -128,7 +126,7 @@ export class LocalSpeechModelLibrary {
     if (inFlight) {
       return inFlight.state;
     }
-    if (await isSherpaOnnxModelInstalled(this.modelsDir, modelId)) {
+    if (await isLocalModelInstalled(this.modelsDir, modelId)) {
       return { status: "installed" };
     }
     const failure = this.failures.get(modelId);

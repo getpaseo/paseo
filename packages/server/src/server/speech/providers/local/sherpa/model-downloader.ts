@@ -52,7 +52,7 @@ interface DownloadToFileOptions {
   onProgress?: (receivedBytes: number, totalBytes: number) => void;
 }
 
-async function downloadToFile(options: DownloadToFileOptions): Promise<void> {
+export async function downloadToFile(options: DownloadToFileOptions): Promise<void> {
   const { url, outputPath } = options;
   const res = await fetch(url, { signal: options.signal });
   if (!res.ok) {

@@ -1,3 +1,5 @@
+import { TinyAsr } from "./tinyasr.js";
+import { isTinyAsrId, type TinyAsrId } from "./tinyasr-model.js";
 import type pino from "pino";
 
 import type { StreamingTranscriptionSession } from "../../speech-provider.js";
@@ -77,6 +79,7 @@ export class LocalSpeechWorkerRuntime {
   private readonly ensureVadModel: (modelsDir: string, logger: pino.Logger) => Promise<string>;
   private readonly workerPaths: WorkerModelsDirScope;
 
+  private readonly tinyEngines = new Map<string, Promise<TinyAsr>>();
   private readonly sttEngines = new Map<string, LocalSttEngine>();
   private readonly sttProviders = new Map<string, SherpaOnnxParakeetSTT>();
   private readonly ttsProviders = new Map<string, SherpaOnnxTTS>();
@@ -130,11 +133,11 @@ export class LocalSpeechWorkerRuntime {
 
     if (message.type === "stt.transcribe") {
       const modelsDir = this.workerPaths.enterModelsDir(message.config.modelsDir);
-      const result = await this.getSttProvider(
-        modelsDir,
-        message.config,
-        message.model,
-      ).transcribeAudio(workerBytesToBuffer(message.audio), message.format);
+      const provider = await this.getSttProvider(modelsDir, message.config, message.model);
+      const result = await provider.transcribeAudio(
+        workerBytesToBuffer(message.audio),
+        message.format,
+      );
       this.sendOk(message.requestId, result);
       return;
     }
@@ -159,6 +162,12 @@ export class LocalSpeechWorkerRuntime {
         // ignore
       }
     }
+    for (const engine of this.tinyEngines.values()) {
+      void engine.then(
+        (tiny) => tiny.free(),
+        () => undefined,
+      );
+    }
     for (const engine of this.sttEngines.values()) {
       engine.free();
     }
@@ -166,10 +175,8 @@ export class LocalSpeechWorkerRuntime {
 
   private getSttEngine(
     modelsDir: string,
-    config: LocalSpeechWorkerConfig,
-    model: "voice" | "dictation",
+    modelId: Exclude<LocalSttModelId, TinyAsrId>,
   ): LocalSttEngine {
-    const modelId = sttModelId(config, model);
     const key = sttEngineKey(modelsDir, modelId);
     const existing = this.sttEngines.get(key);
     if (existing) {
@@ -195,20 +202,34 @@ export class LocalSpeechWorkerRuntime {
     return created;
   }
 
-  private getSttProvider(
+  private async getSttProvider(
     modelsDir: string,
     config: LocalSpeechWorkerConfig,
     model: "voice" | "dictation",
-  ): SherpaOnnxParakeetSTT {
+  ): Promise<SherpaOnnxParakeetSTT | TinyAsr> {
     const modelId = sttModelId(config, model);
+    if (isTinyAsrId(modelId)) {
+      const key = sttEngineKey(modelsDir, modelId);
+      const cached = this.tinyEngines.get(key);
+      if (cached) return cached;
+      const load = TinyAsr.load(getLocalSpeechModelDir(modelsDir, modelId), modelId).catch(
+        (error: unknown) => {
+          this.tinyEngines.delete(key);
+          throw error;
+        },
+      );
+      this.tinyEngines.set(key, load);
+      return load;
+    }
     const key = `${sttEngineKey(modelsDir, modelId)}:${model}`;
     const existing = this.sttProviders.get(key);
     if (existing) {
       return existing;
     }
+    const engine = this.getSttEngine(modelsDir, modelId);
     const created = new SherpaOnnxParakeetSTT(
       {
-        engine: this.getSttEngine(modelsDir, config, model),
+        engine,
         ...(model === "dictation" ? { silencePeakThreshold: 0 } : {}),
       },
       this.logger,
@@ -329,9 +350,8 @@ export class LocalSpeechWorkerRuntime {
 
     const modelsDir = this.workerPaths.enterModelsDir(message.config.modelsDir);
     const model = message.kind === "voiceStt" ? "voice" : "dictation";
-    const session = this.getSttProvider(modelsDir, message.config, model).createSession({
-      logger: this.logger,
-    });
+    const provider = await this.getSttProvider(modelsDir, message.config, model);
+    const session = provider.createSession({ logger: this.logger });
     this.trackTranscriptionSession(message.sessionId, session);
     await session.connect();
     this.sessions.set(message.sessionId, session);
