@@ -1,12 +1,12 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { selectThoughtLevelOption, type AcpRequest } from "@getpaseo/plugin/server/acp";
-import {
-  settingsToOptionState,
-  type ProviderCatalog,
-  type ProviderConfigState,
-  type ProviderModel,
-  type ProviderOptionControl,
-  type ProviderThinkingOption,
+import type { AcpConfigChange, AcpConfigureContext, AcpRequest } from "@getpaseo/plugin/server/acp";
+import type {
+  ProviderCatalog,
+  ProviderConfigState,
+  ProviderModel,
+  ProviderOptionControl,
+  ProviderSetting,
+  ProviderThinkingOption,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 
@@ -59,12 +59,27 @@ function flattenChoices(option: CursorSelectOption) {
   return option.options.flatMap((entry) => ("group" in entry ? entry.options : [entry]));
 }
 
+function selectThoughtLevelOption(
+  configOptions: readonly CursorConfigOption[],
+): CursorSelectOption | undefined {
+  const matching = configOptions.filter(
+    (entry): entry is CursorSelectOption =>
+      entry.type === "select" && entry.category === "thought_level",
+  );
+  if (matching.length <= 1) return matching[0];
+  // Match the ACP runtime: prefer effort levels when both a thinking toggle and effort exist.
+  const levels = matching.find((option) =>
+    flattenChoices(option).some((choice) => choice.value !== "true" && choice.value !== "false"),
+  );
+  return levels ?? matching[0];
+}
+
 function deriveThinkingOptions(configOptions: readonly CursorConfigOption[]): {
   thinkingOptions: ProviderThinkingOption[] | undefined;
   defaultThinkingOptionId: string | undefined;
 } {
   const option = selectThoughtLevelOption(configOptions);
-  if (!option || option.type !== "select") {
+  if (!option) {
     return { thinkingOptions: undefined, defaultThinkingOptionId: undefined };
   }
   const thinkingOptions = flattenChoices(option).map((choice) => {
@@ -133,14 +148,29 @@ export async function discoverCursorModels(
   };
 }
 
-function specializeFastControl(control: ProviderOptionControl): ProviderOptionControl {
-  if (control.key !== "fast") return control;
-  return {
-    ...control,
-    label: "Fast",
-    description: "Cursor fast mode",
-    icon: "zap",
+function settingToControl(setting: ProviderSetting): ProviderOptionControl {
+  const isFast = setting.id === "fast";
+  if (setting.type === "toggle") {
+    const control: ProviderOptionControl = {
+      type: "toggle",
+      key: setting.id,
+      label: isFast ? "Fast" : setting.label,
+    };
+    const description = isFast ? "Cursor fast mode" : setting.description;
+    if (description) control.description = description;
+    if (isFast) control.icon = "zap";
+    return control;
+  }
+  const control: ProviderOptionControl = {
+    type: "select",
+    key: setting.id,
+    label: isFast ? "Fast" : setting.label,
+    choices: setting.options.map((option) => ({ value: option.value, label: option.label })),
   };
+  const description = isFast ? "Cursor fast mode" : setting.description;
+  if (description) control.description = description;
+  if (isFast) control.icon = "zap";
+  return control;
 }
 
 /** Exposes Cursor's `fast` mode and any other non-model ACP options via `controls` + `providerOptions`. */
@@ -149,6 +179,59 @@ export function toCursorConfigState(state: ProviderConfigState): ProviderConfigS
   const { settings, ...rest } = state;
   if (!settings || settings.length === 0) return rest;
 
-  const { controls, providerOptions } = settingsToOptionState(settings);
-  return { ...rest, controls: controls.map(specializeFastControl), providerOptions };
+  const controls: ProviderOptionControl[] = settings.map(settingToControl);
+  const providerOptions: Record<string, JsonValue> = {};
+  for (const setting of settings) {
+    providerOptions[setting.id] = setting.value;
+  }
+  return { ...rest, controls, providerOptions };
+}
+
+function readErrorDataMessage(error: object): string {
+  if (!("data" in error)) return "";
+  const data = error.data;
+  if (typeof data !== "object" || data === null || !("message" in data)) return "";
+  return typeof data.message === "string" ? data.message : "";
+}
+
+function isUnknownConfigOptionError(error: unknown, id: string): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  if (!("code" in error) || error.code !== -32602) return false;
+  const message = "message" in error && typeof error.message === "string" ? error.message : "";
+  const combined = `${message} ${readErrorDataMessage(error)}`.toLowerCase();
+  const hasUnknown = combined.includes("unknown");
+  const hasOption = combined.includes("option");
+  const mentionsId = combined.includes(id.toLowerCase());
+  return hasUnknown && hasOption && mentionsId;
+}
+
+/**
+ * Clears saved model/thinking preferences without a native write, and tolerates unsupported saved
+ * `fast` values during startup (after any model switch) while keeping live edits and unrelated
+ * errors loud.
+ */
+export async function configureCursorOption(
+  change: AcpConfigChange,
+  context: AcpConfigureContext,
+  isOpening: boolean,
+): Promise<"handled" | "pass"> {
+  if ((change.target === "model" || change.target === "thinking") && change.value === null) {
+    return "handled";
+  }
+  if (change.target !== "setting" || change.id !== "fast" || !isOpening) {
+    return "pass";
+  }
+  // Send fast unconditionally so a model switch whose reply omits configOptions still applies it.
+  try {
+    await context.apply(change);
+    return "handled";
+  } catch (error) {
+    if (isUnknownConfigOptionError(error, "fast")) {
+      console.error(
+        "[acp:cursor] cannot apply ACP setting 'fast' to the current model; using the provider default",
+      );
+      return "handled";
+    }
+    throw error;
+  }
 }

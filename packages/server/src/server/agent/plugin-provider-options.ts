@@ -1,5 +1,5 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { settingsToOptionState, type ProviderConfigState } from "@getpaseo/plugin/server/provider";
+import type { ProviderConfigState } from "@getpaseo/plugin/server/provider";
 import type { AgentOptionControl } from "./agent-sdk-types.js";
 
 /** How a provider session's composer options look to the daemon, whichever shape it reports. */
@@ -24,10 +24,29 @@ export function readPluginOptionState(config: ProviderConfigState): PluginOption
       legacySettings: false,
     };
   }
-  const { controls, providerOptions } = settingsToOptionState(config.settings ?? []);
+  const settings = config.settings ?? [];
   return {
-    controls: controls.map(toControl),
-    options: providerOptions,
+    controls: settings.map(
+      (setting): AgentOptionControl =>
+        setting.type === "toggle"
+          ? {
+              type: "toggle",
+              key: setting.id,
+              label: setting.label,
+              ...(setting.description ? { description: setting.description } : {}),
+            }
+          : {
+              type: "select",
+              key: setting.id,
+              label: setting.label,
+              ...(setting.description ? { description: setting.description } : {}),
+              choices: setting.options.map((option) => ({
+                value: option.value,
+                label: option.label,
+              })),
+            },
+    ),
+    options: Object.fromEntries(settings.map((setting) => [setting.id, setting.value])),
     legacySettings: true,
   };
 }

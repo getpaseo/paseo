@@ -1,8 +1,4 @@
-import {
-  decodeQuestionCardAnswer,
-  encodeQuestionCardOptions,
-  type AcpRequestContext,
-} from "@getpaseo/plugin/server/acp";
+import type { AcpRequestContext } from "@getpaseo/plugin/server/acp";
 import { z } from "zod";
 
 const requestSchema = z.object({
@@ -31,21 +27,23 @@ interface CardQuestion {
   labels: ReadonlyMap<string, string>;
 }
 
+// The card joins multi-select labels with ", ", so a label containing it would read as two.
+function multiSelectLabel(label: string, taken: ReadonlyMap<string, string>): string {
+  const safe = label.replace(/,\s+/g, ",");
+  let unique = safe;
+  for (let copy = 2; taken.has(unique); copy += 1) unique = `${safe} (${copy})`;
+  return unique;
+}
+
 function toCardQuestion(asked: AskedQuestion, header: string): CardQuestion {
   const multiSelect = asked.multiSelect === true;
-  const encoded = encodeQuestionCardOptions(asked.options, {
-    multiSelect,
-    getLabel: (option) => option.label,
-    getDescription: (option) => option.description,
-    getValue: (option) => option.label,
+  const labels = new Map<string, string>();
+  const options = asked.options.map(({ label, description }) => {
+    const cardLabel = multiSelect ? multiSelectLabel(label, labels) : label;
+    labels.set(cardLabel, label);
+    return description ? { label: cardLabel, description } : { label: cardLabel };
   });
-  return {
-    question: asked.question,
-    header,
-    multiSelect,
-    options: encoded.options,
-    labels: encoded.valuesByLabel,
-  };
+  return { question: asked.question, header, multiSelect, options, labels };
 }
 
 interface Answer {
@@ -54,15 +52,20 @@ interface Answer {
 }
 
 function readAnswer({ multiSelect, labels }: CardQuestion, answer: string): Answer {
-  const decoded = decodeQuestionCardAnswer({ multiSelect, valuesByLabel: labels, answer });
   if (!multiSelect) {
-    return decoded.other !== undefined
-      ? { value: OTHER, notes: decoded.other }
-      : { value: decoded.values[0]! };
+    const label = labels.get(answer);
+    return label === undefined ? { value: OTHER, notes: answer } : { value: label };
   }
-  return decoded.other
-    ? { value: [...decoded.values, OTHER], notes: decoded.other }
-    : { value: decoded.values };
+  // The card sends the checked labels first, then anything typed.
+  const parts = answer.split(", ");
+  const picked: string[] = [];
+  for (const part of parts) {
+    const label = labels.get(part);
+    if (label === undefined) break;
+    picked.push(label);
+  }
+  const typed = parts.slice(picked.length).join(", ");
+  return typed ? { value: [...picked, OTHER], notes: typed } : { value: picked };
 }
 
 /** Shows Grok's questions on the question card and replies with what the user chose. */

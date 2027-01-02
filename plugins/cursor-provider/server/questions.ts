@@ -1,8 +1,4 @@
-import {
-  decodeQuestionCardAnswer,
-  encodeQuestionCardOptions,
-  type AcpRequestContext,
-} from "@getpaseo/plugin/server/acp";
+import type { AcpRequestContext } from "@getpaseo/plugin/server/acp";
 import { z } from "zod";
 
 const requestSchema = z.object({
@@ -32,21 +28,47 @@ interface CardQuestion {
   optionIdByLabel: ReadonlyMap<string, string>;
 }
 
+// The question card joins multi-select labels with ", ", so a label containing it would split into two.
+function multiSelectLabel(label: string, taken: ReadonlyMap<string, string>): string {
+  const safe = label.replace(/,\s+/g, ",");
+  let unique = safe;
+  for (let copy = 2; taken.has(unique); copy += 1) {
+    unique = `${safe} (${copy})`;
+  }
+  return unique;
+}
+
 function toCardQuestion(question: CursorQuestion, header: string): CardQuestion {
   const multiSelect = question.allowMultiple === true;
-  const encoded = encodeQuestionCardOptions(question.options, {
-    multiSelect,
-    getLabel: (option) => option.label,
-    getValue: (option) => option.id,
+  const optionIdByLabel = new Map<string, string>();
+  const options = question.options.map((option) => {
+    const cardLabel = multiSelect ? multiSelectLabel(option.label, optionIdByLabel) : option.label;
+    optionIdByLabel.set(cardLabel, option.id);
+    return { label: cardLabel };
   });
   return {
     id: question.id,
     question: question.prompt,
     header,
     multiSelect,
-    options: encoded.options,
-    optionIdByLabel: encoded.valuesByLabel,
+    options,
+    optionIdByLabel,
   };
+}
+
+function readSelectedOptionIds(card: CardQuestion, answer: string): string[] {
+  if (!card.multiSelect) {
+    const optionId = card.optionIdByLabel.get(answer);
+    return optionId === undefined ? [] : [optionId];
+  }
+  const selected: string[] = [];
+  for (const part of answer.split(", ")) {
+    const optionId = card.optionIdByLabel.get(part);
+    if (optionId !== undefined && !selected.includes(optionId)) {
+      selected.push(optionId);
+    }
+  }
+  return selected;
 }
 
 export type CursorQuestionReply =
@@ -91,12 +113,7 @@ export async function askCursorQuestions(
   const answers = cards.flatMap((card) => {
     const raw = submitted[card.header];
     if (typeof raw !== "string") return [];
-    const { values } = decodeQuestionCardAnswer({
-      multiSelect: card.multiSelect,
-      valuesByLabel: card.optionIdByLabel,
-      answer: raw,
-    });
-    const selectedOptionIds = [...new Set(values)];
+    const selectedOptionIds = readSelectedOptionIds(card, raw);
     if (selectedOptionIds.length === 0) return [];
     return [{ questionId: card.id, selectedOptionIds }];
   });

@@ -4,8 +4,12 @@ import {
   type AcpRequestResult,
   type AcpTransformer,
 } from "@getpaseo/plugin/server/acp";
-import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
-import { discoverCursorModels, toCursorConfigState } from "./models.js";
+import type {
+  ProviderConnectRequest,
+  ProviderConnection,
+  ProviderRegistration,
+} from "@getpaseo/plugin/server/provider";
+import { configureCursorOption, discoverCursorModels, toCursorConfigState } from "./models.js";
 import { approveCursorPlan } from "./plan.js";
 import { askCursorQuestions } from "./questions.js";
 import { checkCursorStatus, createCursorInstallation } from "./status.js";
@@ -39,37 +43,54 @@ const informationalRequests = new Set([
   "cursor/generate_image",
 ]);
 
-export const cursorTransformer: AcpTransformer = {
-  discover(catalog, { request }) {
-    return discoverCursorModels(catalog, request);
-  },
-  async configure(change) {
-    // Clearing saved model or thinking preferences drops the override without a native write.
-    if ((change.target === "model" || change.target === "thinking") && change.value === null) {
-      return "handled";
+function createCursorTransformer(isOpeningSession: (sessionId: string) => boolean): AcpTransformer {
+  return {
+    discover(catalog, { request }) {
+      return discoverCursorModels(catalog, request);
+    },
+    configure(change, context) {
+      return configureCursorOption(change, context, isOpeningSession(context.sessionId));
+    },
+    config(state) {
+      return toCursorConfigState(state);
+    },
+    async request({ method, params }, context) {
+      if (informationalRequests.has(method)) {
+        return { handled: true, result: {} };
+      }
+      const answer = extensionRequests.get(method);
+      if (!answer) return { handled: false };
+      return { handled: true, result: await answer(params, context) };
+    },
+  };
+}
+
+export const cursorTransformer: AcpTransformer = createCursorTransformer(() => false);
+
+function trackLiveSessions(
+  connection: ProviderConnection,
+  liveSessions: Set<string>,
+): ProviderConnection {
+  const stopWatching = connection.onEvent((event) => {
+    if (event.type === "session.ready") {
+      liveSessions.add(event.sessionId);
+    } else if (event.type === "session.closed") {
+      liveSessions.delete(event.sessionId);
     }
-    return "pass";
-  },
-  config(state) {
-    return toCursorConfigState(state);
-  },
-  async request({ method, params }, context) {
-    if (informationalRequests.has(method)) {
-      return { handled: true, result: {} };
-    }
-    const answer = extensionRequests.get(method);
-    if (!answer) return { handled: false };
-    return { handled: true, result: await answer(params, context) };
-  },
-};
+  });
+  return {
+    ...connection,
+    async close() {
+      stopWatching();
+      liveSessions.clear();
+      await connection.close();
+    },
+  };
+}
 
 export function createCursorProvider(): ProviderRegistration {
-  return {
-    requiresConfiguration: true,
-    docsUrl: CURSOR_DOCS_URL,
-    installation: createCursorInstallation(),
-    status: checkCursorStatus,
-    ...runAcpProvider({
+  function acpProvider(transformer: AcpTransformer): ProviderRegistration {
+    return runAcpProvider({
       id: "cursor",
       label: "Cursor",
       description: "Cursor's coding agent",
@@ -82,10 +103,22 @@ export function createCursorProvider(): ProviderRegistration {
         initialCommandsTimeoutMs: CURSOR_INITIAL_COMMANDS_TIMEOUT_MS,
         // Preserve saved Auto Accept sessions migrated from the legacy ACP provider.
         autoAcceptMode: { mode: fullAccessMode, nativeMode: "agent" },
-        // A saved Fast setting may not exist on the model selected for a new session.
-        optionalInitialSettings: ["fast"],
       },
-      transformers: [cursorTransformer],
-    }),
+      transformers: [transformer],
+    });
+  }
+
+  return {
+    ...acpProvider(cursorTransformer),
+    requiresConfiguration: true,
+    docsUrl: CURSOR_DOCS_URL,
+    installation: createCursorInstallation(),
+    status: checkCursorStatus,
+    async connect(request: ProviderConnectRequest) {
+      const liveSessions = new Set<string>();
+      const transformer = createCursorTransformer((sessionId) => !liveSessions.has(sessionId));
+      const connection = await acpProvider(transformer).connect(request);
+      return trackLiveSessions(connection, liveSessions);
+    },
   };
 }

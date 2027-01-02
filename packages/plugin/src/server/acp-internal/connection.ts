@@ -65,7 +65,6 @@ import { isAuthRequiredError, readAuthMethods } from "./authentication.js";
 import { AcpFormElicitation } from "./elicitation.js";
 import { ObserverSessionTree } from "./observer-session-tree.js";
 import { readSessionModels, type AcpSessionModels } from "./session-models.js";
-import { selectThoughtLevelOption } from "./thought-level.js";
 import { standardToolCallDetail } from "./tool-call-detail.js";
 import {
   PROVIDER_PROTOCOL_VERSION,
@@ -1976,32 +1975,7 @@ class AcpRuntime {
     for (const [id, value] of Object.entries(settings)) {
       requested.push({ target: "setting", id, value });
     }
-    for (const change of this.inAgentOrder(requested)) {
-      await this.applyInitialConfigChange(change);
-    }
-  }
-
-  private async applyInitialConfigChange(change: AcpConfigChange): Promise<void> {
-    const optionalInitialSettings = this.options.options.acpOptions?.optionalInitialSettings;
-    const isOptionalSetting =
-      change.target === "setting" && optionalInitialSettings?.includes(change.id) === true;
-    if (isOptionalSetting && !this.configOptions.some((option) => option.id === change.id)) {
-      console.error(
-        `[acp:${this.options.options.id}] cannot apply ACP setting '${change.id}' to the current model; using the provider default`,
-      );
-      return;
-    }
-    try {
-      await this.applyConfigChange(change);
-    } catch (error) {
-      if (isOptionalSetting && isUnknownConfigOptionError(error, change.id)) {
-        console.error(
-          `[acp:${this.options.options.id}] cannot apply ACP setting '${change.id}' to the current model; using the provider default`,
-        );
-        return;
-      }
-      throw error;
-    }
+    for (const change of this.inAgentOrder(requested)) await this.applyConfigChange(change);
   }
 
   private offersMode(mode: string | undefined): boolean {
@@ -4191,21 +4165,27 @@ interface AcpJsonRpcError {
   data?: unknown;
 }
 
-function isUnknownConfigOptionError(error: unknown, id: string): boolean {
-  if (!isAcpJsonRpcError(error) || error.code !== -32602) return false;
-  const dataMessage =
-    typeof error.data === "object" &&
-    error.data !== null &&
-    "message" in error.data &&
-    typeof error.data.message === "string"
-      ? error.data.message
-      : "";
-  const combined = `${error.message} ${dataMessage}`.toLowerCase();
-  return (
-    combined.includes("unknown") &&
-    combined.includes("option") &&
-    combined.includes(id.toLowerCase())
+function selectThoughtLevelOption(
+  options: readonly SessionConfigOption[],
+  value?: string,
+): SessionConfigOption | undefined {
+  const matching = options.filter((option) => option.category === "thought_level");
+  if (matching.length <= 1) return matching[0];
+  // Some models offer both a thinking toggle and an effort selector. Display the levels, and route
+  // saved toggle values to the selector that accepts them.
+  const candidates = value
+    ? matching.filter(
+        (option) =>
+          option.type === "select" &&
+          selectOptions(option).some((choice) => choice.value === value),
+      )
+    : matching;
+  const levels = candidates.find(
+    (option) =>
+      option.type === "select" &&
+      selectOptions(option).some((choice) => choice.value !== "true" && choice.value !== "false"),
   );
+  return levels ?? candidates[0] ?? matching[0];
 }
 
 function isAcpJsonRpcError(value: unknown): value is AcpJsonRpcError {

@@ -1,11 +1,12 @@
-import {
-  planApprovalRow,
-  promptPlanApproval,
-  type AcpRequestContext,
-  type AcpToolCallSnapshot,
-  type AcpToolCallTimelineResult,
+import type {
+  AcpRequestContext,
+  AcpToolCallSnapshot,
+  AcpToolCallTimelineResult,
 } from "@getpaseo/plugin/server/acp";
-import type { ProviderPermissionResponse } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderPermissionResponse,
+  ProviderTimelineItem,
+} from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import { toolCallText } from "./tool-calls.js";
 
@@ -14,30 +15,83 @@ const requestSchema = z.object({
   planContent: z.string().nullish(),
 });
 
+type PlanOutcome = "approved" | "rejected" | "canceled";
+
 // Grok keeps the plan file's YAML header in `planContent`.
 function planMarkdown(content: string): string {
   const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
   return body || content;
 }
 
-function planReply(response: ProviderPermissionResponse): Record<string, string> {
-  if (response.behavior === "allow") return { outcome: "approved" };
+// The app draws `plan_approval` as the plan card. The card has its own ID so that a row Grok keeps
+// for `CreatePlan` itself never replaces it.
+function planRow({
+  toolCallId,
+  text,
+  outcome,
+}: {
+  toolCallId: string;
+  text: string;
+  outcome: PlanOutcome;
+}): ProviderTimelineItem {
+  const id = `plan:${toolCallId}`;
+  const row = {
+    type: "tool_call",
+    id,
+    callId: id,
+    name: "plan_approval",
+    detail: { type: "plan", text },
+    error: null,
+  } as const;
+  if (outcome === "canceled") return { ...row, status: "canceled" };
+  return { ...row, status: "completed", metadata: { approved: outcome === "approved" } };
+}
+
+interface Decision {
+  outcome: PlanOutcome;
+  reply: Record<string, string>;
+}
+
+function decide(response: ProviderPermissionResponse): Decision {
+  if (response.behavior === "allow") {
+    return { outcome: "approved", reply: { outcome: "approved" } };
+  }
   // Dismiss carries the app's own wording as its message, which is not feedback on the plan.
   // An interrupting denial asks Grok to stop, and a revision would keep it going.
   const stop = response.selectedActionId === "dismiss" || response.interrupt === true;
   const feedback = stop ? undefined : response.message?.trim();
-  return feedback ? { outcome: "revise", feedback } : { outcome: "abandoned" };
+  if (feedback) {
+    return { outcome: "rejected", reply: { outcome: "revise", feedback } };
+  }
+  // A stopped turn or closed session denies without naming an action or a message.
+  const withdrawn = response.selectedActionId === undefined && response.message === undefined;
+  return { outcome: withdrawn ? "canceled" : "rejected", reply: { outcome: "abandoned" } };
 }
 
 /** Shows Grok's plan on the plan card and leaves the answered card in the timeline. */
 export async function approveGrokPlan(params: unknown, context: AcpRequestContext) {
   const { toolCallId, planContent } = requestSchema.parse(params);
   const plan = planMarkdown(planContent ?? "");
-  const { response } = await promptPlanApproval(context, {
-    id: `plan:${toolCallId}`,
-    text: plan,
+  const response = await context.promptPermission({
+    name: "plan_approval",
+    kind: "plan",
+    title: "Plan",
+    input: { plan },
+    metadata: { planText: plan },
+    actions: [
+      { id: "dismiss", label: "Dismiss", behavior: "deny", variant: "danger", intent: "dismiss" },
+      {
+        id: "implement",
+        label: "Implement",
+        behavior: "allow",
+        variant: "primary",
+        intent: "implement",
+      },
+    ],
   });
-  return planReply(response);
+  const { outcome, reply } = decide(response);
+  context.emit({ type: "timeline", item: planRow({ toolCallId, text: plan, outcome }) });
+  return reply;
 }
 
 /**
@@ -52,5 +106,5 @@ export function grokPlanTimeline(call: AcpToolCallSnapshot): AcpToolCallTimeline
   if (call.status === "failed" && !plan) return undefined;
   if (!plan) return { items: [] };
   const outcome = call.status === "completed" ? "approved" : "rejected";
-  return { items: [planApprovalRow({ id: `plan:${call.id}`, text: plan, outcome })] };
+  return { items: [planRow({ toolCallId: call.id, text: plan, outcome })] };
 }

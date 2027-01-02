@@ -526,6 +526,7 @@ interface FakeCursorConfig {
   models?: Array<{ value: string; name: string; configOptions: unknown[] }>;
   sessionConfigOptions?: unknown[];
   modes?: { currentModeId: string; availableModes: Array<{ id: string; name: string }> };
+  acceptConfigOptionAfterModel?: { id: string; option: unknown };
   rejectConfigOption?: { id: string; error: { code: number; message: string; data?: unknown } };
   asks?: Array<{ method: string; params: unknown }>;
 }
@@ -588,6 +589,9 @@ rl.on("line", (line) => {
   }
   if (msg.method === "session/set_model") {
     log({ setModel: msg.params.modelId });
+    if (config.acceptConfigOptionAfterModel && msg.params.modelId === "composer-2.5") {
+      options = [...options, structuredClone(config.acceptConfigOptionAfterModel.option)];
+    }
     send({ id: msg.id, result: {} });
     return;
   }
@@ -605,7 +609,7 @@ rl.on("line", (line) => {
     }
     const target = options.find((opt) => opt.id === msg.params.configId);
     if (!target) {
-      send({ id: msg.id, error: { code: -32602, message: "Unknown option" } });
+      send({ id: msg.id, error: { code: -32602, message: "Unknown option: " + msg.params.configId } });
       return;
     }
     target.currentValue = msg.params.value;
@@ -704,7 +708,7 @@ async function startCursorConnection(config: FakeCursorConfig) {
 
 function openMessage(
   cwd: string,
-  extra: { providerOptions?: Record<string, string | boolean>; mode?: string } = {},
+  extra: { model?: string; providerOptions?: Record<string, string | boolean>; mode?: string } = {},
 ) {
   return {
     type: "session.open" as const,
@@ -716,6 +720,7 @@ function openMessage(
       mcpServers: {},
       settings: {},
       persist: false,
+      ...(extra.model ? { model: extra.model } : {}),
       ...(extra.providerOptions ? { providerOptions: extra.providerOptions } : {}),
       ...(extra.mode ? { mode: extra.mode } : {}),
     },
@@ -926,6 +931,27 @@ describe("registered cursor provider ACP dispatch", () => {
     );
     const startupFailure = await unrelated.until("request.failed", (e) => e.requestId === "open-1");
     expect(startupFailure.error.message).toContain("Invalid params");
+
+    // Switching from Kimi (no fast) to Composer (has fast) still sends fast even when set_model omits configOptions.
+    const switched = await startCursorConnection({
+      models: [
+        { value: "kimi-k3", name: "Kimi K3", configOptions: [effortThinking] },
+        {
+          value: "composer-2.5",
+          name: "Composer 2.5",
+          configOptions: [fastOption, effortThinking],
+        },
+      ],
+      sessionConfigOptions: [effortThinking],
+      acceptConfigOptionAfterModel: { id: "fast", option: fastOption },
+    });
+    await switched.connection.send(
+      openMessage(switched.cwd, { model: "composer-2.5", providerOptions: { fast: "true" } }),
+    );
+    await switched.until("session.ready");
+    expect((await switched.log()).filter((entry) => entry.setConfig)).toContainEqual({
+      setConfig: { sessionId: "native-1", configId: "fast", value: "true" },
+    });
   });
 
   it("preserves legacy auto_accept sessions for ordinary permission prompts", async () => {

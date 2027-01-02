@@ -1821,37 +1821,6 @@ export function parseProviderEvent(event: unknown): ProviderEvent | null {
   throw result.error;
 }
 
-/** Projects legacy provider `settings` onto `controls` and `providerOptions`. */
-export function settingsToOptionState(settings: readonly ProviderSetting[]): {
-  controls: ProviderOptionControl[];
-  providerOptions: Record<string, JsonValue>;
-} {
-  const controls: ProviderOptionControl[] = [];
-  const providerOptions: Record<string, JsonValue> = {};
-  for (const setting of settings) {
-    providerOptions[setting.id] = setting.value;
-    if (setting.type === "toggle") {
-      const control: ProviderOptionControl = {
-        type: "toggle",
-        key: setting.id,
-        label: setting.label,
-      };
-      if (setting.description) control.description = setting.description;
-      controls.push(control);
-    } else {
-      const control: ProviderOptionControl = {
-        type: "select",
-        key: setting.id,
-        label: setting.label,
-        choices: setting.options.map((option) => ({ value: option.value, label: option.label })),
-      };
-      if (setting.description) control.description = setting.description;
-      controls.push(control);
-    }
-  }
-  return { controls, providerOptions };
-}
-
 export {
   DirectoryFieldValueSchema,
   type DirectoryFieldValue,
