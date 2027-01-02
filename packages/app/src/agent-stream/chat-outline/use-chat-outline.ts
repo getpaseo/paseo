@@ -6,10 +6,7 @@ import {
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
-import {
-  TIMELINE_PROMPT_JUMP_PAGE_SIZE,
-  planTimelinePromptJump,
-} from "@/timeline/timeline-sync-plan";
+import { planTimelinePromptJump } from "@/timeline/timeline-sync-plan";
 import type { StreamItem } from "@/types/stream";
 import type { StreamViewportHandle } from "../strategy";
 import {
@@ -19,10 +16,10 @@ import {
   type ActivePromptSource,
   type ChatOutlinePrompt,
 } from "./model";
+import { createOutlinePrefetchBuffer } from "./prefetch-buffer";
 
 const NO_PROMPTS: ChatOutlinePrompt[] = [];
 const NO_STREAM_ITEMS: StreamItem[] = [];
-const MAX_PREFETCHED_PAGES = 4;
 
 type PrefetchedTimelinePage = Awaited<
   ReturnType<ReturnType<typeof getHostRuntimeStore>["prefetchAgentTimelinePage"]>
@@ -57,24 +54,6 @@ export interface ChatOutline {
   prefetchPromptJump: (seq: number) => void;
   jumpToPrompt: (seq: number) => void;
   reportReadingPosition: (seq: number | null) => void;
-}
-
-function buildPrefetchKey(epoch: string, seq: number): string {
-  return `${epoch}:${seq}:${TIMELINE_PROMPT_JUMP_PAGE_SIZE}`;
-}
-
-function touchPrefetchedPage(
-  cache: Map<string, PrefetchedTimelinePage>,
-  key: string,
-  page: PrefetchedTimelinePage,
-): void {
-  cache.delete(key);
-  cache.set(key, page);
-  while (cache.size > MAX_PREFETCHED_PAGES) {
-    const oldestKey = cache.keys().next().value;
-    if (oldestKey === undefined) break;
-    cache.delete(oldestKey);
-  }
 }
 
 function latestPromptSeqIn(items: StreamItem[], timelineEpoch: string | null): number {
@@ -120,10 +99,7 @@ export function useChatOutline({
   const nextIndexRequestIdRef = useRef(0);
   // Tracks the mounted chat/epoch so unmounting or switching chats cancels in-flight clicks.
   const activeChatVersionRef = useRef(0);
-  // Tracks cache invalidations (including rewinds) so pre-rewind pages are never buffered or applied.
-  const prefetchCacheVersionRef = useRef(0);
-  const prefetchedPagesRef = useRef(new Map<string, PrefetchedTimelinePage>());
-  const inFlightPrefetchesRef = useRef(new Map<string, Promise<PrefetchedTimelinePage>>());
+  const [prefetchBuffer] = useState(() => createOutlinePrefetchBuffer<PrefetchedTimelinePage>());
   // The newest loaded prompt the held index was requested for.
   const indexedPromptSeqRef = useRef<number | null>(null);
   const client = useHostRuntimeClient(serverId);
@@ -155,17 +131,9 @@ export function useChatOutline({
   }, [agentId, enabled, serverId, timelineEpoch]);
 
   useLayoutEffect(() => {
-    const prefetchedPages = prefetchedPagesRef.current;
-    const inFlightPrefetches = inFlightPrefetchesRef.current;
-    prefetchCacheVersionRef.current += 1;
-    prefetchedPages.clear();
-    inFlightPrefetches.clear();
-    return () => {
-      prefetchCacheVersionRef.current += 1;
-      prefetchedPages.clear();
-      inFlightPrefetches.clear();
-    };
-  }, [agentId, enabled, rewindSeq, serverId, timelineEpoch]);
+    prefetchBuffer.clear();
+    return () => prefetchBuffer.clear();
+  }, [agentId, enabled, prefetchBuffer, rewindSeq, serverId, timelineEpoch]);
 
   // Only a timeline the daemon has served can be indexed. A draft's optimistic stream has no
   // epoch, and its id names no agent the daemon knows. A cached timeline can be on screen while
@@ -237,8 +205,12 @@ export function useChatOutline({
   // executes synchronously on the landing commit.
   useLayoutEffect(() => {
     if (pendingJump === null) return;
-    const finishJump = () =>
+    const finishJump = () => {
+      if (nextJumpRequestIdRef.current === pendingJump.requestId) {
+        nextJumpRequestIdRef.current += 1;
+      }
       setPendingJump((current) => (current?.requestId === pendingJump.requestId ? null : current));
+    };
     if (pendingTarget) {
       const isMounted =
         mountedHistoryMessageIds === undefined ||
@@ -286,12 +258,13 @@ export function useChatOutline({
       seq: number,
       request: PromptJumpRequest,
       prefetched: PrefetchedTimelinePage,
+      mode: "start" | "settle-existing",
     ) => {
       const outcome = getHostRuntimeStore().applyAgentTimelinePage(serverId, agentId, prefetched);
       if (outcome === "applied") {
         setPendingJump((current) => {
-          if (current === null) return { requestId, seq, fetchSettled: true };
-          return current.requestId === requestId ? { ...current, fetchSettled: true } : current;
+          if (mode === "start") return { requestId, seq, fetchSettled: true };
+          return current?.requestId === requestId ? { ...current, fetchSettled: true } : current;
         });
         return;
       }
@@ -309,36 +282,9 @@ export function useChatOutline({
     ) {
       return;
     }
-    const key = buildPrefetchKey(index.epoch, seq);
-    const prefetchedPages = prefetchedPagesRef.current;
-    const buffered = prefetchedPages.get(key);
-    if (buffered !== undefined) {
-      touchPrefetchedPage(prefetchedPages, key, buffered);
-      return;
-    }
-    const inFlightPrefetches = inFlightPrefetchesRef.current;
-    if (inFlightPrefetches.has(key)) return;
-
-    const cacheVersion = prefetchCacheVersionRef.current;
     const request = planTimelinePromptJump({ epoch: index.epoch, seq });
-    const promise = getHostRuntimeStore().prefetchAgentTimelinePage(serverId, agentId, request);
-    inFlightPrefetches.set(key, promise);
-    void promise.then(
-      (page) => {
-        if (cacheVersion !== prefetchCacheVersionRef.current) return undefined;
-        if (inFlightPrefetches.get(key) === promise) {
-          inFlightPrefetches.delete(key);
-        }
-        touchPrefetchedPage(prefetchedPages, key, page);
-        return undefined;
-      },
-      () => {
-        if (cacheVersion !== prefetchCacheVersionRef.current) return undefined;
-        if (inFlightPrefetches.get(key) === promise) {
-          inFlightPrefetches.delete(key);
-        }
-        return undefined;
-      },
+    prefetchBuffer.start(index.epoch, seq, () =>
+      getHostRuntimeStore().prefetchAgentTimelinePage(serverId, agentId, request),
     );
   });
 
@@ -359,19 +305,17 @@ export function useChatOutline({
     }
     if (!index || (timelineEpoch !== null && index.epoch !== timelineEpoch)) return;
     const requestId = nextJumpRequestIdRef.current;
-    const key = buildPrefetchKey(index.epoch, seq);
     const request = planTimelinePromptJump({ epoch: index.epoch, seq });
-    const prefetchedPages = prefetchedPagesRef.current;
-    const buffered = prefetchedPages.get(key);
-    if (buffered !== undefined) {
-      prefetchedPages.delete(key);
-      applyOrRefetchJump(requestId, seq, request, buffered);
+    const buffered = prefetchBuffer.take(index.epoch, seq);
+    if (buffered !== null) {
+      applyOrRefetchJump(requestId, seq, request, buffered, "start");
       return;
     }
-    const inFlight = inFlightPrefetchesRef.current.get(key);
+    const inFlight = prefetchBuffer.getInFlight(index.epoch, seq);
     if (inFlight) {
       const chatVersion = activeChatVersionRef.current;
-      const cacheVersion = prefetchCacheVersionRef.current;
+      const cacheVersion = prefetchBuffer.getVersion();
+      const targetEpoch = index.epoch;
       setPendingJump({ requestId, seq, fetchSettled: false });
       void inFlight.then(
         (page) => {
@@ -381,12 +325,12 @@ export function useChatOutline({
           ) {
             return undefined;
           }
-          if (cacheVersion !== prefetchCacheVersionRef.current) {
+          if (cacheVersion !== prefetchBuffer.getVersion()) {
             startLiveFetchJump(requestId, seq, request);
             return undefined;
           }
-          prefetchedPages.delete(key);
-          applyOrRefetchJump(requestId, seq, request, page);
+          prefetchBuffer.deleteBuffered(targetEpoch, seq);
+          applyOrRefetchJump(requestId, seq, request, page, "settle-existing");
           return undefined;
         },
         () => {

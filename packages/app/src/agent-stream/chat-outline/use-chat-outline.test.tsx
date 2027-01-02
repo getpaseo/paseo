@@ -1214,4 +1214,54 @@ describe("useChatOutline", () => {
       retryFetch.resolve();
     });
   });
+
+  it("ignores a late joined prefetch after an overlapping history load already completed the jump", async () => {
+    const latePrefetch = deferred<{ agentId: string; seq: number }>();
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "p1" }],
+    });
+    runtime.prefetchAgentTimelinePage.mockReturnValueOnce(latePrefetch.promise);
+    runtime.applyAgentTimelinePage.mockReturnValue("applied");
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
+    const prompt1 = {
+      id: "prompt-1",
+      kind: "user_message" as const,
+      text: "p1",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    };
+    const { result, rerender } = renderHook(
+      ({ tail }) =>
+        useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError: vi.fn(),
+        }),
+      { initialProps: { tail: [] as (typeof prompt1)[] } },
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => {
+      result.current.prefetchPromptJump(1);
+      result.current.jumpToPrompt(1);
+    });
+
+    // An overlapping older-history load delivers the target and finishes the jump first.
+    rerender({ tail: [prompt1] });
+    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledTimes(1));
+
+    // Late resolution must not apply the page, recreate pendingJump, or scroll again.
+    await act(async () => {
+      latePrefetch.resolve({ agentId: "agent-1", seq: 1 });
+    });
+    expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
+    expect(runtime.fetchAgentTimeline).not.toHaveBeenCalled();
+    expect(scrollToMessage).toHaveBeenCalledTimes(1);
+  });
 });
