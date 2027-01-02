@@ -2190,6 +2190,78 @@ test("fresh import returning a canonical session ID alias owned by an active age
   });
 });
 
+test("a failed close during concurrent alias conflict retains the returned ID across the other request's release", async () => {
+  const { manager, client, cwd, closeSession } = await createRealWorkspaceImportEnv({
+    "/sessions/file.jsonl": { firstUserMessage: "from file" },
+    "canonical-id": { firstUserMessage: "from id" },
+  });
+  const idImportEntered = Promise.withResolvers<void>();
+  const releaseIdImport = Promise.withResolvers<void>();
+  onTestFinished(() => releaseIdImport.resolve());
+
+  const originalImport = client.importSession!.bind(client);
+  let idOpenCount = 0;
+  vi.spyOn(client, "importSession").mockImplementation(async (input, context) => {
+    if (input.providerHandleId === "canonical-id") {
+      idOpenCount += 1;
+      idImportEntered.resolve();
+      await releaseIdImport.promise;
+      throw new Error("id import failed");
+    }
+    const imported = await originalImport(input, context);
+    return {
+      ...imported,
+      persistence: {
+        provider: "codex",
+        sessionId: "canonical-id",
+        nativeHandle: input.providerHandleId,
+      },
+    };
+  });
+
+  const idRequest = manager.importProviderSession({
+    assertWorkspaceActive: async () => {},
+    provider: "codex",
+    providerHandleId: "canonical-id",
+    cwd,
+    workspaceId: "ws",
+  });
+  try {
+    await idImportEntered.promise;
+    closeSession.mockRejectedValueOnce(new Error("file runtime close failed"));
+    await expect(
+      manager.importProviderSession({
+        assertWorkspaceActive: async () => {},
+        provider: "codex",
+        providerHandleId: "/sessions/file.jsonl",
+        cwd,
+        workspaceId: "ws",
+      }),
+    ).rejects.toThrow(/already being imported/i);
+    expect(closeSession).toHaveBeenCalledOnce();
+
+    releaseIdImport.resolve();
+    await expect(idRequest).rejects.toThrow("id import failed");
+  } finally {
+    releaseIdImport.resolve();
+    await Promise.allSettled([idRequest]);
+  }
+
+  expect(idOpenCount).toBe(1);
+  // Retrying by bare ID must fail before calling provider importSession again.
+  await expect(
+    manager.importProviderSession({
+      assertWorkspaceActive: async () => {},
+      provider: "codex",
+      providerHandleId: "canonical-id",
+      cwd,
+      workspaceId: "ws",
+    }),
+  ).rejects.toThrow(/already imported/i);
+  expect(idOpenCount).toBe(1);
+  expect(manager.listAgents()).toHaveLength(0);
+});
+
 test("Codex profiles filter imports only within the same home", async () => {
   const { manager, providers, storage, cwd } = await codexProfiles();
   const list = async (provider: string) => {

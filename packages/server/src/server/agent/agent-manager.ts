@@ -815,7 +815,7 @@ interface ProviderSessionReservation {
     validate?: () => Promise<void> | void;
     activate: () => Promise<T> | T;
   }): Promise<T>;
-  retainAsActive(): void;
+  retainUnclosed(sessions?: readonly StoredAgentRecord["persistence"][]): void;
   release(): void;
 }
 
@@ -1755,10 +1755,8 @@ export class AgentManager {
   private readonly providerSwitchReservations = new Set<string>();
   private readonly lifecycleMutationTails = new Map<string, LifecycleMutationTail>();
   private readonly nativeArchiveTails = new Map<string, Promise<void>>();
-  private readonly activatingProviderSessions = new Map<
-    string,
-    "restored" | "imported" | "active"
-  >();
+  private readonly activatingProviderSessions = new Map<string, "restored" | "imported">();
+  private readonly unclosedProviderSessions = new Set<string>();
   private readonly pendingAgentInitializations = new Map<string, Promise<ManagedAgent>>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   private readonly activeStopCancellations = new Map<string, ActiveStopCancellation>();
@@ -1943,11 +1941,19 @@ export class AgentManager {
     return this.sessionStoreProviders.get(provider) ?? [provider];
   }
 
+  private providerSessionReservationKey(
+    provider: AgentProvider,
+    handle: string,
+    storeKey = this.getNativeSessionStoreKey(provider),
+  ): string {
+    const store = storeKey ? `store:${storeKey}` : `provider:${provider}`;
+    return JSON.stringify([store, handle]);
+  }
+
   // Different agents have separate lifecycle lanes. Hold each handle across the
   // ownership lookup and activation, including aliases learned during import.
   private createProviderSessionReservation(restoringAgentId?: string): ProviderSessionReservation {
     const reserved = new Set<string>();
-    let retained = false;
     let checkedGeneration = this.providerRegistryGeneration;
     const stores = new Map<AgentProvider, { key?: string; handles: Set<string> }>();
     const checkOwners = async (
@@ -1984,6 +1990,13 @@ export class AgentManager {
         }
       }
     };
+    const assertNoUnclosedHandles = () => {
+      for (const key of reserved) {
+        if (this.unclosedProviderSessions.has(key)) {
+          throw new Error("Provider session is already imported");
+        }
+      }
+    };
     return {
       reserve: async (sessions) => {
         if (!this.registry) return;
@@ -1998,14 +2011,13 @@ export class AgentManager {
             handles: new Set<string>(),
           };
           stores.set(session.provider, group);
-          const store = storeKey ? `store:${storeKey}` : `provider:${session.provider}`;
           for (const { handle } of providerSessionHandles(session)) {
-            const key = JSON.stringify([store, handle]);
-            if (reserved.has(key)) continue;
-            const existing = this.activatingProviderSessions.get(key);
-            if (existing === "active") {
+            const key = this.providerSessionReservationKey(session.provider, handle);
+            if (this.unclosedProviderSessions.has(key)) {
               throw new Error("Provider session is already imported");
             }
+            if (reserved.has(key)) continue;
+            const existing = this.activatingProviderSessions.get(key);
             if (existing) throw new Error(`Provider session is already being ${existing}`);
             this.activatingProviderSessions.set(key, restoringAgentId ? "restored" : "imported");
             reserved.add(key);
@@ -2025,6 +2037,7 @@ export class AgentManager {
         };
         await runValidation();
         assertStoresUnchanged();
+        assertNoUnclosedHandles();
         // A profile can leave the store, acquire a thread and return with the same name.
         while (checkedGeneration !== this.providerRegistryGeneration) {
           checkedGeneration = this.providerRegistryGeneration;
@@ -2036,17 +2049,27 @@ export class AgentManager {
           }
           await runValidation();
           assertStoresUnchanged();
+          assertNoUnclosedHandles();
         }
         return activate();
       },
-      retainAsActive: () => {
-        retained = true;
+      retainUnclosed: (sessions) => {
         for (const key of reserved) {
-          this.activatingProviderSessions.set(key, "active");
+          this.unclosedProviderSessions.add(key);
+        }
+        for (const session of sessions ?? []) {
+          if (!session) continue;
+          const storeKey = stores.has(session.provider)
+            ? stores.get(session.provider)?.key
+            : this.getNativeSessionStoreKey(session.provider);
+          for (const { handle } of providerSessionHandles(session)) {
+            this.unclosedProviderSessions.add(
+              this.providerSessionReservationKey(session.provider, handle, storeKey),
+            );
+          }
         }
       },
       release: () => {
-        if (retained) return;
         for (const key of reserved) this.activatingProviderSessions.delete(key);
       },
     };
@@ -3623,6 +3646,7 @@ export class AgentManager {
     );
     let handedToRegistration = false;
     let unregisteredSession: AgentSession | undefined;
+    let unregisteredPersistence: AgentPersistenceHandle | undefined;
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     try {
       const { launchContext, toolSupport } = await this.buildLaunchContext(
@@ -3654,6 +3678,7 @@ export class AgentManager {
         { config: providerLaunchConfig, storedConfig, launchContext },
       );
       unregisteredSession = imported.session;
+      unregisteredPersistence = imported.persistence;
       await reservation.reserve([imported.persistence]);
       await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext, {
         closeOnFailure: false,
@@ -3692,7 +3717,7 @@ export class AgentManager {
       if (!handedToRegistration) {
         await this.discardUnregisteredImport(resolvedAgentId, { importedHistory: false });
         if (unregisteredSession && !(await this.closeUnregisteredSession(unregisteredSession))) {
-          reservation.retainAsActive();
+          reservation.retainUnclosed([unregisteredPersistence]);
         }
       }
     }
@@ -8403,7 +8428,7 @@ export class AgentManager {
           await this.discardUnregisteredImport(agentId, { importedHistory });
         }
         if (!(await this.closeUnregisteredSession(session))) {
-          options.providerImport?.reservation.retainAsActive();
+          options.providerImport?.reservation.retainUnclosed([options.persistence]);
         }
       }
       throw error;
