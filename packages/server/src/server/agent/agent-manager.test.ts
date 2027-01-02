@@ -13614,11 +13614,26 @@ describe("native archive across Codex profiles sharing a thread", () => {
     const archiveAB = f.manager.archiveAgent(ab);
     await abArchived.promise;
     unsubscribe();
-    // Let the queued archive enter the lock queue before starting the opposite-order restore.
+    // Let the queued archive finish entering its lock queue before starting the opposite-order restore.
     await f.manager.archiveAgent(f.other);
 
+    // Wait for `restoreBA` to complete its final handle ownership check (`thread-a`) before
+    // flushing its continuation into `withNativeArchiveLocks`, ensuring both operations overlap on the locks.
+    const restoreCheckedLastHandle = deferred<void>();
+    const origListByProviderSession = f.storage.listByProviderSession.bind(f.storage);
+    const listSpy = vi
+      .spyOn(f.storage, "listByProviderSession")
+      .mockImplementation(async (provider, handle, opts) => {
+        const result = await origListByProviderSession(provider, handle, opts);
+        if (handle === "thread-a") restoreCheckedLastHandle.resolve();
+        return result;
+      });
+    onTestFinished(() => listSpy.mockRestore());
+
     const restoreBA = f.manager.unarchiveSnapshot(ba);
-    // Let the queued restore finish its storage reads and enter the lock queue before releasing the blockers.
+    await restoreCheckedLastHandle.promise;
+    listSpy.mockRestore();
+    // One unrelated storage-backed archive guarantees `restoreBA` has synchronously queued on the lock.
     await f.manager.archiveAgent(other2);
 
     resumeA.resolve();

@@ -2120,6 +2120,76 @@ test("queued restore behind native archive blocks concurrent import and rechecks
   expect((await storage.get("existing"))?.archivedAt).toBeNull();
 });
 
+test("a failed close after pre-registration workspace rejection retains ownership and blocks retry", async () => {
+  const { manager, storage, cwd, closeSession } = await createRealWorkspaceImportEnv({
+    thread: { firstUserMessage: "hello" },
+  });
+  closeSession.mockRejectedValueOnce(new Error("fixture close failed"));
+  let rejectWorkspace = true;
+  const run = () =>
+    manager.importProviderSession({
+      assertWorkspaceActive: async () => {
+        if (rejectWorkspace) throw new Error("workspace is no longer active");
+      },
+      provider: "codex",
+      providerHandleId: "thread",
+      cwd,
+      workspaceId: "ws",
+    });
+  await expect(run()).rejects.toThrow("workspace is no longer active");
+  expect(closeSession).toHaveBeenCalledOnce();
+  expect(manager.listAgents()).toHaveLength(0);
+  expect(await storage.listActive()).toHaveLength(0);
+
+  rejectWorkspace = false;
+  await expect(run()).rejects.toThrow(/already imported/i);
+  expect(manager.listAgents()).toHaveLength(0);
+});
+
+test("fresh import returning a canonical session ID alias owned by an active agent rejects and closes the new session", async () => {
+  const { manager, storage, client, cwd, closeSession } = await createRealWorkspaceImportEnv({
+    "/sessions/file.jsonl": { firstUserMessage: "from file" },
+  });
+  const owner = makeStoredProviderSession({
+    id: "existing-owner",
+    provider: "codex",
+    sessionId: "canonical-session-id",
+    cwd,
+    archivedAt: null,
+  });
+  await storage.upsert(owner);
+
+  const originalImport = client.importSession!.bind(client);
+  vi.spyOn(client, "importSession").mockImplementationOnce(async (input, context) => {
+    const imported = await originalImport(input, context);
+    return {
+      ...imported,
+      persistence: {
+        provider: "codex",
+        sessionId: "canonical-session-id",
+        nativeHandle: input.providerHandleId,
+      },
+    };
+  });
+
+  await expect(
+    manager.importProviderSession({
+      assertWorkspaceActive: async () => {},
+      provider: "codex",
+      providerHandleId: "/sessions/file.jsonl",
+      cwd,
+      workspaceId: "ws",
+    }),
+  ).rejects.toThrow(/already imported/i);
+  expect(closeSession).toHaveBeenCalledOnce();
+  expect(manager.listAgents()).toHaveLength(0);
+  expect(await storage.get(owner.id)).toMatchObject({
+    id: owner.id,
+    archivedAt: null,
+    persistence: owner.persistence,
+  });
+});
+
 test("Codex profiles filter imports only within the same home", async () => {
   const { manager, providers, storage, cwd } = await codexProfiles();
   const list = async (provider: string) => {
