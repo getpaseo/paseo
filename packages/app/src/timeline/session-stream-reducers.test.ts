@@ -4378,6 +4378,60 @@ describe("processTimelineResponse", () => {
     expect(result.clearInitializing).toBe(false);
   });
 
+  it("resolves an after init when an authoritative tail response arrives (overflow fallback)", () => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      hasActiveInitDeferred: true,
+      initRequestDirection: "after",
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        reset: false,
+        hasNewer: false,
+        entries: [],
+      },
+    });
+
+    expect(result.initResolution).toBe("resolve");
+    expect(result.clearInitializing).toBe(true);
+  });
+
+  it("does not resolve init when a tail response still reports hasNewer", () => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      hasActiveInitDeferred: true,
+      initRequestDirection: "after",
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        reset: false,
+        hasNewer: true,
+        entries: [],
+      },
+    });
+
+    expect(result.initResolution).toBe(null);
+    expect(result.clearInitializing).toBe(false);
+  });
+
+  it("does not clear initializing on a before page without an active deferred", () => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      hasActiveInitDeferred: false,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        entries: [],
+      },
+    });
+
+    expect(result.clearInitializing).toBe(false);
+    expect(result.initResolution).toBe(null);
+  });
+
   it("clears initializing even without deferred", () => {
     const result = processTimelineResponse({
       ...baseTimelineInput,
@@ -4392,6 +4446,50 @@ describe("processTimelineResponse", () => {
 
     expect(result.clearInitializing).toBe(true);
     expect(result.initResolution).toBe(null);
+  });
+
+  it("replaces un-ranged cached rows on a tail response even after the init latch is cleared", () => {
+    const cachedRows: StreamItem[] = Array.from({ length: 8 }, (_, index) => {
+      const seq = index + 1;
+      return {
+        ...makeAssistantItem(`m${seq}`, `cached-${seq}`),
+        timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
+      };
+    });
+    const pendingPrompt = makeSubmittedUserMessage("unsent prompt", "client-unsent");
+
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: [...cachedRows, pendingPrompt],
+      currentCursor: undefined,
+      isInitializing: false,
+      hasActiveInitDeferred: false,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        reset: false,
+        epoch: "epoch-1",
+        window: { minSeq: 1, maxSeq: 54, nextSeq: 55 },
+        startCursor: { seq: 50 },
+        endCursor: { seq: 54 },
+        hasOlder: true,
+        hasNewer: false,
+        entries: [
+          makeTimelineEntry(50, "m50"),
+          makeTimelineEntry(51, "m51"),
+          makeTimelineEntry(52, "m52"),
+          makeTimelineEntry(53, "m53"),
+          makeTimelineEntry(54, "m54"),
+        ],
+      },
+    });
+
+    expect(getAssistantTexts(result.tail)).toEqual(["m50", "m51", "m52", "m53", "m54"]);
+    expect(getUserTexts(result.tail)).toEqual(["unsent prompt"]);
+    expect(result.cursor).toEqual({ epoch: "epoch-1", startSeq: 50, endSeq: 54 });
+    expect(result.older).toBe("available");
+    expect(result.initResolution).toBe(null);
+    expect(result.clearInitializing).toBe(false);
   });
 
   it("always includes flush_pending_updates side effect on success", () => {

@@ -122,14 +122,14 @@ import {
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { useHasWindowChromeObstruction } from "@/utils/desktop-window";
-import { systemBackPress, type BackPressSource } from "@/components/ui/isolated-bottom-sheet-modal";
+import { systemBackPress, type BackPressSource } from "@/components/ui/system-back-press";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import {
   buildPluginsRoute,
   buildSchedulesRoute,
   buildSettingsHostSectionRoute,
-  buildSettingsSectionRoute,
+  buildSettingsHostsRoute,
 } from "@/utils/host-routes";
 import {
   useGetCurrentRouteLocation,
@@ -281,7 +281,8 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       workspace,
       isCompact: isCompactLayout,
       currentPathname: pathname,
-      route: buildSettingsSectionRoute("hosts"),
+      // The Settings root lists the hosts on a phone. The rail does in a wide window.
+      route: isCompactLayout ? undefined : buildSettingsHostsRoute(),
     });
   }, [isCompactLayout, readSidebarSettingsOrigin]);
 

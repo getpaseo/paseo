@@ -24,7 +24,6 @@ import {
   describeHostFailures,
   installHostState,
   type InstallHostState,
-  manageableHosts,
   type PluginHost,
 } from "./plugin-hosts";
 import { useFreshListings } from "./queries";
@@ -137,7 +136,9 @@ function HostChoice({
 /** The hosts to pick from, and the plugin as they would install it. */
 function useInstallPlan(gallery: PluginGallery, target: InstallTarget) {
   const { i18n } = useTranslation();
-  const hosts = manageableHosts(gallery.hosts);
+  // Connected read-only hosts are omitted; hosts that are not ready stay listed with their state
+  // (e.g. Offline) because their permissions are not current until they connect.
+  const hosts = gallery.hosts.filter((host) => host.state !== "ready" || host.canManage);
   const picked = target.kind === "plugin" ? target.plugin : undefined;
   const installable = picked ?? TYPED_SOURCE;
   const entry =

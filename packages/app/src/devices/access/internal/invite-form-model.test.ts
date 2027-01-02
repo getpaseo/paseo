@@ -45,7 +45,7 @@ function linkOver(endpoints: { relay?: true; direct?: typeof LAN }): string | un
   const links = composeInviteLinks({
     token: TOKEN,
     relayPairingUrl: endpoints.relay ? OFFER_URL : null,
-    directEndpoint: endpoints.direct ?? null,
+    directEndpoints: endpoints.direct ? [endpoints.direct] : [],
   });
   return endpoints.relay ? links.app : links.direct;
 }

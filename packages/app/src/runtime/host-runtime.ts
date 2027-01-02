@@ -2,6 +2,7 @@ import { createHostPluginClientBundleStore } from "@/plugins/client-bundles";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { watchdog } from "@/watchdog";
 import { createHostLogger } from "./host-logger";
+import { startupAsyncStorage } from "./startup-storage";
 import {
   createAgentArchiveReconciler,
   type AgentArchiveDesiredState,
@@ -21,7 +22,6 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import equal from "fast-deep-equal/es6";
 import {
   DaemonClient,
@@ -145,15 +145,22 @@ import {
   createViewedTimelineOwner,
   type TimelineReplica,
   type TimelineFetchOptions,
+  type TimelineResponseApplyOptions,
+  type TimelineResponseOutcome,
   type TimelineSettledOutcome,
   type ViewedTimelineOwner,
   type ViewedTimelineOwnerPorts,
 } from "@/timeline/viewed-timeline-sync";
+import type { TimelineReadOptions } from "@/timeline/fetch-agent-timeline-once";
 import { projectIconCache } from "@/projects/icon-cache";
 import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
 import { createAppFrameCodecs } from "./frame-codecs";
 import { createAppWebSocketFactory } from "./websocket-factory";
+
+export interface PrefetchedAgentTimelinePage {
+  readonly page: Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
+}
 
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
 export type HostRegistryStatus = "loading" | "ready";
@@ -1413,6 +1420,30 @@ export class HostRuntimeController {
     return this.runProbeCycleNow({ clearRefusals: true });
   }
 
+  private resetUnrefusedProbeTimestamps(): boolean {
+    let hasUnrefused = false;
+    for (const connection of this.host.connections) {
+      if (this.refusedConnectionIds.has(connection.id)) continue;
+      this.connectionLastProbedAt.delete(connection.id);
+      hasUnrefused = true;
+    }
+    return hasUnrefused;
+  }
+
+  /**
+   * Re-probes non-refused connections for a host with no active client yet, without clearing
+   * refused connections or `helloRejection` state (e.g. sign-in required or version mismatch).
+   */
+  async kickProbeIfUnconnectedWithoutClearingRefusals(): Promise<void> {
+    if (this.activeClient || !this.started) return;
+    if (this.probeCycleInFlight) {
+      await this.probeCycleInFlight;
+      if (this.activeClient || !this.started) return;
+    }
+    if (!this.resetUnrefusedProbeTimestamps()) return;
+    await this.runProbeCycleNow();
+  }
+
   private async runProbeCycle(): Promise<void> {
     const requestVersion = ++this.probeRequestVersion;
     if (this.host.connections.length === 0) {
@@ -2239,15 +2270,12 @@ export class HostRuntimeController {
       client: null,
       helloRejection: rejection,
     });
+    let shouldProbeAlternatives = false;
     if (rejection) {
       const probes = new Map(this.snapshot.probeByConnectionId);
       probes.set(connection.id, { status: "unavailable", latencyMs: null });
       this.updateSnapshot({ probeByConnectionId: probes });
-      for (const candidate of this.host.connections) {
-        if (!this.refusedConnectionIds.has(candidate.id)) {
-          this.connectionLastProbedAt.delete(candidate.id);
-        }
-      }
+      shouldProbeAlternatives = this.resetUnrefusedProbeTimestamps();
     }
     try {
       await client.close();
@@ -2255,7 +2283,7 @@ export class HostRuntimeController {
       /* Preserve the compatibility/connection error. */
     }
     if (
-      rejection &&
+      shouldProbeAlternatives &&
       this.host.connections.some((candidate) => !this.refusedConnectionIds.has(candidate.id))
     ) {
       void this.runProbeCycleNow();
@@ -2300,11 +2328,13 @@ export class HostRuntimeController {
   }
 }
 
-const REGISTRY_STORAGE_KEY = "@paseo:daemon-registry";
+export const HOST_REGISTRY_STORAGE_KEY = "@paseo:daemon-registry";
+const REGISTRY_STORAGE_KEY = HOST_REGISTRY_STORAGE_KEY;
 const LOCALHOST_FALLBACK_ENDPOINT = "localhost:6767";
 const DEFAULT_LOCALHOST_BOOTSTRAP_TIMEOUT_MS = 2500;
 const DEFAULT_PASSWORD_SUBMIT_TIMEOUT_MS = 10_000;
-const E2E_STORAGE_KEY = "@paseo:e2e";
+export const HOST_E2E_STORAGE_KEY = "@paseo:e2e";
+const E2E_STORAGE_KEY = HOST_E2E_STORAGE_KEY;
 const INITIAL_DAEMON_CONNECTION_HINT_GLOBAL_KEY = "__PASEO_INITIAL_DAEMON_CONNECTION__";
 
 export interface InitialDaemonConnectionHint {
@@ -2448,6 +2478,10 @@ export class HostRuntimeStore {
   private connectionStatusStartedAtByServer = new Map<string, number>();
   private lastSyncAccountByServer = new Map<string, string | null>();
   private directorySyncByServer = new Map<string, DirectorySync>();
+  private readonly prefetchedPageOwners = new WeakMap<
+    PrefetchedAgentTimelinePage,
+    ViewedTimelineOwner | null | undefined
+  >();
   private nextCancellationRequestId = 0;
   private timelineReplicaByServer = new Map<string, TimelineReplica>();
   private configuredOverrideBootstrapInFlight: Promise<void> | null = null;
@@ -2473,7 +2507,7 @@ export class HostRuntimeStore {
     deviceKeys?: AppDeviceKeyStore;
   }) {
     this.deviceKeys = input?.deviceKeys ?? getAppDeviceKeyStore();
-    this.storage = input?.storage ?? AsyncStorage;
+    this.storage = input?.storage ?? startupAsyncStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore(), {
       appVersion: input?.appVersion ?? resolveAppVersion() ?? "",
     });
@@ -2585,30 +2619,41 @@ export class HostRuntimeStore {
 
   private async loadFromStorage(): Promise<void> {
     let shouldPersistHosts = false;
-    let profiles: HostProfile[] = [];
     try {
-      const stored = await this.readStoredRegistry();
-      if (stored) {
-        // An entry this build can't read skips only that host or connection, and stays stored.
-        const registry = readHostRegistry(stored);
-        this.unreadableHosts = registry.unreadable;
-        // COMPAT(connectionPassword): added in v0.9.1, remove after 2027-03-24 with stored-password migration.
-        if (registry.movedConnectionPassword) {
-          shouldPersistHosts = true;
+      const registryRead = this.readStoredRegistry().then((stored) => {
+        let persist = false;
+        let profiles: HostProfile[] = [];
+        if (stored) {
+          // An entry this build can't read skips only that host or connection, and stays stored.
+          const registry = readHostRegistry(stored);
+          this.unreadableHosts = registry.unreadable;
+          // COMPAT(connectionPassword): added in v0.9.1, remove after 2027-03-24 with stored-password migration.
+          if (registry.movedConnectionPassword) {
+            persist = true;
+          }
+          profiles = registry.hosts.filter((entry) => !isPlaceholderServerId(entry.serverId));
+          if (profiles.length !== registry.hosts.length) {
+            persist = true;
+          }
         }
-        profiles = registry.hosts.filter((entry) => !isPlaceholderServerId(entry.serverId));
-        if (profiles.length !== registry.hosts.length) {
-          shouldPersistHosts = true;
-        }
-      }
-      projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
-      await projectIconCache.restore();
+        return { profiles, persist };
+      });
+      const getServerIds = () =>
+        registryRead.then(({ profiles }) => profiles.map((profile) => profile.serverId));
+      const iconRestore = projectIconCache.restore(getServerIds);
       // Before any host connects: a host without its copy of the key would mint a new one.
-      await this.deviceKeys
-        .migrateSharedKeypair(profiles.map((profile) => profile.serverId))
+      const keypairMigration = this.deviceKeys
+        .migrateSharedKeypair(getServerIds)
         .catch((error) =>
           console.error("[HostRuntime] Failed to migrate the device keypair", error),
         );
+
+      const [{ profiles, persist }] = await Promise.all([
+        registryRead,
+        iconRestore,
+        keypairMigration,
+      ]);
+      shouldPersistHosts = persist;
       this.setHostsAndSync(profiles);
     } catch (error) {
       console.error("[HostRuntime] Failed to load host registry from storage", error);
@@ -3937,6 +3982,15 @@ export class HostRuntimeStore {
     return this.controllers.get(serverId)?.probeNowIfUnconnected() ?? Promise.resolve();
   }
 
+  recoverFromNetworkChange(): Promise<void> {
+    this.ensureConnectedAll({ verify: true });
+    return Promise.all(
+      Array.from(this.controllers.values(), (controller) =>
+        controller.kickProbeIfUnconnectedWithoutClearingRefusals(),
+      ),
+    ).then(() => undefined);
+  }
+
   async refreshAgentDirectory(
     input: AgentDirectoryRefreshInput,
   ): Promise<RefreshAgentDirectoryResult> {
@@ -4016,6 +4070,42 @@ export class HostRuntimeStore {
         throw new Error(`Timeline page for ${agentId} stayed behind a rewind`);
       }
     }
+  }
+
+  /** Fetches a timeline page bound to the current timeline owner without mutating the session store. */
+  async prefetchAgentTimelinePage(
+    serverId: string,
+    agentId: string,
+    request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+    options?: TimelineReadOptions,
+  ): Promise<PrefetchedAgentTimelinePage> {
+    const directory = this.directorySyncByServer.get(serverId);
+    if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
+    const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
+    const page = await directory.prefetchTimeline(agentId, request, options);
+    const entry: PrefetchedAgentTimelinePage = { page };
+    this.prefetchedPageOwners.set(entry, owner);
+    return entry;
+  }
+
+  /** Applies an owner-bound prefetched page only if its original timeline owner is still active. */
+  applyAgentTimelinePage(
+    serverId: string,
+    agentId: string,
+    prefetched: PrefetchedAgentTimelinePage,
+    options?: TimelineResponseApplyOptions,
+  ): TimelineResponseOutcome {
+    const capturedOwner = this.prefetchedPageOwners.get(prefetched);
+    const currentOwner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
+    if (
+      !capturedOwner ||
+      !currentOwner ||
+      currentOwner !== capturedOwner ||
+      prefetched.page.agentId !== agentId
+    ) {
+      return "discarded";
+    }
+    return currentOwner.applyTimelineResponse(prefetched.page, options);
   }
 
   async fetchAgentTimeline(

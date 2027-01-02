@@ -33,6 +33,7 @@ const OPTIONAL_AGENT_SESSION_METHOD_NAMES = [
   "revertFiles",
   "revertBoth",
   "tryHandleOutOfBand",
+  "replayedSubagents",
 ] as const satisfies readonly OptionalAgentSessionMethodName[];
 
 type MissingOptionalAgentSessionMethod = Exclude<
@@ -171,6 +172,17 @@ class FakeSession implements AgentSession {
     this.recordedCalls.push("revertBoth");
   }
 
+  replayedSubagents(): Extract<AgentStreamEvent, { type: "provider_subagent" }>[] {
+    this.recordedCalls.push("replayedSubagents");
+    return [
+      {
+        type: "provider_subagent",
+        provider: "claude",
+        event: { type: "upsert", id: "child-1", status: "completed" },
+      },
+    ];
+  }
+
   tryHandleOutOfBand(_prompt: AgentPromptInput) {
     this.recordedCalls.push("tryHandleOutOfBand");
     return {
@@ -219,6 +231,14 @@ describe("wrapSessionProvider", () => {
       "tryHandleOutOfBand.run",
     ]);
   });
+  test("reports the derived provider on replayed subagent events", () => {
+    const wrapped = wrapSessionProvider("custom-claude", new FakeSession());
+
+    expect(wrapped.replayedSubagents?.()).toEqual([
+      expect.objectContaining({ type: "provider_subagent", provider: "custom-claude" }),
+    ]);
+  });
+
   test("keeps provider-owned session values live", () => {
     const session = new FakeSession();
     const wrapped = wrapSessionProvider("custom-claude", session);

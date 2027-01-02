@@ -106,7 +106,9 @@ export function MobilePanelOverlay({
             style={[StyleSheet.absoluteFill, docked && { display: "none" }]}
             testID={!docked && overlayOpen ? `${panel}-backdrop` : undefined}
           >
-            <PanelMotionView pointerEvents="none" style={backdropStyle} />
+            {/* Must take touches: Gesture Handler on Android skips a view without a background, so
+                with only the transparent Pressable under the finger the close pan never starts. */}
+            <PanelMotionView style={backdropStyle} />
           </Pressable>
 
           <PanelMotionView testID={`${panel}-panel`} style={combinedPanelStyle}>

@@ -205,6 +205,30 @@ describe("canonical CLI surface", () => {
     expect(lazyDaemon?.helpInformation()).toBe(fullDaemon?.helpInformation());
   });
 
+  it.each(["wait", "agent wait"])(
+    "%s --help warns that waiting can delay replies",
+    async (line) => {
+      const argv = [...line.split(" "), "--help"];
+      const cli = await createCliForArgv(argv);
+      const output: string[] = [];
+      throwInsteadOfExiting(cli, {
+        writeOut: (chunk) => output.push(chunk),
+        writeErr: (chunk) => output.push(chunk),
+      });
+      try {
+        await cli.parseAsync(["node", "paseo", ...argv]);
+      } catch (error) {
+        const code = (error as { code?: string } | null)?.code;
+        if (code !== "commander.helpDisplayed" && code !== "commander.help") throw error;
+      }
+
+      const help = output.join("");
+      expect(help).toContain("holds the calling shell");
+      expect(help).toContain("can delay replies");
+      expect(help).toContain("subscribe_agent");
+    },
+  );
+
   it.each(["send", "agent send"])("%s accepts an explicit behavior override", async (path) => {
     const cli = await createCli();
     const owner =

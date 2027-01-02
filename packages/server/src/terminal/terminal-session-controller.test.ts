@@ -16,11 +16,8 @@ import {
   type TerminalSessionControllerOptions,
 } from "./terminal-session-controller.js";
 import { SessionDelivery } from "../server/session/owned-subscriptions/index.js";
-import {
-  createTerminalManager,
-  type TerminalManager,
-  type TerminalsChangedEvent,
-} from "./terminal-manager.js";
+import { type TerminalManager, type TerminalsChangedEvent } from "./terminal-manager.js";
+import { createNodePtyTerminalManager as createTerminalManager } from "./test-utils/node-pty-terminal.js";
 import { isSameOrDescendantPath } from "../server/path-utils.js";
 import { PluginSessionSocket } from "../server/plugins/session-socket.js";
 import { TerminalWorkerIncompatibleError } from "./terminal-worker-pool.js";

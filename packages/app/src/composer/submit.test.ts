@@ -534,4 +534,197 @@ describe("submitAgentInput", () => {
       __setAttachmentStoreForTests(null);
     }
   });
+
+  it("wraps composer clear with holdDraftForSend and releases the hold when delivery settles", async () => {
+    const deferred = createDeferredPromise<void>();
+    const events: string[] = [];
+    const release = vi.fn(() => {
+      events.push("release");
+    });
+    const holdDraftForSend = vi.fn((clearComposer: () => void) => {
+      events.push("hold:start");
+      clearComposer();
+      events.push("hold:end");
+      return {
+        isCurrent: () => true,
+        restore: (restoreComposer: () => void) => {
+          events.push("restore:start");
+          restoreComposer();
+          events.push("restore:end");
+        },
+        release,
+      };
+    });
+
+    const submitPromise = submitAgentInput({
+      message: "keep on disk while sending",
+      attachments: [],
+      isAgentRunning: false,
+      canSubmit: true,
+      holdDraftForSend,
+      queueMessage: vi.fn(),
+      submitMessage: async () => {
+        events.push("deliver");
+        await deferred.promise;
+      },
+      getDraftRevision: () => 2,
+      clearDraft: (lifecycle) => {
+        events.push(`clearDraft:${lifecycle}`);
+      },
+      setUserInput: (text) => {
+        events.push(`setUserInput:${text}`);
+      },
+      setAttachments: () => {
+        events.push("setAttachments");
+      },
+      setSendError: vi.fn(),
+      setIsProcessing: vi.fn(),
+    });
+
+    expect(holdDraftForSend).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
+    expect(events).toEqual([
+      "hold:start",
+      "setUserInput:",
+      "setAttachments",
+      "hold:end",
+      "deliver",
+    ]);
+
+    deferred.resolve();
+    await expect(submitPromise).resolves.toBe("submitted");
+    expect(events).toEqual([
+      "hold:start",
+      "setUserInput:",
+      "setAttachments",
+      "hold:end",
+      "deliver",
+      "clearDraft:sent",
+      "release",
+    ]);
+  });
+
+  it("releases holdDraftForSend when delivery throws and restores the draft", async () => {
+    const release = vi.fn();
+    const restore = vi.fn((restoreComposer: () => void) => {
+      restoreComposer();
+    });
+    const holdDraftForSend = vi.fn((clearComposer: () => void) => {
+      clearComposer();
+      return {
+        isCurrent: () => true,
+        restore,
+        release,
+      };
+    });
+    const setUserInput = vi.fn();
+    const setAttachments = vi.fn();
+
+    await expect(
+      submitAgentInput({
+        message: "restore me",
+        attachments: [{ id: "img-1" }],
+        isAgentRunning: false,
+        canSubmit: true,
+        holdDraftForSend,
+        queueMessage: vi.fn(),
+        submitMessage: async () => {
+          throw new Error("network down");
+        },
+        getDraftRevision: () => 3,
+        clearDraft: vi.fn(),
+        setUserInput,
+        setAttachments,
+        setSendError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      }),
+    ).resolves.toBe("failed");
+
+    expect(holdDraftForSend).toHaveBeenCalledTimes(1);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(setUserInput).toHaveBeenNthCalledWith(2, "restore me");
+    expect(setAttachments).toHaveBeenNthCalledWith(2, [{ id: "img-1" }]);
+  });
+
+  it("does not invoke holdDraftForSend when submitBehavior is preserve-and-lock", async () => {
+    const holdDraftForSend = vi.fn((clearComposer: () => void) => {
+      clearComposer();
+      return {
+        isCurrent: () => true,
+        restore: (restoreComposer: () => void) => {
+          restoreComposer();
+        },
+        release: vi.fn(),
+      };
+    });
+
+    await expect(
+      submitAgentInput({
+        message: "stay active",
+        attachments: [],
+        submitBehavior: "preserve-and-lock",
+        isAgentRunning: false,
+        canSubmit: true,
+        holdDraftForSend,
+        queueMessage: vi.fn(),
+        submitMessage: async () => {},
+        getDraftRevision: () => 1,
+        clearDraft: vi.fn(),
+        setUserInput: vi.fn(),
+        setAttachments: vi.fn(),
+        setSendError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      }),
+    ).resolves.toBe("submitted");
+
+    expect(holdDraftForSend).not.toHaveBeenCalled();
+  });
+
+  it.each(["submitted", "failed"] as const)(
+    "skips clearing and restoring when holdDraftForSend reports the draft is no longer current (%s)",
+    async (outcome) => {
+      const release = vi.fn();
+      const clearDraft = vi.fn();
+      const setUserInput = vi.fn();
+      const setAttachments = vi.fn();
+      const holdDraftForSend = vi.fn((clearComposer: () => void) => {
+        clearComposer();
+        return {
+          isCurrent: () => false,
+          restore: (restoreComposer: () => void) => {
+            restoreComposer();
+          },
+          release,
+        };
+      });
+
+      const result = await submitAgentInput({
+        message: "stale message",
+        attachments: [{ id: "img-1" }],
+        isAgentRunning: false,
+        canSubmit: true,
+        holdDraftForSend,
+        queueMessage: vi.fn(),
+        submitMessage: async () => {
+          if (outcome === "failed") {
+            throw new Error("offline");
+          }
+        },
+        // Same numeric revision simulates a cross-tab merge with a newer timestamp and same version.
+        getDraftRevision: () => 7,
+        clearDraft,
+        setUserInput,
+        setAttachments,
+        setSendError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      });
+
+      expect(result).toBe(outcome);
+      expect(clearDraft).not.toHaveBeenCalled();
+      expect(setUserInput).toHaveBeenCalledTimes(1);
+      expect(setAttachments).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+    },
+  );
 });

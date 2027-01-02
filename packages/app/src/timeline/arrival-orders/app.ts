@@ -1,12 +1,9 @@
-import {
-  createSetAgentInitializing,
-  fetchWithAgentInitialization,
-} from "@/hooks/use-agent-initialization";
 import { type DirectoryCheckpointStorage, DirectorySync } from "@/runtime/directory-sync";
 import type { CachedTimeline } from "@/runtime/replica-cache";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import type { StreamItem } from "@/types/stream";
+import { getInitDeferred, getInitKey } from "@/utils/agent-initialization";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import {
@@ -181,6 +178,13 @@ export class SimulatedApp {
     }
     const status = this.owner.getAgentTimelineStatus(AGENT_ID);
     if (status !== "ready") throw new Error(`The app never caught up, it is still ${status}`);
+    const session = useSessionStore.getState().sessions[this.serverId];
+    if (session?.initializingAgents.get(AGENT_ID) === true) {
+      throw new Error("The app reported ready while initializingAgents stayed true");
+    }
+    if (getInitDeferred(getInitKey(this.serverId, AGENT_ID))) {
+      throw new Error("The app reported ready while an init deferred remained active");
+    }
   }
 
   private savedDirectory(): DirectoryCheckpointStorage {
@@ -210,10 +214,6 @@ export class SimulatedApp {
 
   private createOwner(): ViewedTimelineOwner {
     const { directory, serverId } = this;
-    const setAgentInitializing = createSetAgentInitializing(
-      serverId,
-      useSessionStore.getState().setInitializingAgents,
-    );
     return createViewedTimelineOwner({
       serverId,
       replica: createTimelineReplica({
@@ -228,17 +228,10 @@ export class SimulatedApp {
         afterPaint: this.paints,
         canCheckFreshness: () => true,
         observe: (agentIds, cursors) => this.subscribe(agentIds, cursors),
-        fetchPage: (agentId, request, options) =>
-          fetchWithAgentInitialization({
-            serverId,
-            agentId,
-            direction: request.direction,
-            setAgentInitializing,
-            fetch: async () => {
-              const { page, outcome } = await this.loadPage(request, options);
-              return { hasNewer: page.hasNewer, endCursor: page.endCursor, outcome };
-            },
-          }),
+        fetchPage: async (_agentId, request, options) => {
+          const { page, outcome } = await this.loadPage(request, options);
+          return { hasNewer: page.hasNewer, endCursor: page.endCursor, outcome };
+        },
         fetchLatestTail: async () => {
           await this.loadPage(planTimelineTailFetch());
         },

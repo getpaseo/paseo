@@ -26,7 +26,7 @@ internal object HardwareKeyboard {
   @Volatile var overlayKeys: Set<String> = emptySet()
   private val windows = mutableMapOf<Window, KeyboardWindowCallback>()
   val dispatcher = WindowKeyDispatcher<KeyEvent>()
-  private val consumedPresses = mutableSetOf<Int>()
+  private val consumedPresses = ConsumedKeyPresses()
   private val terminalArrowCodes = setOf("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight")
 
   fun observe(window: Window) {
@@ -68,14 +68,17 @@ internal object HardwareKeyboard {
       "repeat" to (event.repeatCount > 0), "isComposing" to composing,
       "phase" to if (event.action == KeyEvent.ACTION_UP) "up" else "down"
     ))
-    if (event.action == KeyEvent.ACTION_UP) return consumedPresses.remove(event.keyCode)
+    if (event.action == KeyEvent.ACTION_UP) return consumedPresses.onUp(event.keyCode)
     val overlayOwnsKey = key != "Dead" && key in overlayKeys && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed && !composing
     // Without this the hidden input consumes the arrows as caret movement and
     // its next text change stops being a plain append. Modifiers stay
     // forwarded: Alt/Shift+arrow are terminal editing keys.
     val terminalOwnsKey = terminalFocused && !composing && code in terminalArrowCodes
-    if (overlayOwnsKey || terminalOwnsKey) consumedPresses.add(event.keyCode)
-    return overlayOwnsKey || terminalOwnsKey
+    return consumedPresses.onDown(
+      keyCode = event.keyCode,
+      isRepeat = event.repeatCount > 0,
+      claim = overlayOwnsKey || terminalOwnsKey,
+    )
   }
 
   private fun code(keyCode: Int): String = when (keyCode) {
@@ -185,7 +188,7 @@ class PaseoHardwareKeyboardModule : Module(), ExtraWindowEventListener, InputMan
     }
     Function("getHardwareKeyboardPresent") { keyboardPresent() }
     Function("setOverlayKeys") { keys: List<String> ->
-      HardwareKeyboard.overlayKeys = keys.filter { it in setOf("Escape", "Enter", "ArrowUp", "ArrowDown") }.toSet()
+      HardwareKeyboard.overlayKeys = keys.filter { it in setOf("Escape", "Enter", "ArrowUp", "ArrowDown", "Tab") }.toSet()
     }
   }
   internal fun emit(event: Map<String, Any>) { sendEvent("onHardwareKeyboardShortcut", event) }

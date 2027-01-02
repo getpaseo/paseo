@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { PageLayout } from "@/components/page-layout";
+import { PageLayout, type PageHost } from "@/components/page-layout";
 import { Button } from "@/components/ui/button";
 import {
   SETTINGS_LIST_AND_ITEM_MIN_WIDTH,
@@ -33,7 +33,7 @@ export function useIsSettingsListColumn(): boolean {
   return useContext(ListColumnContext);
 }
 
-/** The list's main control, at the end of its title. Beside an item it is the icon alone. */
+/** The list's main control, at the end of its title. Under the split width it is the icon alone. */
 export interface SettingsListAction {
   label: string;
   icon: SettingsIcon;
@@ -46,6 +46,8 @@ export interface SettingsListAndItemProps {
   /** Names the list, so where it is scrolled to follows it from one screen to the next. */
   listKey: string;
   title: string;
+  /** The host whose list this is. */
+  host?: PageHost;
   description?: string;
   descriptionTestID?: string;
   /** Standalone width of the list column when no item is open. Defaults to `"default"`. */
@@ -60,7 +62,8 @@ export interface SettingsListAndItemProps {
 
 /**
  * A Settings section made of a list and the pages of its items. With an item open, a wide window
- * shows the list and the item side by side and a narrower one shows the item alone.
+ * shows the list and the item side by side and a narrower one shows the item alone. Beside an item
+ * the list's title is a strip in the window's top band, level with the sidebar's top row.
  *
  * The item keeps its place in the tree at every width, so a resize keeps what is typed in it.
  *
@@ -70,6 +73,7 @@ export interface SettingsListAndItemProps {
 export function SettingsListAndItem({
   listKey,
   title,
+  host,
   description,
   descriptionTestID,
   listWidth = "default",
@@ -83,16 +87,25 @@ export function SettingsListAndItem({
   const showsList = item === null || isSplit;
   // Once shown, the list stays mounted, so a sheet it opened keeps its input across a resize.
   const mountsList = useLatchedBoolean(showsList);
-  const { scroll, revealRow } = useSettingsScrollPosition(listKey, showsList, item?.key ?? null);
+  const { scroll, contentRef, listRef, revealRow } = useSettingsScrollPosition(
+    listKey,
+    showsList,
+    item?.key ?? null,
+  );
   const listStyle = useMemo(
     () => [item ? styles.listColumn : styles.fill, !showsList && styles.hidden],
     [item, showsList],
   );
   const headerBack = isCompact ? onBack : undefined;
   const isBesideItem = item !== null && isSplit;
+  // A labelled button would take the room of the title it sits beside.
+  const iconOnly = isBesideItem || !isSplit;
   const titleActions = useMemo(
-    () => (action ? <ListActionButton action={action} iconOnly={isBesideItem} /> : undefined),
-    [action, isBesideItem],
+    () =>
+      action ? (
+        <ListActionButton action={action} iconOnly={iconOnly} inStrip={isBesideItem} />
+      ) : undefined,
+    [action, iconOnly, isBesideItem],
   );
 
   let listTestID: string | undefined;
@@ -108,13 +121,16 @@ export function SettingsListAndItem({
               <SelectedRowContext.Provider value={revealRow}>
                 <PageLayout
                   title={title}
+                  host={host}
+                  titlePlacement={isBesideItem ? "strip" : "page"}
                   description={description}
                   descriptionTestID={descriptionTestID}
-                  descriptionLines={isBesideItem ? 1 : undefined}
                   onBack={headerBack}
                   actions={titleActions}
                   width={item ? "default" : listWidth}
                   scroll={scroll}
+                  contentRef={contentRef}
+                  bodyRef={listRef}
                   testID={listTestID}
                   titleTestID={isCompact ? undefined : "settings-detail-header-title"}
                 >
@@ -130,6 +146,7 @@ export function SettingsListAndItem({
           <BesideListContext.Provider value={isSplit}>
             <PageLayout
               title={isCompact ? title : undefined}
+              host={isCompact ? host : undefined}
               onBack={headerBack}
               testID={isCompact ? undefined : "settings-detail-scroll-body"}
             >
@@ -142,10 +159,18 @@ export function SettingsListAndItem({
   );
 }
 
-function ListActionButton({ action, iconOnly }: { action: SettingsListAction; iconOnly: boolean }) {
+function ListActionButton({
+  action,
+  iconOnly,
+  inStrip,
+}: {
+  action: SettingsListAction;
+  iconOnly: boolean;
+  inStrip: boolean;
+}) {
   if (iconOnly) {
     return (
-      <SettingsIconButtons>
+      <SettingsIconButtons rail={inStrip ? "card" : "row"}>
         <SettingsIconButton {...action} />
       </SettingsIconButtons>
     );

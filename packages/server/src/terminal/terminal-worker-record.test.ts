@@ -1,6 +1,11 @@
+import { join } from "node:path";
 import { expect, it } from "vitest";
-import { waitForTerminalWorkerRecordRemoval } from "./terminal-worker-record.js";
+import {
+  waitForTerminalWorkerRecordRemoval,
+  writeTerminalWorkerRecord,
+} from "./terminal-worker-record.js";
 import { recordAccessError } from "./test-utils/record-access-error.js";
+import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 
 // Windows fails access() with these while a file is being deleted or replaced. A real filesystem
 // cannot produce them on demand, so the probe is passed in.
@@ -32,4 +37,25 @@ it("reports a record that stays inaccessible until the deadline as still there",
   });
 
   expect(removed).toBe(false);
+});
+
+it("refuses to write a worker record containing a non-positive terminal pid", async () => {
+  const home = createTempDirSync("paseo-worker-record-test-", { cleanup: "manual" });
+  try {
+    expect(() =>
+      writeTerminalWorkerRecord(home, {
+        recordId: "record-invalid-pid",
+        pid: process.pid,
+        bootId: null,
+        createdAt: new Date().toISOString(),
+        protocolVersion: 10,
+        paseoVersion: "0.0.0-test",
+        socketPath: join(home, "worker.sock"),
+        secret: "secret",
+        terminals: [{ id: "term-slow", pid: 0, startedAt: null }],
+      }),
+    ).toThrow();
+  } finally {
+    await removeTempDir(home);
+  }
 });

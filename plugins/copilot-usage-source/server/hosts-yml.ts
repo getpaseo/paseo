@@ -104,11 +104,19 @@ function parseHostsYaml(raw: string): Map<string, YamlNode> {
   return root;
 }
 
-function validToken(value: YamlNode | undefined): string | undefined {
+export function validToken(value: YamlNode | undefined): string | undefined {
   return typeof value === "string" && /^[!-~]+$/.test(value) ? value : undefined;
 }
 
-export function extractGithubComOAuthToken(raw: string): string | undefined {
+function validUser(value: YamlNode | undefined): string | undefined {
+  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value)
+    ? value
+    : undefined;
+}
+
+export type GithubLogin = { token: string } | { keyringUser: string; multiAccount: boolean };
+
+export function extractGithubComLogin(raw: string): GithubLogin | undefined {
   let root: Map<string, YamlNode>;
   try {
     root = parseHostsYaml(raw);
@@ -123,10 +131,23 @@ export function extractGithubComOAuthToken(raw: string): string | undefined {
 
   if (githubHost.has("users")) {
     const users = githubHost.get("users");
-    const activeUser = githubHost.get("user");
-    if (!(users instanceof Map) || typeof activeUser !== "string" || !activeUser) return undefined;
+    const activeUser = validUser(githubHost.get("user"));
+    if (!(users instanceof Map) || !activeUser) return undefined;
     const account = users.get(activeUser);
-    return account instanceof Map ? validToken(account.get("oauth_token")) : undefined;
+    // gh leaves the active user's entry empty when it stores the login in the keyring.
+    if (account === null || (account instanceof Map && !account.has("oauth_token"))) {
+      return { keyringUser: activeUser, multiAccount: true };
+    }
+    if (!(account instanceof Map)) return undefined;
+    const token = validToken(account.get("oauth_token"));
+    return token ? { token } : undefined;
   }
-  return validToken(githubHost.get("oauth_token"));
+
+  if (githubHost.has("oauth_token")) {
+    const token = validToken(githubHost.get("oauth_token"));
+    return token ? { token } : undefined;
+  }
+
+  const activeUser = validUser(githubHost.get("user"));
+  return activeUser ? { keyringUser: activeUser, multiAccount: false } : undefined;
 }

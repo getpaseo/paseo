@@ -5,7 +5,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PageTitle, type PageTitleParent } from "@/components/page-layout";
 import { Button } from "@/components/ui/button";
-import { TITLE_GAP } from "@/components/ui/control-geometry";
+import { TEXT_RAIL_INSET, TITLE_GAP } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { ICON_SIZE } from "@/styles/theme";
 import { SettingsIconButton, SettingsIconButtons } from "./icon-button";
@@ -125,8 +125,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: 0,
   },
   header: {
-    // Line up with the section titles, which sit inset from their cards.
-    marginLeft: theme.spacing[1],
+    marginLeft: TEXT_RAIL_INSET,
     gap: theme.spacing[1.5],
     marginBottom: theme.spacing[6],
   },

@@ -511,6 +511,19 @@ export const zhCN: TranslationResources = {
         noTranscript: "未检测到语音",
         noAudio: "未录到音频",
       },
+      input: {
+        title: "麦克风",
+        selectMicrophone: "选择麦克风（{{device}}）",
+        systemDefault: "系统默认",
+        phoneMicrophone: "手机麦克风",
+        wiredHeadset: "有线耳机",
+        usbMicrophone: "USB 麦克风",
+        bluetoothHeadset: "蓝牙耳机",
+        inUse: "使用中",
+        disconnected: "已断开连接",
+        switchedToPhoneMic: "已切换至手机麦克风",
+        couldNotConnect: "无法连接到 {{device}}",
+      },
     },
     question: {
       responseFailed: "未能发送你的回复，请重试。",
@@ -649,6 +662,13 @@ export const zhCN: TranslationResources = {
       linkCopiedLabel: "链接",
       openFailed: "无法打开链接",
     },
+    imageActions: {
+      copyImage: "复制图片",
+      saveImageAs: "图片另存为…",
+      imageCopiedLabel: "图片",
+      copyFailed: "无法复制图片",
+      saveFailed: "无法保存图片",
+    },
     fileActions: {
       revealInFiles: "在文件中显示",
       openInDefaultApp: "用默认应用打开",
@@ -786,6 +806,7 @@ export const zhCN: TranslationResources = {
         reservedName: "此名称为保留名称，请选择其他名称。",
         invalidName: "请输入不超过 80 个字符的名称。",
         notFound: "该配置文件已不存在。",
+        loadFailed: "无法加载浏览器配置文件。",
         saveFailed: "无法保存配置文件，请重试。",
         attachFailed: "无法在其浏览器配置文件中打开此标签页。",
       },
@@ -2005,7 +2026,6 @@ export const zhCN: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "无法加载分支，请重新打开选择器以重试。",
-    triggerTooltip: "切换工作区分支",
     currentBranch: "当前分支：{{branchName}}。按下以切换分支。",
     detachedHead: "分离于 {{commit}}。按下以切换分支。",
     unknown: "未知分支",
@@ -2228,6 +2248,7 @@ export const zhCN: TranslationResources = {
   devices: {
     title: "设备",
     waysToConnect: "连接方式",
+    waysToConnectOff: "已关闭",
     docs: "文档",
     docsAccessibility: "打开连接文档",
     refresh: "刷新",
@@ -3149,12 +3170,9 @@ export const zhCN: TranslationResources = {
     loading: "正在加载设置...",
     loadFailed: "无法加载设置",
     groups: {
-      app: "此设备",
-      host: "主机",
-    },
-    hostPicker: {
-      switchHost: "切换主机",
-      local: "本机",
+      app: "此应用",
+      onThisDevice: "在此设备上",
+      onThisHost: "在此主机上",
     },
     backToWorkspace: "返回",
     addHost: "添加主机",
@@ -3185,9 +3203,6 @@ export const zhCN: TranslationResources = {
       about: "关于",
     },
     clientHosts: {
-      title: "已保存的主机",
-      info: "此设备连接的主机。这里的名称、图标、徽章和连接路径仅影响此设备。",
-      backToHosts: "返回主机",
       routesTitle: "此设备的连接方式",
       routesInfo: "此设备连接到该主机的已保存路径。Paseo 会自动选择最快的可用路径。",
       addRoute: "添加路径",
@@ -3310,7 +3325,7 @@ export const zhCN: TranslationResources = {
     },
     hostSections: {
       projects: "项目",
-      connections: "连接",
+      connection: "连接",
       agents: "智能体",
       tools: "工具与提示词",
       agentProfiles: "智能体配置文件",
@@ -3713,6 +3728,8 @@ export const zhCN: TranslationResources = {
     shortcuts: {
       dialogTitle: "快捷键",
       searchPlaceholder: "搜索快捷键",
+      clearSearch: "清除搜索",
+      noSearchMatches: "没有匹配“{{query}}”的快捷键",
       unavailableOnMobile: "键盘快捷键仅在桌面端可用",
       capturePrompt: "按下快捷键...",
       captureIndexPrompt: "请以 1 到 9 的数字结尾。",
@@ -3821,7 +3838,7 @@ export const zhCN: TranslationResources = {
         guidance: "移除此主机，然后使用其密码重新添加。",
       },
       appearance: {
-        title: "外观",
+        title: "名称和图标",
         name: {
           label: "名称",
         },

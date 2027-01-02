@@ -1,10 +1,17 @@
-import type {
-  CreateElicitationRequest,
-  CreateElicitationResponse,
-  ElicitationContentValue,
-} from "@agentclientprotocol/sdk";
+import type { ElicitationContentValue } from "@agentclientprotocol/sdk";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { ProviderPermissionRequest, ProviderPermissionResponse } from "../provider.js";
+
+export interface AcpFormElicitationInput {
+  mode: string;
+  message: string;
+  requestedSchema?: unknown;
+}
+
+export type AcpFormElicitationResponse =
+  | { action: "accept"; content: Record<string, ElicitationContentValue> }
+  | { action: "decline" }
+  | { action: "cancel" };
 
 const OTHER_SUFFIX = "_other";
 const OTHER_SENTINEL = "other";
@@ -590,31 +597,34 @@ function readAnswers(response: ProviderPermissionResponse): Record<string, unkno
 }
 
 function readFormSchema(
-  request: CreateElicitationRequest,
+  request: AcpFormElicitationInput,
 ): { schema: Record<string, unknown>; properties: Record<string, unknown> } | null {
   if (request.mode !== "form") return null;
-  const requestedSchema: unknown = (request as { requestedSchema?: unknown }).requestedSchema;
+  const requestedSchema: unknown = request.requestedSchema;
   if (!isPlainRecord(requestedSchema)) return null;
   if (requestedSchema.type !== undefined && requestedSchema.type !== "object") return null;
   if (!isPlainRecord(requestedSchema.properties)) return null;
   return { schema: requestedSchema, properties: requestedSchema.properties };
 }
 
-function resolveFormTitle(
-  schemaTitle: unknown,
-  message: string | undefined,
-  questions: readonly CardQuestion[],
-): string {
-  const explicit = nonEmpty(schemaTitle);
+function resolveFormTitle(input: {
+  explicitTitle?: unknown;
+  schemaTitle?: unknown;
+  message?: string;
+  questions: readonly CardQuestion[];
+}): string {
+  const explicit = nonEmpty(input.explicitTitle) ?? nonEmpty(input.schemaTitle);
   if (explicit) return explicit.slice(0, MAX_TITLE_LENGTH);
-  if (questions.length === 1) return firstLine(questions[0]!.question).slice(0, MAX_TITLE_LENGTH);
-  return message?.slice(0, MAX_TITLE_LENGTH) ?? `Questions (${questions.length})`;
+  if (input.questions.length === 1) {
+    return firstLine(input.questions[0]!.question).slice(0, MAX_TITLE_LENGTH);
+  }
+  return input.message?.slice(0, MAX_TITLE_LENGTH) ?? `Questions (${input.questions.length})`;
 }
 
 /**
- * Translates an ACP 1.x form elicitation request (`elicitation/create`, mode `"form"`)
- * into a Paseo `kind: "question"` permission request and maps the user's answer back to
- * an ACP `CreateElicitationResponse` without throwing.
+ * Translates an ACP 1.x form elicitation request (mode `"form"`) into a Paseo
+ * `kind: "question"` permission request and maps the user's answer back to an
+ * elicitation response without throwing.
  */
 export class AcpFormElicitation {
   private constructor(
@@ -623,8 +633,8 @@ export class AcpFormElicitation {
   ) {}
 
   static parse(
-    request: CreateElicitationRequest,
-    options?: { toolName?: string },
+    request: AcpFormElicitationInput,
+    options?: { toolName?: string; title?: string },
   ): AcpFormElicitation | null {
     const formSchema = readFormSchema(request);
     if (!formSchema) return null;
@@ -675,7 +685,12 @@ export class AcpFormElicitation {
     }
 
     const message = nonEmpty(request.message);
-    const title = resolveFormTitle(requestedSchema.title, message, questions);
+    const title = resolveFormTitle({
+      explicitTitle: options?.title,
+      schemaTitle: requestedSchema.title,
+      message,
+      questions,
+    });
 
     return new AcpFormElicitation(
       {
@@ -689,7 +704,7 @@ export class AcpFormElicitation {
     );
   }
 
-  respond(response: ProviderPermissionResponse): CreateElicitationResponse {
+  respond(response: ProviderPermissionResponse): AcpFormElicitationResponse {
     if (response.behavior === "deny") return { action: "decline" };
     const answers = readAnswers(response);
     const entries: Array<[string, ElicitationContentValue]> = [];

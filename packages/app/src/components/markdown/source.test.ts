@@ -276,4 +276,39 @@ describe("markdown matcher patterns", () => {
     expect(check("https")("src/ENG-2.ts")).toBe(false);
     expect(check("https")("http://localhost/x")).toBe(false);
   });
+
+  it.each(["host", "https"] as const)(
+    "reuses builtInLinkPattern and isBuiltInLink across distinct %s messages with the same config",
+    (destinations) => {
+      const options = { destinations, forgeReferencePattern };
+      const first = prepareMarkdownSource("First message with ENG-1", undefined, options);
+      const second = prepareMarkdownSource("Second message with ENG-2", undefined, options);
+      const uncached = prepareMarkdownSource("Streaming message", undefined, {
+        ...options,
+        cache: false,
+      });
+
+      expect(second.isBuiltInLink).toBe(first.isBuiltInLink);
+      expect(second.builtInLinkPattern).toBe(first.builtInLinkPattern);
+      expect(uncached.isBuiltInLink).toBe(first.isBuiltInLink);
+      expect(uncached.builtInLinkPattern).toBe(first.builtInLinkPattern);
+      // Keep the pattern pure ASCII so V8 stores a 1-byte Latin-1 string instead of UTF-16.
+      expect(Array.from(first.builtInLinkPattern).every((ch) => ch.charCodeAt(0) <= 0x7f)).toBe(
+        true,
+      );
+    },
+  );
+
+  it("keeps Korean particle filename matching intact with escaped ASCII patterns", () => {
+    const recognize = (text: string) => {
+      const { text: pattern } = prepareMarkdownSource(text).linkRecognition;
+      return Array.from(text.matchAll(pattern), (match) => match[0]);
+    };
+
+    expect(recognize("docs/guide.md에서 확인하세요")).toEqual(["docs/guide.md"]);
+    expect(recognize("docs/guide.md에는 예시가 있습니다")).toEqual(["docs/guide.md"]);
+    expect(recognize("/repo/docs/guide.md입니다")).toEqual(["/repo/docs/guide.md"]);
+    expect(recognize("docs/guide.md이다")).toEqual(["docs/guide.md"]);
+    expect(recognize("docs/guide.md한글")).toEqual([]);
+  });
 });

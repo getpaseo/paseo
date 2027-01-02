@@ -147,11 +147,18 @@ describe("resolveCodexSkillMentions", () => {
       mimeType: "image/png",
       data: "AAAA",
     };
+    const imagePaths: AgentPromptContentBlock = {
+      type: "text",
+      mimeType: "text/plain",
+      contextKind: "image_paths",
+      text: "<paseo-image-paths>\nOriginal image paths (in order):\n1. /uploads/marker-skill/docs/photo.png\n</paseo-image-paths>",
+    };
     const blocks: AgentPromptContentBlock[] = [
       chatHistory,
       { type: "text", text: "Please run /marker-skill on /docs/api.md." },
       image,
       textAttachment,
+      imagePaths,
     ];
 
     const result = resolveCodexSkillMentions(blocks, SKILLS);
@@ -163,7 +170,9 @@ describe("resolveCodexSkillMentions", () => {
         { type: "text", text: "Please run $marker-skill on /docs/api.md." },
         image,
         textAttachment,
+        imagePaths,
       ],
     });
+    expect(hasCodexSkillMentionCandidate([image, imagePaths])).toBe(false);
   });
 });

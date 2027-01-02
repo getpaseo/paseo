@@ -1594,38 +1594,54 @@ test("archive and delete replies retain their historical names and reach only th
   }
 });
 
-test("a delete that cannot remove the agent's history fails and leaves the agent usable", async () => {
-  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
-  const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  // A second connection to the daemon's database makes the history delete fail.
-  const database = new DatabaseSync(path.join(daemon.paseoHome, "paseo.db"));
-  try {
-    await admin.connect();
-    const agent = await admin.createAgent({ provider: "codex", cwd: daemon.workDir });
-    database.exec(`CREATE TRIGGER refuse_history_delete BEFORE DELETE ON timeline_scopes
-      BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
+test.each(["timeline_scopes", "agents"])(
+  "a delete that fails on %s preserves history and leaves the agent usable",
+  async (table) => {
+    const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+    const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    const database = new DatabaseSync(path.join(daemon.paseoHome, "paseo.db"));
+    try {
+      await admin.connect();
+      const agent = await admin.createAgent({ provider: "codex", cwd: daemon.workDir });
+      const manager = daemon.daemon.agentManager;
+      await admin.updateAgent(agent.id, { name: "Original", labels: { original: "yes" } });
+      await manager.appendTimelineItem(agent.id, { type: "assistant_message", text: "Saved" });
+      await manager.flush();
+      const readStored = () =>
+        withHomeAgentStorage(daemon.paseoHome, (storage) => storage.get(agent.id));
+      const before = await readStored();
+      database.exec(`CREATE TRIGGER refuse_delete BEFORE DELETE ON ${table}
+        BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
 
-    await expect(admin.deleteAgent(agent.id)).rejects.toThrow("disk I/O error");
-    const afterFailure = await admin.fetchAgents();
-    expect(afterFailure.entries.map((entry) => entry.agent.id)).toEqual([agent.id]);
+      await expect(admin.deleteAgent(agent.id)).rejects.toThrow("disk I/O error");
+      const afterFailure = await admin.fetchAgents();
+      expect(afterFailure.entries.map((entry) => entry.agent.id)).toEqual([agent.id]);
+      expect(await readStored()).toEqual(before);
+      expect(await manager.getLastAssistantMessage(agent.id)).toBe("Saved");
 
-    await admin.updateAgent(agent.id, { name: "After the failed delete" });
-    // A fresh reader of the database sees only what reached disk.
-    const stored = await withHomeAgentStorage(daemon.paseoHome, (storage) => storage.get(agent.id));
-    expect(stored?.title).toBe("After the failed delete");
+      await admin.updateAgent(agent.id, {
+        name: "After the failed delete",
+        labels: { retry: "ok" },
+      });
+      expect(await readStored()).toMatchObject({
+        title: "After the failed delete",
+        labels: { original: "yes", retry: "ok" },
+      });
 
-    database.exec("DROP TRIGGER refuse_history_delete");
-    await admin.deleteAgent(agent.id);
-    expect((await admin.fetchAgents()).entries).toEqual([]);
-    expect(
-      database.prepare("SELECT agent_id FROM timeline_scopes WHERE agent_id = ?").all(agent.id),
-    ).toEqual([]);
-  } finally {
-    database.close();
-    await admin.close();
-    await daemon.close();
-  }
-});
+      database.exec("DROP TRIGGER refuse_delete");
+      await admin.deleteAgent(agent.id);
+      expect((await admin.fetchAgents()).entries).toEqual([]);
+      expect(await readStored()).toBeNull();
+      expect(
+        database.prepare("SELECT agent_id FROM timeline_scopes WHERE agent_id = ?").all(agent.id),
+      ).toEqual([]);
+    } finally {
+      database.close();
+      await admin.close();
+      await daemon.close();
+    }
+  },
+);
 
 test("Hub bootstrap sends its server ID before the producer's synchronous snapshot", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });

@@ -15,6 +15,7 @@ const legacySession = z.object({
   version: z.literal(1),
   data: z.object({ conversationId: z.string().min(1) }),
 });
+
 const systemPromptCapability = z.object({
   antigravity: z.object({ systemPrompt: z.object({ append: z.literal(true) }) }),
 });
@@ -70,10 +71,13 @@ const antigravity: AcpTransformer = {
   sessionOpen({ persistence, systemPrompt, agentMetadata }) {
     // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
     const saved = legacySession.safeParse(persistence);
+    // agy retains the creation-time system prompt on session/load, so only append on fresh opens.
     return {
       sessionId: saved.success ? saved.data.data.conversationId : undefined,
       metadata:
-        systemPrompt && systemPromptCapability.safeParse(agentMetadata).success
+        !persistence &&
+        systemPrompt?.trim() &&
+        systemPromptCapability.safeParse(agentMetadata).success
           ? { antigravity: { systemPrompt: { append: systemPrompt } } }
           : undefined,
     };

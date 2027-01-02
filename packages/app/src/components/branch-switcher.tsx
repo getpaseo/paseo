@@ -6,7 +6,6 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { Theme } from "@/styles/theme";
 import { Combobox, ComboboxItem, type ComboboxProps } from "@/components/ui/combobox";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-context";
 import { useBranchSwitcher } from "@/hooks/use-branch-switcher";
@@ -107,23 +106,16 @@ export function BranchSwitcher({
 
   return (
     <View ref={anchorRef} collapsable={false} style={styles.anchor}>
-      <Tooltip delayDuration={300} enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild>
-          <ToolbarLabelSelectTrigger
-            testID={testID}
-            variant="title"
-            label={label}
-            open={isOpen}
-            disabled={!isConnected}
-            onPress={handleOpen}
-            accessibilityRole="button"
-            accessibilityLabel={accessibilityLabel}
-          />
-        </TooltipTrigger>
-        <TooltipContent side="bottom">
-          <Text style={styles.tooltipText}>{t("branchSwitcher.triggerTooltip")}</Text>
-        </TooltipContent>
-      </Tooltip>
+      <ToolbarLabelSelectTrigger
+        testID={testID}
+        variant="title"
+        label={label}
+        open={isOpen}
+        disabled={!isConnected}
+        onPress={handleOpen}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+      />
       <Combobox
         options={branchOptions}
         value={currentBranchName ?? ""}
@@ -154,8 +146,4 @@ const styles = StyleSheet.create((theme) => ({
   },
   footer: { padding: theme.spacing[3], gap: theme.spacing[2] },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
-  tooltipText: {
-    color: theme.colors.popoverForeground,
-    fontSize: theme.fontSize.sm,
-  },
 }));

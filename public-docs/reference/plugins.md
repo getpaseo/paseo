@@ -83,10 +83,10 @@ The required root manifest is `paseo-plugin.json`:
 | Field          | Required | Behavior                                                                                                                                                                        |
 | -------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `id`           | Yes      | Default installation ID.                                                                                                                                                        |
-| `name`         | No       | Non-empty display name for the registry, the website, your row in **Settings → Plugins**, and your settings header. Without it, Paseo shows the ID.                             |
+| `name`         | No       | Non-empty display name for the registry, the website, your row in **Plugins**, and your settings header. Without it, Paseo shows the ID.                                        |
 | `icon`         | No       | Relative path to a PNG inside the plugin package.                                                                                                                               |
 | `media`        | No       | Array of default (English) image or video paths inside the package, or HTTPS URLs. Capture screenshots in English (**Settings → Language → English**). An empty array is valid. |
-| `description`  | No       | Non-empty summary shown below the plugin name in **Settings → Plugins**.                                                                                                        |
+| `description`  | No       | Non-empty summary shown below the plugin name in **Plugins**.                                                                                                                   |
 | `translations` | No       | Localized `name`, `description`, and `media` in other languages, read by the registry and ignored by Paseo. See [other languages](/docs/plugins/publishing#other-languages).    |
 | `requirements` | No       | Supported Paseo versions, described below.                                                                                                                                      |
 | `build`        | No       | Preparation commands, described in the CLI reference.                                                                                                                           |
@@ -129,7 +129,7 @@ release is incompatible; a minimum alone does not promise protection from future
 The daemon checks its version before installing, running preparation commands, or loading a plugin,
 and checks again on startup, enable, and reload. A rejected update keeps the installed revision.
 Each connected app checks its own version before evaluating client code and shows incompatibility
-in Settings → Plugins. A compatible daemon does not make an older app compatible. A plugin with no
+in **Plugins**. A compatible daemon does not make an older app compatible. A plugin with no
 client entry does not require the connected app to match.
 
 By default `requirements.paseo` applies to both the daemon and the app. Add `requirements.app` to
@@ -288,20 +288,26 @@ Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Use t
 
 ### Cross-platform rules
 
-Client code runs on iOS, Android, and in browsers through React Native Web. A component that works
-in your browser and crashes on a phone is the most common plugin bug. The rules:
+Client code runs on iOS, Android, browsers and Electron (React Native Web), and the native GPUI
+desktop client (macOS, Linux, and Windows). A component that assumes DOM globals crashes on phones
+and on the native desktop client. The rules:
 
-| Do                                                                                                                          | Do not                                                                      |
-| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `View`, `Text`, `Pressable`, `TextInput` from `react-native`; `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` | `<div>`, `<span>`, `<button>`, or any HTML element                          |
-| `style` objects built from `theme.colors` and `layout.compact`                                                              | `className`, CSS strings, or hardcoded colors                               |
-| `onPress`                                                                                                                   | `onClick`, `onMouseEnter`, or other DOM handlers                            |
-| `Linking`, `Clipboard`-style React Native APIs                                                                              | `window`, `document`, `localStorage`, `navigator`, `location` in components |
+| Do                                                                                                                                                      | Do not                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `View`, `Text`, `Pressable`, `TextInput` from `react-native`; `ScrollView`, `FlatList`, `ContextMenu`, `DropdownMenu` from `@getpaseo/plugin/client/ui` | `<div>`, `<span>`, `<button>`, or any HTML element                          |
+| `style` objects built from `theme.colors` and `layout.compact`                                                                                          | `className`, CSS strings, or hardcoded colors                               |
+| `onPress` and host primitives such as `ContextMenu` and `DropdownMenu`                                                                                  | `onClick`, `onMouseEnter`, or hand-rolled `Platform.OS === "web"` menus     |
+| `Linking`, `copyText`, and host UI primitives                                                                                                           | `window`, `document`, `localStorage`, `navigator`, `location` in components |
 
 The scaffold's `tsconfig.json` omits the DOM library. Keep DOM globals out of cross-platform
 components; do not add `/// <reference lib="dom" />` or `"DOM"` to `lib`.
-`layout.platform` carries the same value as React Native's `Platform.OS` for rendering decisions.
-The desktop (Electron) app reports `"web"`.
+
+`layout.platform` reports `"ios"`, `"android"`, or `"web"` (for browsers, Electron, and the native
+GPUI desktop client). React Native's `Platform.OS` reports the underlying runtime instead: `"ios"`,
+`"android"`, `"web"` (browsers and Electron), or `"macos"`, `"linux"`, or `"windows"` on the native
+GPUI desktop client. Because `Platform.OS` is not `"web"` on native desktop, use `layout.compact`
+for responsive layout decisions and use host primitives such as `ContextMenu` and `DropdownMenu`
+instead of branching on `Platform.OS === "web"`.
 
 ### Uncaught errors
 
@@ -481,8 +487,11 @@ configuration and persistence. Providers re-read external state during `session.
 Use `runAcpProvider()` from `@getpaseo/plugin/server/acp` to adapt a command-backed ACP. Add transformer
 hooks for vendor behavior. See [Adapt an ACP agent](/docs/plugins/providers#adapt-an-acp-agent).
 
-In `discover` and `configure`, call `context.request(method, params)` to send an ACP extension
-request. The promise returns a JSON value or rejects with the agent's JSON-RPC error.
+In `discover`, `configure`, `request`, and `steer`, call `context.request(method, params)` to send an
+ACP extension request. The promise returns a JSON value or rejects with the agent's JSON-RPC error.
+See [Handle agent extensions](/docs/plugins/providers#handle-agent-extensions) for the `request`,
+`steer`, and `error` hooks. `error(error, context)` also receives the agent's JSON-RPC
+`context.code` and `context.data`.
 
 In `toolCall`, use `context.mcpServerNames` to recognize servers that Paseo supplied when it opened
 the ACP session. Include an empty-list fallback for older SDK versions or servers configured
@@ -1635,7 +1644,7 @@ const sandbox: PluginLaunchWrap = ["/usr/local/bin/sandbox-run", "--profile", "a
 - The first hook that returns a wrap selects it. A later hook, in the same plugin or a later one, may omit `wrap` or return the same value. A different value fails the operation.
 - A wrap is never saved. Every launch asks the hooks again.
 - A host that predates `wrap` rejects the field, so the operation fails instead of running unwrapped.
-- To make a wrap plugin fail closed across startup and runtime crashes, mark it as [required](#required-plugins) in **Settings → Plugins** or with `paseo plugin require <id>`.
+- To make a wrap plugin fail closed across startup and runtime crashes, mark it as [required](#required-plugins) on its **Plugins** page or with `paseo plugin require <id>`.
 
 Each hook section below lists what its wrap covers.
 
@@ -3030,6 +3039,123 @@ the modal. Dismissal calls `onOpenChange(false)`; the plugin must update `open` 
 Modal children keep the plugin runtime context. `usePaseo`, `useRpc`, `useWorkspace`, and
 `useAgent` work inside them.
 
+### ContextMenu and DropdownMenu
+
+Import `ContextMenu` and `DropdownMenu` from `@getpaseo/plugin/client/ui` for declarative menus
+that work across browsers, Electron, native GPUI desktop, iOS, and Android without platform
+branches.
+
+- `ContextMenu` opens a cursor-anchored popover on right-click on wide desktop layouts and a bottom
+  sheet on compact layouts (long-press on touch native).
+- `DropdownMenu` opens a trigger-anchored popover on press on wide desktop layouts and a bottom
+  sheet on compact layouts.
+
+Pass a lazy `items` builder function (`() => readonly MenuEntry[]`). Paseo calls `items()` only
+while the menu is open, so closed rows allocate nothing. While open, Paseo keys rows and submenus
+by `id` and dispatches `onPress` through the latest entry, so background updates keep submenu
+navigation intact.
+
+Share one `getItems` builder between a row's `ContextMenu` and its trailing `DropdownMenu`:
+
+```tsx
+import { usePaseo, useWorkspace, type WorkspaceRef } from "@getpaseo/plugin/client";
+import {
+  ContextMenu,
+  DropdownMenu,
+  Icon,
+  useToast,
+  type MenuEntry,
+} from "@getpaseo/plugin/client/ui";
+import { Pressable, Text, View } from "react-native";
+
+function WorkspaceRow({ reference }: { reference: WorkspaceRef }) {
+  const workspace = useWorkspace(reference);
+  const paseo = usePaseo();
+  const toast = useToast();
+  if (!workspace) return null;
+
+  const title = workspace.title ?? workspace.name;
+  const getItems = (): readonly MenuEntry[] => [
+    {
+      kind: "item",
+      id: "pin",
+      title: workspace.pinnedAt ? "Unpin" : "Pin",
+      icon: "Pin",
+      checked: Boolean(workspace.pinnedAt),
+      onPress: async () => {
+        await paseo.workspaces.ref(reference).setPinned(!workspace.pinnedAt);
+      },
+    },
+    {
+      kind: "menu",
+      id: "labels",
+      title: "Labels",
+      icon: "Tag",
+      items: ["Inbox", "Later"].map((label) => ({
+        kind: "item",
+        id: `label-${label}`,
+        title: label,
+        checked: workspace.labels.includes(label),
+        onPress: async () => {
+          const assigned = !workspace.labels.includes(label);
+          await paseo.workspaces.ref(reference).setLabel(label, { assigned });
+          toast.show(assigned ? `Added "${label}"` : `Removed "${label}"`, { variant: "success" });
+        },
+      })),
+    },
+    { kind: "separator", id: "sep-danger" },
+    {
+      kind: "item",
+      id: "archive",
+      title: "Archive",
+      icon: "Archive",
+      tone: "danger",
+      onPress: async () => {
+        const result = await paseo.workspaces.ref(reference).archive();
+        if (!result.archivedAt) {
+          toast.error(result.error ?? `Could not archive "${title}"`);
+        }
+      },
+    },
+  ];
+
+  return (
+    <ContextMenu title={title} items={getItems}>
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        <Text style={{ flex: 1 }}>{title}</Text>
+        <DropdownMenu title={title} items={getItems}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${title}`}>
+            <Icon name="Ellipsis" size={14} />
+          </Pressable>
+        </DropdownMenu>
+      </View>
+    </ContextMenu>
+  );
+}
+```
+
+Both `ContextMenu` and `DropdownMenu` accept the same props:
+
+| Prop       | Type                         | Required | Behavior                                                         |
+| ---------- | ---------------------------- | -------- | ---------------------------------------------------------------- |
+| `title`    | `string`                     | No       | Header shown on compact bottom sheets. Ignored on wide popovers. |
+| `items`    | `() => readonly MenuEntry[]` | Yes      | Lazy builder called only while the menu is open.                 |
+| `disabled` | `boolean`                    | No       | Prevents opening the menu when `true`.                           |
+| `children` | `ReactNode`                  | Yes      | Trigger content.                                                 |
+
+Each `MenuEntry` is one of four discriminated shapes:
+
+| `kind`        | Fields                                                                                                          | Behavior                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `"item"`      | `id`, `title`, `onPress()`, optional `icon`, `tone` (`"default" \| "danger"`), `checked`, `disabled`, `visible` | Action row. Rejected promises from `onPress` surface as error toasts.          |
+| `"menu"`      | `id`, `title`, `items: readonly MenuEntry[]`, optional `icon`, `disabled`, `visible`                            | Nested submenu (flyout on wide layouts, pushed page on sheets).                |
+| `"label"`     | `id`, `title`                                                                                                   | Non-interactive section heading.                                               |
+| `"separator"` | `id`                                                                                                            | Divider line. Leading, trailing, and adjacent dividers collapse automatically. |
+
+If `items()` returns an empty array (or no visible entries remain), the menu does not open. Custom
+icon components and menu actions keep the plugin runtime context (`usePaseo`, `useToast`,
+`useSettings`, `useRpc`) across desktop popovers and compact bottom sheets.
+
 ### Scrolling
 
 Import `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` where a React Native scroller
@@ -3666,8 +3792,7 @@ Themes need a host that supports them. A client released before `addTheme` canno
 ## Settings screens
 
 Register a component with `client.addSettingsScreen({ id, title, icon, Component })` in
-`index.client.tsx`. Your plugin's row in **Settings → Plugins** on that host then shows a settings
-button (cog) that opens your first screen. When you register several screens, the settings page shows
+`index.client.tsx`. Your plugin's page in **Plugins** then shows your first screen inline. When you register several screens, the settings page shows
 one tab per screen, labeled with its `title` and `icon`, in registration order. With one screen there
 are no tabs. The page header shows your manifest `name`, or your plugin ID when you leave `name`
 out; it never includes a screen title. `id` is unique within the installation; `icon` is any [icon](#icons) form. Registration returns an
@@ -5717,7 +5842,8 @@ before the plugin subprocess starts. Paseo also captures output emitted during i
 handlers, cleanup, and process failure. Protocol traffic uses a separate channel, so `console.log()`
 cannot corrupt plugin RPCs.
 
-Open **Settings → Plugins → Logs** for the plugin, or inspect the same recent tail from the daemon
+Open the plugin in **Plugins** and select **Logs** from its **⋯** menu (or from the target host
+row's **⋯** menu under **Hosts** when multiple hosts are configured), or inspect the same recent tail from the daemon
 CLI:
 
 ```bash
@@ -5838,7 +5964,8 @@ reports `failed` because the plugin is absent from the runtime catalog until its
 
 ## Plugin sources
 
-Paste one of these source identifiers into **Settings → Plugins**, or pass it to
+Paste one of these source identifiers into **Install from source** in the **Plugins** screen's
+**⋯** menu, or pass it to
 `paseo plugin install`. `paseo plugin add <source>` and `paseo plugin install <source>` are aliases.
 The CLI resolves relative directory paths from your current working directory and expands `~`
 to your local home directory, preserving any `:plugin/path` suffix. With `--host`, use an absolute
@@ -6011,15 +6138,16 @@ output; with the global `--host` option, execution is on that daemon host.
 Run `npm run typecheck` before install or reload. Manage plugin source entries with the CLI or
 Settings; see [Plugin sources](#plugin-sources) for install syntax.
 
-The daemon-wide **Enable plugins** switch lives under **Settings → Plugins**. A configured plugin remains `disabled` until that switch and the plugin's own enabled state are both on.
+The daemon-wide **Enable plugins** action lives in the **⋯** menu on the **Plugins** screen (labelled **Enable plugins on `<host>`** when multiple hosts are configured). A configured plugin remains `disabled` until that switch and the plugin's own enabled state are both on.
 
 The switch is the root `pluginsEnabled` field in `config.json`. After changing it, run `paseo reload --json`. Enabling starts every configured plugin whose own `enabled` value is not `false`; disabling tears down all plugins. No daemon restart is required. Manual edits to plugin source entries are not reloaded; use the plugin lifecycle commands for those.
 
 ## Required plugins
 
 Mark an installed, running plugin as required when the daemon must not run without it, such as a
-launch-wrap sandbox plugin. Open the plugin's three-dot menu under **Settings → Plugins** and
-toggle **Required**, run `paseo plugin require <id>`, or add `"required": true` to its entry under
+launch-wrap sandbox plugin. Open the plugin in **Plugins**, open its **⋯** menu (or the target
+host row's **⋯** menu under **Hosts** when multiple hosts are configured), and select
+**Mark required**, run `paseo plugin require <id>`, or add `"required": true` to its entry under
 `plugins` in `config.json`.
 
 To install and require a plugin in one step, run `paseo plugin install <source> --require`. A host

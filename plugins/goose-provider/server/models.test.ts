@@ -52,6 +52,7 @@ function configContext(request = configuredProviders) {
   const writes: Array<[string, unknown]> = [];
   const context: AcpConfigureContext = {
     sessionId: "goose-session",
+    nativeSessionId: "native-goose-session",
     request,
     config: {
       async read() {

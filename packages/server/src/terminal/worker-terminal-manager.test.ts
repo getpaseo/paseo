@@ -61,8 +61,13 @@ import {
 } from "../test-utils/tcp-test-program.js";
 import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 import { recordAccessError } from "./test-utils/record-access-error.js";
-import { prepareTerminalWorkerRuntime } from "./terminal-worker-runtime.js";
+import {
+  prepareTerminalWorkerRuntime,
+  resolveTerminalWorkerEntry,
+} from "./terminal-worker-runtime.js";
+import { writeWindowsSlowStartGate } from "./test-utils/windows-slow-start-preload.js";
 import { makeTerminalWorkerSources } from "./test-utils/terminal-worker-sources.js";
+import { workerFrameCodecSnippet } from "./test-utils/worker-frame-fixture.js";
 import { TerminalCleanupNotConfirmedError } from "./terminal-cleanup-error.js";
 import { readUnconfirmedTerminalCleanup, reapTerminalWorkers } from "./terminal-worker-reaper.js";
 import {
@@ -881,14 +886,20 @@ it("does not surface fire-and-forget send timeouts as unhandled rejections", asy
 
 it("injects terminal id and Paseo CLI PATH without legacy hook env vars", async () => {
   const cwd = createTrackedTempDir("worker-terminal-manager-activity-env-");
-  const envPath = join(cwd, "activity-env.json");
-  manager = await startRealWorkerManager();
+  const cliDir = createTrackedTempDir("worker-terminal-manager-cli-bin-");
+  const cliExecutable = join(cliDir, process.platform === "win32" ? "paseo.cmd" : "paseo");
+  writeFileSync(cliExecutable, "");
+  const previousPaseoCli = process.env.PASEO_CLI;
+  process.env.PASEO_CLI = cliExecutable;
+  try {
+    const envPath = join(cwd, "activity-env.json");
+    manager = await startRealWorkerManager();
 
-  const session = trackTerminal(
-    await manager.createTerminal({
-      workspaceId: "ws-test",
-      cwd,
-      ...nodeTerminalCommand(`
+    const session = trackTerminal(
+      await manager.createTerminal({
+        workspaceId: "ws-test",
+        cwd,
+        ...nodeTerminalCommand(`
         const { writeFileSync, renameSync } = require("node:fs");
         const envPath = ${JSON.stringify(envPath)};
         const pendingPath = envPath + ".tmp";
@@ -906,28 +917,35 @@ it("injects terminal id and Paseo CLI PATH without legacy hook env vars", async 
         renameSync(pendingPath, envPath);
         setInterval(() => {}, 1000);
       `),
-    }),
-  );
+      }),
+    );
 
-  await waitForCondition(() => existsSync(envPath), 10000);
+    await waitForCondition(() => existsSync(envPath), 10000);
 
-  const env = JSON.parse(readFileSync(envPath, "utf8")) as {
-    terminalId?: string;
-    token?: string;
-    url?: string;
-    hookCli?: string;
-    path?: string;
-  };
-  const paseoCliBinDir = resolvePaseoCliBinDir();
-  const paseoCliPath = resolvePaseoCliExecutablePath();
-  expect(paseoCliBinDir).not.toBeNull();
-  expect(paseoCliPath).not.toBeNull();
-  expect(env.terminalId).toBe(session.id);
-  expect(env.token).toBeUndefined();
-  expect(env.url).toBeUndefined();
-  expect(env.hookCli).toBeUndefined();
-  await expect(manager.setTerminalActivity(session.id, "attention")).resolves.toBe(true);
-  expect(env.path?.split(delimiter)[0]).toBe(paseoCliBinDir);
+    const env = JSON.parse(readFileSync(envPath, "utf8")) as {
+      terminalId?: string;
+      token?: string;
+      url?: string;
+      hookCli?: string;
+      path?: string;
+    };
+    const paseoCliBinDir = resolvePaseoCliBinDir();
+    const paseoCliPath = resolvePaseoCliExecutablePath();
+    expect(paseoCliBinDir).toBe(cliDir);
+    expect(paseoCliPath).toBe(cliExecutable);
+    expect(env.terminalId).toBe(session.id);
+    expect(env.token).toBeUndefined();
+    expect(env.url).toBeUndefined();
+    expect(env.hookCli).toBeUndefined();
+    await expect(manager.setTerminalActivity(session.id, "attention")).resolves.toBe(true);
+    expect(env.path?.split(delimiter)[0]).toBe(paseoCliBinDir);
+  } finally {
+    if (previousPaseoCli === undefined) {
+      delete process.env.PASEO_CLI;
+    } else {
+      process.env.PASEO_CLI = previousPaseoCli;
+    }
+  }
 });
 
 it("adopts a detached worker's terminals and keeps them usable", async () => {
@@ -966,7 +984,11 @@ it("adopts a detached worker's terminals and keeps them usable", async () => {
   expect(others).toEqual([]);
   // A connection with the wrong secret is refused and leaves the terminals alone.
   await expect(
-    connectTerminalWorker({ socketPath: record!.socketPath, secret: "not-the-secret" }),
+    connectTerminalWorker({
+      socketPath: record!.socketPath,
+      secret: "not-the-secret",
+      protocolVersion: record!.protocolVersion,
+    }),
   ).rejects.toThrow();
   const messages: string[] = [];
   adopted?.subscribe((message) => {
@@ -1870,48 +1892,51 @@ async function leaveWorkerWithTerminal(
   };
 }
 
-it("keeps protocol 8 terminals usable while draining beside a protocol 9 worker", async () => {
-  const paseoHome = createTemporaryHome();
-  const old = await leaveWorkerWithTerminal(paseoHome, 8);
-  manager = await startRealWorkerManager({ paseoHome });
-  const terminal = manager.getTerminal(old.terminalId);
-  if (!terminal) throw new Error("Previous worker terminal was not adopted");
-  terminal.send({ type: "resize", rows: 6, cols: 40 });
-  expect(await readReplay(manager, terminal.id)).toMatchObject({ state: { rows: 6, cols: 40 } });
-  expect(terminal.getSize()).toMatchObject({ rows: 6, cols: 40 });
+it.each([8, 9])(
+  "keeps legacy v8-framed protocol %i terminals usable while draining beside a protocol 10 neutral worker",
+  async (previousProtocol) => {
+    const paseoHome = createTemporaryHome();
+    const old = await leaveWorkerWithTerminal(paseoHome, previousProtocol);
+    manager = await startRealWorkerManager({ paseoHome });
+    const terminal = manager.getTerminal(old.terminalId);
+    if (!terminal) throw new Error("Previous worker terminal was not adopted");
+    terminal.send({ type: "resize", rows: 6, cols: 40 });
+    expect(await readReplay(manager, terminal.id)).toMatchObject({ state: { rows: 6, cols: 40 } });
+    expect(terminal.getSize()).toMatchObject({ rows: 6, cols: 40 });
 
-  const current = trackTerminal(
-    await manager.createTerminal({
-      workspaceId: "ws-protocol",
-      cwd: old.cwd,
-      title: "Current",
-      ...nodeTerminalCommand("process.stdin.resume();"),
-    }),
-  );
-  expect(await manager.setTerminalTitle(current.id, "Current renamed")).toBe(true);
-  expect(current.getTitle()).toBe("Current renamed");
-  const workers = await workerRecords(paseoHome);
-  expect(workers).toHaveLength(2);
-  expect(
-    workers.map((record) => ({
-      protocolVersion: record.protocolVersion,
-      terminalIds: record.terminals.map((entry) => entry.id),
-    })),
-  ).toEqual(
-    expect.arrayContaining([
-      { protocolVersion: 8, terminalIds: [old.terminalId] },
-      { protocolVersion: 9, terminalIds: [current.id] },
-    ]),
-  );
-  await manager.killTerminalAndWait(old.terminalId);
-  await waitForCondition(
-    async () => (await workerRecords(paseoHome)).every((record) => record.pid !== old.workerPid),
-    10000,
-  );
-  expect(await manager.adoptTerminals()).toBe(1);
-  expect(manager.getTerminal(current.id)).toBe(current);
-  expect(current.getTitle()).toBe("Current renamed");
-});
+    const current = trackTerminal(
+      await manager.createTerminal({
+        workspaceId: "ws-protocol",
+        cwd: old.cwd,
+        title: "Current",
+        ...nodeTerminalCommand("process.stdin.resume();"),
+      }),
+    );
+    expect(await manager.setTerminalTitle(current.id, "Current renamed")).toBe(true);
+    expect(current.getTitle()).toBe("Current renamed");
+    const workers = await workerRecords(paseoHome);
+    expect(workers).toHaveLength(2);
+    expect(
+      workers.map((record) => ({
+        protocolVersion: record.protocolVersion,
+        terminalIds: record.terminals.map((entry) => entry.id),
+      })),
+    ).toEqual(
+      expect.arrayContaining([
+        { protocolVersion: previousProtocol, terminalIds: [old.terminalId] },
+        { protocolVersion: 10, terminalIds: [current.id] },
+      ]),
+    );
+    await manager.killTerminalAndWait(old.terminalId);
+    await waitForCondition(
+      async () => (await workerRecords(paseoHome)).every((record) => record.pid !== old.workerPid),
+      10000,
+    );
+    expect(await manager.adoptTerminals()).toBe(1);
+    expect(manager.getTerminal(current.id)).toBe(current);
+    expect(current.getTitle()).toBe("Current renamed");
+  },
+);
 
 it("hard cuts obsolete worker protocol 6, closing its terminals", async () => {
   const paseoHome = createTemporaryHome();
@@ -1967,7 +1992,9 @@ it("preserves palettes on draining and current terminal workers", async () => {
   expect(manager.getTerminal(draining.terminalId)?.getDefaultColors?.()).toEqual(light);
 
   const workers = await workerRecords(paseoHome);
-  expect(workers.map((record) => record.protocolVersion).sort()).toEqual([8, 9]);
+  expect(
+    workers.map((record) => record.protocolVersion).sort((a, b) => Number(a) - Number(b)),
+  ).toEqual([8, 10]);
 }, 30000);
 
 it("leaves a worker from a newer Paseo running, reports it incompatible, and closes it on a kill stop", async () => {
@@ -2023,6 +2050,7 @@ async function launchDetachedWorkerWithTerminal(
     worker: await connectTerminalWorker({
       socketPath: launched.record.socketPath,
       secret: launched.record.secret,
+      protocolVersion: launched.record.protocolVersion,
     }),
   });
   const session = await worker.createTerminal({
@@ -2675,6 +2703,7 @@ it.each(["replacement", "socket-overflow"] as const)(
         const competitor = await connectTerminalWorker({
           socketPath: record!.socketPath,
           secret: record!.secret,
+          protocolVersion: record!.protocolVersion,
         });
         await waitForCondition(() => !competitor.connected, 10000);
       } else {
@@ -3354,13 +3383,7 @@ async function spawnStrandableWorker(input: {
       "-e",
       `
         const net = require("node:net");
-        const v8 = require("node:v8");
-        function sendFrame(socket, value) {
-          const payload = v8.serialize(value);
-          const header = Buffer.alloc(4);
-          header.writeUInt32BE(payload.length, 0);
-          socket.write(Buffer.concat([header, payload]));
-        }
+        ${workerFrameCodecSnippet(input.protocolVersion)}
         let activeSocket = null;
         const server = net.createServer((socket) => {
           activeSocket = socket;
@@ -3371,7 +3394,7 @@ async function spawnStrandableWorker(input: {
             while (buffer.length >= 4) {
               const len = buffer.readUInt32BE(0);
               if (buffer.length < 4 + len) break;
-              const msg = v8.deserialize(buffer.subarray(4, 4 + len));
+              const msg = decodePayload(buffer.subarray(4, 4 + len));
               buffer = buffer.subarray(4 + len);
               if (msg.type === "hello") {
                 sendFrame(socket, {
@@ -3591,4 +3614,147 @@ it.skipIf(!isPlatform("win32"))(
     }
   },
   30000,
+);
+
+it.runIf(isPlatform("win32"))(
+  "keeps the worker and sibling terminal alive when closing a slow-starting Windows terminal",
+  async () => {
+    const paseoHome = createTemporaryHome();
+    const gate = writeWindowsSlowStartGate({ dir: paseoHome, onlyInWorker: true });
+    const baseEntry = resolveTerminalWorkerEntry({ paseoHome, paseoVersion: "0.0.0-test" });
+    const launched = await launchTerminalWorker({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      entry: { ...baseEntry, execArgv: [...baseEntry.execArgv, "--require", gate.preloadPath] },
+    });
+
+    manager = await startWorkerTerminalManager({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      logger: pino({ level: "silent" }),
+    });
+
+    const sibling = trackTerminal(
+      await manager.createTerminal({
+        workspaceId: "ws-win-slow-close",
+        cwd: paseoHome,
+        ...echoTerminalCommand("sibling:"),
+      }),
+    );
+    await expectEcho(sibling, "sibling:", "before-slow");
+
+    writeFileSync(gate.holdFile, "1");
+    const slow = await manager.createTerminal({
+      workspaceId: "ws-win-slow-close",
+      cwd: paseoHome,
+      ...nodeTerminalCommand("process.stdout.write('slow-ready\\n'); setInterval(() => {}, 1000);"),
+    });
+
+    // Confirm the preload actually held readiness and only the sibling is recorded before close.
+    expect(existsSync(gate.heldFile)).toBe(true);
+    const recordBeforeClose = await readTerminalWorkerRecord(launched.recordPath);
+    expect(recordBeforeClose.terminals.map((entry) => entry.id)).toEqual([sibling.id]);
+
+    await manager.killTerminalAndWait(slow.id, { gracefulTimeoutMs: 200, forceTimeoutMs: 200 });
+    // Explicitly release ConPTY readiness and observe the single deferred console close run.
+    writeFileSync(gate.releaseFile, "1");
+    await waitForCondition(() => existsSync(gate.releasedFile), 5_000);
+    await waitForCondition(() => existsSync(gate.nativeKillFile), 5_000);
+    const nativeKills = readFileSync(gate.nativeKillFile, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean);
+    expect(nativeKills).toHaveLength(1);
+
+    // Worker and sibling must both survive, and the record must remain readable with no dead entry.
+    await expectEcho(sibling, "sibling:", "after-slow-close");
+    const files = await listTerminalWorkerRecords(paseoHome);
+    expect(files.filter((file) => "error" in file)).toEqual([]);
+    const record = await readTerminalWorkerRecord(launched.recordPath);
+    expect(record.pid).toBe(launched.record.pid);
+    expect(record.terminals.map((entry) => entry.id)).toEqual([sibling.id]);
+  },
+  60000,
+);
+
+it.runIf(isPlatform("win32"))(
+  "keeps the worker record readable across daemon restart and records the late pid for a slow-starting Windows terminal",
+  async () => {
+    const paseoHome = createTemporaryHome();
+    const gate = writeWindowsSlowStartGate({ dir: paseoHome, onlyInWorker: true });
+    const baseEntry = resolveTerminalWorkerEntry({ paseoHome, paseoVersion: "0.0.0-test" });
+    const launched = await launchTerminalWorker({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      entry: { ...baseEntry, execArgv: [...baseEntry.execArgv, "--require", gate.preloadPath] },
+    });
+
+    const first = await startWorkerTerminalManager({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      logger: pino({ level: "silent" }),
+    });
+    manager = first;
+
+    const sibling = await first.createTerminal({
+      workspaceId: "ws-win-slow-restart",
+      cwd: paseoHome,
+      ...echoTerminalCommand("sibling:"),
+    });
+    await expectEcho(sibling, "sibling:", "ready");
+
+    writeFileSync(gate.holdFile, "1");
+    const slow = await first.createTerminal({
+      workspaceId: "ws-win-slow-restart",
+      cwd: paseoHome,
+      ...echoTerminalCommand("slow:"),
+    });
+
+    // Confirm the slow terminal is actually pending: readiness is held and only sibling is recorded.
+    expect(existsSync(gate.heldFile)).toBe(true);
+    const filesDuringStart = await listTerminalWorkerRecords(paseoHome);
+    expect(filesDuringStart.filter((file) => "error" in file)).toEqual([]);
+    const recordDuringStart = await readTerminalWorkerRecord(launched.recordPath);
+    expect(recordDuringStart.terminals.map((entry) => entry.id)).toEqual([sibling.id]);
+
+    // Restart the daemon while the slow terminal is still held pending its pid.
+    await first.detach();
+    const second = await startWorkerTerminalManager({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      logger: pino({ level: "silent" }),
+    });
+    manager = second;
+
+    const adopted = await second.getTerminals(paseoHome, { workspaceId: "ws-win-slow-restart" });
+    expect(adopted.map((session) => session.id).sort()).toEqual([sibling.id, slow.id].sort());
+
+    // Release startup and verify the slow terminal's real positive pid is recorded into <pid>.json.
+    writeFileSync(gate.releaseFile, "1");
+    await waitForCondition(() => existsSync(gate.releasedFile), 5_000);
+    await waitForCondition(async () => {
+      const updated = await readTerminalWorkerRecord(launched.recordPath);
+      const entry = updated.terminals.find((item) => item.id === slow.id);
+      return entry !== undefined && entry.pid > 0;
+    }, 10_000);
+
+    const adoptedSibling = second.getTerminal(sibling.id)!;
+    const adoptedSlow = second.getTerminal(slow.id)!;
+    await expectEcho(adoptedSibling, "sibling:", "after-restart");
+    await expectEcho(adoptedSlow, "slow:", "after-late-start");
+
+    // A second daemon restart after late pid recording also adopts cleanly.
+    await second.detach();
+    const third = await startWorkerTerminalManager({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      logger: pino({ level: "silent" }),
+    });
+    manager = third;
+    const adoptedAgain = await third.getTerminals(paseoHome, {
+      workspaceId: "ws-win-slow-restart",
+    });
+    expect(adoptedAgain.map((session) => session.id).sort()).toEqual([sibling.id, slow.id].sort());
+  },
+  60000,
 );

@@ -231,21 +231,7 @@ export function createElectronWindowChromeHost(
       if (typeof win?.updateChrome !== "function") {
         return;
       }
-      const electronUpdate = {
-        ...(update.backgroundColor !== undefined
-          ? { backgroundColor: update.backgroundColor }
-          : {}),
-        ...(update.trafficLightOffsetY !== undefined
-          ? { trafficLightOffsetY: update.trafficLightOffsetY }
-          : {}),
-      };
-      if (
-        electronUpdate.backgroundColor === undefined &&
-        electronUpdate.trafficLightOffsetY === undefined
-      ) {
-        return;
-      }
-      await win.updateChrome(electronUpdate);
+      await win.updateChrome(update);
     },
   };
 }

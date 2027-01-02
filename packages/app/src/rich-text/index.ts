@@ -24,6 +24,7 @@ export type {
   PromptPaste,
   PromptPastedFile,
   PromptReplaceOptions,
+  PromptReservedKey,
   PromptSelection,
   PromptSnapshot,
   PromptTextProps,

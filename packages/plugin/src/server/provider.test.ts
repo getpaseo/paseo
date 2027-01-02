@@ -289,9 +289,23 @@ describe("Provider protocol evolvability", () => {
       sessionId: "session-1",
       request: { id: "permission-1", name: "mcp_test_mcp_echo_ping", kind: "tool", mcp },
     };
+    const nonTurnPermission: ProviderEvent = {
+      type: "session.permission",
+      sessionId: "session-1",
+      turnId: null,
+      request: { id: "permission-child", name: "Bash", kind: "tool" },
+    };
+    const turnPermission: ProviderEvent = {
+      type: "session.permission",
+      sessionId: "session-1",
+      turnId: "turn-1",
+      request: { id: "permission-root", name: "Bash", kind: "tool" },
+    };
 
     expect(ProviderEventSchema.parse(row)).toEqual(row);
     expect(ProviderEventSchema.parse(permission)).toEqual(permission);
+    expect(ProviderEventSchema.parse(nonTurnPermission)).toEqual(nonTurnPermission);
+    expect(ProviderEventSchema.parse(turnPermission)).toEqual(turnPermission);
   });
 
   it("still rejects a malformed event of a known kind", () => {

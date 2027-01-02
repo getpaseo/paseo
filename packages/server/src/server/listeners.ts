@@ -69,6 +69,10 @@ export function formatListenTarget(listenTarget: ListenTarget | null): string | 
   return listenTarget.path;
 }
 
+export function parseMainListenTarget(listen: string): ListenTarget {
+  return parseListenString(splitListen(listen)[0]);
+}
+
 export function splitListen(listen: string): [main: string, ...extras: string[]] {
   if (parseSocketTarget(listen)) return [listen];
   const [main = "", ...extras] = listen.split(",").map((entry) => entry.trim());

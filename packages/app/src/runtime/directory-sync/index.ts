@@ -624,6 +624,20 @@ export class DirectorySync {
     return this.agents.acceptFetched(fetched);
   }
 
+  /**
+   * Fetches a timeline page with in-flight deduplication without touching agent or permission
+   * state or persisting a checkpoint. Used for speculative reads where applying a stale snapshot
+   * on click could overwrite newer live approvals.
+   */
+  async prefetchTimeline(
+    agentId: string,
+    request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+    options?: TimelineReadOptions,
+  ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
+    const { client } = this.requireOnline();
+    return fetchAgentTimelineOnce(client, agentId, request, options);
+  }
+
   async fetchTimeline(
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],

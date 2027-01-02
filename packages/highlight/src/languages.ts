@@ -10,7 +10,6 @@ type Language = () => string;
 const named = (name: string): Language => {
   return () => name;
 };
-const makefile = named("makefile");
 
 const registry = createLanguageRegistry({
   byExtension: {
@@ -20,8 +19,6 @@ const registry = createLanguageRegistry({
   byFilename: FILENAME_ALIAS_NAMES.byFilename,
   byFilenameIgnoringCase: {
     ...FILENAME_ALIAS_NAMES.byFilenameIgnoringCase,
-    makefile,
-    gnumakefile: makefile,
     justfile: named("just"),
   },
 });

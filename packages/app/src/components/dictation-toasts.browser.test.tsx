@@ -3,6 +3,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it } from "vitest";
+import type { DictationAudioInputFallback } from "@/audio";
 import { DictationToasts } from "@/components/dictation-toasts";
 import type { DismissToast, ToastApi } from "@/components/toast-host";
 import { ToastProvider, useToast } from "@/contexts/toast-context";
@@ -213,5 +214,28 @@ describe("DictationToasts", () => {
     await act(() => store.saveRecording("A"));
     expect(toastTexts()).toEqual(["Could not save recording"]);
     expect(dictationStatusOf(store, "A")).toBe("failed");
+  });
+
+  it("reports warning toasts when a chosen microphone disconnects or fails to connect", async () => {
+    let emitFallback: ((fallback: DictationAudioInputFallback) => void) | null = null;
+    const mounted = mountToasts(createFakeDictationDaemon(), {
+      subscribeInputFallback: (listener) => {
+        emitFallback = listener;
+        return () => {
+          emitFallback = null;
+        };
+      },
+    });
+
+    // Ignored when no dictation is active.
+    act(() => emitFallback?.({ reason: "disconnected", deviceName: "Pixel Buds Pro 2" }));
+    expect(toastTexts()).toEqual([]);
+
+    await start(mounted);
+    act(() => emitFallback?.({ reason: "disconnected", deviceName: "Pixel Buds Pro 2" }));
+    expect(toastTexts()).toEqual(["Switched to phone microphone"]);
+
+    act(() => emitFallback?.({ reason: "connect_failed", deviceName: "Pixel Buds Pro 2" }));
+    expect(toastTexts()).toEqual(["Could not connect to Pixel Buds Pro 2"]);
   });
 });

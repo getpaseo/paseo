@@ -20,6 +20,7 @@ import {
   type AgentPersistenceHandle,
   type AgentPromptContentBlock,
   type AgentPromptInput,
+  type ImagePathsAttachment,
   type AgentProvider,
   type AgentProviderNotice,
   type AgentRunOptions as ProtocolAgentRunOptions,
@@ -67,6 +68,7 @@ export type {
   AgentPersistenceHandle,
   AgentPromptContentBlock,
   AgentPromptInput,
+  ImagePathsAttachment,
   AgentProvider,
   AgentProviderNotice,
   AgentRunResult,
@@ -601,6 +603,11 @@ export interface AgentSession {
     options?: { timelineOwner: true },
   ): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
+  /**
+   * Child events this session's load replayed, as history rather than live activity.
+   * Reading them consumes nothing.
+   */
+  replayedSubagents?(): Extract<AgentStreamEvent, { type: "provider_subagent" }>[];
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
   getAvailableModes(): Promise<AgentMode[]>;
   getCurrentMode(): Promise<string | null>;

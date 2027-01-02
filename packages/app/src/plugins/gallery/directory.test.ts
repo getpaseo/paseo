@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { PluginListing, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
 import {
+  directoryAvailability,
   directoryFailures,
   directoryReader,
   knownIndexes,
   mergeDirectories,
   type HostDirectory,
 } from "./directory";
+import { pluginHost } from "./plugin-hosts.fixtures";
 
 function listing(id: string, name = id): PluginListing {
   return {
@@ -89,6 +91,93 @@ describe("directoryFailures", () => {
     ]);
     expect(mergeDirectories(knownIndexes(directories))!.plugins).toHaveLength(3);
   });
+
+  it("suppresses legacy read denials while keeping other errors", () => {
+    const directories: HostDirectory[] = [
+      {
+        serverId: "legacy-collab",
+        pending: false,
+        error: "Session is not authorized for plugin.registry.list.request",
+        legacyReadDenied: true,
+      },
+      {
+        serverId: "owner-denied",
+        pending: false,
+        error: "Denied",
+      },
+      {
+        serverId: "collab-network",
+        pending: false,
+        error: "Network error",
+      },
+    ];
+    expect(directoryFailures(directories)).toEqual([
+      { serverId: "owner-denied", error: "Denied" },
+      { serverId: "collab-network", error: "Network error" },
+    ]);
+  });
+});
+
+describe("directoryAvailability", () => {
+  it("reports available when any host has an index, is pending, or has a real error", () => {
+    const collab = pluginHost("collab", [], { canManage: false });
+    const owner = pluginHost("owner");
+    expect(directoryAvailability([collab], [{ serverId: "collab", pending: true }])).toBe(
+      "available",
+    );
+    expect(
+      directoryAvailability([collab], [{ serverId: "collab", pending: false, index: main }]),
+    ).toBe("available");
+    expect(
+      directoryAvailability(
+        [collab, owner],
+        [
+          {
+            serverId: "collab",
+            pending: false,
+            error: "Denied",
+            legacyReadDenied: true,
+          },
+          { serverId: "owner", pending: false, error: "500" },
+        ],
+      ),
+    ).toBe("available");
+  });
+
+  it("reports requiresUpdateForReadAccess when only legacy collaborator hosts deny reads", () => {
+    const collab = pluginHost("collab", [], { canManage: false });
+    const offline = pluginHost("offline", [], { state: "offline", canManage: false });
+    expect(
+      directoryAvailability(
+        [collab, offline],
+        [
+          {
+            serverId: "collab",
+            pending: false,
+            error: "Session is not authorized for plugin.registry.list.request",
+            legacyReadDenied: true,
+          },
+        ],
+      ),
+    ).toBe("requiresUpdateForReadAccess");
+  });
+
+  it("distinguishes loading, unavailable, and genuinely unsupported (< v0.16.0) hosts", () => {
+    const loading = pluginHost("loading", [], { state: "loading" });
+    const connecting = pluginHost("connecting", [], { state: "connecting" });
+    const failed = pluginHost("failed", [], { state: "failed", error: "Boom" });
+    const offline = pluginHost("offline", [], { state: "offline" });
+    const oldReady = pluginHost("old", [], { installs: { listings: false, sources: true } });
+    const ancient = pluginHost("ancient", [], { state: "unsupported" });
+
+    expect(directoryAvailability([loading], [])).toBe("loading");
+    expect(directoryAvailability([connecting], [])).toBe("loading");
+    expect(directoryAvailability([oldReady, loading], [])).toBe("loading");
+    expect(directoryAvailability([failed], [])).toBe("unavailable");
+    expect(directoryAvailability([offline], [])).toBe("unavailable");
+    expect(directoryAvailability([oldReady], [])).toBe("unsupported");
+    expect(directoryAvailability([ancient], [])).toBe("unsupported");
+  });
 });
 
 describe("directoryReader", () => {
@@ -142,5 +231,27 @@ describe("directoryReader", () => {
     const directories = [answered("laptop", main), answered("desk")];
     expect(directoryReader(directories, "acme/unknown")?.serverId).toBe("laptop");
     expect(directoryReader([], "acme/unknown")).toBeUndefined();
+  });
+
+  it("skips legacy denied hosts when choosing a reader for an unknown listing", () => {
+    const directories: HostDirectory[] = [
+      {
+        serverId: "legacy-collab",
+        pending: false,
+        error: "Denied",
+        legacyReadDenied: true,
+      },
+      answered("desk", main),
+    ];
+    expect(directoryReader(directories, "acme/unknown")?.serverId).toBe("desk");
+    expect(directoryReader([directories[0]!], "acme/unknown")).toBeUndefined();
+  });
+
+  it("keeps the first non-denied host as fallback when its index failed to load", () => {
+    const directories: HostDirectory[] = [
+      { serverId: "route-host", pending: false, error: "Index failed" },
+      answered("other", main),
+    ];
+    expect(directoryReader(directories, "acme/unknown")?.serverId).toBe("route-host");
   });
 });

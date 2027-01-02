@@ -65,8 +65,21 @@ fn main() {
                 .collect::<String>()
         ),
     };
+    let url_schemes = desktop_json["urlSchemes"]
+        .as_array()
+        .map(|schemes| {
+            schemes
+                .iter()
+                .filter_map(|scheme| scheme.as_str())
+                .map(str::trim)
+                .filter(|scheme| !scheme.is_empty())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
     println!("cargo:rustc-env=RN_GPUI_APP_NAME={app_name}");
     println!("cargo:rustc-env=RN_GPUI_APP_ID={app_id}");
+    println!("cargo:rustc-env=RN_GPUI_URL_SCHEMES={url_schemes}");
     // Only a debug build names the bundle it was developed against. A release
     // binary must find the bundle beside its own executable, because the path
     // baked in here is where this machine happened to build it — and on the
