@@ -418,19 +418,16 @@ function runWorker(argv: string[]): void {
     ]);
   }
 
-  // A terminal enters the record with its program's birth time, so cleanup can tell the
-  // program from a later process that reuses its pid. A program that already exited needs no
-  // entry. One whose birth time cannot be read is recorded without it: it still runs, and
-  // cleanup never signals it.
-  async function recordTerminalProgram(session: LocalTerminalSession): Promise<void> {
-    if (session.getExitInfo()) return;
-    // The manager drops a session as soon as its program exits, so only a live one has a pid.
-    const pid = manager.getTerminalProcessId(session.id);
-    if (pid === null) {
-      throw new Error(`Terminal ${session.id} has no program pid`);
-    }
+  function isTerminalRecordable(session: LocalTerminalSession): boolean {
+    return !exiting && sessionsById.has(session.id) && !session.isClosing;
+  }
+
+  async function publishTerminalProgramPid(
+    session: LocalTerminalSession,
+    pid: number,
+  ): Promise<void> {
     const inspection = inspector.reportsBirthTimes ? await inspector.inspect(pid) : null;
-    if (inspection?.status === "not-found" || session.getExitInfo()) {
+    if (inspection?.status === "not-found" || !isTerminalRecordable(session)) {
       return;
     }
     const startedAt = inspection?.status === "alive" ? inspection.snapshot.startedAt : null;
@@ -452,6 +449,41 @@ function runWorker(argv: string[]): void {
       ],
     };
     await persistRecord();
+  }
+
+  async function recordLateStartedTerminal(session: LocalTerminalSession): Promise<void> {
+    try {
+      await session.started;
+      if (!isTerminalRecordable(session)) {
+        return;
+      }
+      const pid = session.pid;
+      if (pid === null) {
+        return;
+      }
+      await publishTerminalProgramPid(session, pid);
+    } catch (error: unknown) {
+      if (!exiting) {
+        console.error(`Cannot record late-started terminal ${session.id}:`, error);
+      }
+    }
+  }
+
+  // A terminal enters the record with its program's birth time, so cleanup can tell the
+  // program from a later process that reuses its pid. A program that already exited or is
+  // closing needs no entry. On Windows, a slow-starting terminal can return from createTerminal
+  // before node-pty reports its child pid; leave it out of the record until `session.started`
+  // resolves so `<pid>.json` never receives an invalid pid, and record it once started if live.
+  async function recordTerminalProgram(session: LocalTerminalSession): Promise<void> {
+    if (!isTerminalRecordable(session)) {
+      return;
+    }
+    const pid = session.pid;
+    if (pid === null) {
+      void recordLateStartedTerminal(session);
+      return;
+    }
+    await publishTerminalProgramPid(session, pid);
   }
 
   function enqueueCreateTerminalRequest(message: TerminalCreateRequest): Promise<void> {

@@ -118,8 +118,11 @@ export function signalProcessTree(child: TreeKillTarget, signal: NodeJS.Signals)
   }
 
   const pid = child.pid;
-  if (typeof pid !== "number" || pid <= 0) {
+  if (typeof pid !== "number") {
     signalDirectChild(child, signal);
+    return Promise.resolve();
+  }
+  if (!Number.isInteger(pid) || pid <= 0) {
     return Promise.resolve();
   }
 

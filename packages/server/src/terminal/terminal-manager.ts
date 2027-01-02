@@ -126,7 +126,6 @@ export interface LocalTerminalManager extends TerminalManager {
     options: Parameters<TerminalManager["createTerminal"]>[0],
   ): Promise<LocalTerminalSession>;
   getTerminal(id: string): LocalTerminalSession | undefined;
-  getTerminalProcessId(id: string): number | null;
 }
 
 export function createTerminalManager(): LocalTerminalManager {
@@ -406,10 +405,6 @@ export function createTerminalManager(): LocalTerminalManager {
 
     getTerminal(id: string): LocalTerminalSession | undefined {
       return terminalsById.get(id);
-    },
-
-    getTerminalProcessId(id: string): number | null {
-      return terminalsById.get(id)?.pid ?? null;
     },
 
     async replayTerminal(id, options, sink) {

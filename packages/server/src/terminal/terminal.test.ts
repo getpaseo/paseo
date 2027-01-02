@@ -34,6 +34,7 @@ import {
 import { spawnSync } from "node:child_process";
 import * as pty from "node-pty";
 import xterm from "@xterm/headless";
+import { randomUUID } from "node:crypto";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
@@ -47,6 +48,8 @@ import {
   waitForTcpPortFile,
 } from "../test-utils/tcp-test-program.js";
 import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
+import { createTerminalWorkerProcessInspector } from "./terminal-worker-processes.js";
+import { writeWindowsSlowStartGate } from "./test-utils/windows-slow-start-preload.js";
 
 const hasZsh = existsSync("/bin/zsh");
 
@@ -1352,6 +1355,284 @@ describe("killAndWait", () => {
       }
     }
   });
+});
+
+describe.runIf(isPlatform("win32"))("Windows slow-start terminal close", () => {
+  const inspector = createTerminalWorkerProcessInspector();
+
+  async function inspectMarkedProcess(
+    pid: number,
+    marker: string,
+  ): Promise<"matched" | "unknown" | "gone"> {
+    const inspection = await inspector.inspect(pid);
+    if (inspection.status === "not-found") {
+      return "gone";
+    }
+    if (inspection.status === "alive") {
+      if (inspection.snapshot.commandLine === null) {
+        return "unknown";
+      }
+      return inspection.snapshot.commandLine.includes(marker) ? "matched" : "gone";
+    }
+    throw inspection.error;
+  }
+
+  async function assertMarkedProgramStopped(options: {
+    pid: number;
+    marker: string;
+    portFile: string;
+  }): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      const status = await inspectMarkedProcess(options.pid, options.marker);
+      if (status === "gone") {
+        break;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Stubborn late-started program ${options.pid} could not be confirmed stopped (status=${status})`,
+        );
+      }
+      await delay(50);
+    }
+    if (existsSync(options.portFile)) {
+      const port = Number(readFileSync(options.portFile, "utf8"));
+      await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 });
+    }
+  }
+
+  async function cleanupMarkedProgram(options: {
+    pid: number | null;
+    marker: string;
+    portFile: string;
+  }): Promise<void> {
+    if (options.pid !== null && options.pid > 0) {
+      const status = await inspectMarkedProcess(options.pid, options.marker).catch(() => "gone");
+      if (status === "matched") {
+        try {
+          process.kill(options.pid, "SIGKILL");
+        } catch {
+          // already gone
+        }
+      }
+    }
+    if (existsSync(options.portFile)) {
+      const port = Number(readFileSync(options.portFile, "utf8"));
+      if (Number.isInteger(port) && port > 0) {
+        await stopTcpTestProgram(port).catch(() => {});
+      }
+    }
+  }
+
+  it("keeps the caller and sibling terminal alive and closes the console at most once", async () => {
+    const dir = createManagedTempDir("terminal-win-slow-close-");
+    const gate = writeWindowsSlowStartGate({ dir });
+    const script = join(dir, "slow-close.mts");
+    const terminalModule = pathToFileURL(join(import.meta.dirname, "terminal.ts")).href;
+    writeFileSync(
+      script,
+      `import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+       import { setTimeout as delay } from "node:timers/promises";
+       const { createTerminal } = await import(${JSON.stringify(terminalModule)});
+       const sibling = await createTerminal({
+         workspaceId: "ws-test",
+         cwd: ${JSON.stringify(dir)},
+         name: "Sibling",
+         command: process.execPath,
+         args: ["-e", "setInterval(() => {}, 1000)"],
+       });
+       writeFileSync(${JSON.stringify(gate.holdFile)}, "1");
+       const slow = await createTerminal({
+         workspaceId: "ws-test",
+         cwd: ${JSON.stringify(dir)},
+         name: "Slow",
+         command: process.execPath,
+         args: ["-e", "process.stdout.write('ready\\\\n'); setInterval(() => {}, 1000)"],
+       });
+       if (!existsSync(${JSON.stringify(gate.heldFile)})) {
+         throw new Error("Expected slow-start gate to hold ConPTY readiness");
+       }
+       if (slow.pid !== null) {
+         throw new Error("Expected slow-starting terminal pid to be null, got " + String(slow.pid));
+       }
+       // Overlapping closes + short budget that falls through to kill() must not kill pid 0
+       // or call WindowsPtyAgent.kill() twice (0xC0000374).
+       await Promise.all([
+         slow.killAndWait({ gracefulTimeoutMs: 200, forceTimeoutMs: 200 }),
+         slow.killAndWait({ gracefulTimeoutMs: 200, forceTimeoutMs: 200 }),
+       ]);
+       slow.kill();
+       // Explicitly release ConPTY readiness and observe the single deferred console close.
+       writeFileSync(${JSON.stringify(gate.releaseFile)}, "1");
+       await slow.started;
+       const readKills = () =>
+         existsSync(${JSON.stringify(gate.nativeKillFile)})
+           ? readFileSync(${JSON.stringify(gate.nativeKillFile)}, "utf8").trim().split("\\n").filter(Boolean).length
+           : 0;
+       const deadline = Date.now() + 5_000;
+       while (readKills() === 0 && Date.now() < deadline) {
+         await delay(25);
+       }
+       // Allow any duplicate deferred close to fire if the single-close guard were broken.
+       await delay(250);
+       if (sibling.getExitInfo() !== null) {
+         throw new Error("Sibling terminal died during slow-start close");
+       }
+       const nativeKillCount = readKills();
+       if (nativeKillCount !== 1) {
+         throw new Error("Expected exactly 1 native console kill for slow terminal, got " + nativeKillCount);
+       }
+       unlinkSync(${JSON.stringify(gate.holdFile)});
+       await sibling.killAndWait();
+       process.exit(0);`,
+    );
+    const caller = spawnSync(
+      process.execPath,
+      ["--require", gate.preloadPath, "--import", "tsx", script],
+      {
+        cwd: join(import.meta.dirname, "../.."),
+        encoding: "utf8",
+        timeout: 45_000,
+      },
+    );
+    expect(caller.status, `stdout:\n${caller.stdout}\nstderr:\n${caller.stderr}`).toBe(0);
+  }, 60_000);
+
+  async function runStubbornLateStartScenario(
+    phase: "after-timeout" | "during-graceful" | "during-force",
+  ): Promise<void> {
+    const dir = createManagedTempDir(`terminal-win-slow-stubborn-${phase}-`);
+    const gate = writeWindowsSlowStartGate({ dir });
+    const portFile = join(dir, "program.port");
+    const pidFile = join(dir, "late.pid");
+    const marker = `paseo-slow-stubborn-${phase}-${randomUUID()}`;
+    writeFileSync(gate.holdFile, "1");
+    const script = join(dir, `slow-stubborn-${phase}.mts`);
+    const terminalModule = pathToFileURL(join(import.meta.dirname, "terminal.ts")).href;
+    const program = buildTcpTestProgramScript(portFile, {
+      ignoreSighup: true,
+      body: 'process.stdout.write("stubborn-ready\\n");',
+    });
+
+    let closeSnippet: string;
+    if (phase === "after-timeout") {
+      closeSnippet = `
+       await session.killAndWait({ gracefulTimeoutMs: 200, forceTimeoutMs: 200 });
+       if (session.pid !== null) {
+         throw new Error("Expected close to give up before late start, got pid " + String(session.pid));
+       }
+       writeFileSync(${JSON.stringify(gate.releaseFile)}, "1");
+       await session.started;
+       const latePid = session.pid;
+       if (latePid === null || latePid <= 0) {
+         throw new Error("Expected late-started program to report a positive pid, got " + String(latePid));
+       }
+       writeFileSync(${JSON.stringify(pidFile)}, String(latePid));
+       // Give the async late-start tree kill a moment to run before exiting the caller.
+       await delay(1_500);`;
+    } else {
+      const releaseDelayMs = phase === "during-graceful" ? 200 : 600;
+      const gracefulTimeoutMs = phase === "during-graceful" ? 4_000 : 200;
+      const forceTimeoutMs = phase === "during-graceful" ? 1_000 : 4_000;
+      closeSnippet = `
+       // Hold tree termination pending through PTY exit so we can verify killAndWait stays
+       // pending until taskkill completes rather than resolving on the console exit event.
+       writeFileSync(${JSON.stringify(gate.holdTaskkillFile)}, "1");
+       let ptyExited = false;
+       let closeResolved = false;
+       session.onExit(() => {
+         ptyExited = true;
+       });
+       const closePromise = session.killAndWait({
+         gracefulTimeoutMs: ${gracefulTimeoutMs},
+         forceTimeoutMs: ${forceTimeoutMs},
+       });
+       void closePromise.then(() => {
+         closeResolved = true;
+       });
+       const releaseTimer = setTimeout(() => {
+         writeFileSync(${JSON.stringify(gate.releaseFile)}, "1");
+       }, ${releaseDelayMs});
+       const waitDeadline = Date.now() + 8_000;
+       while ((!ptyExited || !existsSync(${JSON.stringify(gate.taskkillStartedFile)})) && Date.now() < waitDeadline) {
+         await delay(25);
+       }
+       clearTimeout(releaseTimer);
+       if (!ptyExited || !existsSync(${JSON.stringify(gate.taskkillStartedFile)})) {
+         throw new Error("Expected PTY exit and held taskkill to start before close resolved (ptyExited=" + ptyExited + ")");
+       }
+       await delay(150);
+       if (closeResolved) {
+         throw new Error("Expected killAndWait to stay pending while late Windows tree kill is in flight");
+       }
+       writeFileSync(${JSON.stringify(gate.releaseTaskkillFile)}, "1");
+       await closePromise;
+       if (!existsSync(${JSON.stringify(gate.taskkillCompletedFile)})) {
+         throw new Error("Expected killAndWait to wait until taskkill completed");
+       }
+       const latePid = session.pid;
+       if (latePid === null || latePid <= 0) {
+         throw new Error("Expected program to start during ${phase}, got pid " + String(latePid));
+       }
+       writeFileSync(${JSON.stringify(pidFile)}, String(latePid));`;
+    }
+
+    writeFileSync(
+      script,
+      `import { existsSync, writeFileSync } from "node:fs";
+       import { setTimeout as delay } from "node:timers/promises";
+       const { createTerminal } = await import(${JSON.stringify(terminalModule)});
+       const session = await createTerminal({
+         workspaceId: "ws-test",
+         cwd: ${JSON.stringify(dir)},
+         name: "SlowStubborn",
+         command: process.execPath,
+         args: ["-e", ${JSON.stringify(program)}, "--", ${JSON.stringify(marker)}],
+       });
+       if (!existsSync(${JSON.stringify(gate.heldFile)})) {
+         throw new Error("Expected slow-start gate to hold ConPTY readiness");
+       }
+       if (session.pid !== null) {
+         throw new Error("Expected slow-starting terminal pid to be null, got " + String(session.pid));
+       }
+       ${closeSnippet}
+       process.exit(0);`,
+    );
+    const caller = spawnSync(
+      process.execPath,
+      ["--require", gate.preloadPath, "--import", "tsx", script],
+      {
+        cwd: join(import.meta.dirname, "../.."),
+        encoding: "utf8",
+        timeout: 45_000,
+      },
+    );
+    let latePid: number | null = null;
+    let stopped = false;
+    try {
+      expect(caller.status, `stdout:\n${caller.stdout}\nstderr:\n${caller.stderr}`).toBe(0);
+      latePid = Number(readFileSync(pidFile, "utf8"));
+      expect(latePid).toBeGreaterThan(0);
+      await assertMarkedProgramStopped({ pid: latePid, marker, portFile });
+      stopped = true;
+    } finally {
+      if (!stopped) {
+        await cleanupMarkedProgram({ pid: latePid, marker, portFile });
+      }
+    }
+  }
+
+  it("does not leave a stubborn program alive when it finishes starting after close gives up", async () => {
+    await runStubbornLateStartScenario("after-timeout");
+  }, 60_000);
+
+  it("does not leave a stubborn program alive when it finishes starting during graceful wait", async () => {
+    await runStubbornLateStartScenario("during-graceful");
+  }, 60_000);
+
+  it("does not leave a stubborn program alive when it finishes starting during force wait", async () => {
+    await runStubbornLateStartScenario("during-force");
+  }, 60_000);
 });
 
 // The escaping tests above assert the command line we generate. This one runs
