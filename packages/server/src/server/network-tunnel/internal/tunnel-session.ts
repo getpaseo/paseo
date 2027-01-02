@@ -1,4 +1,4 @@
-import { Socket } from "node:net";
+import type { Socket } from "node:net";
 import type pino from "pino";
 import {
   decodeNetworkTunnelFrame,
@@ -14,12 +14,9 @@ import {
 } from "@getpaseo/protocol/network-tunnel";
 import type { WSTunnelReadyMessage } from "@getpaseo/protocol/messages";
 import type { TunnelAdmission, TunnelAdmissionTransition } from "./ticket-store.js";
+import { dialTunnel } from "../../network/index.js";
 import { sendBoundedPhysicalFrame } from "../../websocket/physical-socket.js";
-import {
-  resolveAndValidateTunnelDestination,
-  type HostResolver,
-  type ResolvedAddress,
-} from "./destination-policy.js";
+import { resolveAndValidateTunnelDestination, type HostResolver } from "./destination-policy.js";
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
@@ -60,6 +57,7 @@ interface TunnelStreamState {
   readonly streamId: number;
   state: "connecting" | "open" | "closed";
   socket: Socket | null;
+  dial: AbortController;
   sendWindowBytes: number;
   recvWindowBytes: number;
   uncreditedRecvBytes: number;
@@ -389,6 +387,7 @@ export class TunnelSession {
       streamId,
       state: "connecting",
       socket: null,
+      dial: new AbortController(),
       sendWindowBytes: this.initialStreamWindowBytes,
       recvWindowBytes: this.initialStreamWindowBytes,
       uncreditedRecvBytes: 0,
@@ -420,11 +419,7 @@ export class TunnelSession {
     }
 
     try {
-      const socket = await this.dialValidatedAddresses(
-        stream,
-        resolution.addresses,
-        resolution.port,
-      );
+      const socket = await dialTunnel(resolution, this.connectTimeoutMs, stream.dial.signal);
       if (this.isStreamInactive(stream)) {
         socket.destroy();
         return;
@@ -458,88 +453,6 @@ export class TunnelSession {
 
   private isStreamInactive(stream: TunnelStreamState): boolean {
     return this.closed || stream.state === "closed" || this.streams.get(stream.streamId) !== stream;
-  }
-
-  private async dialValidatedAddresses(
-    stream: TunnelStreamState,
-    addresses: ResolvedAddress[],
-    port: number,
-  ): Promise<Socket> {
-    let lastError: unknown = new Error("No addresses to dial");
-    const deadlineMs = Date.now() + this.connectTimeoutMs;
-
-    for (const entry of addresses) {
-      if (this.closed || stream.state === "closed") {
-        throw new Error("Stream closed during connect");
-      }
-      const remainingMs = Math.max(100, deadlineMs - Date.now());
-      try {
-        return await this.dialSingleAddress(stream, entry, port, remainingMs);
-      } catch (error) {
-        lastError = error;
-      }
-    }
-
-    throw lastError;
-  }
-
-  private dialSingleAddress(
-    stream: TunnelStreamState,
-    address: ResolvedAddress,
-    port: number,
-    timeoutMs: number,
-  ): Promise<Socket> {
-    return new Promise((resolve, reject) => {
-      const socket = new Socket({ allowHalfOpen: true });
-      stream.socket = socket;
-      let settled = false;
-
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        socket.destroy();
-        const err = new Error(
-          `TCP connect timed out after ${timeoutMs}ms`,
-        ) as NodeJS.ErrnoException;
-        err.code = "ETIMEDOUT";
-        reject(err);
-      }, timeoutMs);
-
-      const finish = (cb: () => void) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        socket.removeListener("connect", onConnect);
-        socket.removeListener("error", onError);
-        socket.removeListener("close", onClose);
-        cb();
-      };
-
-      const onConnect = () => finish(() => resolve(socket));
-      const onError = (err: Error) =>
-        finish(() => {
-          socket.destroy();
-          reject(err);
-        });
-      const onClose = () =>
-        finish(() => {
-          reject(new Error("TCP socket closed before connect completed"));
-        });
-
-      socket.once("connect", onConnect);
-      socket.once("error", onError);
-      socket.once("close", onClose);
-
-      // Pass the already-validated IP directly with a pinned lookup callback so Node never re-resolves DNS.
-      socket.connect({
-        host: address.address,
-        port,
-        family: address.family,
-        lookup: (_hostname, _options, callback) => {
-          callback(null, address.address, address.family);
-        },
-      });
-    });
   }
 
   private attachTcpSocketHandlers(stream: TunnelStreamState, socket: Socket): void {
@@ -807,6 +720,7 @@ export class TunnelSession {
   private cleanupStream(stream: TunnelStreamState): void {
     if (stream.state === "closed") return;
     stream.state = "closed";
+    stream.dial.abort();
     this.streams.delete(stream.streamId);
     stream.pendingOutboundChunks.length = 0;
     stream.pendingOutboundBytes = 0;
