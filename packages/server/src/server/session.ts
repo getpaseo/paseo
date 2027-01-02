@@ -223,6 +223,7 @@ import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
 import {
   buildAgentPrompt,
   resolveAgentPrompt,
+  stripImagePathsAttachment,
   type ResolvedAgentPrompt,
   type WorkspaceNamingContext,
 } from "./agent/prompt-attachments.js";
@@ -10953,7 +10954,7 @@ export class Session {
       modeId: msg.modeId ?? null,
       thinkingOptionId: msg.thinkingOptionId ?? null,
       providerOptions: msg.providerOptions ?? null,
-      prompt,
+      prompt: stripImagePathsAttachment(prompt),
       ...(clientUploadedImages.length > 0 ? { uploadedImages: clientUploadedImages } : {}),
     };
     const fingerprint = fingerprintRequest(request);
@@ -11152,7 +11153,7 @@ export class Session {
       );
       const requested = msg.activeTurnBehavior;
       const request = {
-        prompt,
+        prompt: stripImagePathsAttachment(prompt),
         ...(clientUploadedImages.length > 0 ? { uploadedImages: clientUploadedImages } : {}),
         sourceAgentId: msg.sourceAgentId,
         sourceAgentServerId: msg.sourceAgentServerId,

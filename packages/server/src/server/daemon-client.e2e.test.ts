@@ -1,6 +1,6 @@
 import { test, expect, beforeAll, afterAll } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
 import { execSync } from "node:child_process";
@@ -500,6 +500,7 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
           JSON.parse(line) as { input: { type: string; content: Array<Record<string, unknown>> } },
       );
     expect(loggedLines).toHaveLength(3);
+    const resolvedUploadPath = await realpath(upload.file!.path);
     for (const logged of loggedLines) {
       expect(logged.input.type).toBe("message");
       const imageBlocks = logged.input.content.filter((block) => block.type === "image");
@@ -512,17 +513,25 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
       ]);
       expect(Object.keys(imageBlocks[0]!)).toEqual(["type", "data", "mimeType"]);
       expect(JSON.stringify(logged)).not.toContain("uploadedImage");
-      expect(JSON.stringify(logged)).not.toContain(upload.file!.path);
+      expect(logged.input.content).toContainEqual({
+        type: "text",
+        text: `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${resolvedUploadPath}\n</paseo-image-paths>`,
+      });
     }
 
     const timeline = await client.fetchAgentTimeline(agent.id, { projection: "canonical" });
-    for (const clientMessageId of ["plugin-create-img", "plugin-send-img", "plugin-queue-img"]) {
+    for (const [clientMessageId, expectedText] of [
+      ["plugin-create-img", "Inspect on create"],
+      ["plugin-send-img", "Inspect on send"],
+      ["plugin-queue-img", "Inspect on queue"],
+    ] as const) {
       const userRow = timeline.entries.find(
         (entry) =>
           entry.item.type === "user_message" && entry.item.clientMessageId === clientMessageId,
       );
       expect(userRow?.item).toMatchObject({
         type: "user_message",
+        text: expectedText,
         images: [
           {
             id: upload.file!.id,

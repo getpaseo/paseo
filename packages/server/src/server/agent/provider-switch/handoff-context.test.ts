@@ -201,4 +201,30 @@ describe("buildProviderSwitchHandoff", () => {
     expect(renderProviderPromptText(combined)).toContain("<chat-history-summary>");
     expect(renderProviderPromptText(combined)).toContain("Continue here");
   });
+
+  it("excludes daemon image_paths blocks from renderProviderPromptText while preserving handoff and user text", () => {
+    const attachment = {
+      type: "text" as const,
+      mimeType: "text/plain",
+      contextKind: "chat_history" as const,
+      title: "Chat history",
+      text: "<chat-history-summary>\n[User] hi\n</chat-history-summary>",
+    };
+    const combined = prependHandoffAttachment(
+      [
+        { type: "text", text: "Inspect screenshot" },
+        { type: "image", data: "aGk=", mimeType: "image/png" },
+        {
+          type: "text",
+          mimeType: "text/plain",
+          contextKind: "image_paths",
+          text: "<paseo-image-paths>\nOriginal image paths (in order):\n1. /uploads/1/a.png\n</paseo-image-paths>",
+        },
+      ],
+      attachment,
+    );
+    expect(renderProviderPromptText(combined)).toBe(
+      "<chat-history-summary>\n[User] hi\n</chat-history-summary>\n\nInspect screenshot",
+    );
+  });
 });

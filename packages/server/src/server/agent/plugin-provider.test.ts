@@ -4890,7 +4890,7 @@ describe("plugin ACP hung-cancel retirement through AgentManager (#3256)", () =>
   });
 });
 
-test("plugin provider receives only { type, data, mimeType } for uploaded images while timeline retains uploadedImage metadata", async () => {
+test("providers receive original paths alongside image bytes on start and steer without changing timeline text", async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "paseo-plugin-uploaded-img-")));
   const logger = createTestLogger();
   const uploadDir = join(dir, "uploads", "upload_img_1");
@@ -4972,6 +4972,7 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
     const firstResolved = await resolveAgentPrompt({
       paseoHome: dir,
       text: "Inspect this screenshot",
+      images: [{ data: rawBytes.toString("base64"), mimeType: "image/png" }],
       attachments: [
         {
           type: "uploaded_file",
@@ -5016,6 +5017,7 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
     await runPromise;
 
     expect(receivedPromptInputs).toHaveLength(2);
+    const inlinePath = firstResolved.uploadedImages[0].path;
     for (const promptInput of receivedPromptInputs) {
       expect(promptInput.type).toBe("session.prompt");
       if (promptInput.type !== "session.prompt") continue;
@@ -5028,7 +5030,15 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
         mimeType: "image/png",
       });
       expect(Object.keys(imageBlock!)).toEqual(["type", "data", "mimeType"]);
-      expect(JSON.stringify(promptInput)).not.toContain(imagePath);
+      const steer = promptInput.prompt.delivery === "steer";
+      const paths = steer ? `1. ${imagePath}` : `1. ${inlinePath}\n2. ${imagePath}`;
+      expect(
+        promptInput.prompt.input.content.filter((block) => block.type === "image"),
+      ).toHaveLength(steer ? 1 : 2);
+      expect(promptInput.prompt.input.content).toContainEqual({
+        type: "text",
+        text: `<paseo-image-paths>\nOriginal image paths (in order):\n${paths}\n</paseo-image-paths>`,
+      });
       expect(JSON.stringify(promptInput)).not.toContain("uploadedImage");
     }
 
@@ -5043,6 +5053,7 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
       type: "user_message",
       text: "Inspect this screenshot",
       images: [
+        { path: inlinePath },
         {
           id: "upload_img_1",
           fileName: "screenshot.png",

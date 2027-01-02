@@ -50,7 +50,12 @@ import type {
   AgentStreamEvent,
 } from "../../agent-sdk-types.js";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
-import { buildAgentPrompt, renderPromptAttachmentAsText } from "../../prompt-attachments.js";
+import {
+  buildAgentPrompt,
+  createImagePathsAttachment,
+  renderPromptAttachmentAsText,
+} from "../../prompt-attachments.js";
+import { projectAgentMessages } from "../../agent-messages/envelope.js";
 import { applyProviderOptionsPatch } from "../../option-controls.js";
 import { mergeProviderOptions } from "../../provider-options.js";
 
@@ -2020,6 +2025,40 @@ describe("ClaudeAgentSession features", () => {
     expect(message.message.content).toEqual([
       { type: "image", source: { type: "base64", media_type: "image/png", data: "aGk=" } },
       { type: "text", text: "/hello please" },
+    ]);
+  });
+
+  test("sends a typed slash command last when an image and image_paths attachment follow it and replays cleanly", async () => {
+    const imagePaths = createImagePathsAttachment([
+      {
+        id: "u1",
+        fileName: "screen.png",
+        mimeType: "image/png",
+        size: 8,
+        path: "/uploads/u1/screen.png",
+      },
+    ])!;
+    const message = await captureSdkUserMessage(
+      buildAgentPrompt(
+        "/hello please",
+        [{ data: "aGk=", mimeType: "image/png" }],
+        undefined,
+        imagePaths,
+      ),
+    );
+
+    expect(message.message.content).toEqual([
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "aGk=" } },
+      { type: "text", text: imagePaths.text },
+      { type: "text", text: "/hello please" },
+    ]);
+
+    const replayedJoinedText = message.message.content
+      .filter((block): block is { type: "text"; text: string } => block.type === "text")
+      .map((block) => block.text)
+      .join("\n\n");
+    expect(projectAgentMessages({ type: "user_message", text: replayedJoinedText })).toEqual([
+      { type: "user_message", text: "/hello please" },
     ]);
   });
 

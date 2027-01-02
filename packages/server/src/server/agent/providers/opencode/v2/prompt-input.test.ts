@@ -223,4 +223,47 @@ describe("prepareOpenCodePrompt", () => {
       skills: [{ id: "docs", mention: { start: 58, end: 63, text: "@docs" } }],
     });
   });
+
+  test("preserves /compact, slash commands, and /skill rewriting alongside daemon image_paths blocks", async () => {
+    const imagePaths = {
+      type: "text" as const,
+      mimeType: "text/plain" as const,
+      contextKind: "image_paths" as const,
+      text: "<paseo-image-paths>\nOriginal image paths (in order):\n1. /uploads/docs/photo.png\n</paseo-image-paths>",
+    };
+    const image = { type: "image" as const, mimeType: "image/png", data: "BBBB" };
+
+    expect(
+      await prepareOpenCodePrompt(
+        [{ type: "text", text: "/compact" }, image, imagePaths],
+        async () => COMMANDS,
+      ),
+    ).toEqual({
+      kind: "compact",
+    });
+
+    expect(
+      await prepareOpenCodePrompt(
+        [{ type: "text", text: "/review src/index.ts" }, image, imagePaths],
+        async () => COMMANDS,
+      ),
+    ).toEqual({
+      kind: "command",
+      name: "review",
+      text: `src/index.ts\n${imagePaths.text}`,
+      files: [{ uri: "data:image/png;base64,BBBB" }],
+    });
+
+    expect(
+      await prepareOpenCodePrompt(
+        [{ type: "text", text: "Use /docs on this image" }, image, imagePaths],
+        async () => COMMANDS,
+      ),
+    ).toEqual({
+      kind: "prompt",
+      text: `Use @docs on this image\n${imagePaths.text}`,
+      files: [{ uri: "data:image/png;base64,BBBB" }],
+      skills: [{ id: "docs", mention: { start: 4, end: 9, text: "@docs" } }],
+    });
+  });
 });

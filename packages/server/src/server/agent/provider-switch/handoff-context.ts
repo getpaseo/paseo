@@ -11,6 +11,7 @@ import {
   MAX_FORK_CONTEXT_CHARS,
   type ActivityEntry,
 } from "../activity-curator.js";
+import { isImagePathsAttachment } from "../prompt-attachments.js";
 
 const HANDOFF_TAIL_LIMIT = 80;
 export const MAX_HANDOFF_CONTEXT_CHARS = MAX_FORK_CONTEXT_CHARS;
@@ -210,7 +211,9 @@ export function renderProviderPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") return prompt;
   if (!Array.isArray(prompt)) return "";
   return prompt
-    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+    .flatMap((block) =>
+      block.type === "text" && !isImagePathsAttachment(block) ? [block.text] : [],
+    )
     .join("\n\n")
     .trim();
 }

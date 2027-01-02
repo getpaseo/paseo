@@ -925,6 +925,28 @@ function formatSubmittedTimelineItem(input: {
   };
 }
 
+function resolveProjectedProviderPromptText(rawText: string): {
+  fallback: string;
+  byMessageId: ReadonlyMap<string, string>;
+} {
+  const projected = projectAgentMessages({ type: "user_message", text: rawText });
+  const byMessageId = new Map<string, string>();
+  let singleText: string | undefined;
+  let userCount = 0;
+  for (const item of projected) {
+    if (item.type !== "user_message") continue;
+    userCount += 1;
+    singleText = item.text;
+    if (item.clientMessageId) {
+      byMessageId.set(item.clientMessageId, item.text);
+    }
+  }
+  return {
+    fallback: userCount === 1 && singleText !== undefined ? singleText : rawText,
+    byMessageId,
+  };
+}
+
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
   if (!options) return undefined;
   const {
@@ -6097,8 +6119,11 @@ export class AgentManager {
       this.pendingSubmittedPromptKey(agentId, options.clientMessageId),
       {
         agentId,
-        displayText: submittedPromptText(effectivePrompt),
-        providerPromptText: renderProviderPromptText(effectivePrompt),
+        displayText: resolveProjectedProviderPromptText(submittedPromptText(effectivePrompt))
+          .fallback,
+        providerPromptText: resolveProjectedProviderPromptText(
+          renderProviderPromptText(effectivePrompt),
+        ).fallback,
         authorsByMessageId: options.authorsByMessageId,
       },
     );
@@ -10004,7 +10029,9 @@ export class AgentManager {
       clientMessageId,
       ...(images.length > 0 && !perMessageImages ? { images } : {}),
     });
-    const providerPromptText = options?.providerPromptText ?? renderProviderPromptText(prompt);
+    const resolvedProviderPromptText = resolveProjectedProviderPromptText(
+      options?.providerPromptText ?? renderProviderPromptText(prompt),
+    );
     const writes: Promise<void>[] = [];
     for (const item of items) {
       // Human attempts stay in history on rejection; delivery notifications require acceptance.
@@ -10016,10 +10043,20 @@ export class AgentManager {
         perMessageImages,
         authorsByMessageId: options?.authorsByMessageId,
       });
+      const rowClientMessageId =
+        submittedItem.type === "user_message"
+          ? (submittedItem.clientMessageId ?? submittedItem.messageId)
+          : undefined;
+      const rowProviderPromptText =
+        (rowClientMessageId
+          ? resolvedProviderPromptText.byMessageId.get(rowClientMessageId)
+          : undefined) ?? resolvedProviderPromptText.fallback;
       writes.push(
         this.recordSubmittedPromptItem(agent, submittedItem, {
           ...options,
-          ...(submittedItem.type === "user_message" ? { providerPromptText } : {}),
+          ...(submittedItem.type === "user_message"
+            ? { providerPromptText: rowProviderPromptText }
+            : {}),
           ...(outcome === "rejected" ? { rejected: true } : {}),
         }),
       );

@@ -19,6 +19,8 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import type { AgentSession, AgentSessionConfig, AgentStreamEvent } from "../../agent-sdk-types.js";
+import { envelopeMessage } from "../../agent-messages/envelope.js";
+import { createImagePathsAttachment } from "../../prompt-attachments.js";
 import { PiProviderOptionsSchema, PiRpcAgentClient, PiRpcAgentSession } from "./agent.js";
 import { PiCliRuntime } from "./cli-runtime.js";
 import { FakePi } from "./test-utils/fake-pi.js";
@@ -3017,6 +3019,53 @@ describe("PiRpcAgentSession", () => {
       },
     ]);
   });
+
+  test.each([false, true])(
+    "skips redundant text-only materialization when daemon image_paths are present on Pi (vision: %s)",
+    async (vision) => {
+      const { pi, session } = await createSession();
+      const fakeSession = pi.latestSession();
+      fakeSession.setModelResult = {
+        provider: "test",
+        id: vision ? "vision-model" : "text-only-model",
+        name: vision ? "Vision" : "Text Only",
+        input: vision ? ["text", "image"] : ["text"],
+      };
+      await session.setModel(`test/${fakeSession.setModelResult.id}`);
+
+      const imagePath = "/uploads/u1/original.png";
+      const imagePaths = createImagePathsAttachment([
+        { id: "u1", fileName: "original.png", mimeType: "image/png", size: 16, path: imagePath },
+      ])!;
+
+      await session.startTurn([
+        { type: "text", text: "Inspect original" },
+        { type: "image", data: ONE_BY_ONE_PNG_BASE64, mimeType: "image/png" },
+        imagePaths,
+      ]);
+      fakeSession.emit({ type: "agent_end", messages: [] });
+
+      const enveloped = envelopeMessage(
+        [
+          { type: "text", text: "Peer inspect" },
+          { type: "image", data: ONE_BY_ONE_PNG_BASE64, mimeType: "image/png" },
+          imagePaths,
+        ],
+        { kind: "agent-message", agentId: "peer-1", title: "Peer" },
+        "pi-peer-img",
+      );
+      await session.startTurn(enveloped.prompt);
+
+      const [unwrappedPrompt, envelopedPrompt] = fakeSession.prompts;
+      expect(unwrappedPrompt!.imageCount).toBe(vision ? 1 : 0);
+      expect(unwrappedPrompt!.message).toContain(imagePaths.text);
+      expect(unwrappedPrompt!.message).not.toContain("[Image available at:");
+
+      expect(envelopedPrompt!.imageCount).toBe(vision ? 1 : 0);
+      expect(envelopedPrompt!.message).toContain(imagePaths.text);
+      expect(envelopedPrompt!.message).not.toContain("[Image available at:");
+    },
+  );
 
   test("requests session reload when settings change after Stop retires Pi", async () => {
     const { pi, session } = await createSession();
