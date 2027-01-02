@@ -11,7 +11,6 @@ export function useOverlayKeys(input: ResolvedOverlayRegistration) {
   const current = useRef(input);
   current.current = input;
   const activeEntryRef = useRef<OverlayEntry | null>(null);
-  const publishedKeysRef = useRef<string | null>(null);
   const keysSignature = input.keys.join("\0");
 
   useLayoutEffect(() => {
@@ -23,18 +22,15 @@ export function useOverlayKeys(input: ResolvedOverlayRegistration) {
       onKeyDown: (event) => current.current.onKeyDown(event),
     };
     activeEntryRef.current = entry;
-    publishedKeysRef.current = current.current.keys.join("\0");
     const remove = overlays.register(entry);
     return () => {
       activeEntryRef.current = null;
-      publishedKeysRef.current = null;
       remove();
     };
   }, [input.active, input.manageFocus]);
 
   useLayoutEffect(() => {
-    if (!activeEntryRef.current || publishedKeysRef.current === keysSignature) return;
-    publishedKeysRef.current = keysSignature;
+    if (!input.active || !activeEntryRef.current) return;
     overlays.notifyKeysChanged(activeEntryRef.current);
   }, [input.active, keysSignature]);
 

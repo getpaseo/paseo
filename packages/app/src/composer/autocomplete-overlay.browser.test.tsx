@@ -2,8 +2,8 @@ import React from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { RetainedPanel, useRetainedPanelActive } from "@/components/retained-panel";
-import { ComposerKeyboardScopeProvider, useComposerKeyboardScope } from "@/composer/keyboard-scope";
+import { RetainedPanel } from "@/components/retained-panel";
+import { ComposerKeyboardScopeProvider } from "@/composer/keyboard-scope";
 import type { TextReplacement } from "@/composer/types";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
@@ -90,9 +90,7 @@ function ComposerFocusOverlayBridge({
   const inputRef = inputHandleRef ?? localInputRef;
   const [value, setValue] = React.useState("/");
   const [isInputFocused, setIsInputFocused] = React.useState(false);
-  const isPanelActive = useRetainedPanelActive();
-  const { isActiveComposer } = useComposerKeyboardScope();
-  const inputRevealed = isPanelActive && isActiveComposer;
+  const [isInputOverlayVisible, setIsInputOverlayVisible] = React.useState(false);
 
   const completion = promptCompletion(value, value.length);
   const autocomplete = useAutocomplete<string, ComposerKeyPressEvent>({
@@ -112,7 +110,10 @@ function ComposerFocusOverlayBridge({
   });
 
   useComposerAutocompleteOverlay({
-    active: inputRevealed && isInputFocused && !isEditorCovered,
+    enabled: true,
+    isShown: true,
+    isInputFocused,
+    isEditorCovered: isInputOverlayVisible || isEditorCovered,
     keys: autocomplete.handledKeys,
     getInputSnapshot: () =>
       inputRef.current?.getInputSnapshot() ?? {
@@ -129,6 +130,7 @@ function ComposerFocusOverlayBridge({
       onChangeText={setValue}
       onSubmit={NOOP}
       onFocusChange={setIsInputFocused}
+      onOverlayVisibleChange={setIsInputOverlayVisible}
       attachments={EMPTY_ATTACHMENTS}
       cwd="/workspace"
       getAttachmentMenuItems={getEmptyMenuItems}

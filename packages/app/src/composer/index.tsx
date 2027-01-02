@@ -13,7 +13,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { PromptReplaceOptions } from "@/rich-text";
 import { buildComposerTargetKey } from "@/composer/target-key";
-import { dictationStore, selectDictation, type DictationTarget } from "@/dictation";
+import type { DictationTarget } from "@/dictation";
 import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import { parseWorkspaceRef } from "@/workspace/ref";
 import { clearReloadFailure, useReloadFailure } from "@/workspace/use-reload-agent";
@@ -676,7 +676,8 @@ function ComposerAutocompleteBindingInner({
   configuration,
   inputRef,
   show,
-  canClaimOverlayKeys,
+  isInputFocused,
+  isEditorCovered,
   onKeyReservationChange,
   ref,
 }: {
@@ -689,7 +690,8 @@ function ComposerAutocompleteBindingInner({
   >;
   inputRef: React.RefObject<MessageInputRef | null>;
   show: boolean;
-  canClaimOverlayKeys: boolean;
+  isInputFocused: boolean;
+  isEditorCovered: boolean;
   onKeyReservationChange: (keys: readonly PromptReservedKey[]) => void;
   ref: React.Ref<ComposerAutocompleteHandle>;
 }) {
@@ -716,17 +718,19 @@ function ComposerAutocompleteBindingInner({
     isShown,
     handleKeyPress,
   ]);
-  const getInputSnapshot = useCallback(() => {
-    const snapshot = inputRef.current?.getInputSnapshot();
-    if (snapshot) return snapshot;
-    const fallbackText = text.getSnapshot();
-    const pos = Math.min(cursor.getState(), fallbackText.length);
-    return { text: fallbackText, selection: { start: pos, end: pos } };
-  }, [cursor, inputRef, text]);
   useComposerAutocompleteOverlay({
-    active: canClaimOverlayKeys && isShown,
+    enabled: !supportsConfigurableComposerSendKeys,
+    isShown,
+    isInputFocused,
+    isEditorCovered,
     keys: autocomplete.handledKeys,
-    getInputSnapshot,
+    getInputSnapshot: () => {
+      const snapshot = inputRef.current?.getInputSnapshot();
+      if (snapshot) return snapshot;
+      const fallbackText = text.getSnapshot();
+      const pos = Math.min(cursor.getState(), fallbackText.length);
+      return { text: fallbackText, selection: { start: pos, end: pos } };
+    },
     onKeyPress: handleKeyPress,
   });
   const selectOption = autocomplete.onSelectOption;
@@ -1291,6 +1295,7 @@ function ComposerContentImpl({
     () => textSource.getSnapshot().trim().length > 0,
   );
   const [isInputFocused, setIsInputFocused] = useKeyedState(targetKey, false);
+  const [isEditorCovered, setIsEditorCovered] = useKeyedState(targetKey, false);
   const cursor = useKeyedObject(targetKey, createCursorStore);
   const cursorPublication = useMemo(
     () => new AfterPaintPublication<number>((position) => cursor.setState(position)),
@@ -2096,11 +2101,6 @@ function ComposerContentImpl({
   }, []);
 
   const isVoiceModeForAgent = resolveIsVoiceModeForAgent(voice, serverId, agentId);
-  const isDictationOverlayVisible = useStore(
-    dictationStore,
-    (state) => !readOnly && selectDictation(state, dictationTarget.key).status.kind !== "idle",
-  );
-  const isEditorCovered = isDictationOverlayVisible || isVoiceModeForAgent;
 
   const handleToggleRealtimeVoice = useCallback(() => {
     attemptStartRealtimeVoice({
@@ -2397,6 +2397,9 @@ function ComposerContentImpl({
       onAttentionInputFocus?.();
     }
   });
+  const handleOverlayVisibleChange = useStableEvent((visible: boolean) => {
+    setIsEditorCovered(visible);
+  });
 
   const handleLightboxClose = useCallback(() => {
     setLightboxMetadata(null);
@@ -2652,6 +2655,7 @@ function ComposerContentImpl({
         reservedKeys={reservedKeys}
         onSelectionChange={handleSelectionChange}
         onFocusChange={handleFocusChange}
+        onOverlayVisibleChange={handleOverlayVisibleChange}
         inputWrapperStyle={inputWrapperStyle}
         attachmentSlot={attachmentTray}
         inputMode={inputMode}
@@ -2729,12 +2733,8 @@ function ComposerContentImpl({
                   recall={recall}
                   inputRef={messageInputRef}
                   show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
-                  canClaimOverlayKeys={
-                    !supportsConfigurableComposerSendKeys &&
-                    inputRevealed &&
-                    isInputFocused &&
-                    !isEditorCovered
-                  }
+                  isInputFocused={isInputFocused}
+                  isEditorCovered={isEditorCovered}
                   onKeyReservationChange={setAutocompleteKeys}
                   ref={autocompleteRef}
                   configuration={autocompleteConfiguration}

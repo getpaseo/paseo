@@ -1,11 +1,15 @@
-import { useCallback } from "react";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useOverlayKeyHandler, type KeyboardInputEvent } from "@/keyboard";
 import { useOverlayLayer } from "@/lib/overlay-root";
 import type { AutocompleteHandledKey } from "@/hooks/use-autocomplete";
+import { useComposerKeyboardScope } from "./keyboard-scope";
 import type { ComposerInputSnapshot, ComposerKeyPressEvent } from "./input/input";
 
 interface UseComposerAutocompleteOverlayInput {
-  active: boolean;
+  enabled: boolean;
+  isShown: boolean;
+  isInputFocused: boolean;
+  isEditorCovered: boolean;
   keys: readonly AutocompleteHandledKey[];
   getInputSnapshot: () => ComposerInputSnapshot;
   onKeyPress: (event: ComposerKeyPressEvent) => boolean;
@@ -17,15 +21,31 @@ interface UseComposerAutocompleteOverlayInput {
  * text-editing chords fall through untouched.
  */
 export function useComposerAutocompleteOverlay({
-  active,
+  enabled,
+  isShown,
+  isInputFocused,
+  isEditorCovered,
   keys,
   getInputSnapshot,
   onKeyPress,
 }: UseComposerAutocompleteOverlayInput): void {
   const layer = useOverlayLayer("floating");
-  const isRegistered = active && keys.length > 0;
-  const handleKeyDown = useCallback(
-    (event: KeyboardInputEvent) => {
+  const isPanelActive = useRetainedPanelActive();
+  const { isActiveComposer } = useComposerKeyboardScope();
+  const isRegistered =
+    enabled &&
+    isShown &&
+    isPanelActive &&
+    isActiveComposer &&
+    isInputFocused &&
+    !isEditorCovered &&
+    keys.length > 0;
+
+  useOverlayKeyHandler({
+    active: isRegistered,
+    layer,
+    keys,
+    onKeyDown: (event: KeyboardInputEvent) => {
       if (!isRegistered) return false;
       if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
       return onKeyPress({
@@ -35,13 +55,5 @@ export function useComposerAutocompleteOverlay({
         input: getInputSnapshot(),
       });
     },
-    [getInputSnapshot, isRegistered, onKeyPress],
-  );
-
-  useOverlayKeyHandler({
-    active: isRegistered,
-    layer,
-    keys,
-    onKeyDown: handleKeyDown,
   });
 }

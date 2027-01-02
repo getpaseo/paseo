@@ -1,8 +1,12 @@
 /**
  * @vitest-environment jsdom
  */
+import React from "react";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { RetainedPanel } from "@/components/retained-panel";
+import { ComposerKeyboardScopeProvider } from "@/composer/keyboard-scope";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { useAutocomplete } from "@/hooks/use-autocomplete";
 import { createHardwareKeyboardTestRig } from "@/keyboard/testing";
 import type { ComposerInputSnapshot, ComposerKeyPressEvent } from "./input/input";
@@ -12,7 +16,11 @@ const COMMAND_OPTIONS = ["/compact", "/help", "/review"] as const;
 const FILE_OPTIONS = ["README.md", "src/index.ts"] as const;
 
 interface HarnessProps {
-  active: boolean;
+  enabled?: boolean;
+  panelActive?: boolean;
+  activeComposer?: boolean;
+  isShown?: boolean;
+  isInputFocused?: boolean;
   isEditorCovered?: boolean;
   isVisible: boolean;
   options: readonly string[];
@@ -34,13 +42,48 @@ function useAutocompleteOverlayHarness(props: HarnessProps) {
   });
 
   useComposerAutocompleteOverlay({
-    active: props.active && !props.isEditorCovered,
+    enabled: props.enabled ?? true,
+    isShown: props.isShown ?? true,
+    isInputFocused: props.isInputFocused ?? true,
+    isEditorCovered: props.isEditorCovered ?? false,
     keys: autocomplete.handledKeys,
     getInputSnapshot: () => props.snapshot,
     onKeyPress: autocomplete.onKeyPress,
   });
 
   return autocomplete;
+}
+
+function renderOverlayHarness(initialProps: HarnessProps) {
+  const scopeState = {
+    panelActive: initialProps.panelActive ?? true,
+    activeComposer: initialProps.activeComposer ?? true,
+  };
+  const Wrapper = ({ children }: { children: React.ReactNode }) => (
+    <CoreRegistriesProvider>
+      <RetainedPanel active={scopeState.panelActive}>
+        <ComposerKeyboardScopeProvider
+          isPaneFocused={scopeState.panelActive}
+          isActiveComposer={scopeState.activeComposer}
+          isCommandCenterTarget={scopeState.activeComposer}
+        >
+          {children}
+        </ComposerKeyboardScopeProvider>
+      </RetainedPanel>
+    </CoreRegistriesProvider>
+  );
+  const hook = renderHook((props: HarnessProps) => useAutocompleteOverlayHarness(props), {
+    initialProps,
+    wrapper: Wrapper,
+  });
+  return {
+    ...hook,
+    rerender(next: HarnessProps) {
+      scopeState.panelActive = next.panelActive ?? true;
+      scopeState.activeComposer = next.activeComposer ?? true;
+      hook.rerender(next);
+    },
+  };
 }
 
 describe("useComposerAutocompleteOverlay", () => {
@@ -53,7 +96,6 @@ describe("useComposerAutocompleteOverlay", () => {
     let escaped = 0;
 
     const initialProps: HarnessProps = {
-      active: true,
       isVisible: false,
       options: COMMAND_OPTIONS,
       query: "",
@@ -65,10 +107,7 @@ describe("useComposerAutocompleteOverlay", () => {
       },
     };
 
-    const { result, rerender, unmount } = renderHook(
-      (props: HarnessProps) => useAutocompleteOverlayHarness(props),
-      { initialProps },
-    );
+    const { result, rerender, unmount } = renderOverlayHarness(initialProps);
 
     try {
       // Closed menu claims nothing so normal cursor movement and Return-to-send stay untouched.
@@ -138,7 +177,7 @@ describe("useComposerAutocompleteOverlay", () => {
     }
   });
 
-  it("declines modified keys, preserves IME composition, yields to higher modals, and releases when editor is covered", () => {
+  it("declines modified keys, preserves IME composition, yields to higher modals, and enforces eligibility guards", () => {
     const rig = createHardwareKeyboardTestRig();
     const press = (key: string, overrides?: Parameters<typeof rig.press>[1]) => {
       act(() => rig.press(key, overrides));
@@ -147,7 +186,11 @@ describe("useComposerAutocompleteOverlay", () => {
     let escaped = 0;
 
     const props: HarnessProps = {
-      active: true,
+      enabled: true,
+      panelActive: true,
+      activeComposer: true,
+      isShown: true,
+      isInputFocused: true,
       isEditorCovered: false,
       isVisible: true,
       options: COMMAND_OPTIONS,
@@ -160,10 +203,7 @@ describe("useComposerAutocompleteOverlay", () => {
       },
     };
 
-    const { result, rerender, unmount } = renderHook(
-      (current: HarnessProps) => useAutocompleteOverlayHarness(current),
-      { initialProps: props },
-    );
+    const { result, rerender, unmount } = renderOverlayHarness(props);
 
     try {
       const initialIndex = result.current.selectedIndex;
@@ -213,23 +253,28 @@ describe("useComposerAutocompleteOverlay", () => {
         "Escape",
       ]);
 
-      // When dictation or realtime voice covers the editor, autocomplete releases its keys immediately.
-      rerender({ ...props, isEditorCovered: true });
-      expect(rig.currentIosOverlayKeys()).toEqual([]);
-      press("Enter");
-      press("Escape");
-      expect(selected).toEqual([]);
-      expect(escaped).toBe(0);
-
-      // Uncovering the editor reclaims autocomplete's keys while still focused and visible.
-      rerender({ ...props, isEditorCovered: false });
-      expect(rig.currentIosOverlayKeys()).toEqual([
-        "ArrowUp",
-        "ArrowDown",
-        "Tab",
-        "Enter",
-        "Escape",
-      ]);
+      // Each eligibility guard releases keys independently when violated.
+      for (const override of [
+        { enabled: false },
+        { isShown: false },
+        { panelActive: false },
+        { activeComposer: false },
+        { isInputFocused: false },
+        { isEditorCovered: true },
+      ]) {
+        rerender({ ...props, ...override });
+        expect(rig.currentIosOverlayKeys()).toEqual([]);
+        press("Enter");
+        expect(selected).toEqual([]);
+        rerender(props);
+        expect(rig.currentIosOverlayKeys()).toEqual([
+          "ArrowUp",
+          "ArrowDown",
+          "Tab",
+          "Enter",
+          "Escape",
+        ]);
+      }
     } finally {
       unmount();
       rig.cleanup();
