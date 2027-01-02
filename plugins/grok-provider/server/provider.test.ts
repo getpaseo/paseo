@@ -802,6 +802,438 @@ describe("Grok Build tool calls", () => {
       },
     });
   });
+
+  async function timeline(toolUpdates: unknown[]) {
+    const session = await connect({ toolUpdates });
+    await session.open();
+    await session.prompt();
+    return session.events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []));
+  }
+
+  it("advertises x.ai/bashOutputNoColor during initialize", async () => {
+    const session = await connect({});
+    await session.open();
+
+    const init = (await readLog(session.directory)).find((entry) => entry.method === "initialize");
+    expect(init?.params).toMatchObject({
+      clientCapabilities: { _meta: { "x.ai/bashOutputNoColor": true } },
+    });
+  });
+
+  it("marks a finished command with exit_code > 0 as failed with a concise error string", async () => {
+    const calls = await rows([...bashStart, bash("completed", 3, "boom\n")]);
+
+    expect(calls.get(id("bash"))).toMatchObject({
+      status: "failed",
+      error: "Command exited with code 3",
+      detail: { type: "shell", command: "false", output: "boom\n", exitCode: 3 },
+    });
+  });
+
+  it("replaces raw shell JSON error payloads with a concise exit-code error string", async () => {
+    const calls = await rows([
+      ...bashStart,
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("bash"),
+        status: "failed",
+        rawOutput: {
+          type: "Bash",
+          output_for_prompt: "stderr output\n",
+          exit_code: 2,
+          raw_bytes: [1, 2, 3],
+        },
+      },
+    ]);
+
+    expect(calls.get(id("bash"))).toMatchObject({
+      status: "failed",
+      error: "Command exited with code 2",
+      detail: { type: "shell", command: "false", output: "stderr output\n", exitCode: 2 },
+    });
+  });
+
+  it("leaves ANSI escapes untouched in shell output because bashOutputNoColor suppresses them upstream", async () => {
+    const ansi = "\u001B[31mred\u001B[0m\n";
+    const calls = await rows([...bashStart, bash("completed", 3, ansi)]);
+
+    expect(calls.get(id("bash"))).toMatchObject({
+      status: "failed",
+      error: "Command exited with code 3",
+      detail: { type: "shell", output: ansi, exitCode: 3 },
+    });
+  });
+
+  it("maps ListDir and glob results to search rows without duplicating filePaths into content", async () => {
+    const calls = await rows([
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("glob"),
+        kind: "other",
+        title: "Find files",
+        status: "completed",
+        rawInput: { target_directory: "*.txt" },
+        rawOutput: { type: "ListDir", Content: { content: "a.txt\r\ndel.txt\n" } },
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("empty-glob"),
+        kind: "other",
+        title: "glob",
+        status: "completed",
+        rawInput: { pattern: "*.none" },
+        rawOutput: { type: "ListDir", Content: { content: "" } },
+      },
+    ]);
+
+    const glob = calls.get(id("glob")) as { detail: Record<string, unknown> };
+    expect(glob.detail).toEqual({
+      type: "search",
+      toolName: "glob",
+      query: "*.txt",
+      filePaths: ["a.txt", "del.txt"],
+      numFiles: 2,
+    });
+    expect(glob.detail).not.toHaveProperty("content");
+
+    expect(calls.get(id("empty-glob"))).toMatchObject({
+      detail: { type: "search", toolName: "glob", query: "*.none", content: "" },
+    });
+    expect(
+      (calls.get(id("empty-glob")) as { detail: Record<string, unknown> }).detail,
+    ).not.toHaveProperty("filePaths");
+  });
+
+  it("builds SearchReplace unified diffs with surrounding context and normalizes CRLF", async () => {
+    const calls = await rows([
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("edit"),
+        kind: "edit",
+        title: "/tmp/ws/a.txt",
+        status: "completed",
+        rawOutput: {
+          type: "SearchReplace",
+          EditsApplied: {
+            old_string: "delta",
+            new_string: "DELTA",
+            absolute_path: "/tmp/ws/a.txt",
+          },
+        },
+        content: [
+          {
+            type: "diff",
+            path: "/tmp/ws/a.txt",
+            oldText: "delta",
+            newText: "DELTA",
+            _meta: {
+              details: [
+                {
+                  old_string: "delta\r\n",
+                  old_line: 4,
+                  new_string: "DELTA\r\n",
+                  new_line: 4,
+                  context_before: "alpha\r\nbeta\r\ngamma\r\n",
+                  context_after: "epsilon\r\nzeta\r\n",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ]);
+
+    const edit = calls.get(id("edit")) as { detail: { type: string; unifiedDiff: string } };
+    expect(edit.detail.type).toBe("edit");
+    expect(edit.detail.unifiedDiff).toBe(
+      [
+        "--- a//tmp/ws/a.txt",
+        "+++ b//tmp/ws/a.txt",
+        "@@ -1,6 +1,6 @@",
+        " alpha",
+        " beta",
+        " gamma",
+        "-delta",
+        "+DELTA",
+        " epsilon",
+        " zeta",
+      ].join("\n"),
+    );
+    expect(edit.detail.unifiedDiff).not.toContain("\r");
+  });
+
+  it("keeps Delete calls at generic ACP Edit parity without a plain_text override", async () => {
+    const calls = await rows([
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("delete"),
+        kind: "delete",
+        title: "/tmp/ws/del.txt",
+        status: "completed",
+        rawInput: { path: "/tmp/ws/del.txt" },
+        rawOutput: {
+          type: "SearchReplace",
+          EditsApplied: {
+            tool_output_for_prompt: "Successfully deleted file: /tmp/ws/del.txt (4 bytes)",
+            absolute_path: "/tmp/ws/del.txt",
+          },
+        },
+      },
+    ]);
+
+    const row = calls.get(id("delete")) as { name: string; detail: { type: string } };
+    expect(row.name).not.toBe("Delete");
+    expect(row.detail.type).not.toBe("plain_text");
+  });
+
+  it("maps todo_write to the canonical acp-plan todo card and keeps failed calls visible", async () => {
+    const items = await timeline([
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: id("todo-pending"),
+        title: "todo_write",
+        kind: "think",
+        status: "in_progress",
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("todo-done"),
+        title: "todo_write",
+        kind: "think",
+        status: "completed",
+        rawOutput: {
+          type: "Todo",
+          TodosUpdated: {
+            todos: [
+              { id: "1", content: "Inspect bug", status: "completed" },
+              { id: "2", content: "Apply fix", status: "in_progress" },
+              { id: "3", content: "Run tests", status: "pending" },
+            ],
+          },
+        },
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("todo-summary"),
+        title: "Updating plan",
+        kind: "think",
+        status: "completed",
+        rawOutput: {
+          type: "Todo",
+          TodosUpdated: { summary_for_prompt: "- [pending] 1: one\n" },
+        },
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("todo-failed"),
+        title: "todo_write",
+        kind: "think",
+        status: "failed",
+        rawOutput: { message: "invalid todo payload" },
+      },
+    ]);
+
+    const toolCallIds = items.flatMap((item) => (item.type === "tool_call" ? [item.callId] : []));
+    expect(toolCallIds).toEqual([id("todo-failed")]);
+
+    const todos = items.filter((item) => item.type === "todo");
+    expect(todos).toEqual([
+      {
+        type: "todo",
+        id: "acp-plan",
+        items: [
+          { id: "1", text: "Inspect bug", status: "completed", completed: true },
+          { id: "2", text: "Apply fix", status: "in_progress", completed: false },
+          { id: "3", text: "Run tests", status: "pending", completed: false },
+        ],
+      },
+    ]);
+  });
+
+  it("maps SearchTool results to a readable plain_text list", async () => {
+    const calls = await rows([
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("search-tool"),
+        title: "Search tools calendar",
+        status: "completed",
+        rawInput: { query: "calendar" },
+        rawOutput: {
+          type: "SearchTool",
+          content: JSON.stringify({
+            results: [
+              {
+                server: "workspace",
+                tools: [{ tool_name: "list_events", description: "List calendar events" }],
+              },
+            ],
+          }),
+        },
+      },
+    ]);
+
+    expect(calls.get(id("search-tool"))).toMatchObject({
+      detail: {
+        type: "plain_text",
+        label: "calendar",
+        text: "workspace/list_events — List calendar events",
+        icon: "search",
+      },
+    });
+  });
+
+  it("maps TaskOutput for both Result and MultiResult payloads", async () => {
+    const calls = await rows([
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("task-single"),
+        title: "get_command_or_subagent_output",
+        status: "completed",
+        rawInput: { task_ids: ["t1"] },
+        rawOutput: {
+          type: "TaskOutput",
+          Result: {
+            command: "npm test",
+            status: "completed",
+            exit_code: 0,
+            output_for_prompt: "passed\n",
+          },
+        },
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("task-multi"),
+        title: "get_command_or_subagent_output",
+        status: "completed",
+        rawInput: { task_ids: ["t1", "t2"] },
+        rawOutput: {
+          type: "TaskOutput",
+          MultiResult: {
+            results: [
+              {
+                task_id: "t1",
+                command: "echo one",
+                status: "completed",
+                exit_code: 0,
+                output_for_prompt: "one\n",
+              },
+              {
+                task_id: "t2",
+                command: "echo two",
+                status: "failed",
+                exit_code: 1,
+                signal: "SIGTERM",
+                output: "two\n",
+              },
+            ],
+          },
+        },
+      },
+    ]);
+
+    expect(calls.get(id("task-single"))).toMatchObject({
+      detail: {
+        type: "plain_text",
+        label: "Wait · npm test",
+        text: "Status: completed (exit code 0)\npassed",
+        icon: "square_terminal",
+      },
+    });
+    expect(calls.get(id("task-multi"))).toMatchObject({
+      detail: {
+        type: "plain_text",
+        label: "Wait · 2 tasks",
+        text: "echo one\nStatus: completed (exit code 0)\none\n\necho two\nStatus: failed (exit code 1) (signal SIGTERM)\ntwo",
+        icon: "square_terminal",
+      },
+    });
+  });
+
+  it("extracts background spawn_subagent IDs from text output and keeps log empty", async () => {
+    const calls = await rows([
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("sub-text"),
+        title: "spawn_subagent",
+        status: "completed",
+        rawInput: { subagent_type: "explorer", description: "Check files" },
+        rawOutput: {
+          type: "Text",
+          text: "Started in background\nsubagent_id: sub-bg-42\n",
+          output: "transcript text that should stay in child session",
+        },
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("sub-content"),
+        title: "spawn_subagent",
+        status: "completed",
+        rawInput: { subagent_type: "explorer", description: "Check tests" },
+        content: [{ type: "content", content: { type: "text", text: "subagent_id: sub-bg-99" } }],
+        rawOutput: { type: "Text" },
+      },
+    ]);
+
+    expect(calls.get(id("sub-text"))).toMatchObject({
+      detail: {
+        type: "sub_agent",
+        subAgentType: "explorer",
+        description: "Check files",
+        childSessionId: "sub-bg-42",
+        log: "",
+      },
+    });
+    expect(calls.get(id("sub-content"))).toMatchObject({
+      detail: {
+        type: "sub_agent",
+        subAgentType: "explorer",
+        description: "Check tests",
+        childSessionId: "sub-bg-99",
+        log: "",
+      },
+    });
+  });
+
+  it("recovers toolName when the opening update has no usable name", async () => {
+    const calls = await rows([
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: id("recover"),
+        title: "Running tool...",
+        status: "pending",
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: id("recover"),
+        title: "read_file",
+        kind: "read",
+        status: "completed",
+        rawInput: { variant: "ReadFile", target_file: "/repo/a.txt" },
+        rawOutput: { type: "ReadFile", FileContent: { raw_output: "hello\n" } },
+      },
+    ]);
+
+    expect(calls.get(id("recover"))).toMatchObject({
+      name: "read_file",
+      detail: { type: "read", filePath: "/repo/a.txt", content: "hello\n" },
+    });
+  });
+
+  it("does not hijack MCP tools taking a code argument as shell calls", async () => {
+    const calls = await rows([
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: id("mcp-code"),
+        title: "mcp__sandbox__run_snippet",
+        status: "completed",
+        rawInput: { code: "console.log(1)" },
+        rawOutput: { result: "1" },
+      },
+    ]);
+
+    const row = calls.get(id("mcp-code")) as { detail: { type: string } };
+    expect(row.detail.type).not.toBe("shell");
+  });
 });
 
 /** Opens a session whose prompt makes Grok send `grok.asks`, and waits for the first question. */

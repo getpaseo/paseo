@@ -9,20 +9,29 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import { grokPlanTimeline } from "./plan.js";
-import { visibleReply } from "./wrappers.js";
-
-// eslint-disable-next-line no-control-regex
-const ANSI_RE = /\u001B(?:\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g;
-
-const stripAnsi = (value: string): string => value.replace(ANSI_RE, "");
 
 const text = z.string().optional().catch(undefined);
 const count = z.number().int().optional().catch(undefined);
 
+const taskResultSchema = z.object({
+  task_id: text,
+  command: text,
+  status: text,
+  exit_code: count,
+  signal: z.string().nullish().catch(undefined),
+  output: text,
+  output_for_prompt: text,
+});
+
+const todoEntrySchema = z.object({
+  id: z.union([z.string(), z.number()]).optional().catch(undefined),
+  content: text,
+  status: text,
+});
+
 const inputSchema = z.object({
   variant: text,
   command: text,
-  code: text,
   path: text,
   file_path: text,
   target_file: text,
@@ -58,14 +67,16 @@ const outputSchema = z.object({
     })
     .optional()
     .catch(undefined),
-  Result: z
+  TodosUpdated: z
     .object({
-      command: text,
-      status: text,
-      exit_code: count,
-      signal: z.string().nullish().catch(undefined),
-      output: text,
-      output_for_prompt: text,
+      todos: z.array(todoEntrySchema).optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
+  Result: taskResultSchema.optional().catch(undefined),
+  MultiResult: z
+    .object({
+      results: z.array(taskResultSchema).optional().catch(undefined),
     })
     .optional()
     .catch(undefined),
@@ -86,7 +97,6 @@ const subagentSchema = z.object({
   description: text,
   subagent_id: text,
   text,
-  output: text,
 });
 
 const diffDetailSchema = z.object({
@@ -126,6 +136,8 @@ const searchToolsSchema = z.object({
   ),
 });
 
+type TodoItem = Extract<ProviderTimelineItem, { type: "todo" }>["items"][number];
+
 interface Parts {
   call: AcpToolCallSnapshot;
   input: z.infer<typeof inputSchema>;
@@ -135,36 +147,36 @@ interface Parts {
 /** The text of a call's ACP `content` blocks. */
 export function toolCallText(content: AcpToolCallSnapshot["content"]): string | undefined {
   const blocks = contentSchema.safeParse(content).data ?? [];
-  const joined = blocks.flatMap((block) => block.content?.text || []).join("\n");
-  return joined ? stripAnsi(joined) : undefined;
+  return blocks.flatMap((block) => block.content?.text || []).join("\n") || undefined;
 }
 
+// A running command's content is its description, so output comes from `rawOutput` alone.
 function shellDetail(parts: Parts): ProviderToolCallDetail {
   const { call, input, output } = parts;
   const finished = call.status === "completed" || call.status === "failed";
   // Grok sends 0 while a command runs, and -1 when it has no exit status.
   const hasExitStatus = finished && output.exit_code !== undefined && output.exit_code >= 0;
-  const rawOutputText =
-    output.output_for_prompt || (call.status === "failed" ? toolCallText(call.content) : undefined);
   return {
     type: "shell",
     command: input.command ?? output.command ?? call.title,
     cwd: output.current_dir || undefined,
-    output: rawOutputText !== undefined ? stripAnsi(rawOutputText) : undefined,
+    output:
+      output.output_for_prompt ||
+      (call.status === "failed" ? toolCallText(call.content) : undefined),
     exitCode: hasExitStatus ? output.exit_code : undefined,
   };
 }
 
 function backgroundShellDetail(parts: Parts): ProviderToolCallDetail {
   const { call, input, output } = parts;
-  const summary = output.summary ?? toolCallText(call.content) ?? "Running in background";
   return {
     type: "shell",
     command: input.command ?? output.command ?? call.title.replace(/^\[bg\]\s*/, ""),
-    output: stripAnsi(summary),
+    output: output.summary ?? toolCallText(call.content) ?? "Running in background",
   };
 }
 
+// The `content` blocks number each line; `raw_output` is the file as written.
 function readDetail(parts: Parts): ProviderToolCallDetail {
   const { call, input, output } = parts;
   return {
@@ -180,23 +192,28 @@ function readDetail(parts: Parts): ProviderToolCallDetail {
 function listOrGlobDetail(parts: Parts): ProviderToolCallDetail {
   const { call, input, output } = parts;
   const query = input.target_directory ?? input.pattern ?? call.title;
-  const isGlob =
-    call.name === "glob" ||
-    /[*?[\]{}]/.test(query) ||
-    (call.kind === "other" && call.title.startsWith("List `"));
+  const isGlob = call.name === "glob" || output.type === "ListDir" || /[*?[\]{}]/.test(query);
   if (!isGlob) return readDetail(parts);
   const raw = output.Content?.content ?? toolCallText(call.content);
   const filePaths = raw
     ?.split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
+  // ToolCallDetailsContent renders both `content` and `filePaths` when both are set.
+  if (filePaths && filePaths.length > 0) {
+    return {
+      type: "search",
+      toolName: "glob",
+      query,
+      filePaths,
+      numFiles: filePaths.length,
+    };
+  }
   return {
     type: "search",
     toolName: "glob",
     query,
     content: raw,
-    filePaths,
-    numFiles: filePaths?.length,
   };
 }
 
@@ -206,6 +223,7 @@ function searchDetail(parts: Parts): ProviderToolCallDetail {
   const matchLines = files?.flatMap(({ path, matches }) =>
     matches.map((match) => `${path}:${match.line_number}: ${match.content}`),
   );
+  // A failed search has no matches, only the text that explains why.
   return {
     type: "search",
     toolName: "grep",
@@ -216,8 +234,11 @@ function searchDetail(parts: Parts): ProviderToolCallDetail {
   };
 }
 
-const splitLines = (value: string | undefined): string[] =>
-  !value ? [] : (value.endsWith("\n") ? value.slice(0, -1) : value).split("\n");
+function splitLines(value: string | undefined): string[] {
+  if (!value) return [];
+  const normalized = value.replace(/\r\n/g, "\n");
+  return (normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized).split("\n");
+}
 
 function buildUnifiedDiff(
   filePath: string,
@@ -243,18 +264,8 @@ function buildUnifiedDiff(
   return hunks.length > 2 ? hunks.join("\n") : undefined;
 }
 
-function deleteDetail({ call, input, output }: Parts): ProviderToolCallDetail {
-  const targetPath = input.path ?? output.EditsApplied?.absolute_path ?? call.title;
-  const textOut =
-    output.EditsApplied?.tool_output_for_prompt ??
-    output.EditsApplied?.tool_output_for_prompt_concise ??
-    `Deleted ${targetPath}`;
-  return { type: "plain_text", label: targetPath, text: textOut, icon: "pencil" };
-}
-
 function editContextDetail(parts: Parts): ProviderToolCallDetail | undefined {
   const { call, input, output } = parts;
-  if (call.kind === "delete" || call.name === "Delete") return deleteDetail(parts);
   const diff = (contentSchema.safeParse(call.content).data ?? []).find((b) => b.type === "diff");
   const details = diff?._meta?.details;
   if (!diff || !details?.length) return undefined;
@@ -304,26 +315,52 @@ function searchToolDetail(parts: Parts): ProviderToolCallDetail {
   };
 }
 
-function taskOutputDetail(parts: Parts): ProviderToolCallDetail {
-  const { call, input, output } = parts;
-  const res = output.Result;
-  const command = res?.command ?? input.task_ids?.[0] ?? "background task";
+function formatTaskResult(res: z.infer<typeof taskResultSchema>, fallbackBody?: string): string {
   const lines: string[] = [];
-  if (res?.status) {
+  if (res.status) {
     const code = res.exit_code !== undefined ? ` (exit code ${res.exit_code})` : "";
     const sig = res.signal ? ` (signal ${res.signal})` : "";
     lines.push(`Status: ${res.status}${code}${sig}`);
   }
-  const body = res?.output_for_prompt ?? res?.output ?? toolCallText(call.content);
-  if (body) lines.push(stripAnsi(body).trimEnd());
+  const body = res.output_for_prompt ?? res.output ?? fallbackBody;
+  if (body) lines.push(body.trimEnd());
+  return lines.join("\n");
+}
+
+function taskOutputDetail(parts: Parts): ProviderToolCallDetail {
+  const { call, input, output } = parts;
+  const multi = output.MultiResult?.results;
+  if (multi && multi.length > 0) {
+    const sections = multi.map((res, index) => {
+      const heading = res.command ?? res.task_id ?? input.task_ids?.[index] ?? `Task ${index + 1}`;
+      const detail = formatTaskResult(res);
+      return detail ? `${heading}\n${detail}` : heading;
+    });
+    const label =
+      multi.length === 1
+        ? `Wait · ${multi[0].command ?? multi[0].task_id ?? input.task_ids?.[0] ?? "background task"}`
+        : `Wait · ${multi.length} tasks`;
+    return {
+      type: "plain_text",
+      label,
+      text: sections.join("\n\n"),
+      icon: "square_terminal",
+    };
+  }
+  const res = output.Result;
+  const command = res?.command ?? input.task_ids?.[0] ?? "background task";
+  const textOut = res
+    ? formatTaskResult(res, toolCallText(call.content))
+    : toolCallText(call.content)?.trimEnd();
   return {
     type: "plain_text",
     label: `Wait · ${command}`,
-    text: lines.join("\n") || undefined,
+    text: textOut || undefined,
     icon: "square_terminal",
   };
 }
 
+// The row for the call that starts a subagent; the subagent's own session holds its transcript.
 function subagentDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail {
   const input = subagentSchema.safeParse(call.input).data ?? {};
   const output = subagentSchema.safeParse(call.output).data ?? {};
@@ -335,10 +372,11 @@ function subagentDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail {
     subAgentType: input.subagent_type ?? output.subagent_type,
     description: input.description ?? call.title,
     childSessionId: output.subagent_id ?? idFromText,
-    log: output.output ? visibleReply(output.output, { ended: true }) : "",
+    log: "",
   };
 }
 
+// `rawOutput.type` names the tool once it answers; `rawInput.variant` names it while it runs.
 const DETAILS: Readonly<Record<string, (parts: Parts) => ProviderToolCallDetail | undefined>> = {
   Bash: shellDetail,
   BackgroundTaskStarted: backgroundShellDetail,
@@ -358,7 +396,6 @@ function detailFor(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefine
   const input = inputSchema.safeParse(call.input).data ?? {};
   const output = outputSchema.safeParse(call.output).data ?? {};
   const parts: Parts = { call, input, output };
-  if (call.kind === "delete" || call.name === "Delete") return editContextDetail(parts);
   if (
     call.name === "spawn_subagent" ||
     input.variant === "Task" ||
@@ -366,15 +403,13 @@ function detailFor(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefine
   ) {
     return subagentDetail(call);
   }
-  if (call.title === "Execute code" || input.code !== undefined) {
-    return { type: "shell", command: input.code ?? call.title, output: toolCallText(call.content) };
-  }
   const key = output.type ?? input.variant ?? call.name ?? "";
   return Object.hasOwn(DETAILS, key) ? DETAILS[key](parts) : undefined;
 }
 
 function toolName(call: AcpToolCallSnapshot, context: AcpToolCallContext) {
   if (context.previous?.name) return context.previous.name;
+  // A call opens titled with its tool name, such as `read_file`; later updates retitle it.
   const opening = /^[A-Za-z][\w.-]*$/.test(call.title) ? call.title : undefined;
   return call.name ?? opening;
 }
@@ -387,16 +422,31 @@ export function mapGrokToolCall(
   const mapped: AcpToolCallSnapshot = name ? { ...call, name } : { ...call };
   const detail = detailFor(mapped);
   if (detail) mapped.detail = detail;
-  if (call.kind === "delete" || name === "Delete") mapped.name = "Delete";
   if (
-    mapped.status === "completed" &&
     mapped.detail?.type === "shell" &&
     typeof mapped.detail.exitCode === "number" &&
-    mapped.detail.exitCode > 0
+    mapped.detail.exitCode > 0 &&
+    (mapped.status === "completed" || mapped.status === "failed")
   ) {
     mapped.status = "failed";
+    mapped.output = `Command exited with code ${mapped.detail.exitCode}`;
   }
   return mapped;
+}
+
+function mapTodoStatus(raw: string | undefined): Pick<TodoItem, "status" | "completed"> {
+  if (raw === "completed") return { status: "completed", completed: true };
+  if (raw === "in_progress") return { status: "in_progress", completed: false };
+  return { status: "pending", completed: false };
+}
+
+function mapTodoItems(todos: ReadonlyArray<z.infer<typeof todoEntrySchema>>): TodoItem[] {
+  return todos.flatMap((todo, index) => {
+    const label = todo.content?.trim();
+    if (!label) return [];
+    const id = todo.id !== undefined ? String(todo.id) : String(index);
+    return [{ id, text: label, ...mapTodoStatus(todo.status) }];
+  });
 }
 
 export function grokToolCallTimeline(
@@ -404,53 +454,12 @@ export function grokToolCallTimeline(
 ): AcpToolCallTimelineResult | undefined {
   const plan = grokPlanTimeline(call);
   if (plan !== undefined) return plan;
-  const outputType =
-    call.output && typeof call.output === "object" && !Array.isArray(call.output)
-      ? (call.output as { type?: unknown }).type
-      : undefined;
-  if (call.name === "todo_write" || outputType === "Todo" || call.title === "Updating plan") {
-    return { items: [] };
+  const output = outputSchema.safeParse(call.output).data;
+  if (call.name !== "todo_write" && output?.type !== "Todo") return undefined;
+  if (call.status === "failed") return undefined;
+  const todos = output?.TodosUpdated?.todos;
+  if (todos) {
+    return { items: [{ type: "todo", id: "acp-plan", items: mapTodoItems(todos) }] };
   }
-  return undefined;
-}
-
-export function buildCompletedBackgroundShellItem(input: {
-  toolCallId: string;
-  command: string;
-  cwd?: string;
-  output?: string;
-  exitCode?: number | null;
-  signal?: string | null;
-}): ProviderTimelineItem {
-  const failed =
-    (typeof input.exitCode === "number" && input.exitCode !== 0) || Boolean(input.signal);
-  const output =
-    [
-      input.output ? stripAnsi(input.output).trimEnd() : "",
-      input.signal ? `Terminated by signal ${input.signal}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n") || undefined;
-  const base = {
-    type: "tool_call" as const,
-    id: input.toolCallId,
-    callId: input.toolCallId,
-    name: "run_terminal_command",
-    detail: {
-      type: "shell" as const,
-      command: input.command,
-      ...(input.cwd ? { cwd: input.cwd } : {}),
-      ...(output ? { output } : {}),
-      ...(input.exitCode !== undefined ? { exitCode: input.exitCode } : {}),
-    },
-  };
-  return failed
-    ? {
-        ...base,
-        status: "failed",
-        error: input.signal
-          ? `Terminated by signal ${input.signal}`
-          : `Exit code ${input.exitCode ?? 1}`,
-      }
-    : { ...base, status: "completed", error: null };
+  return { items: [] };
 }
