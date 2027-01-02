@@ -1178,20 +1178,25 @@ describe("authoring a call", () => {
 
   const ir = compileWorkflowYaml(caller);
 
+  const issuesOf = (workflow: unknown) => {
+    try {
+      validateWorkflowIR(workflow);
+    } catch (error) {
+      if (error instanceof WorkflowValidationError) {
+        return error.issues;
+      }
+      throw error;
+    }
+    throw new Error("expected WorkflowValidationError");
+  };
+
   it.each([
     ["an unknown rule", { sucess: "keep" }, "sucess", 'unknown on_conflict rule "sucess"'],
     ["an unknown value", { active: "signal" }, "active", "on_conflict active cannot be"],
   ])("reports %s in an IR once, at its path", (_case, onConflict, field, message) => {
     const broken = { ...ir, key: { kind: "literal", value: "k" }, onConflict };
-    let refusal: unknown;
-    try {
-      validateWorkflowIR(broken);
-    } catch (error) {
-      refusal = error;
-    }
 
-    expect(refusal).toBeInstanceOf(WorkflowValidationError);
-    expect((refusal as WorkflowValidationError).issues).toEqual([
+    expect(issuesOf(broken)).toEqual([
       { path: `onConflict.${field}`, message: expect.stringContaining(message) },
     ]);
   });

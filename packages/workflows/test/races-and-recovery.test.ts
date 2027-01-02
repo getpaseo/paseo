@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   createWorkflowEngine,
-  type IntegrationStepEventResult,
   type SettleStepAttemptInput,
   type WorkflowIntegration,
   type WorkflowRunSnapshot,
 } from "../src/index.js";
 import { createFakeAgentRunner, createMemoryWorkflowStore } from "../src/testing.js";
-import { caller, createHost, event, interleave, review } from "./call-host.js";
+import { caller, createCi, createHost, event, interleave, review } from "./call-host.js";
 import { createLeaseRecorder } from "./lease-recorder.js";
 
 const keyed = `
@@ -64,28 +63,6 @@ states:
   wait: { kind: ci.wait, timeout: 5m, on: { passed: work }, on_timeout: skipped }
   work: { kind: agent, prompt: work, on: { ok: success } }
 `;
-
-/** Waits for a `ci.done` event, which passes it. */
-function createCi(onEvent?: () => Promise<void>): WorkflowIntegration {
-  return {
-    id: "ci",
-    steps: {
-      wait: {
-        inputSchema: { type: "object" },
-        outcomes: ["passed"],
-        async execute() {
-          return { status: "suspended", waitKey: "ci" };
-        },
-        async onEvent(incoming): Promise<IntegrationStepEventResult> {
-          await onEvent?.();
-          return incoming.type === "ci.done"
-            ? { status: "completed", outcome: "passed" }
-            : { status: "still_waiting" };
-        },
-      },
-    },
-  };
-}
 
 const attemptsOf = (run: { attempts: readonly { stepId: string; status: string }[] }) =>
   run.attempts.map(({ stepId, status }) => [stepId, status]);

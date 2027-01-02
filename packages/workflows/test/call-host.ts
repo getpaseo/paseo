@@ -1,7 +1,9 @@
 import {
   createWorkflowEngine,
+  type IntegrationStepEventResult,
   type NormalizedIntegrationEvent,
   type WorkflowEngineOptions,
+  type WorkflowIntegration,
   type WorkflowRunSnapshot,
   type WorkflowStore,
 } from "../src/index.js";
@@ -134,6 +136,28 @@ export function interleave<Method extends StoreMethodName>(store: WorkflowStore,
 
 export function event(type: string, payload: NormalizedIntegrationEvent["payload"]) {
   return { id: "evt", type, payload, occurredAt: new Date("2026-01-01T00:00:00Z") };
+}
+
+/** Waits for a `ci.done` event, which passes it. */
+export function createCi(onEvent?: () => Promise<void>): WorkflowIntegration {
+  return {
+    id: "ci",
+    steps: {
+      wait: {
+        inputSchema: { type: "object" },
+        outcomes: ["passed"],
+        async execute() {
+          return { status: "suspended", waitKey: "ci" };
+        },
+        async onEvent(incoming): Promise<IntegrationStepEventResult> {
+          await onEvent?.();
+          return incoming.type === "ci.done"
+            ? { status: "completed", outcome: "passed" }
+            : { status: "still_waiting" };
+        },
+      },
+    },
+  };
 }
 
 export const review = `

@@ -19,6 +19,7 @@ import {
   type ListRunsFilter,
   type NormalizedIntegrationEvent,
   type SettleStepAttemptInput,
+  type SettleStepAttemptResult,
   type StartWorkflowInput,
   type StepAttemptRecord,
   type StepLimitWaitReason,
@@ -1557,7 +1558,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
    * even if the notification callback rejects, then rethrows the callback error.
    */
   const finishSettledWait = async (
-    settled: { readonly run: WorkflowRunSnapshot; readonly ended?: FinishRunResult },
+    settled: SettleStepAttemptResult,
     notify?: () => Promise<void>,
   ): Promise<WorkflowRunSnapshot> => {
     let notifyError: unknown;

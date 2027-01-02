@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   resolveWorkflowStart,
-  type IntegrationStepEventResult,
   type SettleStepAttemptInput,
   type WorkflowIntegration,
 } from "../src/index.js";
@@ -11,7 +10,7 @@ import {
   createMemoryWorkflowStore,
 } from "../src/testing.js";
 import { compileWorkflowYaml } from "../src/yaml.js";
-import { caller, createHost, event, interleave, review } from "./call-host.js";
+import { caller, createCi, createHost, event, interleave, review } from "./call-host.js";
 import { createLeaseRecorder } from "./lease-recorder.js";
 
 const twoSteps = `
@@ -156,26 +155,6 @@ states:
   fallback: { kind: agent, prompt: fallback, on: { ok: success } }
   other: { kind: agent, prompt: other, on: { ok: success } }
 `;
-
-function createCi(): WorkflowIntegration {
-  return {
-    id: "ci",
-    steps: {
-      wait: {
-        inputSchema: { type: "object" },
-        outcomes: ["passed"],
-        async execute() {
-          return { status: "suspended", waitKey: "ci" };
-        },
-        async onEvent(incoming): Promise<IntegrationStepEventResult> {
-          return incoming.type === "ci.done"
-            ? { status: "completed", outcome: "passed" }
-            : { status: "still_waiting" };
-        },
-      },
-    },
-  };
-}
 
 describe("start input validation with prototype property names", () => {
   it("allows omitting optional inputs named constructor or toString", () => {
