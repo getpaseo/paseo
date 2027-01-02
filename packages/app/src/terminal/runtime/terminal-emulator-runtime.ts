@@ -805,7 +805,11 @@ export class TerminalEmulatorRuntime {
       webglAddonRaf = null;
       try {
         disposeWebglRenderer();
-        ensureCanvasFontLeadingWhitespaceFix(input.host.ownerDocument.defaultView ?? window);
+        ensureCanvasFontLeadingWhitespaceFix(window);
+        const hostWindow = input.host.ownerDocument.defaultView;
+        if (hostWindow && hostWindow !== window) {
+          ensureCanvasFontLeadingWhitespaceFix(hostWindow);
+        }
         webglAddon = new WebglAddon();
         webglAddon.onContextLoss(() => {
           disposeWebglRenderer();
