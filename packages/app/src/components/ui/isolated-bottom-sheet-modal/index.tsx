@@ -377,5 +377,4 @@ export function useIsolatedBottomSheetVisibility({
 
 export { SheetVisibleFrame, useBottomSheetSafeAreaPaddingStyle } from "./visible-frame";
 export { getBottomSheetVisibleContentHeight } from "./visible-frame-layout";
-export { systemBackPress, type BackPressSource } from "@/components/ui/system-back-press";
 export { SheetHostScope } from "./host-scope";

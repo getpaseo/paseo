@@ -138,7 +138,7 @@ describe("AdaptiveModalSheet lazy mount lifecycle", () => {
   });
 
   it("invokes onClose without auto-dismissing on Back when preventAutoDismiss is true", async () => {
-    const { systemBackPress } = await import("@/components/ui/isolated-bottom-sheet-modal");
+    const { systemBackPress } = await import("@/components/ui/system-back-press");
     const listeners: (() => boolean)[] = [];
     const spy = vi.spyOn(systemBackPress, "subscribe").mockImplementation((fn) => {
       listeners.push(fn);

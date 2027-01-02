@@ -211,18 +211,11 @@ describe("Modal Android hardware Back fallback", () => {
     expect(firstOuterClose).not.toHaveBeenCalled();
   });
 
-  it("does not subscribe to BackHandler off Android", () => {
-    platformState.OS = "ios";
+  it.each(["ios", "web"] as const)("does not subscribe to BackHandler on %s", (os) => {
+    platformState.OS = os;
     render(
       <Modal visible onRequestClose={vi.fn()}>
-        <span>ios</span>
-      </Modal>,
-    );
-
-    platformState.OS = "web";
-    render(
-      <Modal visible onRequestClose={vi.fn()}>
-        <span>web</span>
+        <span>{os}</span>
       </Modal>,
     );
 

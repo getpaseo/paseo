@@ -1,7 +1,5 @@
 import type { BackPressSource } from "@/components/ui/system-back-press";
 
-export type { BackPressSource };
-
 export interface BottomSheetController {
   present(): void;
   dismiss(): void;

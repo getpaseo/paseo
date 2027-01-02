@@ -8,30 +8,27 @@ import type { AttachmentPreviewUrl } from "@/attachments/use-attachment-preview-
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { useOverlayLayer } from "@/lib/overlay-root";
 import { useOverlayRegistration } from "@/keyboard";
+import { systemBackPress } from "@/components/ui/system-back-press";
 import { AttachmentLightbox, type ImageLightboxSource } from "./attachment-lightbox";
 
-const { imageMetadata, useAttachmentPreviewUrlMock, platformState, backListeners } = vi.hoisted(
-  () => {
-    const hoistedImageMetadata: AttachmentMetadata = {
-      id: "img-1",
-      mimeType: "image/png",
-      storageType: "web-indexeddb",
-      storageKey: "img-1",
-      fileName: "img-1.png",
-      byteSize: 42,
-      createdAt: 1,
-    };
+const { imageMetadata, useAttachmentPreviewUrlMock } = vi.hoisted(() => {
+  const hoistedImageMetadata: AttachmentMetadata = {
+    id: "img-1",
+    mimeType: "image/png",
+    storageType: "web-indexeddb",
+    storageKey: "img-1",
+    fileName: "img-1.png",
+    byteSize: 42,
+    createdAt: 1,
+  };
 
-    return {
-      imageMetadata: hoistedImageMetadata,
-      useAttachmentPreviewUrlMock: vi.fn<
-        (metadata: AttachmentMetadata | null) => AttachmentPreviewUrl
-      >(() => ({ status: "ready", url: "blob:preview" })),
-      platformState: { OS: "web" as "web" | "android" | "ios" },
-      backListeners: [] as (() => boolean)[],
-    };
-  },
-);
+  return {
+    imageMetadata: hoistedImageMetadata,
+    useAttachmentPreviewUrlMock: vi.fn<
+      (metadata: AttachmentMetadata | null) => AttachmentPreviewUrl
+    >(() => ({ status: "ready", url: "blob:preview" })),
+  };
+});
 const attachmentSource: ImageLightboxSource = { type: "attachment", metadata: imageMetadata };
 const assistantImageSource: ImageLightboxSource = {
   type: "uri",
@@ -102,29 +99,9 @@ vi.mock("@/components/zoomable-viewport/image", () => ({
 
 vi.mock("react-native", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("react-native");
-  const actualPlatform = actual.Platform as Record<string, unknown>;
-  const Platform = {
-    ...actualPlatform,
-    get OS() {
-      return platformState.OS;
-    },
-  };
   const Modal = ({ visible = true, children }: { visible?: boolean; children?: React.ReactNode }) =>
     visible ? React.createElement("div", { "data-testid": "lightbox-modal" }, children) : null;
-  const BackHandler = {
-    addEventListener: (eventName: string, handler: () => boolean) => {
-      if (eventName === "hardwareBackPress") {
-        backListeners.push(handler);
-      }
-      return {
-        remove: () => {
-          const index = backListeners.indexOf(handler);
-          if (index !== -1) backListeners.splice(index, 1);
-        },
-      };
-    },
-  };
-  return { ...actual, Modal, BackHandler, Platform };
+  return { ...actual, Modal };
 });
 
 vi.mock("@/attachments/use-attachment-preview-url", () => ({
@@ -136,8 +113,6 @@ let root: Root | null = null;
 let container: HTMLElement | null = null;
 
 beforeEach(() => {
-  platformState.OS = "web";
-  backListeners.length = 0;
   const dom = new JSDOM("<!doctype html><html><body></body></html>");
   dom.window.requestAnimationFrame = vi.fn(() => 1);
   dom.window.cancelAnimationFrame = vi.fn();
@@ -177,15 +152,6 @@ function click(element: Element) {
   act(() => {
     element.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
   });
-}
-
-function pressAndroidBack(): boolean {
-  for (let i = backListeners.length - 1; i >= 0; i -= 1) {
-    if (backListeners[i]?.()) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function queryByTestId(testID: string): HTMLElement | null {
@@ -311,41 +277,30 @@ describe("AttachmentLightbox", () => {
     expect(closeLightbox).not.toHaveBeenCalled();
   });
 
-  it("claims Android Back and closes while the lightbox is open", () => {
-    platformState.OS = "android";
-    const onClose = vi.fn();
-
-    render(<AttachmentLightbox source={attachmentSource} onClose={onClose} />);
-
-    expect(backListeners).toHaveLength(1);
-    expect(pressAndroidBack()).toBe(true);
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not swallow Android Back when closed or after closing/unmounting", () => {
-    platformState.OS = "android";
-    const onClose = vi.fn();
-
-    render(<AttachmentLightbox source={null} onClose={onClose} />);
-    expect(backListeners).toHaveLength(0);
-    expect(pressAndroidBack()).toBe(false);
-
-    render(<AttachmentLightbox source={attachmentSource} onClose={onClose} />);
-    expect(backListeners).toHaveLength(1);
-
-    render(<AttachmentLightbox source={null} onClose={onClose} />);
-    expect(backListeners).toHaveLength(0);
-    expect(pressAndroidBack()).toBe(false);
-    expect(onClose).not.toHaveBeenCalled();
-
-    render(<AttachmentLightbox source={attachmentSource} onClose={onClose} />);
-    expect(backListeners).toHaveLength(1);
-
-    act(() => {
-      root?.unmount();
+  it("forwards system Back to onClose only while the lightbox is open", () => {
+    const listeners: (() => boolean)[] = [];
+    const spy = vi.spyOn(systemBackPress, "subscribe").mockImplementation((onBackPress) => {
+      listeners.push(onBackPress);
+      return () => {
+        const index = listeners.indexOf(onBackPress);
+        if (index !== -1) listeners.splice(index, 1);
+      };
     });
-    root = null;
-    expect(backListeners).toHaveLength(0);
-    expect(pressAndroidBack()).toBe(false);
+    const onClose = vi.fn();
+
+    try {
+      render(<AttachmentLightbox source={null} onClose={onClose} />);
+      expect(listeners).toHaveLength(0);
+
+      render(<AttachmentLightbox source={attachmentSource} onClose={onClose} />);
+      expect(listeners).toHaveLength(1);
+      expect(listeners[0]?.()).toBe(true);
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      render(<AttachmentLightbox source={null} onClose={onClose} />);
+      expect(listeners).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

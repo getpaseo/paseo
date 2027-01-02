@@ -122,7 +122,7 @@ import {
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { useHasWindowChromeObstruction } from "@/utils/desktop-window";
-import { systemBackPress, type BackPressSource } from "@/components/ui/isolated-bottom-sheet-modal";
+import { systemBackPress, type BackPressSource } from "@/components/ui/system-back-press";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import {
