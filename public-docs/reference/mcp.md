@@ -408,12 +408,15 @@ Lists terminal sessions (`{ id, name, cwd }`) for one working directory or acros
 :::entry[`create_terminal` — Create a terminal session {#create_terminal}]
 **Scope**: `both` · **Group**: `orchestration` · **Permission**: `workspace.write`
 
-Creates a PTY terminal session in a working directory. Returns `{ id, name, cwd }`.
+Creates a PTY terminal session in an open workspace. Returns `{ id, name, cwd }`. It never creates a workspace or project, so open one with [`create_workspace`](#create_workspace) first.
 
-| Parameter | Type     | Required  | Description                                                                        |
-| --------- | -------- | --------- | ---------------------------------------------------------------------------------- |
-| `cwd`     | `string` | Top-level | Working directory for the terminal. Defaults to the caller's `cwd` in agent scope. |
-| `name`    | `string` | No        | Optional display name for the terminal.                                            |
+An agent's terminal always belongs to the agent's own workspace. For other callers it belongs to the workspace that covers `cwd`: the nearest one at or above it, or the main checkout's workspace when `cwd` is a linked Git worktree without its own. Background workspaces are used only when you pass their `workspaceId`.
+
+| Parameter     | Type     | Required                            | Description                                                                        |
+| ------------- | -------- | ----------------------------------- | ---------------------------------------------------------------------------------- |
+| `cwd`         | `string` | Top-level                           | Working directory for the terminal. Defaults to the caller's `cwd` in agent scope. |
+| `workspaceId` | `string` | When several workspaces cover `cwd` | Open workspace that owns the terminal. It must cover `cwd`.                        |
+| `name`        | `string` | No                                  | Optional display name for the terminal.                                            |
 
 :::
 
