@@ -187,6 +187,64 @@ export type BrowserProfileRemoveResult =
   | { ok: true }
   | { ok: false; code: "reserved" | "invalid" | "not_found" | "io" };
 
+export interface BrowserHistoryEntry {
+  profileSlug: string;
+  url: string;
+  title: string;
+  visitedAt: string;
+}
+
+export interface BrowserBookmarkEntry {
+  profileSlug: string;
+  url: string;
+  title: string;
+  createdAt: string;
+}
+
+export interface BrowserHistoryRecordInput {
+  profileSlug: string;
+  url: string;
+  title?: string;
+  visitedAt?: string;
+}
+
+export interface BrowserHistoryTitleInput {
+  profileSlug: string;
+  url: string;
+  title: string;
+}
+
+export interface BrowserHistorySearchInput {
+  profileSlug: string;
+  query: string;
+  limit?: number;
+}
+
+export interface BrowserBookmarkInput {
+  profileSlug: string;
+  url: string;
+  title?: string;
+  createdAt?: string;
+}
+
+export type BrowserHistoryMutationError = "invalid" | "not_found" | "io" | "limit";
+
+export type BrowserHistoryRecordResult =
+  | { ok: true; entry: BrowserHistoryEntry | null }
+  | { ok: false; code: BrowserHistoryMutationError };
+
+export type BrowserBookmarkAddResult =
+  | { ok: true; bookmark: BrowserBookmarkEntry }
+  | { ok: false; code: BrowserHistoryMutationError };
+
+export type BrowserBookmarkRemoveResult =
+  | { ok: true }
+  | { ok: false; code: BrowserHistoryMutationError };
+
+export type BrowserHistoryClearResult =
+  | { ok: true }
+  | { ok: false; code: BrowserHistoryMutationError };
+
 export type DesktopBrowserProxyStatus = "idle" | "connecting" | "ready" | "reconnecting" | "error";
 
 export interface DesktopBrowserProxyStatusSnapshot {
@@ -216,6 +274,16 @@ export interface DesktopBrowserBridge {
     color: BrowserProfileColor;
   }) => Promise<BrowserProfileMutationResult>;
   removeProfile?: (input: { slug: string }) => Promise<BrowserProfileRemoveResult>;
+  recordHistory?: (input: BrowserHistoryRecordInput) => Promise<BrowserHistoryRecordResult>;
+  updateHistoryTitle?: (input: BrowserHistoryTitleInput) => Promise<BrowserHistoryRecordResult>;
+  searchHistory?: (input: BrowserHistorySearchInput) => Promise<BrowserHistoryEntry[]>;
+  listBookmarks?: (input: { profileSlug: string }) => Promise<BrowserBookmarkEntry[]>;
+  addBookmark?: (input: BrowserBookmarkInput) => Promise<BrowserBookmarkAddResult>;
+  removeBookmark?: (input: {
+    profileSlug: string;
+    url: string;
+  }) => Promise<BrowserBookmarkRemoveResult>;
+  clearHistory?: (input: { profileSlug: string }) => Promise<BrowserHistoryClearResult>;
   setShortcutPolicy?: (input: BrowserKeyboardPolicy) => Promise<void>;
   registerAttachedBrowser?: (input: DesktopAttachedBrowserRegistration) => Promise<void>;
   unregisterWorkspaceBrowser?: (browserId: string) => Promise<void>;

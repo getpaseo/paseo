@@ -836,6 +836,18 @@ export const ru: TranslationResources = {
         selectorLoading: "Дождитесь окончания загрузки страницы",
         selectorFailed: "Не удалось включить режим выбора элемента",
       },
+      bookmarks: {
+        addCurrent: "Добавить в закладки",
+        removeCurrent: "Удалить закладку",
+        listLabel: "Закладки",
+        empty: "Закладок пока нет",
+        remove: "Удалить",
+        added: "Добавлено в закладки",
+        removed: "Закладка удалена",
+        loadFailed: "Не удалось загрузить закладки",
+        actionFailed: "Не удалось обновить закладку",
+        limitFailed: "Достигнут лимит закладок для этого профиля",
+      },
       annotate: {
         title: "Добавить примечание к элементу",
         placeholder: "Сообщение агенту об этом элементе…",
@@ -3597,6 +3609,16 @@ export const ru: TranslationResources = {
         error: "Не удалось очистить данные браузера.",
         removeSuccess: "Профиль {{name}} удален.",
         removeError: "Не удалось удалить профиль браузера.",
+        historyTitle: "История посещений",
+        historyDescription:
+          "История хранится отдельно для каждого профиля только на этом устройстве",
+        clearHistory: "Очистить историю",
+        clearingHistory: "Очистка...",
+        historyConfirmTitle: "Очистить историю {{name}}?",
+        historyConfirmMessage:
+          "Это навсегда удалит историю посещений {{name}}. Закладки будут сохранены.",
+        historyCleared: "История {{name}} очищена",
+        historyClearFailed: "Не удалось очистить историю",
       },
       defaultSend: {
         label: "Отправка по умолчанию",

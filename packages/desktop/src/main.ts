@@ -8,6 +8,10 @@ import log from "electron-log/main";
 import { loginShellEnv } from "./login-shell-env.js";
 
 import { createBrowserProfileCatalog } from "./features/browser-profile-catalog.js";
+import {
+  createBrowserHistoryIpcHandlers,
+  createBrowserHistoryStore,
+} from "./features/browser-history.js";
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
@@ -460,6 +464,47 @@ ipcMain.handle("paseo:browser:create-profile", async (_event, input: unknown) =>
 ipcMain.handle("paseo:browser:rename-profile", (_event, input: unknown) =>
   profileCatalog.rename(input),
 );
+const browserHistoryStore = createBrowserHistoryStore(app.getPath("userData"));
+const browserHistoryIpc = createBrowserHistoryIpcHandlers({
+  store: browserHistoryStore,
+  isSenderAllowed: (sender) => {
+    try {
+      return (
+        BrowserWindow.fromWebContents(
+          sender as Parameters<typeof BrowserWindow.fromWebContents>[0],
+        ) !== null
+      );
+    } catch {
+      return false;
+    }
+  },
+  isSlugAllowed: async (slug) => {
+    if (slug === "default") return true;
+    const profiles = await profileCatalog.list().catch(() => null);
+    return profiles?.some((profile) => profile.slug === slug) ?? false;
+  },
+});
+ipcMain.handle("paseo:browser-history:record", (event, input: unknown) =>
+  browserHistoryIpc.record(event.sender, input),
+);
+ipcMain.handle("paseo:browser-history:update-title", (event, input: unknown) =>
+  browserHistoryIpc.updateTitle(event.sender, input),
+);
+ipcMain.handle("paseo:browser-history:search", (event, input: unknown) =>
+  browserHistoryIpc.search(event.sender, input),
+);
+ipcMain.handle("paseo:browser-history:list-bookmarks", (event, input: unknown) =>
+  browserHistoryIpc.listBookmarks(event.sender, input),
+);
+ipcMain.handle("paseo:browser-history:add-bookmark", (event, input: unknown) =>
+  browserHistoryIpc.addBookmark(event.sender, input),
+);
+ipcMain.handle("paseo:browser-history:remove-bookmark", (event, input: unknown) =>
+  browserHistoryIpc.removeBookmark(event.sender, input),
+);
+ipcMain.handle("paseo:browser-history:clear", (event, input: unknown) =>
+  browserHistoryIpc.clearHistory(event.sender, input),
+);
 ipcMain.handle("paseo:browser:remove-profile", async (_event, input: unknown) => {
   const slug =
     typeof input === "object" && input !== null && !Array.isArray(input)
@@ -477,6 +522,15 @@ ipcMain.handle("paseo:browser:remove-profile", async (_event, input: unknown) =>
   const removed = await profileCatalog.remove({ slug });
   if (!removed.ok) {
     return removed;
+  }
+  const purgedHistory = await browserHistoryStore
+    .removeProfile({ profileSlug: slug })
+    .catch(() => ({ ok: false as const, code: "io" as const }));
+  if (!purgedHistory.ok) {
+    log.warn("[browser-history] failed to purge profile history on removal", {
+      slug,
+      code: purgedHistory.code,
+    });
   }
   const userData = app.getPath("userData");
   // The profile's sessions on the local route and on every host route.

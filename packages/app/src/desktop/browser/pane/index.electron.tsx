@@ -32,6 +32,9 @@ import ChevronDown from "lucide-react-native/icons/chevron-down";
 import Maximize from "lucide-react-native/icons/maximize";
 import Monitor from "lucide-react-native/icons/monitor";
 import MousePointer2 from "lucide-react-native/icons/mouse-pointer-2";
+import Bookmark from "lucide-react-native/icons/bookmark";
+import List from "lucide-react-native/icons/list";
+import Trash2 from "lucide-react-native/icons/trash-2";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Smartphone from "lucide-react-native/icons/smartphone";
 import Tablet from "lucide-react-native/icons/tablet";
@@ -90,6 +93,13 @@ import {
   takeResidentBrowserWebview,
 } from "../resident-webviews";
 import { useHostBrowserProxy, type BrowserProxyPaneState } from "../proxy";
+import {
+  getDefaultBrowserHistoryClient,
+  isRecordableBrowserHistoryUrl,
+  nextHighlightedSuggestionIndex,
+  type BrowserBookmarkEntry,
+  type BrowserHistoryEntry,
+} from "../history-store";
 import { isAgentInputMovingFocus } from "../automation/focus-guard";
 import {
   createElementSelectorController,
@@ -107,6 +117,7 @@ type ElectronWebview = HTMLElement & {
   getWebContentsId(): number;
   loadURL?: (url: string) => Promise<void>;
   getURL?: () => string;
+  getTitle?: () => string;
   isLoading?: () => boolean;
   executeJavaScript?: (code: string) => Promise<unknown>;
   focus?: () => void;
@@ -422,6 +433,24 @@ function clearAnnotationMarkers(webview: ElectronWebview): void {
   ).catch(ignoreWebviewJavaScriptError);
 }
 
+function readLiveBookmarkTarget(
+  webview: ElectronWebview | null,
+  fallbackUrl: string | null,
+  fallbackTitle: string,
+): { url: string | null; title: string } {
+  let url = fallbackUrl;
+  let title = fallbackTitle;
+  try {
+    const liveUrl = webview?.getURL?.() ?? "";
+    if (liveUrl) url = normalizeWorkspaceBrowserUrl(liveUrl);
+    const liveTitle = webview?.getTitle?.() ?? "";
+    if (liveTitle) title = liveTitle;
+  } catch {
+    // Fall back to the last synced pane state.
+  }
+  return { url, title };
+}
+
 function getTextInputNativeElement(
   current: EditingTextInputHandle | null,
 ): HTMLInputElement | null {
@@ -495,10 +524,17 @@ const ThemedSmartphone = withUnistyles(Smartphone);
 const ThemedTablet = withUnistyles(Tablet);
 const ThemedMonitor = withUnistyles(Monitor);
 const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedBookmark = withUnistyles(Bookmark);
+const ThemedList = withUnistyles(List);
+const ThemedTrash2 = withUnistyles(Trash2);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const deviceMutedIconMapping = (theme: { colors: { foregroundMuted: string } }) => ({
   color: theme.colors.foregroundMuted,
 });
+const accentIconMapping = (theme: { colors: { accent: string } }) => ({
+  color: theme.colors.accent,
+});
+const BOOKMARK_REMOVE_LEADING = <ThemedTrash2 size={14} uniProps={deviceMutedIconMapping} />;
 
 function BrowserRoutingButton({
   serverId,
@@ -804,6 +840,254 @@ function rememberResolvedBrowserWebviewSize(browserId: string, webview: HTMLElem
   rememberBrowserWebviewSize({ browserId, width: bounds.width, height: bounds.height });
 }
 
+function HistorySuggestionItem({
+  entry,
+  highlighted,
+  testID,
+  onPick,
+}: {
+  entry: BrowserHistoryEntry;
+  highlighted: boolean;
+  testID: string;
+  onPick: (entry: BrowserHistoryEntry) => void;
+}) {
+  const handlePress = useCallback(() => {
+    onPick(entry);
+  }, [entry, onPick]);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={entry.title || entry.url}
+      onPress={handlePress}
+      style={[styles.suggestionItem, highlighted && styles.suggestionItemHighlighted]}
+      testID={testID}
+    >
+      <Text numberOfLines={1} style={styles.suggestionTitle}>
+        {entry.title || entry.url}
+      </Text>
+      <Text numberOfLines={1} style={styles.suggestionUrl}>
+        {entry.url}
+      </Text>
+    </Pressable>
+  );
+}
+
+function BookmarkMenuRow({
+  entry,
+  pending,
+  removeLabel,
+  onOpen,
+  onRemove,
+}: {
+  entry: BrowserBookmarkEntry;
+  pending: boolean;
+  removeLabel: string;
+  onOpen: (url: string) => void;
+  onRemove: (url: string) => void;
+}) {
+  const handleOpen = useCallback(() => {
+    onOpen(entry.url);
+  }, [entry.url, onOpen]);
+  const handleRemove = useCallback(() => {
+    onRemove(entry.url);
+  }, [entry.url, onRemove]);
+  return (
+    <View style={styles.bookmarkMenuRow}>
+      <DropdownMenuItem onSelect={handleOpen} testID={`browser-bookmark-open-${entry.url}`}>
+        {entry.title || entry.url}
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        destructive
+        disabled={pending}
+        leading={BOOKMARK_REMOVE_LEADING}
+        onSelect={handleRemove}
+        testID={`browser-bookmark-remove-${entry.url}`}
+      >
+        {removeLabel}
+      </DropdownMenuItem>
+    </View>
+  );
+}
+
+function BrowserBookmarksMenu({
+  bookmarks,
+  pending,
+  error,
+  triggerStyle,
+  listLabel,
+  emptyLabel,
+  removeLabel,
+  onOpen,
+  onRemove,
+}: {
+  bookmarks: BrowserBookmarkEntry[];
+  pending: boolean;
+  error: string | null;
+  triggerStyle: (state: { hovered?: boolean; pressed?: boolean }) => StyleProp<ViewStyle>;
+  listLabel: string;
+  emptyLabel: string;
+  removeLabel: string;
+  onOpen: (url: string) => void;
+  onRemove: (url: string) => void;
+}) {
+  return (
+    <DropdownMenu>
+      <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger
+            accessibilityLabel={listLabel}
+            style={triggerStyle}
+            testID="browser-bookmarks-menu-trigger"
+          >
+            <ThemedList size={16} uniProps={deviceMutedIconMapping} />
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" align="center" offset={8}>
+          <Text style={styles.toolbarTooltipText}>{listLabel}</Text>
+        </TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="end" scrollable maxHeight={360}>
+        {bookmarks.length === 0 ? (
+          <DropdownMenuItem disabled testID="browser-bookmarks-empty">
+            {emptyLabel}
+          </DropdownMenuItem>
+        ) : (
+          bookmarks.map((entry) => (
+            <BookmarkMenuRow
+              entry={entry}
+              key={entry.url}
+              pending={pending}
+              removeLabel={removeLabel}
+              onOpen={onOpen}
+              onRemove={onRemove}
+            />
+          ))
+        )}
+        {error ? (
+          <DropdownMenuItem disabled testID="browser-bookmarks-error">
+            {error}
+          </DropdownMenuItem>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export function HistorySuggestionsList({
+  entries,
+  highlightedIndex,
+  onPick,
+}: {
+  entries: BrowserHistoryEntry[];
+  highlightedIndex: number;
+  onPick: (entry: BrowserHistoryEntry) => void;
+}) {
+  return (
+    <View style={styles.suggestionsList} testID="browser-history-suggestions">
+      {entries.map((entry, index) => (
+        <HistorySuggestionItem
+          entry={entry}
+          highlighted={index === highlightedIndex}
+          key={`${entry.url}-${entry.visitedAt}`}
+          onPick={onPick}
+          testID={`browser-history-suggestion-${index}`}
+        />
+      ))}
+    </View>
+  );
+}
+
+/**
+ * Arrow/Enter/Escape handling for the URL-bar suggestion list, attached to
+ * the native input element. Enter picks only when an entry is highlighted;
+ * with no highlight it does nothing here so the pane submit path navigates
+ * the typed text directly.
+ */
+export function useHistorySuggestionsKeyboard(input: {
+  getElement: () => HTMLElement | null;
+  suggestions: BrowserHistoryEntry[];
+  highlighted: number;
+  onHighlightChange: (index: number) => void;
+  onPick: (entry: BrowserHistoryEntry) => void;
+  onClose: () => void;
+}): void {
+  const { getElement, suggestions, highlighted, onHighlightChange, onPick, onClose } = input;
+  useEffect(() => {
+    const element = getElement();
+    if (!element || suggestions.length === 0) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        onHighlightChange(nextHighlightedSuggestionIndex(highlighted, "down", suggestions.length));
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        onHighlightChange(nextHighlightedSuggestionIndex(highlighted, "up", suggestions.length));
+        return;
+      }
+      if (event.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (event.key === "Enter" && highlighted >= 0) {
+        const entry = suggestions[highlighted];
+        if (entry) {
+          event.preventDefault();
+          event.stopPropagation();
+          onPick(entry);
+        }
+      }
+    };
+    element.addEventListener("keydown", handleKeyDown);
+    return () => {
+      element.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [getElement, suggestions, highlighted, onHighlightChange, onPick, onClose]);
+}
+
+/**
+ * Closes the suggestion list on outside pointerdown or true blur. A
+ * pointerdown inside the URL-bar wrap is recorded (capture phase, before
+ * mousedown) so the synchronous blur it causes does not unmount the list
+ * before the click on a suggestion can reach its Pressable.
+ */
+export function useHistorySuggestionsDismissal(input: {
+  getWrapElement: () => HTMLElement | null;
+  open: boolean;
+  onClose: () => void;
+}): () => void {
+  const { getWrapElement, open, onClose } = input;
+  const pointerDownInsideRef = useRef(false);
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: Event) => {
+      const wrap = getWrapElement();
+      const inside = wrap !== null && event.target instanceof Node && wrap.contains(event.target);
+      pointerDownInsideRef.current = inside;
+      if (!inside) onClose();
+    };
+    const handlePointerUp = () => {
+      pointerDownInsideRef.current = false;
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    document.addEventListener("pointerup", handlePointerUp, true);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("pointerup", handlePointerUp, true);
+      pointerDownInsideRef.current = false;
+    };
+  }, [getWrapElement, open, onClose]);
+  const handleBlur = useCallback(() => {
+    if (pointerDownInsideRef.current) {
+      pointerDownInsideRef.current = false;
+      return;
+    }
+    onClose();
+  }, [onClose]);
+  return handleBlur;
+}
+
 // eslint-disable-next-line complexity
 export function BrowserPane({
   browserId,
@@ -866,6 +1150,25 @@ export function BrowserPane({
   const toastRef = useRef(toast);
   toastRef.current = toast;
   const [pendingSelection, setPendingSelection] = useState<BrowserElementSelection | null>(null);
+  const [typedUrlText, setTypedUrlText] = useState<string | null>(null);
+  const [historySuggestions, setHistorySuggestions] = useState<BrowserHistoryEntry[]>([]);
+  const [highlightedSuggestion, setHighlightedSuggestion] = useState(-1);
+  const suggestionSearchSeqRef = useRef(0);
+  const bookmarksLoadSeqRef = useRef(0);
+  const profileSlugRef = useRef(profileSlug);
+  profileSlugRef.current = profileSlug;
+  const urlBarWrapNodeRef = useRef<HTMLElement | null>(null);
+  const [bookmarks, setBookmarks] = useState<BrowserBookmarkEntry[]>([]);
+  const [bookmarkPending, setBookmarkPending] = useState(false);
+  const [bookmarkError, setBookmarkError] = useState<string | null>(null);
+  // Reset bookmark state during render when the profile slug changes, so the
+  // previous profile's bookmarks never paint under the new profile (MINOR5).
+  const [prevBookmarksProfileSlug, setPrevBookmarksProfileSlug] = useState(profileSlug);
+  if (prevBookmarksProfileSlug !== profileSlug) {
+    setPrevBookmarksProfileSlug(profileSlug);
+    setBookmarks([]);
+    setBookmarkError(null);
+  }
   // Screenshot is captured at selection time (overlay already torn down, no
   // scroll drift) and reused when the annotation card is submitted.
   const pendingScreenshotRef = useRef<AttachmentMetadata | undefined>(undefined);
@@ -1242,6 +1545,192 @@ export function BrowserPane({
   );
   navigateRef.current = navigate;
 
+  const closeHistorySuggestions = useCallback(() => {
+    suggestionSearchSeqRef.current += 1;
+    setHistorySuggestions([]);
+    setHighlightedSuggestion(-1);
+  }, []);
+
+  const pickHistorySuggestion = useCallback(
+    (entry: BrowserHistoryEntry) => {
+      closeHistorySuggestions();
+      setTypedUrlText(null);
+      navigate(entry.url);
+    },
+    [closeHistorySuggestions, navigate],
+  );
+
+  const handleUrlBarChangeText = useCallback((text: string) => {
+    setTypedUrlText(text);
+    setHighlightedSuggestion(-1);
+  }, []);
+
+  const getUrlBarWrapElement = useCallback(() => urlBarWrapNodeRef.current, []);
+  const handleUrlBarBlur = useHistorySuggestionsDismissal({
+    getWrapElement: getUrlBarWrapElement,
+    open: historySuggestions.length > 0,
+    onClose: closeHistorySuggestions,
+  });
+
+  const setUrlBarWrapNode = useCallback((node: unknown) => {
+    urlBarWrapNodeRef.current = node instanceof HTMLElement ? node : null;
+  }, []);
+
+  useEffect(() => {
+    // A profile switch must never show the previous profile's suggestions or
+    // bookmarks; in-flight loads for the old slug are discarded by sequence.
+    closeHistorySuggestions();
+    setTypedUrlText(null);
+    bookmarksLoadSeqRef.current += 1;
+    setBookmarks([]);
+    setBookmarkError(null);
+  }, [profileSlug, closeHistorySuggestions]);
+
+  useEffect(() => {
+    const query = typedUrlText?.trim() ?? "";
+    if (!query) {
+      setHistorySuggestions([]);
+      return;
+    }
+    setHistorySuggestions([]);
+    setHighlightedSuggestion(-1);
+    const seq = (suggestionSearchSeqRef.current += 1);
+    let cancelled = false;
+    getDefaultBrowserHistoryClient()
+      .searchHistory({ profileSlug, query })
+      .then((entries) => {
+        if (cancelled || seq !== suggestionSearchSeqRef.current) return undefined;
+        setHistorySuggestions(entries);
+        return undefined;
+      })
+      .catch(() => {
+        if (!cancelled && seq === suggestionSearchSeqRef.current) {
+          setHistorySuggestions([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [typedUrlText, profileSlug]);
+
+  const getUrlInputElement = useCallback(() => getTextInputNativeElement(urlInputRef.current), []);
+  const handleHighlightChange = useCallback((index: number) => {
+    setHighlightedSuggestion(index);
+  }, []);
+  useHistorySuggestionsKeyboard({
+    getElement: getUrlInputElement,
+    suggestions: historySuggestions,
+    highlighted: highlightedSuggestion,
+    onHighlightChange: handleHighlightChange,
+    onPick: pickHistorySuggestion,
+    onClose: closeHistorySuggestions,
+  });
+
+  const refreshBookmarks = useCallback(async () => {
+    const slug = profileSlug;
+    const seq = (bookmarksLoadSeqRef.current += 1);
+    try {
+      const entries = await getDefaultBrowserHistoryClient().listBookmarks({ profileSlug: slug });
+      if (seq !== bookmarksLoadSeqRef.current || profileSlugRef.current !== slug) return null;
+      setBookmarks(entries);
+      setBookmarkError(null);
+      return entries;
+    } catch {
+      if (seq !== bookmarksLoadSeqRef.current || profileSlugRef.current !== slug) return null;
+      setBookmarkError(t("workspace.browser.bookmarks.loadFailed"));
+      return null;
+    }
+  }, [profileSlug, t]);
+
+  useEffect(() => {
+    setBookmarks([]);
+    setBookmarkError(null);
+    void refreshBookmarks();
+  }, [refreshBookmarks]);
+
+  const currentRecordableUrl = isRecordableBrowserHistoryUrl(browser?.url ?? "")
+    ? (browser?.url ?? null)
+    : null;
+  const currentPageBookmarked =
+    currentRecordableUrl !== null && bookmarks.some((entry) => entry.url === currentRecordableUrl);
+
+  const handleToggleBookmark = useCallback(async () => {
+    // Read the live webview URL/title at action time so a bookmark never
+    // captures a stale title from the previous navigation.
+    const { url, title } = readLiveBookmarkTarget(
+      webviewRef.current,
+      browserRef.current?.url ?? null,
+      browserRef.current?.title ?? "",
+    );
+    if (!url || !isRecordableBrowserHistoryUrl(url) || bookmarkPending) {
+      return;
+    }
+    const client = getDefaultBrowserHistoryClient();
+    const bookmarked = bookmarks.some((entry) => entry.url === url);
+    setBookmarkPending(true);
+    setBookmarkError(null);
+    try {
+      const result = bookmarked
+        ? await client.removeBookmark({ profileSlug, url })
+        : await client.addBookmark({ profileSlug, url, title });
+      if (!result.ok) {
+        setBookmarkError(
+          t(
+            result.code === "limit"
+              ? "workspace.browser.bookmarks.limitFailed"
+              : "workspace.browser.bookmarks.actionFailed",
+          ),
+        );
+        return;
+      }
+      toastRef.current?.show(
+        t(bookmarked ? "workspace.browser.bookmarks.removed" : "workspace.browser.bookmarks.added"),
+        { variant: "success" },
+      );
+      await refreshBookmarks();
+    } catch {
+      setBookmarkError(t("workspace.browser.bookmarks.actionFailed"));
+    } finally {
+      setBookmarkPending(false);
+    }
+  }, [bookmarkPending, bookmarks, profileSlug, refreshBookmarks, t]);
+
+  const handleToggleBookmarkVoid = useCallback(() => {
+    void handleToggleBookmark();
+  }, [handleToggleBookmark]);
+
+  const handleOpenBookmark = useCallback(
+    (url: string) => {
+      closeHistorySuggestions();
+      navigate(url);
+    },
+    [closeHistorySuggestions, navigate],
+  );
+
+  const handleRemoveBookmark = useCallback(
+    async (url: string) => {
+      if (bookmarkPending) return;
+      setBookmarkPending(true);
+      setBookmarkError(null);
+      try {
+        const result = await getDefaultBrowserHistoryClient().removeBookmark({
+          profileSlug,
+          url,
+        });
+        if (!result.ok) {
+          setBookmarkError(t("workspace.browser.bookmarks.actionFailed"));
+          return;
+        }
+        await refreshBookmarks();
+      } catch {
+        setBookmarkError(t("workspace.browser.bookmarks.actionFailed"));
+      } finally {
+        setBookmarkPending(false);
+      }
+    },
+    [bookmarkPending, profileSlug, refreshBookmarks, t],
+  );
+
   const refetchCatalog = catalog.refetch;
   const refreshProfiles = useCallback(() => {
     void refetchCatalog();
@@ -1299,6 +1788,7 @@ export function BrowserPane({
         event.stopPropagation();
         event.stopImmediatePropagation();
         handleRefresh();
+        return;
       }
     };
 
@@ -1338,8 +1828,20 @@ export function BrowserPane({
   }, [focusUrlBar, isInteractive]);
 
   const handleSubmitUrlBar = useCallback(() => {
+    const highlighted = historySuggestions[highlightedSuggestion];
+    if (highlighted) {
+      pickHistorySuggestion(highlighted);
+      return;
+    }
+    closeHistorySuggestions();
     navigate(urlInputRef.current?.getText() ?? "");
-  }, [navigate]);
+  }, [
+    closeHistorySuggestions,
+    highlightedSuggestion,
+    historySuggestions,
+    navigate,
+    pickHistorySuggestion,
+  ]);
 
   const addElementAttachment = useCallback(
     (
@@ -1659,6 +2161,14 @@ export function BrowserPane({
     ],
     [selectorMode],
   );
+  const bookmarkIconButtonStyle = useCallback(
+    ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
+      styles.iconButton,
+      currentPageBookmarked && styles.selectorActiveButton,
+      (hovered || pressed) && styles.iconButtonHovered,
+    ],
+    [currentPageBookmarked],
+  );
 
   const selectedDeviceSizeId = useMemo(
     () => deviceSizeIdForViewport(browserViewport),
@@ -1778,11 +2288,13 @@ export function BrowserPane({
             onToggle={handleToggleRoutingMode}
           />
         ) : null}
-        <View style={styles.urlBarWrap}>
+        <View ref={setUrlBarWrapNode} style={styles.urlBarWrap}>
           <TextInput
             accessibilityLabel={t("workspace.browser.controls.browserUrl")}
             autoCapitalize="none"
             autoCorrect={false}
+            onBlur={handleUrlBarBlur}
+            onChangeText={handleUrlBarChangeText}
             onFocus={handleUrlBarFocus}
             onSubmitEditing={handleSubmitUrlBar}
             placeholder={t("workspace.browser.controls.enterUrl")}
@@ -1791,6 +2303,13 @@ export function BrowserPane({
             initialValue={urlBarText}
             resetKey={urlBarText}
           />
+          {historySuggestions.length > 0 ? (
+            <HistorySuggestionsList
+              entries={historySuggestions}
+              highlightedIndex={highlightedSuggestion}
+              onPick={pickHistorySuggestion}
+            />
+          ) : null}
         </View>
         <ProfileSelector
           selectedSlug={profileSlug}
@@ -1800,6 +2319,32 @@ export function BrowserPane({
           refresh={refreshProfiles}
         />
         <View style={styles.chromeRight}>
+          <ToolbarButton
+            label={
+              currentPageBookmarked
+                ? t("workspace.browser.bookmarks.removeCurrent")
+                : t("workspace.browser.bookmarks.addCurrent")
+            }
+            disabled={!currentRecordableUrl || bookmarkPending}
+            onPress={handleToggleBookmarkVoid}
+            style={bookmarkIconButtonStyle}
+          >
+            <ThemedBookmark
+              size={16}
+              uniProps={currentPageBookmarked ? accentIconMapping : deviceMutedIconMapping}
+            />
+          </ToolbarButton>
+          <BrowserBookmarksMenu
+            bookmarks={bookmarks}
+            emptyLabel={t("workspace.browser.bookmarks.empty")}
+            error={bookmarkError}
+            listLabel={t("workspace.browser.bookmarks.listLabel")}
+            onOpen={handleOpenBookmark}
+            onRemove={handleRemoveBookmark}
+            pending={bookmarkPending}
+            removeLabel={t("workspace.browser.bookmarks.remove")}
+            triggerStyle={baseIconButtonStyle}
+          />
           <DeviceSizeMenu
             selectedId={selectedDeviceSizeId}
             onSelect={handleSelectDeviceSize}
@@ -1848,10 +2393,10 @@ export function BrowserPane({
           </ToolbarButton>
         </View>
       </View>
-      {catalog.error || browser?.lastError ? (
+      {catalog.error || browser?.lastError || bookmarkError ? (
         <View style={styles.errorRow}>
           <Text numberOfLines={1} style={errorTextStyle}>
-            {browser?.lastError ?? t("workspace.browser.profiles.loadFailed")}
+            {browser?.lastError ?? bookmarkError ?? t("workspace.browser.profiles.loadFailed")}
           </Text>
           {!browser?.lastError && catalog.error ? (
             <Button variant="ghost" size="sm" onPress={refreshProfiles}>
@@ -2038,6 +2583,7 @@ const styles = StyleSheet.create((theme) => ({
   urlBarWrap: {
     flex: 1,
     minWidth: 0,
+    position: "relative",
     height: 28,
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.spacing[2],
@@ -2053,6 +2599,43 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     paddingVertical: 0,
     paddingHorizontal: 0,
+  },
+  suggestionsList: {
+    position: "absolute",
+    top: 32,
+    left: 0,
+    right: 0,
+    zIndex: 50,
+    maxHeight: 280,
+    overflow: "hidden",
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface0,
+    shadowColor: "#000",
+    shadowOpacity: 0.18,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  suggestionItem: {
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+    gap: theme.spacing[0.5],
+  },
+  suggestionItemHighlighted: {
+    backgroundColor: theme.colors.surface2,
+  },
+  suggestionTitle: {
+    fontSize: theme.fontSize.base,
+    color: theme.colors.foreground,
+  },
+  suggestionUrl: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  bookmarkMenuRow: {
+    flexDirection: "row",
+    alignItems: "center",
   },
   errorRow: {
     flexDirection: "row",

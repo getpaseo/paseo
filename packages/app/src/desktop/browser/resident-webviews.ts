@@ -6,6 +6,17 @@ import {
 import { useBrowserStore, type BrowserViewport } from "@/desktop/browser/store";
 import { i18n } from "@/i18n/i18next";
 import { WEB_SURFACE_PLANE } from "@/lib/web-surface-plane";
+import {
+  createDesktopBrowserHistoryRecorder,
+  isRecordableBrowserHistoryUrl,
+  type BrowserHistoryRecorder,
+} from "./history-store";
+import {
+  DEFAULT_BROWSER_PROFILE_SLUG,
+  isNamedBrowserProfileSlug,
+  PASEO_BROWSER_DEFAULT_PARTITION,
+  PASEO_BROWSER_NAMED_PROFILE_PREFIX,
+} from "./profiles";
 
 const RESIDENT_BROWSER_HOST_ID = "paseo-browser-resident-webviews";
 const BROWSER_ID_ATTRIBUTE = "data-paseo-browser-id";
@@ -52,6 +63,108 @@ function getBrowserBridge(override?: BrowserWebviewProfileHost): BrowserWebviewP
     throw new Error("Electron browser profile bridge is unavailable");
   }
   return browser;
+}
+
+/** Derives the browser profile slug from an Electron session partition. */
+export function browserProfileSlugFromPartition(partition: string | null | undefined): string {
+  if (!partition || partition === PASEO_BROWSER_DEFAULT_PARTITION) {
+    return DEFAULT_BROWSER_PROFILE_SLUG;
+  }
+  if (partition.startsWith(`persist:${PASEO_BROWSER_NAMED_PROFILE_PREFIX}`)) {
+    const slug = partition.slice(`persist:${PASEO_BROWSER_NAMED_PROFILE_PREFIX}`.length);
+    return isNamedBrowserProfileSlug(slug) ? slug : DEFAULT_BROWSER_PROFILE_SLUG;
+  }
+  const hostProfile = /-profile-([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(partition);
+  if (hostProfile?.[1] && isNamedBrowserProfileSlug(hostProfile[1])) {
+    return hostProfile[1];
+  }
+  return DEFAULT_BROWSER_PROFILE_SLUG;
+}
+
+interface BrowserWebviewTitleElement extends HTMLElement {
+  getURL?: () => string;
+  getTitle?: () => string;
+}
+
+/**
+ * Records committed navigations for this webview into the per-profile history
+ * store. Mirrors the Electron 44 webview events: `did-navigate` (url),
+ * `did-navigate-in-page` (url, isMainFrame), and `page-title-updated` (title),
+ * where the title may arrive after the navigation commits. Recording failures
+ * are swallowed so they never break page navigation.
+ */
+const historyRecordingDetachByWebview = new WeakMap<HTMLElement, () => void>();
+
+export function attachBrowserHistoryRecording(
+  webview: HTMLElement,
+  input: {
+    partition?: string | null;
+    recorder?: BrowserHistoryRecorder;
+  },
+): () => void {
+  const element = webview as BrowserWebviewTitleElement;
+  // Re-preparing the same element with a new partition/recorder replaces the
+  // previous recording attachment instead of stacking duplicate listeners.
+  historyRecordingDetachByWebview.get(element)?.();
+  element.dataset.paseoHistoryRecording = "attached";
+  // The profile slug derives only from the Electron session partition, never
+  // from a renderer-supplied override; main re-validates it against the catalog.
+  const profileSlug = browserProfileSlugFromPartition(input.partition);
+  const recorder = input.recorder ?? createDesktopBrowserHistoryRecorder();
+  let lastRecordedUrl: string | null = null;
+
+  const handleNavigate = (event: Event) => {
+    if ((event as Event & { isMainFrame?: unknown }).isMainFrame === false) {
+      return;
+    }
+    const url =
+      typeof (event as Event & { url?: unknown }).url === "string"
+        ? ((event as Event & { url?: string }).url ?? "")
+        : (element.getURL?.() ?? element.getAttribute("src") ?? "");
+    if (!isRecordableBrowserHistoryUrl(url)) {
+      lastRecordedUrl = null;
+      return;
+    }
+    lastRecordedUrl = url;
+    let title = "";
+    try {
+      title = element.getTitle?.() ?? "";
+    } catch {
+      title = "";
+    }
+    void recorder.record({ profileSlug, url, title }).catch(() => undefined);
+  };
+  const handleTitleUpdated = (event: Event) => {
+    const title =
+      typeof (event as Event & { title?: unknown }).title === "string"
+        ? ((event as Event & { title?: string }).title ?? "")
+        : "";
+    if (!title) {
+      return;
+    }
+    const currentUrl = element.getURL?.() ?? element.getAttribute("src") ?? "";
+    const url = currentUrl || lastRecordedUrl || "";
+    if (!isRecordableBrowserHistoryUrl(url)) {
+      lastRecordedUrl = null;
+      return;
+    }
+    void recorder.updateTitle({ profileSlug, url, title }).catch(() => undefined);
+  };
+
+  element.addEventListener("did-navigate", handleNavigate);
+  element.addEventListener("did-navigate-in-page", handleNavigate);
+  element.addEventListener("page-title-updated", handleTitleUpdated);
+  const detach = () => {
+    element.removeEventListener("did-navigate", handleNavigate);
+    element.removeEventListener("did-navigate-in-page", handleNavigate);
+    element.removeEventListener("page-title-updated", handleTitleUpdated);
+    if (historyRecordingDetachByWebview.get(element) === detach) {
+      historyRecordingDetachByWebview.delete(element);
+    }
+    delete element.dataset.paseoHistoryRecording;
+  };
+  historyRecordingDetachByWebview.set(element, detach);
+  return detach;
 }
 
 function registerBrowserWhenAttached(
@@ -363,6 +476,7 @@ export function prepareBrowserWebview(
     workspaceId: string;
     initialUrl?: string | null;
     partition?: string;
+    historyRecorder?: BrowserHistoryRecorder;
     profileHost?: BrowserWebviewProfileHost;
   },
 ): void {
@@ -392,6 +506,10 @@ export function prepareBrowserWebview(
     },
     browser,
   );
+  attachBrowserHistoryRecording(webview, {
+    partition: targetPartition,
+    recorder: input.historyRecorder,
+  });
 }
 
 export function getResidentBrowserWebviewPartition(webview: HTMLElement): string | null {
@@ -404,6 +522,7 @@ export function ensureResidentBrowserWebview(input: {
   workspaceId: string;
   url: string;
   partition?: string;
+  historyRecorder?: BrowserHistoryRecorder;
   profileHost?: BrowserWebviewProfileHost;
 }): HTMLElement | null {
   const browserId = trimNonEmpty(input.browserId);
@@ -445,6 +564,7 @@ export function ensureResidentBrowserWebview(input: {
     workspaceId: input.workspaceId,
     initialUrl: input.url,
     partition: desiredPartition,
+    historyRecorder: input.historyRecorder,
     profileHost: browser,
   });
   releaseResidentBrowserWebview(browserId, webview);

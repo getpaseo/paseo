@@ -170,6 +170,17 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     createProfile: (input: unknown) => ipcRenderer.invoke("paseo:browser:create-profile", input),
     renameProfile: (input: unknown) => ipcRenderer.invoke("paseo:browser:rename-profile", input),
     removeProfile: (input: unknown) => ipcRenderer.invoke("paseo:browser:remove-profile", input),
+    recordHistory: (input: unknown) => ipcRenderer.invoke("paseo:browser-history:record", input),
+    updateHistoryTitle: (input: unknown) =>
+      ipcRenderer.invoke("paseo:browser-history:update-title", input),
+    searchHistory: (input: unknown) => ipcRenderer.invoke("paseo:browser-history:search", input),
+    listBookmarks: (input: unknown) =>
+      ipcRenderer.invoke("paseo:browser-history:list-bookmarks", input),
+    addBookmark: (input: unknown) =>
+      ipcRenderer.invoke("paseo:browser-history:add-bookmark", input),
+    removeBookmark: (input: unknown) =>
+      ipcRenderer.invoke("paseo:browser-history:remove-bookmark", input),
+    clearHistory: (input: unknown) => ipcRenderer.invoke("paseo:browser-history:clear", input),
     registerAttachedBrowser: (input: AttachedBrowserRegistration) =>
       ipcRenderer.invoke("paseo:browser:register-attached", input),
     unregisterWorkspaceBrowser: (browserId: string) =>
