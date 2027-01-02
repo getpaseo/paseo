@@ -10,7 +10,9 @@ import type { Logger } from "pino";
 import {
   resolveManagedWorkspaceDirectory,
   resolveManagedWorkspaceScope,
+  resolveManagedWorkspaceScopeAsync,
   validateManagedWorkspaceId,
+  type ManagedWorkspaceScope,
 } from "../../../utils/managed-workspace.js";
 import {
   generateWorkspaceId,
@@ -106,6 +108,7 @@ export interface WorkspaceProvisioningService {
     },
   ): Promise<ImportWorkspaceResult<T>>;
   findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord>;
+  isProjectlessDirectory(cwd: string, projectId?: string): Promise<boolean>;
   resolveOrCreateWorkspaceIdForCreateAgent(input: ResolveOrCreateWorkspaceIdInput): Promise<string>;
   createWorkspaceForDirectory(
     cwd: string,
@@ -440,6 +443,18 @@ export function createWorkspaceProvisioningService(deps: {
     });
   }
 
+  async function resolveProjectlessManagedScope(
+    cwd: string,
+    projectId?: string,
+  ): Promise<ManagedWorkspaceScope | null> {
+    if (projectId) return null;
+    return resolveManagedWorkspaceScopeAsync(resolve(cwd), deps.paseoHome);
+  }
+
+  async function isProjectlessDirectory(cwd: string, projectId?: string): Promise<boolean> {
+    return (await resolveProjectlessManagedScope(cwd, projectId)) !== null;
+  }
+
   async function createWorkspaceForDirectory(
     cwd: string,
     title?: string | null,
@@ -447,7 +462,7 @@ export function createWorkspaceProvisioningService(deps: {
     context?: CreateDirectoryWorkspaceContext,
   ): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
-    const managedScope = resolveManagedWorkspaceScope(normalizedCwd, deps.paseoHome);
+    const managedScope = await resolveProjectlessManagedScope(normalizedCwd, projectId);
     const checkout = await workspaceGitService.getCheckout(normalizedCwd);
     let project: PersistedProjectRecord | null = null;
     if (projectId) {
@@ -909,6 +924,7 @@ export function createWorkspaceProvisioningService(deps: {
   return {
     runInImportWorkspace,
     findOrCreateWorkspaceForDirectory,
+    isProjectlessDirectory,
     resolveOrCreateWorkspaceIdForCreateAgent,
     createWorkspaceForDirectory,
     createWorkspaceForManagedDirectory,

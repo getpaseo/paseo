@@ -5,7 +5,7 @@ import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { WebSocket } from "ws";
 import { SessionInboundMessageSchema, WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -489,6 +489,104 @@ test.each(["create_agent_request", "agent.create.request"] as const)(
     }
   },
 );
+
+test("a client without projectless support is refused before a managed workspace is created", async () => {
+  const daemon = await createCreationDaemon();
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const legacy = new DaemonClient({ url });
+  const current = new DaemonClient({
+    url,
+    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+  });
+  try {
+    await Promise.all([legacy.connect(), current.connect()]);
+    const input = {
+      idempotencyKey: "managed-after-upgrade",
+      source: { kind: "managed_directory" },
+      title: "Managed",
+    } as const;
+
+    const listManagedEntries = () =>
+      readdir(join(daemon.paseoHome, "workspaces")).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      });
+    const managedEntriesBefore = await listManagedEntries();
+
+    expect(await legacy.createWorkspace(input)).toMatchObject({
+      workspace: null,
+      error: "Projectless workspaces require a newer client",
+    });
+    expect((await current.fetchWorkspaces()).entries).toEqual([]);
+    expect(await listManagedEntries()).toEqual(managedEntriesBefore);
+
+    // Combined workspace + initial agent creation is also refused before creating either.
+    expect(
+      await legacy.createWorkspace({
+        idempotencyKey: "managed-with-agent-after-upgrade",
+        source: { kind: "managed_directory" },
+        title: "Managed with agent",
+        agent: { config: { cwd: "", provider: "codex" } },
+      }),
+    ).toMatchObject({
+      workspace: null,
+      error: "Projectless workspaces require a newer client",
+    });
+    expect((await current.fetchWorkspaces()).entries).toEqual([]);
+    expect((await current.fetchAgents()).entries).toEqual([]);
+
+    // The refusal leaves no receipt, so the same key works once the client is updated.
+    const created = await current.createWorkspace(input);
+    expect(created).toMatchObject({ error: null, workspace: { projectId: null } });
+    expect((await current.fetchWorkspaces()).entries.map((entry) => entry.id)).toEqual([
+      created.workspace?.id,
+    ]);
+  } finally {
+    await Promise.all([legacy.close(), current.close()]);
+    await daemon.close();
+  }
+}, 20_000);
+
+test("a client without projectless support is refused before creating a directory workspace inside a managed workspace", async () => {
+  const daemon = await createCreationDaemon();
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const legacy = new DaemonClient({ url });
+  const current = new DaemonClient({
+    url,
+    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+  });
+  try {
+    await Promise.all([legacy.connect(), current.connect()]);
+    const initial = await current.createWorkspace({
+      source: { kind: "managed_directory" },
+      title: "Initial managed",
+    });
+    expect(initial.error).toBeNull();
+    const managedDir = initial.workspace!.workspaceDirectory;
+
+    const input = {
+      idempotencyKey: "managed-dir-after-upgrade",
+      source: { kind: "directory", path: managedDir },
+      title: "Duplicate managed",
+    } as const;
+
+    expect(await legacy.createWorkspace(input)).toMatchObject({
+      workspace: null,
+      error: "Projectless workspaces require a newer client",
+    });
+    expect((await current.fetchWorkspaces()).entries.map((entry) => entry.id)).toEqual([
+      initial.workspace!.id,
+    ]);
+
+    // The refusal leaves no receipt, so the same key works once the client is updated.
+    const created = await current.createWorkspace(input);
+    expect(created).toMatchObject({ error: null, workspace: { projectId: null } });
+    expect((await current.fetchWorkspaces()).entries).toHaveLength(2);
+  } finally {
+    await Promise.all([legacy.close(), current.close()]);
+    await daemon.close();
+  }
+}, 20_000);
 
 test.each([
   ["workspace.create", "directory", "manual"],
