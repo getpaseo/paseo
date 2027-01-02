@@ -76,3 +76,8 @@ export function resolveTouchHandleGeometry(
     length: TOUCH_HANDLE_HEIGHT,
   };
 }
+
+export function resizeEdgeOffset(edge: ResizeEdge, width: number, dragWidth: number) {
+  "worklet";
+  return edge === "right" ? dragWidth - width : width - dragWidth;
+}

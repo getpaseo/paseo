@@ -1,3 +1,11 @@
+import { Portal } from "@gorhom/portal";
+import { useLayoutEffect, useState, useRef } from "react";
+import { isNative } from "@/constants/platform";
+import { resizeEdgeOffset } from "@/components/resize-handle/geometry";
+import {
+  measureFloatingPanelPortalHost,
+  useFloatingPanelPortalHostName,
+} from "@/components/ui/floating-panel-portal";
 import { useMemo, type ReactNode } from "react";
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
@@ -41,6 +49,44 @@ function DragWidthSpacer({ dragWidth }: { dragWidth: SharedValue<number> }) {
   return <Animated.View pointerEvents="none" style={[styles.dragSpacer, animatedStyle]} />;
 }
 
+function NativeDragEdge({
+  edge,
+  width,
+  dragWidth,
+}: Pick<EdgeResize, "edge" | "width" | "dragWidth">) {
+  const anchor = useRef<View>(null);
+  const hostName = useFloatingPanelPortalHostName();
+  const [position, setPosition] = useState<{ left: number; top: number; height: number } | null>(
+    null,
+  );
+  useLayoutEffect(() => {
+    let active = true;
+    anchor.current?.measureInWindow((x, y, w, height) => {
+      void measureFloatingPanelPortalHost(hostName).then((host) => {
+        if (active && host)
+          setPosition({ left: x - host.x + (edge === "right" ? w : 0), top: y - host.y, height });
+        return host;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [edge, hostName, width]);
+  const motion = useAnimatedStyle(
+    () => ({ transform: [{ translateX: resizeEdgeOffset(edge, width, dragWidth.value) }] }),
+    [edge, width, dragWidth],
+  );
+  return (
+    <View ref={anchor} pointerEvents="none" collapsable={false} style={StyleSheet.absoluteFill}>
+      {position ? (
+        <Portal hostName={hostName}>
+          <Animated.View pointerEvents="none" style={[dividerStyles.preview, position, motion]} />
+        </Portal>
+      ) : null}
+    </View>
+  );
+}
+
 /**
  * A panel beside the workspace: its width, its divider line and its resize handle.
  *
@@ -49,7 +95,8 @@ function DragWidthSpacer({ dragWidth }: { dragWidth: SharedValue<number> }) {
  * - Idle: plain React `inlineUnistylesStyle({ width })` commits synchronously on Frame 1 with zero
  *   `useEffect` lag, zero Reanimated props-registry overrides, and zero web shared-stylesheet rule
  *   churn during interactive web resize previews.
- * - Active drag: an ephemeral `DragWidthSpacer` drives 60/120fps UI-thread width while `children`
+ * - Native drags move only the preview edge. The workspace reflows once on release.
+ * - Web drag: an ephemeral `DragWidthSpacer` drives 60/120fps UI-thread width while `children`
  *   stays in the exact same `<View>` slot (zero unmounts).
  */
 export function ResizableDockFrame({
@@ -62,7 +109,7 @@ export function ResizableDockFrame({
   children,
 }: ResizableDockFrameProps) {
   const { width } = resize;
-  const activeDrag = docked && resize.dragging;
+  const activeDrag = docked && resize.dragging && !isNative;
   const containerStyle = useMemo<StyleProp<ViewStyle>>(
     () => [styles.frame, docked && !activeDrag ? inlineUnistylesStyle({ width }) : null, style],
     [activeDrag, docked, style, width],
@@ -89,6 +136,9 @@ export function ResizableDockFrame({
           />
         ) : null}
       </View>
+      {isNative && docked && resize.dragging ? (
+        <NativeDragEdge edge={resize.edge} width={width} dragWidth={resize.dragWidth} />
+      ) : null}
       {activeDrag ? <DragWidthSpacer dragWidth={resize.dragWidth} /> : null}
     </View>
   );
@@ -96,6 +146,7 @@ export function ResizableDockFrame({
 
 // Level with the resize handle, which renders later and so keeps its highlight on top.
 const dividerStyles = ThemedStyleSheet.create((theme) => ({
+  preview: { position: "absolute", width: 3, backgroundColor: theme.colors.foreground },
   left: {
     position: "absolute",
     top: 0,
