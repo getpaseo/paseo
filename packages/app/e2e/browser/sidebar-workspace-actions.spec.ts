@@ -489,15 +489,10 @@ async function rowsInSidebarOrder(
   page: Page,
   workspaceIds: readonly string[],
 ): Promise<SidebarRow[]> {
-  const ordered = await orderedSidebarWorkspaceIds(page, workspaceIds);
-  const workspaceIdByTestId = new Map(
-    workspaceIds.map((workspaceId) => [workspaceRowTestId(workspaceId), workspaceId]),
+  return sortWorkspacesBySidebarDomOrder(
+    page,
+    workspaceIds.map((workspaceId) => ({ workspaceId, locator: workspaceRow(page, workspaceId) })),
   );
-  return ordered.map((testId) => {
-    const workspaceId = workspaceIdByTestId.get(testId);
-    if (!workspaceId) throw new Error(`Missing workspace for ${testId}`);
-    return { workspaceId, locator: page.getByTestId(testId) };
-  });
 }
 
 async function expectWorkspaceRowOpen(page: Page, row: SidebarRow): Promise<string> {
