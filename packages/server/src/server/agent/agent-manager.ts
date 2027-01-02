@@ -1056,6 +1056,8 @@ interface ManagedAgentBase {
   effectiveOptions?: ProviderOptions;
   currentModeId: string | null;
   pendingPermissions: Map<string, AgentPermissionRequest>;
+  /** Owning turn ID per pending permission when the provider scoped the request to a turn. */
+  pendingPermissionTurnIds: Map<string, string>;
   bufferedPermissionResolutions: Map<
     string,
     Extract<AgentStreamEvent, { type: "permission_resolved" }>
@@ -3614,18 +3616,31 @@ export class AgentManager {
     );
   }
 
-  private assertSourceAgentCanSwitch(
-    agentId: string,
-    live: ActiveManagedAgent | null,
-    input: Pick<SwitchAgentProviderInput, "interruptRunning" | "clearPendingPermissions"> = {},
-  ): void {
+  private assertSourceAgentCanSwitch(params: {
+    agentId: string;
+    live: ActiveManagedAgent | null;
+    interruptRunning?: boolean;
+    clearPendingPermissions?: boolean;
+    allowedPendingPermissionIds?: ReadonlySet<string>;
+  }): void {
+    const {
+      agentId,
+      live,
+      interruptRunning,
+      clearPendingPermissions,
+      allowedPendingPermissionIds,
+    } = params;
     if (!live) return;
     const running = this.hasInFlightRun(agentId);
-    if (running && !input.interruptRunning) {
+    if (running && !interruptRunning) {
       throw new AgentTurnBusyError(`Cannot switch provider while agent ${agentId} is running`);
     }
-    const interruptClearsPermissions = running && input.clearPendingPermissions === true;
-    if (live.pendingPermissions.size > 0 && !interruptClearsPermissions) {
+    const hasBlockingPermission =
+      allowedPendingPermissionIds !== undefined
+        ? [...live.pendingPermissions.keys()].some((id) => !allowedPendingPermissionIds.has(id))
+        : live.pendingPermissions.size > 0;
+    const interruptClearsPermissions = running && clearPendingPermissions === true;
+    if (hasBlockingPermission && !interruptClearsPermissions) {
       throw new Error(
         `Cannot switch provider while agent ${agentId} has pending permission requests`,
       );
@@ -3640,7 +3655,7 @@ export class AgentManager {
     agentId: string,
     input: SwitchAgentProviderInput,
     storedRecord: StoredAgentRecord | null,
-  ): Promise<AgentClient> {
+  ): Promise<{ targetClient: AgentClient; allowedPendingPermissionIds: ReadonlySet<string> }> {
     if (storedRecord?.archivedAt) {
       throw new Error(`Agent is archived: ${agentId}`);
     }
@@ -3652,25 +3667,44 @@ export class AgentManager {
     if (input.toProvider === currentProvider) {
       throw new AgentAlreadyOnProviderError(agentId, input.toProvider);
     }
-    this.assertSourceAgentCanSwitch(agentId, live, input);
+    this.assertSourceAgentCanSwitch({
+      agentId,
+      live,
+      interruptRunning: input.interruptRunning,
+      clearPendingPermissions: input.clearPendingPermissions,
+    });
     this.requireEnabledProvider(input.toProvider);
     const targetClient = await this.requireAvailableClient({ provider: input.toProvider });
     // A turn or a permission request can arrive while the target is checked.
-    this.assertSourceAgentCanSwitch(agentId, live, input);
-    if (this.hasInFlightRun(agentId)) {
+    this.assertSourceAgentCanSwitch({
+      agentId,
+      live,
+      interruptRunning: input.interruptRunning,
+      clearPendingPermissions: input.clearPendingPermissions,
+    });
+    const wasRunning = this.hasInFlightRun(agentId);
+    // Snapshot only approvals already present before interrupting so a failed target launch keeps
+    // them answerable while any new request arriving during switch still blocks commit.
+    const allowedPendingPermissionIds =
+      wasRunning && input.clearPendingPermissions === true && live
+        ? new Set(live.pendingPermissions.keys())
+        : new Set<string>();
+    if (wasRunning) {
       await this.cancelAgentRunBefore(agentId, "switch");
     }
-    return targetClient;
+    return { targetClient, allowedPendingPermissionIds };
   }
 
-  private async ensureSourceAgentReadyForSwitch(
-    agentId: string,
-    scope: TimelineScope,
-    storedRecord: StoredAgentRecord | null,
-  ): Promise<ActiveManagedAgent | null> {
+  private async ensureSourceAgentReadyForSwitch(params: {
+    agentId: string;
+    scope: TimelineScope;
+    storedRecord: StoredAgentRecord | null;
+    allowedPendingPermissionIds: ReadonlySet<string>;
+  }): Promise<ActiveManagedAgent | null> {
+    const { agentId, scope, storedRecord, allowedPendingPermissionIds } = params;
     const existingLive = this.agents.get(agentId) ?? null;
     if (existingLive) {
-      this.assertSourceAgentCanSwitch(agentId, existingLive);
+      this.assertSourceAgentCanSwitch({ agentId, live: existingLive, allowedPendingPermissionIds });
       await this.settleOpenRewind(existingLive, { judge: false });
       return existingLive;
     }
@@ -3748,6 +3782,14 @@ export class AgentManager {
     await this.drainSessionEvents(agentId);
     await this.cancelRunningProviderSubagents(agentId);
     this.clearProviderBackgroundWork(agentId);
+    // Notify stream consumers and agent.permission.after hooks for approvals the source session
+    // did not report resolving during close (e.g. PluginAgentSession discards events on close).
+    this.resolvePendingPermissionsForAgent(
+      existingLive,
+      existingLive.provider,
+      undefined,
+      "Provider switched",
+    );
     await this.prepareAgentForClosure(existingLive, "provider switched");
   }
 
@@ -3835,8 +3877,17 @@ export class AgentManager {
 
     const scope: TimelineScope = { agentId };
     const storedRecord = this.registry ? await this.registry.get(agentId) : null;
-    const targetClient = await this.admitProviderSwitch(agentId, input, storedRecord);
-    const existingLive = await this.ensureSourceAgentReadyForSwitch(agentId, scope, storedRecord);
+    const { targetClient, allowedPendingPermissionIds } = await this.admitProviderSwitch(
+      agentId,
+      input,
+      storedRecord,
+    );
+    const existingLive = await this.ensureSourceAgentReadyForSwitch({
+      agentId,
+      scope,
+      storedRecord,
+      allowedPendingPermissionIds,
+    });
     const source = await this.extractSwitchSourceContext(agentId, existingLive, storedRecord);
     const targetConfig = buildSwitchTargetSessionConfig(input, source);
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
@@ -3893,7 +3944,7 @@ export class AgentManager {
 
       // Re-verify idle right before committing/closing the source session, then immediately
       // reserve exclusive switch admission without yielding so no turn or rewind can sneak in.
-      this.assertSourceAgentCanSwitch(agentId, existingLive);
+      this.assertSourceAgentCanSwitch({ agentId, live: existingLive, allowedPendingPermissionIds });
       this.providerSwitchReservations.add(agentId);
       reserved = true;
 
@@ -7071,14 +7122,14 @@ export class AgentManager {
 
     try {
       const result = await agent.session.respondToPermission(requestId, response);
-      agent.pendingPermissions.delete(requestId);
+      this.removePendingPermission(agent, requestId);
 
       try {
         await this.refreshSessionState(agent);
       } catch {
         // Ignore refresh errors - state sync after permission approval is best effort.
       }
-      agent.pendingPermissions.delete(requestId);
+      this.removePendingPermission(agent, requestId);
 
       this.touchUpdatedAt(agent);
       await this.persistAndEmitState(agent);
@@ -7216,6 +7267,8 @@ export class AgentManager {
       }
     }
 
+    const interruptedTurnId =
+      agent.activeForegroundTurnId ?? this.runs.getTurnId(agentId) ?? undefined;
     const interruptAcknowledged = await this.interruptSession({
       session: agent.session,
       agentId,
@@ -7237,8 +7290,16 @@ export class AgentManager {
       await this.forceSettleTimedOutRun(agent, run);
     }
 
-    if (agent.pendingPermissions.size > 0) {
-      this.resolvePendingPermissionsForAgent(agent, agent.provider, undefined, "Interrupted");
+    if (
+      interruptedTurnId &&
+      this.resolvePendingPermissionsForAgent(
+        agent,
+        agent.provider,
+        undefined,
+        "Interrupted",
+        interruptedTurnId,
+      )
+    ) {
       this.touchUpdatedAt(agent);
       this.emitState(agent);
     }
@@ -8323,6 +8384,7 @@ export class AgentManager {
       commands: undefined,
       currentModeId: null,
       pendingPermissions: new Map<string, AgentPermissionRequest>(),
+      pendingPermissionTurnIds: new Map<string, string>(),
       bufferedPermissionResolutions: new Map(),
       inFlightPermissionResponses: new Set(),
       policyAnsweredPermissions: new Set(),
@@ -8382,6 +8444,7 @@ export class AgentManager {
       turnCallers: new Map(),
       permissionCallers: new Map(),
       pendingPermissions: new Map(),
+      pendingPermissionTurnIds: new Map(),
       bufferedPermissionResolutions: new Map(),
       inFlightPermissionResponses: new Set(),
       policyAnsweredPermissions: new Set(),
@@ -8777,9 +8840,16 @@ export class AgentManager {
 
     try {
       const pending = agent.session.getPendingPermissions();
+      const pendingIds = new Set(pending.map((request) => request.id));
       agent.pendingPermissions = new Map(pending.map((request) => [request.id, request]));
+      for (const requestId of agent.pendingPermissionTurnIds.keys()) {
+        if (!pendingIds.has(requestId)) {
+          agent.pendingPermissionTurnIds.delete(requestId);
+        }
+      }
     } catch {
       agent.pendingPermissions.clear();
+      agent.pendingPermissionTurnIds.clear();
     }
 
     this.syncControls(agent);
@@ -9210,7 +9280,7 @@ export class AgentManager {
         this.onStreamTurnStarted({ agent, eventTurnId, isForegroundEvent, flags });
         return undefined;
       case "permission_requested":
-        return this.onStreamPermissionRequested({ agent, event, options, flags });
+        return this.onStreamPermissionRequested({ agent, event, eventTurnId, options, flags });
       case "permission_resolved":
         this.onStreamPermissionResolved({ agent, event, eventTurnId, options, flags });
         return undefined;
@@ -9329,7 +9399,13 @@ export class AgentManager {
       agent.lifecycle = "error";
     }
     agent.lastError = event.error;
-    this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Turn failed");
+    this.resolvePendingPermissionsForAgent(
+      agent,
+      event.provider,
+      options,
+      "Turn failed",
+      eventTurnId,
+    );
     await this.appendSystemErrorTimelineMessage(
       agent,
       event.provider,
@@ -9364,7 +9440,13 @@ export class AgentManager {
     );
     if (terminalDisposition === "stale") return;
     agent.lastError = agent.historySaveError;
-    this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Interrupted");
+    this.resolvePendingPermissionsForAgent(
+      agent,
+      event.provider,
+      options,
+      "Interrupted",
+      eventTurnId,
+    );
   }
 
   private onStreamTurnStarted(params: {
@@ -9412,10 +9494,11 @@ export class AgentManager {
   private async onStreamPermissionRequested(params: {
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "permission_requested" }>;
+    eventTurnId: string | undefined;
     options: HandleStreamEventOptions | undefined;
     flags: StreamEventFlags;
   }): Promise<void> {
-    const { agent, event, options, flags } = params;
+    const { agent, event, eventTurnId, options, flags } = params;
     if (!options?.fromHistory && (await this.answerWithToolPolicy(agent, event.request))) {
       flags.shouldDispatchEvent = false;
       flags.shouldNotifyWaiters = false;
@@ -9428,7 +9511,7 @@ export class AgentManager {
     }
 
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
-    agent.pendingPermissions.set(event.request.id, event.request);
+    this.setPendingPermission(agent, event.request, eventTurnId);
     this.refreshSessionPersistence(agent);
     if (!hadPendingPermissions && raisesAttention(agent)) {
       this.broadcastAgentAttention(agent, "permission");
@@ -9536,7 +9619,9 @@ export class AgentManager {
     const held = Array.from(agent.pendingPermissions.values()).filter(
       (request) => answerFromToolPolicy(agent.config.toolPolicy, request) !== null,
     );
-    for (const request of held) agent.pendingPermissions.delete(request.id);
+    for (const request of held) {
+      this.removePendingPermission(agent, request.id);
+    }
     return held;
   }
 
@@ -9562,7 +9647,7 @@ export class AgentManager {
     flags: StreamEventFlags;
   }): void {
     const { agent, event, eventTurnId, options, flags } = params;
-    agent.pendingPermissions.delete(event.requestId);
+    this.removePendingPermission(agent, event.requestId);
     this.refreshSessionPersistence(agent);
     if (agent.policyAnsweredPermissions.delete(event.requestId)) {
       agent.permissionCallers.delete(event.requestId);
@@ -9603,14 +9688,56 @@ export class AgentManager {
     return undefined;
   }
 
+  private setPendingPermission(
+    agent: ActiveManagedAgent,
+    request: AgentPermissionRequest,
+    turnId: string | undefined,
+  ): void {
+    agent.pendingPermissions.set(request.id, request);
+    if (turnId) {
+      agent.pendingPermissionTurnIds.set(request.id, turnId);
+    } else {
+      agent.pendingPermissionTurnIds.delete(request.id);
+    }
+  }
+
+  private removePendingPermission(agent: ActiveManagedAgent, requestId: string): void {
+    agent.pendingPermissions.delete(requestId);
+    agent.pendingPermissionTurnIds.delete(requestId);
+  }
+
   private resolvePendingPermissionsForAgent(
     agent: ActiveManagedAgent,
     provider: AgentProvider,
     options: { fromHistory?: boolean } | undefined,
     message: string,
-  ): void {
+    turnId?: string,
+  ): boolean {
+    let providerPendingIds: Set<string> | null = null;
+    if (turnId !== undefined && !options?.fromHistory) {
+      try {
+        providerPendingIds = new Set(
+          agent.session.getPendingPermissions().map((request) => request.id),
+        );
+      } catch {
+        providerPendingIds = null;
+      }
+    }
+    let resolvedAny = false;
     for (const [requestId] of agent.pendingPermissions) {
-      agent.pendingPermissions.delete(requestId);
+      const ownedByTurn =
+        turnId === undefined || agent.pendingPermissionTurnIds.get(requestId) === turnId;
+      // Providers that omit turnId on permission_requested (e.g. Codex) may clear approvals
+      // silently on turn failure/cancel without emitting permission_resolved.
+      const droppedByProvider =
+        providerPendingIds !== null &&
+        !providerPendingIds.has(requestId) &&
+        !agent.inFlightPermissionResponses.has(requestId);
+      if (!ownedByTurn && !droppedByProvider) {
+        continue;
+      }
+      resolvedAny = true;
+      this.removePendingPermission(agent, requestId);
       const caller = this.consumePermissionCaller(agent, requestId);
       if (!options?.fromHistory) {
         this.dispatchStream(
@@ -9625,6 +9752,7 @@ export class AgentManager {
         );
       }
     }
+    return resolvedAny;
   }
 
   private async recordAndDispatchTimelineItem(

@@ -16,6 +16,7 @@ import {
 import { openTestTimelineDatabase, readAllTimelineRows } from "../timeline/testing.js";
 import type {
   AgentClient,
+  AgentPermissionResponse,
   AgentPersistenceHandle,
   AgentPromptInput,
   AgentProvider,
@@ -46,6 +47,8 @@ class FakeSession implements AgentSession {
   readonly capabilities = BASE_CAPABILITIES;
   readonly receivedPrompts: Array<{ prompt: AgentPromptInput; options?: AgentRunOptions }> = [];
   readonly fileRewindCalls: string[] = [];
+  readonly permissionResponses: Array<{ requestId: string; response: AgentPermissionResponse }> =
+    [];
   interruptCalls = 0;
   closed = false;
   private listeners = new Set<(event: AgentStreamEvent) => void>();
@@ -175,6 +178,15 @@ class FakeSession implements AgentSession {
     if (!turnId) return;
     this.heldTurnId = null;
     this.emit({ type: "turn_canceled", provider: this.provider, turnId, reason: "interrupted" });
+  }
+  async respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void> {
+    this.permissionResponses.push({ requestId, response });
+    this.emit({
+      type: "permission_resolved",
+      provider: this.provider,
+      requestId,
+      resolution: response,
+    });
   }
   async getAvailableModes() {
     return [];
@@ -973,13 +985,123 @@ describe("AgentManager provider switching", () => {
     expect(session.interruptCalls).toBe(0);
     expect([...manager.getAgent(created.id)!.pendingPermissions.keys()]).toEqual(["permission-1"]);
 
-    const switched = await manager.switchAgentProvider(created.id, {
-      toProvider: "codex",
-      interruptRunning: true,
-      clearPendingPermissions: true,
+    const resolved: string[] = [];
+    const unsubscribeResolved = manager.subscribe(
+      (event) => {
+        if (event.type === "agent_stream" && event.event.type === "permission_resolved") {
+          resolved.push(event.event.requestId);
+        }
+      },
+      { agentId: created.id, replayState: false },
+    );
+    try {
+      const switched = await manager.switchAgentProvider(created.id, {
+        toProvider: "codex",
+        interruptRunning: true,
+        clearPendingPermissions: true,
+      });
+      expect(switched.provider).toBe("codex");
+      expect(switched.pendingPermissions.size).toBe(0);
+      expect(resolved).toEqual(["permission-1"]);
+    } finally {
+      unsubscribeResolved();
+    }
+  });
+
+  it("keeps an untagged pending permission live and answerable if target creation fails during switch", async () => {
+    const { cwd, manager, claude, codex } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    const session = await startHeldTurn(manager, claude, created.id);
+    const asked = new Promise<void>((resolve) => {
+      const unsubscribe = manager.subscribe(
+        (event) => {
+          if (event.type !== "agent_state" || event.agent.pendingPermissions.size === 0) return;
+          unsubscribe();
+          resolve();
+        },
+        { agentId: created.id, replayState: false },
+      );
     });
-    expect(switched.provider).toBe("codex");
-    expect(switched.pendingPermissions.size).toBe(0);
+    session.emit({
+      type: "permission_requested",
+      provider: "claude",
+      request: { id: "child-perm", provider: "claude", name: "Bash", kind: "tool" },
+    });
+    await asked;
+
+    const resolved: string[] = [];
+    const unsubscribeResolved = manager.subscribe(
+      (event) => {
+        if (event.type === "agent_stream" && event.event.type === "permission_resolved") {
+          resolved.push(event.event.requestId);
+        }
+      },
+      { agentId: created.id, replayState: false },
+    );
+
+    codex.failNextCreate = new Error("target create failed");
+    try {
+      await expect(
+        manager.switchAgentProvider(created.id, {
+          toProvider: "codex",
+          interruptRunning: true,
+          clearPendingPermissions: true,
+        }),
+      ).rejects.toThrow("target create failed");
+      expect(resolved).toEqual([]);
+      expect(manager.getAgent(created.id)?.provider).toBe("claude");
+      expect(manager.getPendingPermissions(created.id).map((request) => request.id)).toEqual([
+        "child-perm",
+      ]);
+      await manager.respondToPermission(created.id, "child-perm", { behavior: "allow" });
+      expect(session.permissionResponses).toEqual([
+        { requestId: "child-perm", response: { behavior: "allow" } },
+      ]);
+      expect(manager.getPendingPermissions(created.id)).toEqual([]);
+    } finally {
+      unsubscribeResolved();
+    }
+  });
+
+  it("refuses to commit a switch when a new permission arrives during target creation", async () => {
+    const { cwd, manager, claude, codex } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    const session = await startHeldTurn(manager, claude, created.id);
+    const lateAsked = new Promise<void>((resolve) => {
+      const unsubscribe = manager.subscribe(
+        (event) => {
+          if (event.type !== "agent_state" || event.agent.pendingPermissions.size === 0) return;
+          unsubscribe();
+          resolve();
+        },
+        { agentId: created.id, replayState: false },
+      );
+    });
+    const createTarget = codex.createSession.bind(codex);
+    codex.createSession = async (config) => {
+      session.emit({
+        type: "permission_requested",
+        provider: "claude",
+        request: { id: "late-perm", provider: "claude", name: "Bash", kind: "tool" },
+      });
+      await lateAsked;
+      return await createTarget(config);
+    };
+    try {
+      await expect(
+        manager.switchAgentProvider(created.id, {
+          toProvider: "codex",
+          interruptRunning: true,
+          clearPendingPermissions: true,
+        }),
+      ).rejects.toThrow(/permission/i);
+      expect(manager.getAgent(created.id)?.provider).toBe("claude");
+      expect(manager.getPendingPermissions(created.id).map((request) => request.id)).toEqual([
+        "late-perm",
+      ]);
+    } finally {
+      codex.createSession = createTarget;
+    }
   });
 
   it.each([

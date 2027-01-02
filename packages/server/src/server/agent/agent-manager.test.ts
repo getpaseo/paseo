@@ -23637,3 +23637,223 @@ test("error attention first raised by a rename's state update is stored", async 
     attentionReason: "error",
   });
 });
+
+test.each(["turn_failed", "turn_canceled"] as const)(
+  "preserves non-turn pending permissions when the parent turn ends with %s",
+  async (terminalType) => {
+    const { manager, agentId, session } = await createPersistenceHarness();
+    const running = waitForAgentLifecycle(manager, agentId, "running");
+    session.pushEvent({ type: "turn_started", provider: "codex", turnId: "parent-turn" });
+    await running;
+
+    const parentRequest: AgentPermissionRequest = {
+      id: "parent-perm",
+      provider: "codex",
+      name: "Bash",
+      kind: "tool",
+    };
+    const childRequest: AgentPermissionRequest = {
+      id: "child-perm",
+      provider: "codex",
+      name: "Edit",
+      kind: "tool",
+    };
+    session.pendingRequests.push(parentRequest, childRequest);
+    session.pushEvent({
+      type: "permission_requested",
+      provider: "codex",
+      request: parentRequest,
+      turnId: "parent-turn",
+    });
+    session.pushEvent({
+      type: "permission_requested",
+      provider: "codex",
+      request: childRequest,
+    });
+    await expect.poll(() => manager.getPendingPermissions(agentId).length).toBe(2);
+
+    const terminal: AgentStreamEvent =
+      terminalType === "turn_failed"
+        ? { type: "turn_failed", provider: "codex", turnId: "parent-turn", error: "boom" }
+        : { type: "turn_canceled", provider: "codex", turnId: "parent-turn", reason: "stopped" };
+    session.pushEvent(terminal);
+
+    await expect
+      .poll(() => manager.getPendingPermissions(agentId).map((request) => request.id))
+      .toEqual(["child-perm"]);
+
+    await manager.respondToPermission(agentId, "child-perm", { behavior: "allow" });
+    expect(manager.getPendingPermissions(agentId)).toEqual([]);
+  },
+);
+
+test("preserves non-turn pending permissions on interrupt settlement and clears all on close", async () => {
+  const { manager, agentId, session } = await createPersistenceHarness();
+  const running = waitForAgentLifecycle(manager, agentId, "running");
+  session.pushEvent({ type: "turn_started", provider: "codex", turnId: "parent-turn" });
+  await running;
+
+  const parentRequest: AgentPermissionRequest = {
+    id: "parent-perm",
+    provider: "codex",
+    name: "Bash",
+    kind: "tool",
+  };
+  const childRequest: AgentPermissionRequest = {
+    id: "child-perm",
+    provider: "codex",
+    name: "Edit",
+    kind: "tool",
+  };
+  session.pendingRequests.push(parentRequest, childRequest);
+  session.pushEvent({
+    type: "permission_requested",
+    provider: "codex",
+    request: parentRequest,
+    turnId: "parent-turn",
+  });
+  session.pushEvent({
+    type: "permission_requested",
+    provider: "codex",
+    request: childRequest,
+  });
+  await expect.poll(() => manager.getPendingPermissions(agentId).length).toBe(2);
+
+  session.interrupt = async () => {
+    session.pushEvent({
+      type: "turn_canceled",
+      provider: "codex",
+      turnId: "parent-turn",
+      reason: "Interrupted",
+    });
+  };
+  await expect(manager.cancelAgentRun(agentId)).resolves.toEqual({ status: "settled" });
+  expect(manager.getPendingPermissions(agentId).map((request) => request.id)).toEqual([
+    "child-perm",
+  ]);
+
+  let closedPendingCount: number | null = null;
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.lifecycle === "closed") {
+        closedPendingCount = event.agent.pendingPermissions.size;
+      }
+    },
+    { agentId, replayState: false },
+  );
+  try {
+    await manager.closeAgent(agentId);
+  } finally {
+    unsubscribe();
+  }
+  expect(manager.getAgent(agentId)).toBeNull();
+  expect(closedPendingCount).toBe(0);
+});
+
+test("clears an untagged pending permission on turn_failed when the provider already dropped it silently", async () => {
+  const { manager, agentId, session } = await createPersistenceHarness();
+  const running = waitForAgentLifecycle(manager, agentId, "running");
+  session.pushEvent({ type: "turn_started", provider: "codex", turnId: "codex-turn" });
+  await running;
+
+  const request: AgentPermissionRequest = {
+    id: "codex-perm",
+    provider: "codex",
+    name: "Bash",
+    kind: "tool",
+  };
+  session.pendingRequests.push(request);
+  session.pushEvent({
+    type: "permission_requested",
+    provider: "codex",
+    request,
+  });
+  await expect.poll(() => manager.getPendingPermissions(agentId).length).toBe(1);
+
+  // Codex clears pending permissions silently before emitting turn_failed without permission_resolved.
+  session.pendingRequests.length = 0;
+  session.pushEvent({
+    type: "turn_failed",
+    provider: "codex",
+    turnId: "codex-turn",
+    error: "disconnected",
+  });
+
+  await expect.poll(() => manager.getPendingPermissions(agentId)).toEqual([]);
+});
+
+test("does not emit a denial while an in-flight child approval races with parent turn_failed", async () => {
+  const { manager, agentId, session } = await createPersistenceHarness();
+  const running = waitForAgentLifecycle(manager, agentId, "running");
+  session.pushEvent({ type: "turn_started", provider: "codex", turnId: "parent-turn" });
+  await running;
+
+  const childRequest: AgentPermissionRequest = {
+    id: "child-race",
+    provider: "codex",
+    name: "Edit",
+    kind: "tool",
+  };
+  session.pendingRequests.push(childRequest);
+  session.pushEvent({
+    type: "permission_requested",
+    provider: "codex",
+    request: childRequest,
+  });
+  await expect.poll(() => manager.getPendingPermissions(agentId).length).toBe(1);
+
+  const responseEntered = deferred<void>();
+  const releaseResponse = deferred<void>();
+  const resolutions: Array<Extract<AgentStreamEvent, { type: "permission_resolved" }>> = [];
+  let parentFailed = false;
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type !== "agent_stream") return;
+      if (event.event.type === "turn_failed") parentFailed = true;
+      if (event.event.type === "permission_resolved" && event.event.requestId === "child-race") {
+        resolutions.push(event.event);
+      }
+    },
+    { agentId, replayState: false },
+  );
+
+  session.respondToPermission = async (requestId, response) => {
+    const index = session.pendingRequests.findIndex((request) => request.id === requestId);
+    if (index >= 0) session.pendingRequests.splice(index, 1);
+    responseEntered.resolve();
+    await releaseResponse.promise;
+    session.pushEvent({
+      type: "permission_resolved",
+      provider: "codex",
+      requestId,
+      resolution: response,
+    });
+  };
+
+  try {
+    const responding = manager.respondToPermission(agentId, "child-race", { behavior: "allow" });
+    await responseEntered.promise;
+
+    session.pushEvent({
+      type: "turn_failed",
+      provider: "codex",
+      turnId: "parent-turn",
+      error: "boom",
+    });
+    await expect.poll(() => parentFailed, { timeout: 10_000 }).toBe(true);
+    expect(resolutions).toEqual([]);
+
+    releaseResponse.resolve();
+    await responding;
+    await expect.poll(() => resolutions.length, { timeout: 10_000 }).toBe(1);
+    expect(resolutions).toEqual([
+      expect.objectContaining({
+        requestId: "child-race",
+        resolution: { behavior: "allow" },
+      }),
+    ]);
+  } finally {
+    releaseResponse.resolve();
+    unsubscribe();
+  }
+});

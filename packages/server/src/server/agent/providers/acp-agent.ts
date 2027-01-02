@@ -216,7 +216,10 @@ export interface Usage {
 }
 
 interface ACPClientHandlers {
-  requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse>;
+  requestPermission(
+    params: RequestPermissionRequest,
+    signal?: AbortSignal,
+  ): Promise<RequestPermissionResponse>;
   sessionUpdate(params: SessionNotification): Promise<void>;
   extNotification?(method: string, params: Record<string, unknown>): Promise<void>;
   unknownSessionUpdate?(params: unknown): void;
@@ -291,8 +294,8 @@ function bypassUnknownSessionUpdates(stream: ACPStream): ACPStream {
 
 function connectACPClient(stream: ACPStream, handlers: ACPClientHandlers): ClientConnection {
   const app = client()
-    .onRequest(methods.client.session.requestPermission, ({ params }) =>
-      handlers.requestPermission(params),
+    .onRequest(methods.client.session.requestPermission, ({ params, signal }) =>
+      handlers.requestPermission(params, signal),
     )
     .onNotification(methods.client.session.update, ({ params }) => handlers.sessionUpdate(params))
     .onNotification(
@@ -935,8 +938,10 @@ interface PendingPermission {
   options: PermissionOption[];
   resolve: (response: RequestPermissionResponse) => void;
   reject: (error: Error) => void;
+  ownerSessionId: string;
   turnId: string | null;
   toolCallId: string;
+  cleanup?: () => void;
 }
 
 interface PendingUserMessage {
@@ -3362,6 +3367,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
 
     this.pendingPermissions.delete(requestId);
+    pending.cleanup?.();
     pending.resolve(
       selectedOption
         ? {
@@ -3412,10 +3418,19 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       return;
     }
 
-    this.cancelPendingPermissions();
+    this.cancelPendingPermissions((pending) => pending.ownerSessionId === this.sessionId);
 
     const turnId = this.activeForegroundTurnId;
     if (!turnId) {
+      await withTimeout(
+        this.connection.agent.notify(methods.agent.session.cancel, {
+          sessionId: this.sessionId,
+        }),
+        ACP_CLOSE_REQUEST_TIMEOUT_MS,
+        `ACP cancel timed out after ${ACP_CLOSE_REQUEST_TIMEOUT_MS}ms`,
+      ).catch((error) => {
+        this.logger.debug({ err: error }, "ACP session/cancel notification failed");
+      });
       return;
     }
 
@@ -3474,6 +3489,8 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       return;
     }
 
+    // The process is dead, so withdraw pending permissions across all sessions.
+    this.cancelPendingPermissions();
     this.finishTurn({
       type: "turn_canceled",
       provider: this.provider,
@@ -3613,7 +3630,13 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     this.activeForegroundTurnId = null;
   }
 
-  async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+  async requestPermission(
+    params: RequestPermissionRequest,
+    signal?: AbortSignal,
+  ): Promise<RequestPermissionResponse> {
+    if (signal?.aborted) {
+      return { outcome: { outcome: "cancelled" } };
+    }
     const canAutoAccept =
       isACPAutoAcceptEnabled(this.config) && !isACPChooserRequest(params.options);
     if (canAutoAccept) {
@@ -3629,10 +3652,16 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       }
     }
 
+    const isRootSession = params.sessionId === this.sessionId;
+    const turnId = isRootSession ? this.activeForegroundTurnId : null;
+
     // Match Zed acp.rs:3189-3220 when Paseo is not handling the request locally.
     const requestId = randomUUID();
+    const previousToolCall = isRootSession
+      ? this.toolCalls.get(params.toolCall.toolCallId)
+      : undefined;
     const toolSnapshot = this.transformToolSnapshot(
-      this.toolCalls.get(params.toolCall.toolCallId) ??
+      previousToolCall ??
         mergeToolSnapshot({
           toolCallId: params.toolCall.toolCallId,
           update: params.toolCall,
@@ -3642,21 +3671,32 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     const request = mapPermissionRequest(this.provider, requestId, params, toolSnapshot);
 
     const promise = new Promise<RequestPermissionResponse>((resolve, reject) => {
+      const onAbort = signal
+        ? () => {
+            if (this.closed || this.retiringForInterrupt || this.connection?.signal.aborted) return;
+            this.cancelPendingPermissions((pending) => pending.request.id === requestId);
+          }
+        : undefined;
       this.pendingPermissions.set(requestId, {
         request,
         options: params.options,
         resolve,
         reject,
-        turnId: this.activeForegroundTurnId,
+        ownerSessionId: params.sessionId,
+        turnId,
         toolCallId: params.toolCall.toolCallId,
+        cleanup: signal && onAbort ? () => signal.removeEventListener("abort", onAbort) : undefined,
       });
+      if (signal && onAbort) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
     });
 
     this.pushEvent({
       type: "permission_requested",
       provider: this.provider,
       request,
-      turnId: this.activeForegroundTurnId ?? undefined,
+      turnId: turnId ?? undefined,
     });
     return promise;
   }
@@ -3676,6 +3716,15 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       return;
     }
     if (params.sessionId !== this.sessionId) {
+      const { update } = params;
+      if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+        return;
+      }
+      if (update.status !== "completed" && update.status !== "failed") return;
+      this.cancelPendingPermissions(
+        (pending) =>
+          pending.ownerSessionId === params.sessionId && pending.toolCallId === update.toolCallId,
+      );
       return;
     }
 
@@ -3958,6 +4007,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
         { pid: child.pid, code, signal, idle: !this.activeForegroundTurnId },
         "ACP agent process exited unexpectedly",
       );
+      this.cancelPendingPermissions();
       if (this.activeForegroundTurnId) {
         this.synthesizeCanceledToolCalls();
         this.finishTurn({
@@ -3998,6 +4048,16 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     // close the process even when the ACP handshake itself rejects.
     this.child = child;
     this.connection = connection;
+    // Clear pending permissions across all sessions when the transport closes even if the
+    // subprocess has not exited yet (e.g. stdout EOF while idle or mid-turn).
+    connection.signal.addEventListener(
+      "abort",
+      () => {
+        if (this.connection !== connection || this.closed || this.retiringForInterrupt) return;
+        this.cancelPendingPermissions();
+      },
+      { once: true },
+    );
     const initRequest: InitializeRequest = {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: buildACPClientCapabilities(
@@ -4368,7 +4428,9 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     );
     this.toolCalls.set(toolCallId, snapshot);
     if (update.status === "completed" || update.status === "failed") {
-      this.cancelPendingPermissions((pending) => pending.toolCallId === toolCallId);
+      this.cancelPendingPermissions(
+        (pending) => pending.ownerSessionId === this.sessionId && pending.toolCallId === toolCallId,
+      );
     }
     return [this.wrapTimeline(mapToolSnapshotToTimeline(snapshot, this.terminalEntries))];
   }
@@ -4608,10 +4670,13 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
   ): void {
     this.deliverTranslatedEvents(this.flushPendingUserMessage());
-    // Failed and canceled turns clear every request in the manager. Answer the
-    // same set here so an outside-turn request cannot keep the provider blocked.
+    // Failed and canceled turns clear every root-owned request in the manager. Answer the
+    // same set here so an outside-turn root request cannot keep the provider blocked, while
+    // leaving non-root session permissions alive.
     this.cancelPendingPermissions(
-      (pending) => event.type !== "turn_completed" || pending.turnId === event.turnId,
+      (pending) =>
+        pending.ownerSessionId === this.sessionId &&
+        (event.type !== "turn_completed" || pending.turnId === event.turnId),
     );
     const settledTurn =
       this.activeTurn && (!event.turnId || this.activeTurn.turnId === event.turnId)
@@ -4635,6 +4700,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     for (const [requestId, pending] of this.pendingPermissions) {
       if (!matches(pending)) continue;
       this.pendingPermissions.delete(requestId);
+      pending.cleanup?.();
       pending.resolve({ outcome: { outcome: "cancelled" } });
       this.pushEvent({
         type: "permission_resolved",

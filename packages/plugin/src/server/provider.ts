@@ -905,7 +905,16 @@ export type ProviderEvent =
     }
   | { type: "session.config"; sessionId: string; config: ProviderConfigState }
   | { type: "session.commands"; sessionId: string; commands: ProviderCommand[] }
-  | { type: "session.permission"; sessionId: string; request: ProviderPermissionRequest }
+  | {
+      type: "session.permission";
+      sessionId: string;
+      /**
+       * Turn that owns this request. `null` marks non-turn/child/background scope so a parent
+       * turn ending or failing leaves it pending; omitting it keeps legacy default scoping.
+       */
+      turnId?: string | null;
+      request: ProviderPermissionRequest;
+    }
   | { type: "session.permission_resolved"; sessionId: string; permissionId: string }
   | { type: "session.notice"; sessionId: string; notice: ProviderNotice }
   | { type: "timeline.item"; sessionId: string; item: ProviderTimelineItem; timestamp?: string };
@@ -1776,6 +1785,7 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
     .object({
       type: z.literal("session.permission"),
       sessionId: idSchema,
+      turnId: idSchema.nullable().optional(),
       request: providerPermissionRequestSchema,
     })
     .strip(),
