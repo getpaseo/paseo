@@ -1,18 +1,9 @@
-const RASTER_IMAGE_MIME_TYPE_BY_EXTENSION: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".bmp": "image/bmp",
-  ".heic": "image/heic",
-  ".heif": "image/heif",
-  ".avif": "image/avif",
-  ".tif": "image/tiff",
-  ".tiff": "image/tiff",
-};
+import {
+  RASTER_IMAGE_MIME_TYPE_BY_EXTENSION,
+  getRasterImageMimeTypeFromPath as getProtocolRasterImageMimeTypeFromPath,
+  normalizeRasterImageMimeType,
+} from "@getpaseo/protocol/raster-image";
 
-const RASTER_IMAGE_MIME_TYPES = new Set(Object.values(RASTER_IMAGE_MIME_TYPE_BY_EXTENSION));
 const GENERIC_FILE_MIME_TYPE = "application/octet-stream";
 
 export const RASTER_IMAGE_FILE_EXTENSIONS = Object.keys(RASTER_IMAGE_MIME_TYPE_BY_EXTENSION).map(
@@ -38,7 +29,7 @@ export function getMimeTypeFromPath(path: string): string {
 }
 
 export function getRasterImageMimeTypeFromPath(path: string): string | null {
-  return RASTER_IMAGE_MIME_TYPE_BY_EXTENSION[getFileExtension(path)] ?? null;
+  return getProtocolRasterImageMimeTypeFromPath(path);
 }
 
 export function resolveRasterImageMimeType(input: {
@@ -47,13 +38,7 @@ export function resolveRasterImageMimeType(input: {
 }): string | null {
   const suppliedMimeType = input.mimeType?.trim();
   if (suppliedMimeType) {
-    const normalizedMimeType = suppliedMimeType.split(";", 1)[0]?.trim().toLowerCase();
-    if (normalizedMimeType === "image/jpg") {
-      return "image/jpeg";
-    }
-    return normalizedMimeType && RASTER_IMAGE_MIME_TYPES.has(normalizedMimeType)
-      ? normalizedMimeType
-      : null;
+    return normalizeRasterImageMimeType(suppliedMimeType);
   }
   return input.path ? getRasterImageMimeTypeFromPath(input.path) : null;
 }

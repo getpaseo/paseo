@@ -18,6 +18,7 @@ import {
   MAX_PROVIDER_IMAGE_BYTES,
   isProviderImageMarkdown,
   renderProviderImageOutputAsAssistantMarkdown,
+  sanitizeToolCallImages,
 } from "./provider-image-output.js";
 
 const HASH = "a".repeat(64);
@@ -27,6 +28,7 @@ const HASH = "a".repeat(64);
 const originalPaseoHome = process.env.PASEO_HOME;
 let testHome: string | null = null;
 let materializeProviderImage: typeof import("./provider-image-output.js").materializeProviderImage;
+let materializeProviderImageBytes: typeof import("./provider-image-output.js").materializeProviderImageBytes;
 
 function useTempPaseoHome(): string {
   testHome = mkdtempSync(path.join(os.tmpdir(), "paseo-provider-images-"));
@@ -175,7 +177,8 @@ describe("isProviderImageMarkdown", () => {
 beforeEach(async () => {
   useTempPaseoHome();
   vi.resetModules();
-  ({ materializeProviderImage } = await import("./provider-image-output.js"));
+  ({ materializeProviderImage, materializeProviderImageBytes } =
+    await import("./provider-image-output.js"));
 });
 
 afterEach(() => {
@@ -554,4 +557,84 @@ test("derives a deterministic messageId from toolCallId and imageIndex", async (
     text: "\n\n![Image](file:///tmp/shots/tool-output-2.png)\n\n",
   });
   expect(sameAgain).toEqual(first);
+});
+
+describe("materializeProviderImageBytes", () => {
+  test("writes raster bytes atomically, normalizes MIME aliases, and deduplicates identical content", async () => {
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    const first = await materializeProviderImageBytes({
+      bytes,
+      mimeType: "IMAGE/JPG; charset=binary",
+    });
+    expect(first.mimeType).toBe("image/jpeg");
+    expect(path.dirname(first.path)).toBe(attachmentsDir());
+    expect(path.extname(first.path)).toBe(".jpg");
+    expect(readFileSync(first.path).equals(Buffer.from(bytes))).toBe(true);
+
+    const second = await materializeProviderImageBytes({ bytes, mimeType: "image/jpeg" });
+    expect(second).toEqual(first);
+    expect(readdirSync(attachmentsDir())).toHaveLength(1);
+  });
+
+  test("maps aligned raster MIME types to expected file extensions", async () => {
+    const payload = new Uint8Array([1, 2, 3, 4]);
+    const cases: Array<[string, string, string]> = [
+      ["image/avif", ".avif", "image/avif"],
+      ["image/heic", ".heic", "image/heic"],
+      ["image/heif", ".heif", "image/heif"],
+      ["image/x-icon", ".ico", "image/x-icon"],
+      ["image/vnd.microsoft.icon", ".ico", "image/x-icon"],
+      ["image/tiff", ".tiff", "image/tiff"],
+    ];
+    for (const [mimeType, ext, canonicalMimeType] of cases) {
+      const saved = await materializeProviderImageBytes({ bytes: payload, mimeType });
+      expect(path.extname(saved.path)).toBe(ext);
+      expect(saved.mimeType).toBe(canonicalMimeType);
+    }
+  });
+
+  test("rejects SVG, non-raster MIME types, empty payloads, and oversized buffers", async () => {
+    const bytes = new Uint8Array([1, 2, 3]);
+    await expect(
+      materializeProviderImageBytes({ bytes, mimeType: "image/svg+xml" }),
+    ).rejects.toThrow(/unsupported image mime type/i);
+    await expect(
+      materializeProviderImageBytes({ bytes, mimeType: "application/pdf" }),
+    ).rejects.toThrow(/unsupported image mime type/i);
+    await expect(
+      materializeProviderImageBytes({ bytes: new Uint8Array(0), mimeType: "image/png" }),
+    ).rejects.toThrow(/empty/i);
+    const oversized = { byteLength: MAX_PROVIDER_IMAGE_BYTES + 1 } as Uint8Array;
+    await expect(
+      materializeProviderImageBytes({ bytes: oversized, mimeType: "image/png" }),
+    ).rejects.toThrow(/exceeds/i);
+  });
+});
+
+describe("sanitizeToolCallImages", () => {
+  test("keeps safe local/HTTPS raster references and drops unsafe schemes, SVG, and non-raster MIME types", () => {
+    expect(sanitizeToolCallImages(undefined)).toBeUndefined();
+    expect(sanitizeToolCallImages([])).toEqual([]);
+    expect(
+      sanitizeToolCallImages([
+        { source: "  /tmp/paseo-attachments/a.png  ", mimeType: "IMAGE/PNG", alt: "Shot" },
+        { source: "https://cdn.example.com/chart.webp", mimeType: "image/jpg" },
+        { source: "http://example.com/insecure.png" },
+        { source: "data:image/png;base64,AAAA" },
+        { source: "blob:https://example.com/123" },
+        { source: "javascript:alert(1)" },
+        { source: "/tmp/logo.svg" },
+        { source: "file:///tmp/logo%2esvg" },
+        { source: "/tmp/a.png", mimeType: "image/svg+xml" },
+        { source: "/tmp/a.png", mimeType: "text/plain" },
+      ]),
+    ).toEqual([
+      { source: "/tmp/paseo-attachments/a.png", mimeType: "image/png", alt: "Shot" },
+      { source: "https://cdn.example.com/chart.webp", mimeType: "image/jpeg" },
+    ]);
+
+    expect(
+      sanitizeToolCallImages([{ source: "http://example.com/only-unsafe.png" }]),
+    ).toBeUndefined();
+  });
 });

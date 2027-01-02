@@ -1,6 +1,15 @@
+import { inflateSync } from "node:zlib";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
 import { createDirectExampleProvider } from "./provider.js";
+
+function hasCompletedTurn(events: readonly ProviderEvent[]): boolean {
+  return events.some((event) => event.type === "session.turn" && event.state === "completed");
+}
+
+function hasFailedTurn(events: readonly ProviderEvent[]): boolean {
+  return events.some((event) => event.type === "session.turn" && event.state === "failed");
+}
 
 describe("direct provider example", () => {
   it("fails steering when no turn is active without creating a turn", async () => {
@@ -214,6 +223,111 @@ describe("direct provider example", () => {
       expect.objectContaining({ type: "session.turn", state: "completed" }),
     );
     expect(events.filter((event) => event.type === "session.metrics")).toEqual([]);
+    await connection.close();
+  });
+
+  it("saves valid PNG bytes through request.attachments and attaches them to a tool_call", async () => {
+    const savedCalls: Array<{ data: Uint8Array; mimeType: string }> = [];
+    const connection = await createDirectExampleProvider().connect({
+      versions: [1],
+      capabilities: ["prompt.message", "prompt.command"],
+      attachments: {
+        async saveImage(input) {
+          savedCalls.push({ data: new Uint8Array(input.data), mimeType: input.mimeType });
+          return { path: "/tmp/paseo-attachments/example.png", mimeType: input.mimeType };
+        },
+      },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-preview",
+      sessionId: "session-preview",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: false },
+      history: "skip",
+    });
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-preview",
+      prompt: {
+        clientMessageId: "cmd-preview",
+        delivery: "auto",
+        input: { type: "command", name: "preview", arguments: "" },
+      },
+    });
+    await expect.poll(() => hasCompletedTurn(events), { timeout: 10_000 }).toBe(true);
+
+    expect(savedCalls).toHaveLength(1);
+    const savedPng = Buffer.from(savedCalls[0]!.data);
+    expect(savedCalls[0]!.mimeType).toBe("image/png");
+    expect([...savedPng.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    expect(savedPng.subarray(12, 16).toString("ascii")).toBe("IHDR");
+    const idatLength = savedPng.readUInt32BE(33);
+    expect(savedPng.subarray(37, 41).toString("ascii")).toBe("IDAT");
+    expect([...inflateSync(savedPng.subarray(41, 41 + idatLength))]).toEqual([0, 0, 0, 0, 0]);
+    const iendOffset = 41 + idatLength + 4;
+    expect(savedPng.subarray(iendOffset + 4, iendOffset + 8).toString("ascii")).toBe("IEND");
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline.item",
+        sessionId: "session-preview",
+        item: expect.objectContaining({
+          type: "tool_call",
+          name: "capture_preview",
+          status: "completed",
+          images: [
+            {
+              source: "/tmp/paseo-attachments/example.png",
+              mimeType: "image/png",
+              alt: "Example preview",
+            },
+          ],
+        }),
+      }),
+    );
+    await connection.close();
+  });
+
+  it("finishes the preview turn as failed when request.attachments.saveImage rejects", async () => {
+    const connection = await createDirectExampleProvider().connect({
+      versions: [1],
+      capabilities: ["prompt.message", "prompt.command"],
+      attachments: {
+        async saveImage() {
+          throw new Error("storage unavailable");
+        },
+      },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-preview-fail",
+      sessionId: "session-preview-fail",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: false },
+      history: "skip",
+    });
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-preview-fail",
+      prompt: {
+        clientMessageId: "cmd-preview-fail",
+        delivery: "auto",
+        input: { type: "command", name: "preview", arguments: "" },
+      },
+    });
+    await expect.poll(() => hasFailedTurn(events), { timeout: 10_000 }).toBe(true);
+
+    expect(events).toContainEqual({
+      type: "session.turn",
+      sessionId: "session-preview-fail",
+      turnId: "turn-1",
+      state: "failed",
+      error: { message: "storage unavailable" },
+    });
     await connection.close();
   });
 

@@ -204,6 +204,44 @@ describe("shared messages tool_call schema", () => {
     expect(invalid.success).toBe(false);
   });
 
+  it("parses tool_call items with and without optional images and ignores unknown image keys", () => {
+    const withImages = AgentTimelineItemPayloadSchema.parse({
+      ...canonicalBase(),
+      status: "completed",
+      error: null,
+      images: [
+        { source: "/tmp/paseo-attachments/a.png", mimeType: "image/png", alt: "Screenshot" },
+        { source: "https://example.com/chart.webp", extraField: "ignored" },
+      ],
+    });
+
+    expect(withImages).toMatchObject({
+      type: "tool_call",
+      images: [
+        { source: "/tmp/paseo-attachments/a.png", mimeType: "image/png", alt: "Screenshot" },
+        { source: "https://example.com/chart.webp" },
+      ],
+    });
+
+    const withoutImages = AgentTimelineItemPayloadSchema.parse({
+      ...canonicalBase(),
+      status: "completed",
+      error: null,
+    });
+    expect(withoutImages.type).toBe("tool_call");
+    if (withoutImages.type === "tool_call") {
+      expect(withoutImages.images).toBeUndefined();
+    }
+
+    const malformedImage = AgentTimelineItemPayloadSchema.safeParse({
+      ...canonicalBase(),
+      status: "completed",
+      error: null,
+      images: [{ mimeType: "image/png" }],
+    });
+    expect(malformedImage.success).toBe(false);
+  });
+
   it("exports ToolCallTimelineItemPayloadSchema with parity to AgentTimelineItemPayloadSchema", () => {
     const valid = {
       ...canonicalBase(),

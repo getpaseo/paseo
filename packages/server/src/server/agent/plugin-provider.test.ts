@@ -6280,3 +6280,169 @@ test("keeps non-root plugin ACP permission alive across parent turn end and canc
     await manager.flush();
   }
 });
+
+test("plugin provider injects in-process attachments and sanitizes tool_call.images synchronously", async () => {
+  const originalHome = process.env.PASEO_HOME;
+  const home = await mkdtemp(join(tmpdir(), "paseo-plugin-provider-images-"));
+  process.env.PASEO_HOME = home;
+  const logger = createTestLogger();
+  let capturedAttachments: ProviderConnectRequest["attachments"];
+
+  const harness = createProviderHarness({
+    capabilities: CAPABILITIES,
+    handleInput: async (input, emit) => {
+      if (input.type !== "session.prompt") return false;
+      const saved = await capturedAttachments!.saveImage({
+        data: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]),
+        mimeType: "image/png",
+      });
+      emit({
+        type: "session.prompt_result",
+        sessionId: input.sessionId,
+        clientMessageId: input.prompt.clientMessageId,
+        result: { type: "turn", turnId: "turn-img" },
+      });
+      emit({
+        type: "session.turn",
+        sessionId: input.sessionId,
+        turnId: "turn-img",
+        state: "started",
+      });
+      emit({
+        type: "timeline.item",
+        sessionId: input.sessionId,
+        item: {
+          type: "tool_call",
+          id: "tc-sanitized",
+          callId: "tc-sanitized",
+          name: "capture",
+          status: "completed",
+          error: null,
+          detail: { type: "read", filePath: saved.path },
+          images: [
+            { source: saved.path, mimeType: "IMAGE/PNG", alt: "Saved shot" },
+            { source: "https://cdn.example.com/ok.webp", mimeType: "image/webp" },
+            { source: "http://example.com/unsafe.png" },
+            { source: "data:image/png;base64,AAAA" },
+            { source: "blob:https://example.com/123" },
+            { source: "javascript:alert(1)" },
+            { source: "/tmp/logo.svg" },
+            { source: saved.path, mimeType: "image/svg+xml" },
+            { source: saved.path, mimeType: "text/plain" },
+          ],
+        },
+      });
+      emit({
+        type: "timeline.item",
+        sessionId: input.sessionId,
+        item: {
+          type: "tool_call",
+          id: "tc-cleared",
+          callId: "tc-cleared",
+          name: "capture",
+          status: "completed",
+          error: null,
+          detail: { type: "read", filePath: saved.path },
+          images: [],
+        },
+      });
+      emit({
+        type: "timeline.item",
+        sessionId: input.sessionId,
+        item: {
+          type: "tool_call",
+          id: "tc-all-dropped",
+          callId: "tc-all-dropped",
+          name: "capture",
+          status: "completed",
+          error: null,
+          detail: { type: "read", filePath: "/tmp/logo.svg" },
+          images: [{ source: "/tmp/logo.svg" }, { source: "http://example.com/x.png" }],
+        },
+      });
+      emit({
+        type: "session.turn",
+        sessionId: input.sessionId,
+        turnId: "turn-img",
+        state: "completed",
+      });
+      return true;
+    },
+  });
+
+  const registry = new PluginAgentClientRegistry(logger);
+  registry.replace([
+    {
+      ...harness.registration,
+      async connect(request) {
+        capturedAttachments = request.attachments;
+        return harness.registration.connect(request);
+      },
+    },
+  ]);
+
+  try {
+    const client = registry.clients()[harness.registration.id]!;
+    const session = await client.createSession({ provider: harness.registration.id, cwd: home });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    await session.startTurn("capture", { clientMessageId: "img-msg-1" });
+    await expect
+      .poll(() => events.some((event) => event.type === "turn_completed"), { timeout: 10_000 })
+      .toBe(true);
+
+    expect(capturedAttachments).toBeDefined();
+    const sanitized = events.find(
+      (event) =>
+        event.type === "timeline" &&
+        event.item.type === "tool_call" &&
+        event.item.callId === "tc-sanitized",
+    );
+    expect(sanitized).toBeDefined();
+    if (sanitized?.type === "timeline" && sanitized.item.type === "tool_call") {
+      expect(sanitized.item.images).toEqual([
+        {
+          source: expect.stringContaining("paseo-attachments"),
+          mimeType: "image/png",
+          alt: "Saved shot",
+        },
+        {
+          source: "https://cdn.example.com/ok.webp",
+          mimeType: "image/webp",
+        },
+      ]);
+    }
+
+    const cleared = events.find(
+      (event) =>
+        event.type === "timeline" &&
+        event.item.type === "tool_call" &&
+        event.item.callId === "tc-cleared",
+    );
+    expect(cleared).toBeDefined();
+    if (cleared?.type === "timeline" && cleared.item.type === "tool_call") {
+      expect(cleared.item.images).toEqual([]);
+    }
+
+    const dropped = events.find(
+      (event) =>
+        event.type === "timeline" &&
+        event.item.type === "tool_call" &&
+        event.item.callId === "tc-all-dropped",
+    );
+    expect(dropped).toBeDefined();
+    if (dropped?.type === "timeline" && dropped.item.type === "tool_call") {
+      expect(dropped.item.images).toBeUndefined();
+    }
+
+    await session.close();
+  } finally {
+    await registry.shutdown();
+    if (originalHome === undefined) {
+      delete process.env.PASEO_HOME;
+    } else {
+      process.env.PASEO_HOME = originalHome;
+    }
+    await rm(home, { recursive: true, force: true });
+  }
+});

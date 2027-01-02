@@ -414,6 +414,40 @@ export default function contribute(client: PluginClientContext) {
 
 同一个渲染器可以显示由 Provider、客户端时间线转换器或 daemon 时间线追加发出的条目。渲染器并不需要 Provider 实现。
 
+### 为工具调用附加图片预览 {#attach-image-previews-to-tool-calls}
+
+当工具生成或截取图片时，请通过 `request.attachments?.saveImage({ data, mimeType })` 一次性保存原始栅格字节，并将返回的主机路径附加到 `tool_call` 条目的 `images` 数组（`ToolCallImage`）中：
+
+```ts
+const saved = await request.attachments?.saveImage({
+  data: pngBytes, // Uint8Array，切勿传 base64
+  mimeType: "image/png",
+});
+
+emit({
+  type: "timeline.item",
+  sessionId,
+  item: {
+    type: "tool_call",
+    id: callId,
+    callId,
+    name: "screenshot",
+    status: "completed",
+    error: null,
+    detail: { type: "unknown", input: { target: "page" }, output: null },
+    images: saved
+      ? [{ source: saved.path, mimeType: saved.mimeType, alt: "Page screenshot" }]
+      : undefined,
+  },
+});
+```
+
+- `data` 是通过二进制 worker IPC 传输的原始 `Uint8Array`（时间线事件中不携带 base64）。
+- Paseo 按 SHA-256 对相同图片字节去重，并将文件私有保存在 `<PASEO_HOME>/paseo-attachments/` 下（单张上限 `128 MiB`）。
+- 支持的栅格格式包括 PNG、JPEG、GIF、WebP、BMP、TIFF、AVIF、HEIC、HEIF 和 ICO。SVG（`image/svg+xml` / `.svg`）与不安全的 URL 协议（`http://`、`data:`、`blob:`、`javascript:`）会被拒绝。
+- 你也可以直接在 `ToolCallImage.source` 中引用已有的主机文件路径或 `https://` URL，无需调用 `saveImage()`。
+- 使用 `runAcpProvider()` 构建的 Provider 会自动通过 `request.attachments` 提取 ACP `ImageContent` 和栅格 `BlobResourceContents`。
+
 ## 报告指标 {#report-metrics}
 
 把 Provider 测量到的数据以 `label` 和 `value` 的形式报告。Paseo 会原样显示每个值，所以请把它格式化成便于阅读的形式：写 `12.4s`，不要写 `12431`。哪些指标适合你的 Agent，由你决定。

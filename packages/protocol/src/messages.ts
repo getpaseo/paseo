@@ -1,4 +1,5 @@
 import { AgentMessageSchema } from "./agent-message.js";
+import { ToolCallImageSchema } from "./raster-image.js";
 import {
   AgentQueueCollection,
   ArchivedAgentHead,
@@ -913,6 +914,8 @@ const ToolCallDetailPayloadSchema: z.ZodType<ToolCallDetail, unknown> = z.discri
   ],
 );
 
+export { ToolCallImageSchema };
+
 const ToolCallBasePayloadSchema = z.object({
   agentMessage: AgentMessageSchema.optional(),
   type: z.literal("tool_call"),
@@ -920,6 +923,7 @@ const ToolCallBasePayloadSchema = z.object({
   name: z.string(),
   mcp: McpToolIdentitySchema.optional(),
   detail: ToolCallDetailPayloadSchema,
+  images: z.array(ToolCallImageSchema).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 

@@ -12,11 +12,13 @@ import {
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 import type {
+  PluginAttachments,
   ProviderCapability,
   ProviderConnection,
   ProviderEvent,
   ProviderInput,
   ProviderPermissionResponse,
+  SavePluginImageInput,
 } from "./provider.js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -15952,6 +15954,349 @@ describe("ACP permission ownership, auto-accept, elicitations, and post-prompt u
         event.type === "session.permission_resolved" &&
         event.permissionId === childEvent.request.id,
     );
+  });
+
+  it("extracts ContentBlock::Image and raster BlobResourceContents, skips SVG, and preserves FIFO order", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const pngBase64 = Buffer.from(pngBytes).toString("base64");
+    const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x01, 0x02, 0x03, 0x04]);
+    const webpBase64 = Buffer.from(webpBytes).toString("base64");
+    const savedInputs: SavePluginImageInput[] = [];
+    let releaseFirstSave!: () => void;
+    const firstSaveGate = new Promise<void>((resolve) => {
+      releaseFirstSave = resolve;
+    });
+    let saveCount = 0;
+
+    const attachments: PluginAttachments = {
+      async saveImage(input) {
+        savedInputs.push({ data: new Uint8Array(input.data), mimeType: input.mimeType });
+        saveCount += 1;
+        if (saveCount === 1) {
+          await firstSaveGate;
+        }
+        return {
+          path: `/tmp/paseo-attachments/img-${saveCount}.${input.mimeType === "image/webp" ? "webp" : "png"}`,
+          mimeType: input.mimeType,
+        };
+      },
+    };
+
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call-img-1",
+            title: "Screenshot",
+            kind: "execute",
+            status: "completed",
+            content: [
+              {
+                type: "content",
+                content: { type: "image", data: pngBase64, mimeType: "image/png" },
+              },
+              {
+                type: "content",
+                content: {
+                  type: "resource",
+                  resource: { uri: "file:///tmp/frame.webp", blob: webpBase64 },
+                },
+              },
+              {
+                type: "content",
+                content: {
+                  type: "image",
+                  data: Buffer.from("<svg/>").toString("base64"),
+                  mimeType: "image/svg+xml",
+                },
+              },
+              {
+                type: "content",
+                content: {
+                  type: "resource",
+                  resource: {
+                    uri: "file:///tmp/logo.svg",
+                    blob: Buffer.from("<svg/>").toString("base64"),
+                    mimeType: "image/svg+xml",
+                  },
+                },
+              },
+            ],
+          },
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Captured both images." },
+          },
+        });
+        queueMicrotask(releaseFirstSave);
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message"], attachments });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "img-fifo-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "capture" }] },
+      },
+    });
+    await waitForEvent(
+      events,
+      (event) => event.type === "session.turn" && event.state === "completed",
+    );
+
+    expect(savedInputs).toHaveLength(2);
+    expect(Array.from(savedInputs[0]!.data)).toEqual(Array.from(pngBytes));
+    expect(savedInputs[0]!.mimeType).toBe("image/png");
+    expect(Array.from(savedInputs[1]!.data)).toEqual(Array.from(webpBytes));
+    expect(savedInputs[1]!.mimeType).toBe("image/webp");
+
+    const timelineEvents = events.filter(
+      (event): event is Extract<ProviderEvent, { type: "timeline.item" }> =>
+        event.type === "timeline.item",
+    );
+    const toolIndex = timelineEvents.findIndex(
+      (event) => event.item.type === "tool_call" && event.item.callId === "call-img-1",
+    );
+    const assistantIndex = timelineEvents.findIndex(
+      (event) => event.item.type === "assistant_message",
+    );
+    expect(toolIndex).toBeGreaterThanOrEqual(0);
+    expect(assistantIndex).toBeGreaterThan(toolIndex);
+    expect(timelineEvents[toolIndex]?.item).toMatchObject({
+      type: "tool_call",
+      callId: "call-img-1",
+      status: "completed",
+      images: [
+        { source: "/tmp/paseo-attachments/img-1.png", mimeType: "image/png" },
+        { source: "/tmp/paseo-attachments/img-2.webp", mimeType: "image/webp" },
+      ],
+    });
+  });
+
+  it("deduplicates unchanged image updates and emits images: [] when updated content clears previous images", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02]);
+    const pngBase64 = Buffer.from(pngBytes).toString("base64");
+    const savedInputs: SavePluginImageInput[] = [];
+    const attachments: PluginAttachments = {
+      async saveImage(input) {
+        savedInputs.push({ data: new Uint8Array(input.data), mimeType: input.mimeType });
+        return {
+          path: "/tmp/paseo-attachments/dedup.png",
+          mimeType: input.mimeType,
+        };
+      },
+    };
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const imageContent = [
+          {
+            type: "content",
+            content: { type: "image", data: pngBase64, mimeType: "image/png" },
+          },
+        ];
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call-dedup",
+            title: "Capture",
+            status: "in_progress",
+            content: imageContent,
+          },
+        });
+        // Identical unchanged update: must neither re-save nor re-emit.
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call-dedup",
+            status: "in_progress",
+            content: imageContent,
+          },
+        });
+        // Status change with unchanged content: reuses saved image without re-saving.
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call-dedup",
+            status: "completed",
+            content: imageContent,
+          },
+        });
+        // Repeated identical completed update: must neither re-save nor re-emit.
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call-dedup",
+            status: "completed",
+          },
+        });
+        // Subsequent replacement with text-only content must emit explicit images: [] to clear.
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call-dedup",
+            status: "completed",
+            content: [{ type: "content", content: { type: "text", text: "cleared" } }],
+          },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message"], attachments });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "img-dedup-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "capture" }] },
+      },
+    });
+    await waitForEvent(
+      events,
+      (event) => event.type === "session.turn" && event.state === "completed",
+    );
+
+    expect(savedInputs).toHaveLength(1);
+    expect(Array.from(savedInputs[0]!.data)).toEqual(Array.from(pngBytes));
+    expect(savedInputs[0]!.mimeType).toBe("image/png");
+    const toolRows = events.filter(
+      (event): event is Extract<ProviderEvent, { type: "timeline.item" }> =>
+        event.type === "timeline.item" &&
+        event.item.type === "tool_call" &&
+        event.item.callId === "call-dedup",
+    );
+    expect(toolRows).toHaveLength(3);
+    expect(toolRows[0]?.item).toMatchObject({
+      status: "running",
+      images: [{ source: "/tmp/paseo-attachments/dedup.png", mimeType: "image/png" }],
+    });
+    expect(toolRows[1]?.item).toMatchObject({
+      status: "completed",
+      images: [{ source: "/tmp/paseo-attachments/dedup.png", mimeType: "image/png" }],
+    });
+    expect(toolRows[2]?.item).toMatchObject({
+      status: "completed",
+      images: [],
+    });
+  });
+
+  it("recovers cleanly when saveImage fails without failing the tool call or dropping sibling images", async () => {
+    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]).toString("base64");
+    const webpBase64 = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x02]).toString("base64");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let calls = 0;
+    const attachments: PluginAttachments = {
+      async saveImage(input) {
+        calls += 1;
+        if (calls === 1) {
+          throw new Error("disk full");
+        }
+        return { path: "/tmp/paseo-attachments/second.webp", mimeType: input.mimeType };
+      },
+    };
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call-recover",
+            title: "Capture",
+            status: "completed",
+            content: [
+              {
+                type: "content",
+                content: { type: "image", data: pngBase64, mimeType: "image/png" },
+              },
+              {
+                type: "content",
+                content: { type: "image", data: webpBase64, mimeType: "image/webp" },
+              },
+            ],
+          },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      const connection = await runAcpProvider({
+        id: "sdk-acp",
+        label: "SDK ACP",
+        connector: harness.connector,
+      }).connect({ versions: [1], capabilities: ["prompt.message"], attachments });
+      onTestFinished(() => connection.close());
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "img-recover-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "capture" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+
+      const toolRow = events.find(
+        (event): event is Extract<ProviderEvent, { type: "timeline.item" }> =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.callId === "call-recover",
+      );
+      expect(toolRow?.item).toMatchObject({
+        type: "tool_call",
+        callId: "call-recover",
+        status: "completed",
+        error: null,
+        images: [{ source: "/tmp/paseo-attachments/second.webp", mimeType: "image/webp" }],
+      });
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("disk full"));
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
 

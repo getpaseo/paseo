@@ -119,12 +119,14 @@ export function mergeToolCallItems(
     existing.metadata || incoming.metadata
       ? { ...existing.metadata, ...incoming.metadata }
       : undefined;
+  const mergedImages = incoming.images !== undefined ? incoming.images : existing.images;
 
   const merged: Extract<AgentTimelineItem, { type: "tool_call" }> = {
     ...existing,
     ...incoming,
     detail: mergedDetail,
     metadata: mergedMetadata,
+    ...(mergedImages !== undefined ? { images: mergedImages } : {}),
   };
 
   if (incoming.status === "failed") {

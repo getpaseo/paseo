@@ -114,6 +114,7 @@ import {
 import { PluginSessionSocket } from "./session-socket.js";
 import { InternalPluginChild } from "./internal-child.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
+import { materializeProviderImageBytes } from "../agent/providers/provider-image-output.js";
 import {
   PluginNotificationDispatcher,
   type PluginNotificationDelivery,
@@ -945,11 +946,12 @@ export class PluginRuntime {
         new Error(`Plugin provider connection timed out: ${pluginId}.${providerId}`),
       );
     }, REQUEST_TIMEOUT_MS);
+    const { attachments: _attachments, ...wireRequest } = request;
     void send(loaded.child, {
       type: "provider.connect",
       providerId,
       connectionId,
-      request,
+      request: wireRequest,
     }).catch((error) => {
       clearTimeout(timeout);
       this.abandonProviderConnect(loaded, connectionId, state, error);
@@ -1900,6 +1902,9 @@ export class PluginRuntime {
               resolve(message);
             } else if (message.type === "fatal") {
               fail(new Error(message.error));
+            } else if (message.type === "attachment.save_image") {
+              // A server entry may await an image save before becoming ready.
+              void this.handleAttachmentSaveImage(child, message);
             } else if (message.type === "notification.send") {
               // A server entry may await a send, so this cannot wait for the plugin to be ready.
               void this.handleNotificationSend(pluginId, child, message);
@@ -2162,6 +2167,33 @@ export class PluginRuntime {
       return true;
     }
     return false;
+  }
+
+  private async handleAttachmentSaveImage(
+    child: PluginChild,
+    message: Extract<PluginProcessMessage, { type: "attachment.save_image" }>,
+  ): Promise<void> {
+    try {
+      const image = await materializeProviderImageBytes({
+        bytes: message.data,
+        mimeType: message.mimeType,
+      });
+      if (child.connected) {
+        await send(child, {
+          type: "attachment.saved_image",
+          requestId: message.requestId,
+          image,
+        }).catch(() => undefined);
+      }
+    } catch (error) {
+      if (child.connected) {
+        await send(child, {
+          type: "attachment.error",
+          requestId: message.requestId,
+          error: describeError(error),
+        }).catch(() => undefined);
+      }
+    }
   }
 
   private async handleNotificationSend(
