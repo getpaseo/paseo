@@ -1295,7 +1295,9 @@ function ComposerContentImpl({
     () => textSource.getSnapshot().trim().length > 0,
   );
   const [isInputFocused, setIsInputFocused] = useKeyedState(targetKey, false);
-  const [isEditorCovered, setIsEditorCovered] = useKeyedState(targetKey, false);
+  // Driven directly by MessageInput's mounted overlay state (unkeyed so a host switch that keeps
+  // the same dictation target does not reset coverage to false while the overlay stays visible).
+  const [isEditorCovered, setIsEditorCovered] = useState(false);
   const cursor = useKeyedObject(targetKey, createCursorStore);
   const cursorPublication = useMemo(
     () => new AfterPaintPublication<number>((position) => cursor.setState(position)),

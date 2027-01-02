@@ -74,7 +74,11 @@ internal object HardwareKeyboard {
     // its next text change stops being a plain append. Modifiers stay
     // forwarded: Alt/Shift+arrow are terminal editing keys.
     val terminalOwnsKey = terminalFocused && !composing && code in terminalArrowCodes
-    return consumedPresses.onDown(event.keyCode, event.repeatCount > 0, overlayOwnsKey || terminalOwnsKey)
+    return consumedPresses.onDown(
+      keyCode = event.keyCode,
+      isRepeat = event.repeatCount > 0,
+      claim = overlayOwnsKey || terminalOwnsKey,
+    )
   }
 
   private fun code(keyCode: Int): String = when (keyCode) {

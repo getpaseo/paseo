@@ -32,14 +32,9 @@ export function useComposerAutocompleteOverlay({
   const layer = useOverlayLayer("floating");
   const isPanelActive = useRetainedPanelActive();
   const { isActiveComposer } = useComposerKeyboardScope();
-  const isRegistered =
-    enabled &&
-    isShown &&
-    isPanelActive &&
-    isActiveComposer &&
-    isInputFocused &&
-    !isEditorCovered &&
-    keys.length > 0;
+  const isInputRevealed = isPanelActive && isActiveComposer;
+  const isInputAvailable = isInputRevealed && isInputFocused && !isEditorCovered;
+  const isRegistered = enabled && isShown && isInputAvailable && keys.length > 0;
 
   useOverlayKeyHandler({
     active: isRegistered,
