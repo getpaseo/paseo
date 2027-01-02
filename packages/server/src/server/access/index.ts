@@ -68,9 +68,8 @@ export type AccessAuthMethod =
 export interface ProvenDeviceIdentity {
   alg: "ed25519";
   publicKeyB64: string;
-  label: string;
-  /** `null` when challengeDevice received no non-empty device.label (fallback label only). */
-  explicitLabel?: string | null;
+  /** Sanitized explicit `hello.device.label`, or `null` when omitted or blank. */
+  label: string | null;
   clientType: string;
 }
 
@@ -788,9 +787,7 @@ export class AccessService {
 
   private findSignIn(provenDevice: ProvenDeviceIdentity): SignInAdmission | null {
     const signIn = this.store.resolveCredentialByPublicKey(provenDevice.publicKeyB64, {
-      ...(provenDevice.explicitLabel !== null
-        ? { label: provenDevice.explicitLabel ?? provenDevice.label }
-        : {}),
+      label: provenDevice.label,
       clientType: provenDevice.clientType,
     });
     if (!signIn) return null;
@@ -818,7 +815,6 @@ export class AccessService {
         message: "Invalid device public key",
       };
     }
-    const explicitLabel = sanitizeClientDisplayText(device.label, 128);
     return {
       kind: "challenge",
       challenge: this.createChallenge(),
@@ -826,8 +822,7 @@ export class AccessService {
         device: {
           alg: "ed25519",
           publicKeyB64: device.publicKeyB64,
-          label: explicitLabel ?? hello.clientType,
-          explicitLabel,
+          label: sanitizeClientDisplayText(device.label, 128),
           clientType: hello.clientType,
         },
       },
@@ -865,7 +860,7 @@ export class AccessService {
       token,
       alg: provenDevice.alg,
       publicKeyB64: provenDevice.publicKeyB64,
-      label: provenDevice.label,
+      label: provenDevice.label ?? hello.clientType,
       clientType: hello.clientType,
     });
     if (redemption.kind === "rejected") {
@@ -924,7 +919,7 @@ export class AccessService {
     const enrolled = this.store.enrollPasswordDevice({
       alg: device.alg,
       publicKeyB64: device.publicKeyB64,
-      label: device.label,
+      label: device.label ?? device.clientType,
       clientType: device.clientType,
     });
     this.emitReplacedSignIn(enrolled.replaced);
@@ -1029,7 +1024,6 @@ export class AccessService {
       alg: caller.provenDevice.alg,
       publicKeyB64: caller.provenDevice.publicKeyB64,
       label: caller.provenDevice.label,
-      ...(caller.provenDevice.explicitLabel === null ? { preserveExistingLabel: true } : {}),
       clientType: caller.provenDevice.clientType,
       onSavedSignIn: Boolean(caller.credentialId),
     };
