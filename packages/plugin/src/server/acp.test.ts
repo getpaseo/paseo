@@ -1,5 +1,4 @@
 import type { ChildProcess } from "node:child_process";
-import * as processApi from "./process.js";
 import diagnosticsChannel from "node:diagnostics_channel";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -292,48 +291,141 @@ lines.on("line", (line) => {
 });`;
 
 describe("runAcpProvider", () => {
-  it.each([false, true])(
-    "keeps the latest command list when session/new resolves (later update: %s)",
-    async (later) => {
+  it("keeps only the latest matching command list on session/new and replaces it on later updates", async () => {
+    let sessionRuntime: ConnectorInstance | null = null;
+    const sendCommands = (runtime: ConnectorInstance, sessionId: string, name: string) =>
+      runtime.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name, description: name }],
+        },
+      });
+    const { connector } = connectorHarness({
+      handleRequest(runtime, request) {
+        if (request.method !== "session/new") return false;
+        sessionRuntime = runtime;
+        sendCommands(runtime, "native", "stale");
+        sendCommands(runtime, "other", "unrelated");
+        sendCommands(runtime, "native", "init");
+        runtime.respond(request, { sessionId: "native" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "early-commands",
+      label: "Early commands",
+      connector,
+      acpOptions: { waitForInitialCommands: true },
+    }).connect({ versions: [1], capabilities: ["prompt.message"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const commandNames = (commands: readonly { name: string }[]) =>
+        commands.map((command) => command.name);
+      const lifecycle = events
+        .filter(
+          (event) =>
+            event.type === "session.opened" ||
+            event.type === "session.commands" ||
+            event.type === "session.ready",
+        )
+        .map((event) =>
+          event.type === "session.commands"
+            ? { type: event.type, names: commandNames(event.commands) }
+            : { type: event.type },
+        );
+      expect(lifecycle).toEqual([
+        { type: "session.opened" },
+        { type: "session.commands", names: ["init"] },
+        { type: "session.ready" },
+      ]);
+
+      sendCommands(sessionRuntime!, "native", "review");
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.commands" &&
+          event.commands.length === 1 &&
+          event.commands[0]?.name === "review",
+      );
+      const commandLists = events
+        .filter((event) => event.type === "session.commands")
+        .map((event) => commandNames(event.commands));
+      expect(commandLists).toEqual([["init"], ["review"]]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it.each(["invalid-event", "transformer-error"] as const)(
+    "isolates a malformed buffered command list during session/new (%s)",
+    async (failureKind) => {
+      let sessionRuntime: ConnectorInstance | null = null;
       const { connector } = connectorHarness({
         handleRequest(runtime, request) {
           if (request.method !== "session/new") return false;
-          const commands = (sessionId: string, name: string) =>
-            runtime.notify("session/update", {
-              sessionId,
-              update: {
-                sessionUpdate: "available_commands_update",
-                availableCommands: [{ name, description: name }],
-              },
-            });
-          commands("native", "init");
-          commands("other", "unrelated");
+          sessionRuntime = runtime;
+          runtime.notify("session/update", {
+            sessionId: "native",
+            update: {
+              sessionUpdate: "available_commands_update",
+              availableCommands: [
+                {
+                  name: failureKind === "invalid-event" ? "" : "boom",
+                  description: "Malformed",
+                },
+              ],
+            },
+          });
           runtime.respond(request, { sessionId: "native" });
-          if (later) commands("native", "review");
           return true;
         },
       });
+      const transformers: AcpTransformer[] =
+        failureKind === "transformer-error"
+          ? [
+              {
+                command(entry) {
+                  if (entry.name === "boom") throw new Error("bad command");
+                  return entry;
+                },
+              },
+            ]
+          : [];
       const connection = await runAcpProvider({
-        id: "early-commands",
-        label: "Early commands",
+        id: "malformed-early-commands",
+        label: "Malformed early commands",
         connector,
-        acpOptions: { waitForInitialCommands: true },
+        transformers,
       }).connect({ versions: [1], capabilities: ["prompt.message"] });
       const events: ProviderEvent[] = [];
       connection.onEvent((event) => events.push(event));
       try {
         await connection.send(openInput());
         await waitForEvent(events, (event) => event.type === "session.ready");
-        const lists = events.filter((event) => event.type === "session.commands");
-        expect(lists.at(-1)?.commands.map((command) => command.name)).toEqual([
-          later ? "review" : "init",
-        ]);
-        expect(lists.flatMap((event) => event.commands)).not.toContainEqual(
-          expect.objectContaining({ name: "unrelated" }),
+        expect(events.map((event) => event.type)).toContain("session.opened");
+        expect(events.some((event) => event.type === "request.failed")).toBe(false);
+        expect(events.some((event) => event.type === "session.commands")).toBe(false);
+
+        sessionRuntime!.notify("session/update", {
+          sessionId: "native",
+          update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: [{ name: "review", description: "Review" }],
+          },
+        });
+        const liveCommands = await waitForEvent(
+          events,
+          (event) => event.type === "session.commands",
         );
-        expect(events.indexOf(lists[0]!)).toBeGreaterThan(
-          events.findIndex((event) => event.type === "session.opened"),
-        );
+        expect(
+          liveCommands.type === "session.commands"
+            ? liveCommands.commands.map((command) => command.name)
+            : [],
+        ).toEqual(["review"]);
       } finally {
         await connection.close();
       }
@@ -8521,30 +8613,58 @@ describe("respectful ACP probing defaults and hygiene", () => {
   it.runIf(process.platform === "win32")(
     "waits for Windows probe shutdown before starting the first session",
     async () => {
-      const { connection, events } = await connect(await fakeObserverAcp(), ["prompt.message"]);
-      const terminate = processApi.terminateProcess;
-      const started = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const stop = vi
-        .spyOn(processApi, "terminateProcess")
-        .mockImplementationOnce(async (child, signal) => {
-          started.resolve();
-          await release.promise;
-          await terminate(child, signal);
-        });
-      const spawn = vi.spyOn(processApi, "spawnProcess");
+      const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-win-probe-"));
+      temporaryDirectories.push(dir);
+      const probePidFile = path.join(dir, "probe.pid");
+      const observationFile = path.join(dir, "session-start.json");
+      const executable = await fakeAcp(`
+const fs = require("node:fs");
+const readline = require("node:readline");
+const probePidFile = ${JSON.stringify(probePidFile)};
+const observationFile = ${JSON.stringify(observationFile)};
+let isProbe = false;
+try {
+  fs.writeFileSync(probePidFile, String(process.pid), { flag: "wx" });
+  isProbe = true;
+} catch {
+  const probePid = Number(fs.readFileSync(probePidFile, "utf8").trim());
+  let probeAlive = true;
+  try {
+    process.kill(probePid, 0);
+  } catch {
+    probeAlive = false;
+  }
+  fs.writeFileSync(observationFile, JSON.stringify({ probePid, probeAlive }), "utf8");
+  if (probeAlive) process.exit(1);
+}
+if (isProbe) {
+  // Keep the warm probe alive across stdin EOF until the host terminates it.
+  setInterval(() => {}, 1_000);
+}
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-win-session" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+      const { connection, events } = await connect(executable, ["prompt.message"]);
       try {
-        const opening = connection.send(openInput());
-        await started.promise;
-        expect(spawn).not.toHaveBeenCalled();
-        release.resolve();
-        await opening;
+        await connection.send(openInput());
         await waitForEvent(events, (event) => event.type === "session.ready");
-        expect(spawn).toHaveBeenCalledTimes(1);
+        const observation = JSON.parse(await readFile(observationFile, "utf8")) as {
+          probePid: number;
+          probeAlive: boolean;
+        };
+        expect(observation.probePid).toBeGreaterThan(0);
+        expect(observation.probeAlive).toBe(false);
       } finally {
-        release.resolve();
-        stop.mockRestore();
-        spawn.mockRestore();
         await connection.close();
       }
     },

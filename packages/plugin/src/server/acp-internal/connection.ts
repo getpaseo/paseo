@@ -996,7 +996,14 @@ class AcpRuntime {
     this.orderedLoad = null;
     const commands = this.openingCommands?.get(this.nativeSessionId);
     this.openingCommands = undefined;
-    if (commands) this.reduceStateUpdate(commands.update, commands.wireSeq);
+    if (commands) {
+      try {
+        this.reduceStateUpdate(commands.update, commands.wireSeq);
+      } catch {
+        // Match enqueueNotification isolation so a malformed buffered command list
+        // cannot abort session startup between session.opened and session.ready.
+      }
+    }
     await this.finishSessionOpen(isConnectionClosed);
     await this.settleObservers(isConnectionClosed);
     this.canReopen =
