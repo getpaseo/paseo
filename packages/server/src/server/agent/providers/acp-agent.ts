@@ -181,21 +181,25 @@ interface AcpSessionUpdateNotificationMessage {
   params: unknown;
 }
 
+const LegacySessionModelSchema = z.object({
+  modelId: z.string(),
+  name: z.string(),
+  description: z.string().nullish(),
+  _meta: z.record(z.string(), z.unknown()).nullish(),
+});
+
+const LegacySessionModelStateSchema = z.object({
+  currentModelId: z.string(),
+  availableModels: z.array(LegacySessionModelSchema),
+  _meta: z.record(z.string(), z.unknown()).nullish(),
+});
+
 /**
  * Legacy ACP 0.17 model state returned at runtime on session setup responses
  * by providers that have not migrated to `configOptions`. SDK 2.x omits this
  * from its stable TypeScript types.
  */
-export interface SessionModelState {
-  currentModelId: string;
-  availableModels: Array<{
-    modelId: string;
-    name: string;
-    description?: string | null;
-    _meta?: Record<string, unknown> | null;
-  }>;
-  _meta?: Record<string, unknown> | null;
-}
+export type SessionModelState = z.infer<typeof LegacySessionModelStateSchema>;
 
 /**
  * Legacy ACP 0.17 usage summary returned at runtime on `PromptResponse.usage`.
@@ -334,19 +338,6 @@ function connectACPClient(stream: ACPStream, handlers: ACPClientHandlers): Clien
   return app.connect(bypassUnknownSessionUpdates(stream));
 }
 
-const LegacySessionModelSchema = z.object({
-  modelId: z.string(),
-  name: z.string(),
-  description: z.string().nullish(),
-  _meta: z.record(z.string(), z.unknown()).nullish(),
-});
-
-const LegacySessionModelStateSchema = z.object({
-  currentModelId: z.string(),
-  availableModels: z.array(LegacySessionModelSchema),
-  _meta: z.record(z.string(), z.unknown()).nullish(),
-});
-
 function readFiniteTokenCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
@@ -357,9 +348,6 @@ function readPromptUsage(response: PromptResponse): Usage | undefined {
   const inputTokens = readFiniteTokenCount(usage.inputTokens);
   const outputTokens = readFiniteTokenCount(usage.outputTokens);
   const cachedReadTokens = readFiniteTokenCount(usage.cachedReadTokens);
-  if (inputTokens === undefined && outputTokens === undefined && cachedReadTokens === undefined) {
-    return undefined;
-  }
   return {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),

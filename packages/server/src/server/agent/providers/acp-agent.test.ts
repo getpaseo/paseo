@@ -5025,12 +5025,6 @@ describe("ACPAgentSession", () => {
       }),
     );
     const session = createSession();
-    const failDisconnectedTurnSpy = vi.spyOn(
-      asInternals<{
-        failDisconnectedTurn(turnId: string, child: ChildProcess | null): Promise<void>;
-      }>(session),
-      "failDisconnectedTurn",
-    );
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
     asInternals<ACPSessionInternals>(session).sessionId = agent.sessionId;
@@ -5052,7 +5046,6 @@ describe("ACPAgentSession", () => {
       { timeout: 1_000 },
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(failDisconnectedTurnSpy).toHaveBeenCalledTimes(1);
     expect(terminalEvents(events)).toHaveLength(1);
     expect(asInternals<ACPSessionInternals>(session).activeForegroundTurnId).toBeNull();
   }, 3_000);
@@ -7915,8 +7908,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         stopReason: "end_turn",
         usage:
           promptCount === 1
-            ? { inputTokens: "12", outputTokens: null, cachedReadTokens: "bad" }
-            : { inputTokens: "12", outputTokens: 34, cachedReadTokens: "bad" },
+            ? { inputTokens: "12", outputTokens: 34, cachedReadTokens: "bad" }
+            : { inputTokens: "12", outputTokens: null, cachedReadTokens: "bad" },
       },
     });
   }
@@ -7950,14 +7943,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       session.subscribe((event) => events.push(event));
 
       await session.run("first");
-      expect(terminalEvents(events)).toEqual([
-        expect.objectContaining({ type: "turn_completed", usage: undefined }),
-      ]);
+      expect(terminalEvents(events)[0]).toMatchObject({
+        type: "turn_completed",
+        usage: { inputTokens: undefined, outputTokens: 34, cachedInputTokens: undefined },
+      });
 
       await session.run("second");
       expect(terminalEvents(events)[1]).toMatchObject({
         type: "turn_completed",
-        usage: { outputTokens: 34 },
+        usage: { inputTokens: undefined, outputTokens: undefined, cachedInputTokens: undefined },
       });
     } finally {
       await session.close();

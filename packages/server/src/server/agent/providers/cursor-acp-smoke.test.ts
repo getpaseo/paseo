@@ -1,4 +1,4 @@
-import { methods } from "@agentclientprotocol/sdk";
+import { ClientContext, methods } from "@agentclientprotocol/sdk";
 import type { Logger } from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -191,7 +191,7 @@ runCursorACPSmoke("real cursor-acp@0.1.0 smoke", () => {
     };
     let session: ACPAgentSession | null = null;
 
-    interceptACPRequests(async (method, params, forward) => {
+    interceptACPRequests(async ({ method, params, forward }) => {
       if (method === methods.agent.session.setMode) {
         const modeParams = params as { modeId: string };
         evidence.setModeRpc.push({ modeId: modeParams.modeId, direction: "out", payload: params });

@@ -230,7 +230,7 @@ function summarizeEvents(events: AgentStreamEvent[]): unknown[] {
 }
 
 function installWireCapture(trace: SmokeTrace): void {
-  interceptACPRequests(async (method, params, forward) => {
+  interceptACPRequests(async ({ method, params, forward }) => {
     if (method === methods.agent.session.new) {
       trace.rpc.push({ direction: "out", method: "session/new", payload: params });
       try {
