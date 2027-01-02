@@ -29,6 +29,10 @@ const CAPABILITIES = [
   "timeline.plugin",
 ] as const;
 
+// 1x1 transparent PNG used to demonstrate inline tool-call image previews without requiring a host file.
+const EXAMPLE_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
 const VOICES = [
   { value: "calm", label: "Calm" },
   { value: "direct", label: "Direct" },
@@ -311,9 +315,13 @@ function promptSession(
     result: { type: "turn", turnId },
   });
   state.emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "started" });
-  const previewPath = `${session.config.cwd}/preview.png`;
   const previewImages: ProviderToolCallImage[] = [
-    { type: "path", path: previewPath, mimeType: "image/png", alt: "Example preview" },
+    {
+      type: "inline",
+      data: EXAMPLE_PNG_BASE64,
+      mimeType: "image/png",
+      alt: "Example preview",
+    },
   ];
   state.emit({
     type: "timeline.item",
@@ -322,8 +330,12 @@ function promptSession(
       type: "tool_call",
       id: `preview-${session.turn}`,
       callId: `preview-${session.turn}`,
-      name: "read",
-      detail: { type: "read", filePath: previewPath },
+      name: "capture_preview",
+      detail: {
+        type: "plain_text",
+        label: "Capture preview",
+        text: "Generated a 1x1 preview PNG.",
+      },
       images: previewImages,
       status: "completed",
       error: null,

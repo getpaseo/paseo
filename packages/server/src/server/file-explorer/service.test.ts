@@ -250,6 +250,19 @@ describe("file explorer service", () => {
           encoding: "base64",
           mimeType: expectedMime,
         });
+
+        let streamed: { kind: string; encoding: string; mimeType: string } | undefined;
+        await streamExplorerFile({ root, relativePath }, async (entry) => {
+          streamed = { kind: entry.kind, encoding: entry.encoding, mimeType: entry.mimeType };
+          for await (const _chunk of entry.chunks) {
+            // Drain stream cleanly before handle close.
+          }
+        });
+        expect(streamed).toEqual({
+          kind: "image",
+          encoding: "binary",
+          mimeType: expectedMime,
+        });
       }
     } finally {
       await rm(root, { recursive: true, force: true });

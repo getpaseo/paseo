@@ -154,12 +154,11 @@ describe("direct provider example", () => {
           type: "tool_call",
           callId: "preview-1",
           images: [
-            {
-              type: "path",
-              path: "/repo/preview.png",
+            expect.objectContaining({
+              type: "inline",
               mimeType: "image/png",
               alt: "Example preview",
-            },
+            }),
           ],
         }),
       }),

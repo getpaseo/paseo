@@ -21,21 +21,21 @@ export const RASTER_IMAGE_MIME_TYPES: Readonly<Record<string, string>> = {
   ".ico": "image/x-icon",
 };
 
-const RASTER_MIME_TO_EXTENSION: Readonly<Record<string, string>> = {
-  "image/jpeg": "jpg",
-  "image/jpg": "jpg",
-  "image/png": "png",
-  "image/webp": "webp",
-  "image/gif": "gif",
-  "image/bmp": "bmp",
-  "image/x-ms-bmp": "bmp",
-  "image/tiff": "tiff",
-  "image/avif": "avif",
-  "image/heic": "heic",
-  "image/heif": "heif",
-  "image/x-icon": "ico",
-  "image/vnd.microsoft.icon": "ico",
-};
+const RASTER_MIME_TO_EXTENSION = new Map<string, string>([
+  ["image/jpeg", "jpg"],
+  ["image/jpg", "jpg"],
+  ["image/png", "png"],
+  ["image/webp", "webp"],
+  ["image/gif", "gif"],
+  ["image/bmp", "bmp"],
+  ["image/x-ms-bmp", "bmp"],
+  ["image/tiff", "tiff"],
+  ["image/avif", "avif"],
+  ["image/heic", "heic"],
+  ["image/heif", "heif"],
+  ["image/x-icon", "ico"],
+  ["image/vnd.microsoft.icon", "ico"],
+]);
 
 export function normalizeMimeType(mimeType: string | null | undefined): string | null {
   if (!mimeType) return null;
@@ -50,7 +50,7 @@ export function isSvgMimeType(mimeType: string | null | undefined): boolean {
 export function getRasterImageExtension(mimeType: string | null | undefined): string | null {
   const normalized = normalizeMimeType(mimeType);
   if (!normalized) return null;
-  return RASTER_MIME_TO_EXTENSION[normalized] ?? null;
+  return RASTER_MIME_TO_EXTENSION.get(normalized) ?? null;
 }
 
 function decodeUriPathOnce(value: string): string {
@@ -61,17 +61,21 @@ function decodeUriPathOnce(value: string): string {
   }
 }
 
+/**
+ * Checks whether an already-decoded path or URL pathname ends with `.svg`
+ * without truncating literal `#` or `?` characters in directory names.
+ */
+export function hasSvgExtension(decodedPath: string): boolean {
+  const trimmed = decodedPath.trim();
+  if (!trimmed) return false;
+  if (path.extname(trimmed).toLowerCase() === ".svg") return true;
+  return path.extname(decodeUriPathOnce(trimmed)).toLowerCase() === ".svg";
+}
+
+/** Checks whether a raw path string (possibly carrying `?query#fragment`) targets an `.svg` file. */
 export function isSvgPath(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
-  const stripped = stripLocalImageQueryAndFragment(trimmed);
-  if (path.extname(stripped).toLowerCase() === ".svg") return true;
-  return path.extname(decodeUriPathOnce(stripped)).toLowerCase() === ".svg";
-}
-
-export function isRasterImagePath(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) return false;
-  const ext = path.extname(stripLocalImageQueryAndFragment(trimmed)).toLowerCase();
-  return Object.hasOwn(RASTER_IMAGE_MIME_TYPES, ext);
+  if (hasSvgExtension(trimmed)) return true;
+  return hasSvgExtension(stripLocalImageQueryAndFragment(trimmed));
 }

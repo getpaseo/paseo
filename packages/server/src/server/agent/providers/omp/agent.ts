@@ -100,6 +100,7 @@ import { ompSkillPromptUserText, shouldDisplayOmpCustomMessage } from "./custom-
 import { getUserMessageText } from "./message-history.js";
 import { mapOmpSystemNoticeToNotification } from "./system-notice.js";
 import { materializeProviderImage } from "../provider-image-output.js";
+import { OrderedAsyncQueue } from "../../ordered-async-queue.js";
 import { OmpCliRuntime } from "./cli-runtime.js";
 import { createOmpInstallation } from "./installation.js";
 import { listOmpImportableSessions, readOmpImportSessionConfig } from "./session-descriptor.js";
@@ -693,7 +694,7 @@ export class OmpAgentSession implements AgentSession {
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
 
   private readonly subscribers = new TimelineSessionSubscribers("OMP", () => this.directHistory());
-  private pendingOutput: Promise<void> | null = null;
+  private readonly outputQueue = new OrderedAsyncQueue();
   private readonly activeToolCalls = new Map<string, OmpTrackedToolCall>();
   private readonly pendingExtensionUiRequests = new Map<string, AgentPermissionRequest>();
   private readonly questionUi = new OmpQuestionUi();
@@ -1430,7 +1431,7 @@ export class OmpAgentSession implements AgentSession {
       await this.runtimeSession.close();
     } finally {
       // The manager can drain only events that the provider has published.
-      await this.pendingOutput;
+      await this.outputQueue.drain();
       await this.hostTools?.close();
       this.clearOmpSessionState();
     }
@@ -1570,11 +1571,10 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private emit(event: AgentStreamEvent, delivery?: TimelineDelivery): void {
-    if (this.pendingOutput) {
-      this.emitAsync(async () => [event], delivery);
-      return;
-    }
-    this.publish(event, delivery);
+    this.outputQueue.runOrEnqueue(
+      () => this.publish(event, delivery),
+      (err) => this.logger.error({ err }, "OMP output rendering failed"),
+    );
   }
 
   private publish(event: AgentStreamEvent, delivery?: TimelineDelivery): void {
@@ -1583,17 +1583,13 @@ export class OmpAgentSession implements AgentSession {
 
   // Keep later timeline events behind the image while it is written to disk.
   private emitAsync(render: () => Promise<AgentStreamEvent[]>, delivery?: TimelineDelivery): void {
-    const pending = (this.pendingOutput ?? Promise.resolve())
-      .then(render)
-      .then((events) => {
+    this.outputQueue.enqueue(
+      async () => {
+        const events = await render();
         for (const event of events) this.publish(event, delivery);
-        return undefined;
-      })
-      .catch((err: unknown) => this.logger.error({ err }, "OMP output rendering failed"));
-    this.pendingOutput = pending;
-    void pending.finally(() => {
-      if (this.pendingOutput === pending) this.pendingOutput = null;
-    });
+      },
+      (err) => this.logger.error({ err }, "OMP output rendering failed"),
+    );
   }
 
   private currentTurnIdForEvent(): string | undefined {

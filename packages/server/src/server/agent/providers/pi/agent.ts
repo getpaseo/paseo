@@ -94,6 +94,7 @@ import {
   renderProviderImageOutputAsAssistantMarkdown,
   type ProviderImageOutput,
 } from "../provider-image-output.js";
+import { OrderedAsyncQueue } from "../../ordered-async-queue.js";
 import { PiCliRuntime } from "./cli-runtime.js";
 import {
   createPiExtensionHost,
@@ -1313,7 +1314,7 @@ export class PiRpcAgentSession implements AgentSession {
   private runtimeExit: "unexpected" | "stopped" | null = null;
   private readonly closeController = new AbortController();
   private readonly pendingExtensionHydrations = new Set<Promise<void>>();
-  private pendingOutput: Promise<void> | null = null;
+  private readonly outputQueue = new OrderedAsyncQueue();
   // Pi publishes the terminal before acknowledging abort. Autonomous runs have no
   // turn ID; retain their errors too until the cancellation request settles.
   private interruptingTurn: { turnId: string | undefined; error: string | null } | null = null;
@@ -1802,7 +1803,7 @@ export class PiRpcAgentSession implements AgentSession {
       this.pendingExtensionUiRequests.size ||
       this.pendingExtensionResults.size ||
       this.pendingExtensionHydrations.size ||
-      this.pendingOutput ||
+      this.outputQueue.isPending ||
       this.pendingSteerSubmissions.length ||
       this.pendingNoTurnOutputs.length ||
       this.interruptingTurn
@@ -1826,7 +1827,7 @@ export class PiRpcAgentSession implements AgentSession {
     try {
       await this.runtimeSession.close();
     } finally {
-      await Promise.all([this.pendingOutput, ...this.pendingExtensionHydrations]);
+      await Promise.all([this.outputQueue.drain(), ...this.pendingExtensionHydrations]);
       this.rejectAllExtensionResults(new Error("Pi session closed"));
       await this.cleanup?.();
     }
@@ -1935,11 +1936,10 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private emit(event: AgentStreamEvent): void {
-    if (this.pendingOutput) {
-      this.emitAsync(() => Promise.resolve([event]));
-      return;
-    }
-    this.publish(event);
+    this.outputQueue.runOrEnqueue(
+      () => this.publish(event),
+      (error) => this.logger.error({ err: error }, "Pi output rendering failed"),
+    );
   }
 
   private publish(event: AgentStreamEvent): void {
@@ -1948,18 +1948,13 @@ export class PiRpcAgentSession implements AgentSession {
 
   // Keep timeline order while images are materialized, without delaying provider state changes.
   private emitAsync(render: () => Promise<AgentStreamEvent[]>): void {
-    const pending = (this.pendingOutput ?? Promise.resolve())
-      .then(render)
-      .then((events) => {
+    this.outputQueue.enqueue(
+      async () => {
+        const events = await render();
         if (!this.closed) for (const event of events) this.publish(event);
-        return undefined;
-      })
-      .catch((error) => this.logger.error({ err: error }, "Pi output rendering failed"));
-    this.pendingOutput = pending;
-    void pending.then(() => {
-      if (this.pendingOutput === pending) this.pendingOutput = null;
-      return undefined;
-    });
+      },
+      (error) => this.logger.error({ err: error }, "Pi output rendering failed"),
+    );
   }
 
   private emitExtensionOutput(output: PiExtensionEventOutput | undefined, turnId?: string): void {

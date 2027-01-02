@@ -581,20 +581,54 @@ describe("materializeToolCallImages and raster MIME alignment", () => {
     expect(existsSync(result.path)).toBe(true);
   });
 
-  test("rejects SVG payloads in materializeProviderImage", async () => {
-    await expect(
-      materializeProviderImage({
-        data: Buffer.from("<svg></svg>").toString("base64"),
-        mimeType: "image/svg+xml",
-      }),
-    ).rejects.toThrow("SVG");
+  test("keeps materializeProviderImage compatible with SVG prompt hints while rejecting SVG in materializeToolCallImages", async () => {
+    const svgBase64 = Buffer.from("<svg></svg>").toString("base64");
+    // Text-only Pi prompts call materializeProviderImage for user-supplied SVGs.
+    const promptHint = await materializeProviderImage({
+      data: svgBase64,
+      mimeType: "image/svg+xml",
+    });
+    expect(existsSync(promptHint.path)).toBe(true);
 
-    await expect(
-      materializeProviderImage({
-        data: `data:image/svg+xml;base64,${Buffer.from("<svg></svg>").toString("base64")}`,
-        mimeType: null,
-      }),
-    ).rejects.toThrow("SVG");
+    const toolImages = await materializeToolCallImages(
+      [
+        { type: "inline", data: svgBase64, mimeType: "image/svg+xml" },
+        {
+          type: "inline",
+          data: `data:image/svg+xml;base64,${svgBase64}`,
+          mimeType: "image/png",
+        },
+      ],
+      { materialize: materializeProviderImage },
+    );
+    expect(toolImages).toEqual([]);
+  });
+
+  test("parses inline data URIs once so wire mimeType matches materialized file extension", async () => {
+    const payload = Buffer.from("inline-webp-from-data-uri").toString("base64");
+    const resolved = await materializeToolCallImages(
+      [
+        {
+          type: "inline",
+          data: `data:image/webp;base64,${payload}`,
+          mimeType: "image/png",
+          alt: "Data URI",
+        },
+        {
+          type: "inline",
+          data: "data:image/png,not-base64",
+          mimeType: "image/png",
+        },
+      ],
+      { materialize: materializeProviderImage },
+    );
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]).toMatchObject({
+      mimeType: "image/webp",
+      alt: "Data URI",
+    });
+    expect(path.extname(resolved[0]!.source)).toBe(".webp");
+    expect(readFileSync(resolved[0]!.source).toString()).toBe("inline-webp-from-data-uri");
   });
 
   test("validates safe host paths and https URLs while rejecting unsafe schemes and SVG", async () => {
@@ -618,6 +652,7 @@ describe("materializeToolCallImages and raster MIME alignment", () => {
       "/workspace/icon.svg",
       "/workspace/icon.SVG?v=1",
       "file:///workspace/icon%2esvg",
+      "file:///workspace/dir%231/icon.svg",
       "\\\\.\\pipe\\foo",
       "file:/tmp/a.png",
     ]) {
@@ -634,10 +669,18 @@ describe("materializeToolCallImages and raster MIME alignment", () => {
       "https://example.com/icon.svg",
       "https://example.com/icon.svg?v=2#frag",
       "https://example.com/icon%2esvg",
+      "https://example.com/dir%231/icon.svg",
       "not-a-url",
     ]) {
       expect(sanitizeToolCallImageUrl(unsafeUrl)).toBeNull();
     }
+
+    // Prototype property names must fall back to .bin in materializeProviderImage, never a function string.
+    const unknownMimeResult = await materializeProviderImage({
+      data: Buffer.from("unknown-mime-bytes").toString("base64"),
+      mimeType: "toString",
+    });
+    expect(path.extname(unknownMimeResult.path)).toBe(".bin");
 
     const errors: unknown[] = [];
     const resolved = await materializeToolCallImages(
@@ -662,6 +705,11 @@ describe("materializeToolCallImages and raster MIME alignment", () => {
           type: "inline",
           data: Buffer.from("<svg/>").toString("base64"),
           mimeType: "image/svg+xml",
+        },
+        {
+          type: "inline",
+          data: Buffer.from("jp2-unsupported-bytes").toString("base64"),
+          mimeType: "image/jp2",
         },
         {
           type: "inline",

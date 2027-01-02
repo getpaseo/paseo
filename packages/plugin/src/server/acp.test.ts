@@ -15410,6 +15410,113 @@ describe("ACP tool call presenter for session observers", () => {
     expect(rows[3]!.images).toEqual([
       { type: "inline", data: updatedBase64, mimeType: "image/webp" },
     ]);
+
+    // 5. Replacing content with text-only clears previously emitted images with an explicit [] once,
+    //    and a subsequent text-only update omits images again.
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "img-call-1",
+        status: "completed",
+        content: [{ type: "content", content: { type: "text", text: "replaced with text" } }],
+      },
+    });
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "img-call-1",
+        status: "completed",
+        content: [{ type: "content", content: { type: "text", text: "still text" } }],
+      },
+    });
+
+    await expect.poll(() => toolRows().length, { timeout: 3_000 }).toBe(6);
+    const updatedRows = toolRows();
+    expect(updatedRows[4]!.images).toEqual([]);
+    expect(updatedRows[5]!.images).toBeUndefined();
+  });
+
+  it("emits images carried across a suppressed toolCallTimeline update once the row returns", async () => {
+    const harness = connectorHarness();
+    let suppressSecond = true;
+    const transformer: AcpTransformer = {
+      toolCallTimeline(snapshot) {
+        if (snapshot.id === "suppressed-img" && snapshot.title === "With image" && suppressSecond) {
+          suppressSecond = false;
+          return { items: [] };
+        }
+        return undefined;
+      },
+    };
+    const registration = runAcpProvider({
+      id: "sdk-acp-suppressed-images",
+      label: "SDK ACP Suppressed Images",
+      connector: harness.connector,
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    onTestFinished(() => connection.close());
+
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+
+    const agent = harness.instances[1]!;
+    const pngBase64 = Buffer.from("suppressed-then-restored").toString("base64");
+
+    // 1. Initial row published without images.
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "suppressed-img",
+        title: "Start",
+        kind: "read",
+        status: "in_progress",
+      },
+    });
+    // 2. Update carries new image content, but transformer suppresses this tick.
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "suppressed-img",
+        title: "With image",
+        status: "in_progress",
+        content: [
+          { type: "content", content: { type: "image", data: pngBase64, mimeType: "image/png" } },
+        ],
+      },
+    });
+    // 3. Status-only completion restores the standard row (contentUpdated === false); must emit image.
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "suppressed-img",
+        status: "completed",
+      },
+    });
+
+    const toolRows = () =>
+      events.flatMap((event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "tool_call" &&
+        event.item.callId === "suppressed-img"
+          ? [event.item]
+          : [],
+      );
+
+    await expect.poll(() => toolRows().length, { timeout: 3_000 }).toBe(2);
+    const rows = toolRows();
+    expect(rows[0]!.images).toBeUndefined();
+    expect(rows[1]!.images).toEqual([{ type: "inline", data: pngBase64, mimeType: "image/png" }]);
   });
 });
 

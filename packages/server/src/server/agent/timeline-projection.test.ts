@@ -907,5 +907,45 @@ describe("selectProjectedTimelinePage", () => {
       status: "completed",
       images: replacementImages,
     });
+
+    const cleared = projectTimelineRows({
+      mode: "projected",
+      rows: [
+        {
+          seq: 1,
+          timestamp: "2027-01-02T00:00:00.000Z",
+          item: {
+            type: "tool_call",
+            callId: "call-img-3",
+            name: "read",
+            status: "running",
+            error: null,
+            detail: { type: "read", filePath: "/workspace/screenshot.png" },
+            images: initialImages,
+          },
+        },
+        {
+          seq: 2,
+          timestamp: "2027-01-02T00:00:01.000Z",
+          item: {
+            type: "tool_call",
+            callId: "call-img-3",
+            name: "read",
+            status: "completed",
+            error: null,
+            detail: { type: "read", filePath: "/workspace/screenshot.png" },
+            images: [],
+          },
+        },
+      ],
+    });
+
+    expect(cleared).toHaveLength(1);
+    expect(cleared[0]?.item).toMatchObject({
+      type: "tool_call",
+      callId: "call-img-3",
+      status: "completed",
+      images: [],
+    });
   });
 });

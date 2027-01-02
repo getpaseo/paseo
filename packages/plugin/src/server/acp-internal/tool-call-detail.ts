@@ -170,9 +170,25 @@ function contentText(content: JsonValue | undefined): string | undefined {
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
+const SUPPORTED_RASTER_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/gif",
+  "image/webp",
+  "image/bmp",
+  "image/x-ms-bmp",
+  "image/tiff",
+  "image/avif",
+  "image/heic",
+  "image/heif",
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+]);
+
 /**
  * Extracts inline raster images from ACP `ToolCallContent::Content(ImageContent)` blocks.
- * Rejects `image/svg+xml`, non-image MIME types, and empty payloads.
+ * Rejects `image/svg+xml`, unsupported MIME types, and empty payloads.
  */
 export function contentImages(content: JsonValue | undefined): ProviderToolCallImage[] {
   const images: ProviderToolCallImage[] = [];
@@ -184,7 +200,7 @@ export function contentImages(content: JsonValue | undefined): ProviderToolCallI
     const rawMimeType = typeof body.mimeType === "string" ? body.mimeType.trim() : "";
     if (!data || !rawMimeType) continue;
     const mimeType = rawMimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-    if (!mimeType.startsWith("image/") || mimeType === "image/svg+xml") continue;
+    if (!SUPPORTED_RASTER_IMAGE_MIMES.has(mimeType)) continue;
     images.push({ type: "inline", data, mimeType });
   }
   return images;

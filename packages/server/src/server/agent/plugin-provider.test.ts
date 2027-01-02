@@ -9,7 +9,9 @@ import {
 } from "node:fs/promises";
 import { z } from "zod";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { isAttachmentFile } from "../attachment-files.js";
+import { readExplorerFileBytes } from "../file-explorer/service.js";
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
@@ -6729,6 +6731,313 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
         }),
       );
       expect(callIndex).toBe(3);
+
+      await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("preserves an explicit empty images array to clear an earlier preview", async () => {
+    const logger = createTestLogger();
+    let sessionId = "";
+    const harness = createProviderHarness({
+      handleInput: async (input) => {
+        if (input.type === "session.open") sessionId = input.sessionId;
+        return false;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(logger);
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const session = await client.createSession({
+        provider: harness.registration.id,
+        cwd: "/repo",
+      });
+
+      harness.emit({
+        type: "timeline.item",
+        sessionId,
+        item: {
+          id: "clear-call",
+          type: "tool_call",
+          callId: "clear-call",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/shot.png" },
+          images: [{ type: "path", path: "/repo/shot.png", mimeType: "image/png" }],
+          status: "running",
+          error: null,
+        },
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId,
+        item: {
+          id: "clear-call",
+          type: "tool_call",
+          callId: "clear-call",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/shot.png" },
+          images: [],
+          status: "completed",
+          error: null,
+        },
+      });
+
+      const history: AgentStreamEvent[] = [];
+      for await (const event of session.streamHistory()) history.push(event);
+      const toolEvent = history.find(
+        (event) =>
+          event.type === "timeline" &&
+          event.item.type === "tool_call" &&
+          event.item.callId === "clear-call",
+      );
+      expect(toolEvent).toMatchObject({
+        type: "timeline",
+        item: { type: "tool_call", callId: "clear-call", status: "completed", images: [] },
+      });
+
+      await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("delivers a real plugin inline image through AgentManager, SQLite replay, and attachment storage", async () => {
+    const logger = createTestLogger();
+    const tempHome = await mkdtemp(join(tmpdir(), "paseo-plugin-tool-image-e2e-"));
+    const originalPaseoHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = tempHome;
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    const pngBase64 = pngBytes.toString("base64");
+
+    const harness = createProviderHarness({
+      completeTurn: false,
+      handleInput: async (input, emit) => {
+        if (input.type === "session.open" && input.history === "replay") {
+          emit({
+            type: "session.opened",
+            requestId: input.requestId,
+            sessionId: input.sessionId,
+            capabilities: CAPABILITIES,
+            restoration: "core",
+            persistence: input.persistence ?? { version: 1, data: { id: "live-image-native" } },
+            cwd: input.config.cwd,
+          });
+          emit({
+            type: "timeline.item",
+            sessionId: input.sessionId,
+            timestamp: "2027-01-02T00:00:01.000Z",
+            item: {
+              id: "live-shot",
+              type: "tool_call",
+              callId: "live-shot",
+              name: "capture",
+              detail: { type: "read", filePath: "/repo/shot.png" },
+              images: [
+                { type: "inline", data: pngBase64, mimeType: "image/png", alt: "Live shot" },
+              ],
+              status: "completed",
+              error: null,
+            },
+          });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          return true;
+        }
+        if (input.type !== "session.prompt") return false;
+        const turnId = "turn-live-image";
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: { type: "turn", turnId },
+        });
+        emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "started" });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          timestamp: "2027-01-02T00:00:01.000Z",
+          item: {
+            id: "live-shot",
+            type: "tool_call",
+            callId: "live-shot",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/shot.png" },
+            images: [{ type: "inline", data: pngBase64, mimeType: "image/png", alt: "Live shot" }],
+            status: "running",
+            error: null,
+          },
+        });
+        // Complete without re-sending images; daemon projection must retain the attachment.
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          timestamp: "2027-01-02T00:00:02.000Z",
+          item: {
+            id: "live-shot",
+            type: "tool_call",
+            callId: "live-shot",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/shot.png" },
+            status: "completed",
+            error: null,
+          },
+        });
+        emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "completed" });
+        return true;
+      },
+    });
+
+    const storage = new AgentStorage(join(tempHome, "agents"), logger);
+    const plugins = new PluginAgentClientRegistry(logger);
+    plugins.replace([harness.registration]);
+    const manager = new AgentManager({
+      logger,
+      clients: plugins.clients(),
+      providerDefinitions: plugins.definitions(),
+      registry: storage,
+    });
+
+    try {
+      const agent = await manager.createAgent(
+        { provider: harness.registration.id, cwd: tempHome },
+        undefined,
+        { workspaceId: undefined },
+      );
+      const run = await startAgentRun(manager, agent.id, "Capture a screenshot", logger);
+      if (run.disposition === "turn_started") await run.started;
+      await expect
+        .poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 })
+        .toBe("idle");
+
+      const items = await readAllAgentTimelineItems(manager, agent.id);
+      const toolCall = items.find(
+        (item) => item.type === "tool_call" && item.callId === "live-shot",
+      );
+      expect(toolCall).toMatchObject({
+        type: "tool_call",
+        callId: "live-shot",
+        status: "completed",
+        images: [{ mimeType: "image/png", alt: "Live shot" }],
+      });
+      if (!toolCall || toolCall.type !== "tool_call" || !toolCall.images?.[0]) {
+        throw new Error("Expected materialized tool_call image");
+      }
+
+      const attachmentPath = toolCall.images[0].source;
+      expect(isAttachmentFile(tempHome, attachmentPath)).toBe(true);
+      const readBack = await readExplorerFileBytes({
+        root: dirname(attachmentPath),
+        relativePath: basename(attachmentPath),
+      });
+      expect(readBack.kind).toBe("image");
+      expect(readBack.mimeType).toBe("image/png");
+      expect(Buffer.from(readBack.bytes).equals(pngBytes)).toBe(true);
+
+      // Replay through reloadAgentSession and confirm the timeline retains the same readable attachment.
+      await manager.reloadAgentSession(agent.id, undefined, { rehydrateFromDisk: true });
+      const replayedItems = await readAllAgentTimelineItems(manager, agent.id);
+      expect(
+        replayedItems.find((item) => item.type === "tool_call" && item.callId === "live-shot"),
+      ).toEqual(toolCall);
+    } finally {
+      await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+      await plugins.shutdown();
+      await storage.flush();
+      if (originalPaseoHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = originalPaseoHome;
+      await rm(tempHome, { recursive: true, force: true });
+    }
+  });
+
+  test("preserves post-ready live events arriving while openSession awaits replayed inline images", async () => {
+    const logger = createTestLogger();
+    const gate = Promise.withResolvers<{ path: string }>();
+    const started = Promise.withResolvers<void>();
+    let openedSessionId = "";
+
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.open") return false;
+        openedSessionId = input.sessionId;
+        emit({
+          type: "session.opened",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          capabilities: CAPABILITIES,
+          restoration: "core",
+          persistence: input.persistence ?? { version: 1, data: { id: "resume-early-events" } },
+          cwd: input.config.cwd,
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: {
+            id: "replayed-img",
+            type: "tool_call",
+            callId: "replayed-img",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/shot.png" },
+            images: [{ type: "inline", data: "YWJj", mimeType: "image/png" }],
+            status: "completed",
+            error: null,
+          },
+        });
+        emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+        return true;
+      },
+    });
+
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => {
+        started.resolve();
+        return await gate.promise;
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const handle = {
+        provider: harness.registration.id,
+        sessionId: `plugin:${JSON.stringify({ version: 1, data: { id: "resume-early-events" } })}`,
+      };
+      const resuming = client.resumeSession(handle, { cwd: "/repo" });
+      await started.promise;
+
+      // Live turn arrives after session.ready while openSession is still awaiting image materialization.
+      harness.emit({
+        type: "session.turn",
+        sessionId: openedSessionId,
+        turnId: "early-turn",
+        state: "started",
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId: openedSessionId,
+        item: { type: "assistant_message", id: "early-msg", text: "Arrived during drain" },
+      });
+
+      gate.resolve({ path: `/tmp/paseo-attachments/${"9".repeat(64)}.png` });
+      const session = await resuming;
+
+      const received: AgentStreamEvent[] = [];
+      session.subscribe((event) => received.push(event));
+
+      expect(received).toContainEqual(
+        expect.objectContaining({ type: "turn_started", turnId: "early-turn" }),
+      );
+      expect(received).toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          item: expect.objectContaining({
+            type: "assistant_message",
+            text: "Arrived during drain",
+          }),
+        }),
+      );
 
       await session.close();
     } finally {

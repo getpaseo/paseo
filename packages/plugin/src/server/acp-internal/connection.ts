@@ -831,9 +831,21 @@ interface AcpToolCallState extends AcpToolCallPresentation {
   included: boolean;
   /** True once a standard `tool_call` timeline row has been emitted for this call. */
   publishedToolRow: boolean;
+  /** Reference to `presentation.content` at the last emitted row, for O(1) change detection. */
+  emittedContent?: JsonValue;
   /** Digest of the inline images last emitted for this call so unchanged updates never resend base64. */
   emittedImagesDigest?: string;
 }
+
+type AdvanceToolCallResult =
+  | { kind: "excluded"; state: AcpToolCallState }
+  | { kind: "row"; state: AcpToolCallState; row: ToolCallTimelineItem }
+  | {
+      kind: "replaced";
+      state: AcpToolCallState;
+      row?: ToolCallTimelineItem;
+      replacement: readonly ProviderTimelineItem[];
+    };
 
 interface OrderedLoad {
   requestId?: string | number;
@@ -2828,6 +2840,7 @@ class AcpRuntime {
         presentation: completed,
         included: true,
         publishedToolRow: true,
+        ...(tool.emittedContent !== undefined ? { emittedContent: tool.emittedContent } : {}),
         ...(tool.emittedImagesDigest !== undefined
           ? { emittedImagesDigest: tool.emittedImagesDigest }
           : {}),
@@ -2902,11 +2915,7 @@ class AcpRuntime {
     update: ToolCall | ToolCallUpdate;
     sessionId: string;
     tool: AcpToolCallState | undefined;
-  }): {
-    state: AcpToolCallState;
-    row?: ToolCallTimelineItem;
-    replacement?: readonly ProviderTimelineItem[];
-  } {
+  }): AdvanceToolCallResult {
     const { source, presentation, context } = this.presentToolCall({ update, sessionId, tool });
     const included = tool?.included ?? this.includesToolCall(presentation);
     const replacement = included
@@ -2916,7 +2925,11 @@ class AcpRuntime {
     const hadRow = tool?.publishedToolRow ?? false;
     const publishedToolRow = rowTakesUpdate || hadRow;
     const willEmitRow = rowTakesUpdate || (hadRow && isSettled(presentation));
-    const { images: imagesToEmit, emittedImagesDigest } = selectToolCallImages({
+    const {
+      images: imagesToEmit,
+      emittedContent,
+      emittedImagesDigest,
+    } = selectToolCallImages({
       presentation,
       context,
       tool,
@@ -2928,11 +2941,20 @@ class AcpRuntime {
       presentation,
       included,
       publishedToolRow,
+      ...(emittedContent !== undefined ? { emittedContent } : {}),
       ...(emittedImagesDigest !== undefined ? { emittedImagesDigest } : {}),
     };
-    // A replaced call keeps its row off the timeline, except to settle one already there.
-    if (!willEmitRow) return { state, replacement };
-    return { state, replacement, row: toolTimelineItem(presentation, imagesToEmit) };
+    if (!included) return { kind: "excluded", state };
+    if (replacement !== undefined) {
+      // A replaced call keeps its row off the timeline, except to settle one already there.
+      return {
+        kind: "replaced",
+        state,
+        replacement,
+        ...(willEmitRow ? { row: toolTimelineItem(presentation, imagesToEmit) } : {}),
+      };
+    }
+    return { kind: "row", state, row: toolTimelineItem(presentation, imagesToEmit) };
   }
 
   /** Another session's calls, presented as this session's are and remembered apart from them. */
@@ -2944,17 +2966,21 @@ class AcpRuntime {
         if (!parsed.success) return undefined;
         const wire = parsed.data as ToolCall | ToolCallUpdate;
         const tool = calls.get(wire.toolCallId);
-        const {
-          state,
-          row,
-          replacement = [],
-        } = this.advanceToolCall({
+        const advanced = this.advanceToolCall({
           update: wire,
           sessionId,
           tool,
         });
-        calls.set(state.presentation.id, state);
-        return { call: state.presentation, items: [...(row ? [row] : []), ...replacement] };
+        calls.set(advanced.state.presentation.id, advanced.state);
+        let items: ProviderTimelineItem[];
+        if (advanced.kind === "row") {
+          items = [advanced.row];
+        } else if (advanced.kind === "replaced") {
+          items = [...(advanced.row ? [advanced.row] : []), ...advanced.replacement];
+        } else {
+          items = [];
+        }
+        return { call: advanced.state.presentation, items };
       },
     };
   }
@@ -2981,24 +3007,30 @@ class AcpRuntime {
       current !== undefined &&
       this.liveOpenToolIds.has(current.id) &&
       this.toolKeepsTurnOpen(current);
-    const { state, row, replacement } = this.advanceToolCall({
+    const advanced = this.advanceToolCall({
       update,
       sessionId: this.options.boundarySessionId,
       tool,
     });
-    if (!state.included) {
-      this.toolCalls.set(state.presentation.id, state);
+    if (advanced.kind === "excluded") {
+      this.toolCalls.set(advanced.state.presentation.id, advanced.state);
       return;
     }
-    if (replacement !== undefined) {
-      this.applyToolCallReplacement(state, row, replacement, wasOpenQualifying, wireSeq);
+    if (advanced.kind === "replaced") {
+      this.applyToolCallReplacement(
+        advanced.state,
+        advanced.row,
+        advanced.replacement,
+        wasOpenQualifying,
+        wireSeq,
+      );
       return;
     }
     const revealedAfterSuppression = tool?.included === true && !tool.publishedToolRow;
     this.publishToolCallRow(
       update.sessionUpdate === "tool_call" || revealedAfterSuppression,
-      state,
-      row!,
+      advanced.state,
+      advanced.row,
       wasOpenQualifying,
       wireSeq,
     );
@@ -4481,21 +4513,39 @@ function selectToolCallImages(input: {
   tool: AcpToolCallState | undefined;
   hadRow: boolean;
   willEmitRow: boolean;
-}): { images?: ProviderToolCallImage[]; emittedImagesDigest?: string } {
+}): {
+  images?: ProviderToolCallImage[];
+  emittedContent?: JsonValue;
+  emittedImagesDigest?: string;
+} {
+  const previousContent = input.tool?.emittedContent;
   const previousDigest = input.tool?.emittedImagesDigest;
-  if (!input.willEmitRow) return { emittedImagesDigest: previousDigest };
+  if (!input.willEmitRow) {
+    return { emittedContent: previousContent, emittedImagesDigest: previousDigest };
+  }
   const contentChanged =
     !input.hadRow ||
     input.context.contentUpdated === true ||
-    input.presentation.content !== input.tool?.presentation.content;
-  if (!contentChanged) return { emittedImagesDigest: previousDigest };
+    input.presentation.content !== previousContent;
+  if (!contentChanged) {
+    return { emittedContent: previousContent, emittedImagesDigest: previousDigest };
+  }
 
-  const extracted = contentImages(input.presentation.content);
-  if (extracted.length === 0) return { emittedImagesDigest: previousDigest };
+  const nextContent = input.presentation.content;
+  const extracted = contentImages(nextContent);
+  if (extracted.length === 0) {
+    // Explicit content replacement without images clears any previously emitted preview once.
+    if (previousDigest !== undefined) {
+      return { images: [], emittedContent: nextContent, emittedImagesDigest: undefined };
+    }
+    return { emittedContent: nextContent, emittedImagesDigest: undefined };
+  }
 
   const digest = digestInlineImages(extracted);
-  if (digest === previousDigest) return { emittedImagesDigest: previousDigest };
-  return { images: extracted, emittedImagesDigest: digest };
+  if (digest === previousDigest) {
+    return { emittedContent: nextContent, emittedImagesDigest: previousDigest };
+  }
+  return { images: extracted, emittedContent: nextContent, emittedImagesDigest: digest };
 }
 
 function digestInlineImages(images: readonly ProviderToolCallImage[]): string {
@@ -4530,7 +4580,7 @@ function toolTimelineItem(
     name: snapshot.name ?? snapshot.title,
     ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
     detail,
-    ...(images && images.length > 0 ? { images: [...images] } : {}),
+    ...(images !== undefined ? { images: [...images] } : {}),
   };
   if (status === "failed") {
     return { ...base, status, error: snapshot.output ?? { message: "Tool failed" } };
