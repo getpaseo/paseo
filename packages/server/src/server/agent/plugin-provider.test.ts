@@ -7025,7 +7025,14 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       const session = await resuming;
 
       const received: AgentStreamEvent[] = [];
-      session.subscribe((event) => received.push(event));
+      const postReadyDelivered = Promise.withResolvers<void>();
+      session.subscribe((event) => {
+        received.push(event);
+        if (event.type === "timeline" && event.item.type === "assistant_message") {
+          postReadyDelivered.resolve();
+        }
+      });
+      await postReadyDelivered.promise;
 
       expect(received).toContainEqual(
         expect.objectContaining({ type: "turn_started", turnId: "early-turn" }),
@@ -7254,7 +7261,14 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       const session = await opening;
 
       const received: AgentStreamEvent[] = [];
-      session.subscribe((event) => received.push(event));
+      const turnStarted = Promise.withResolvers<void>();
+      session.subscribe((event) => {
+        received.push(event);
+        if (event.type === "turn_started" && event.turnId === "live-root-turn") {
+          turnStarted.resolve();
+        }
+      });
+      await turnStarted.promise;
 
       expect(received).toContainEqual(
         expect.objectContaining({ type: "turn_started", turnId: "live-root-turn" }),
@@ -7368,7 +7382,14 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       const session = await opening;
 
       const received: AgentStreamEvent[] = [];
-      session.subscribe((event) => received.push(event));
+      const postReadyCompleted = Promise.withResolvers<void>();
+      session.subscribe((event) => {
+        received.push(event);
+        if (event.type === "turn_completed" && event.turnId === "turn-after-child") {
+          postReadyCompleted.resolve();
+        }
+      });
+      await postReadyCompleted.promise;
 
       const spawnIndex = received.findIndex(
         (event) =>
@@ -7501,7 +7522,19 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       const session = await opening;
 
       const received: AgentStreamEvent[] = [];
-      session.subscribe((event) => received.push(event));
+      const childCompleted = Promise.withResolvers<void>();
+      session.subscribe((event) => {
+        received.push(event);
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "upsert" &&
+          event.event.id === "existing-child" &&
+          event.event.status === "completed"
+        ) {
+          childCompleted.resolve();
+        }
+      });
+      await childCompleted.promise;
 
       // Pre-ready child history must NOT duplicate into live subscribe(), while post-ready
       // live updates from that same child MUST reach the first subscriber in order.
@@ -7539,14 +7572,16 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
     }
   });
 
-  test("does not duplicate buffered post-ready events on subscribe after importSession consumes importedHistory", async () => {
+  test("keeps importedHistory strictly pre-ready and delivers post-ready turn_started and child updates once on subscribe", async () => {
     const logger = createTestLogger();
     const rootGate = Promise.withResolvers<{ path: string }>();
     const rootStarted = Promise.withResolvers<void>();
+    let openedRootId = "";
 
     const harness = createProviderHarness({
       handleInput: async (input, emit) => {
         if (input.type !== "session.open") return false;
+        openedRootId = input.sessionId;
         emit({
           type: "session.opened",
           requestId: input.requestId,
@@ -7579,6 +7614,11 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
           restoration: "parent",
           cwd: input.config.cwd,
         });
+        emit({
+          type: "timeline.item",
+          sessionId: "import-child",
+          item: { type: "assistant_message", id: "import-child-pre", text: "Pre-ready child" },
+        });
         emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
         return true;
       },
@@ -7606,16 +7646,45 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       );
       await rootStarted.promise;
 
+      // Both a live turn start and a post-ready child update arrive after session.ready
+      // while the pre-ready inline image is still writing to disk.
+      harness.emit({
+        type: "session.turn",
+        sessionId: openedRootId,
+        turnId: "post-ready-import-turn",
+        state: "started",
+      });
       harness.emit({
         type: "timeline.item",
         sessionId: "import-child",
         item: { type: "assistant_message", id: "import-child-msg", text: "Delivered once" },
       });
 
-      rootGate.resolve({ path: `/tmp/paseo-attachments/${"f".repeat(64)}.png` });
+      const rootImagePath = `/tmp/paseo-attachments/${"f".repeat(64)}.png`;
+      rootGate.resolve({ path: rootImagePath });
       const imported = await importing;
 
+      // importedHistory() must contain strictly pre-ready root + child events with materialized images.
+      expect(imported.timeline).toContainEqual(
+        expect.objectContaining({
+          item: expect.objectContaining({
+            type: "tool_call",
+            callId: "import-img",
+            images: [{ source: rootImagePath, mimeType: "image/png" }],
+          }),
+        }),
+      );
       expect(imported.providerSubagentEvents).toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            id: "import-child",
+            item: expect.objectContaining({ text: "Pre-ready child" }),
+          }),
+        }),
+      );
+      expect(imported.providerSubagentEvents).not.toContainEqual(
         expect.objectContaining({
           type: "provider_subagent",
           event: expect.objectContaining({
@@ -7626,11 +7695,151 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
         }),
       );
 
+      // The first subscriber must receive post-ready turn_started and child updates exactly once,
+      // without replaying pre-ready child history.
       const liveAfterImport: AgentStreamEvent[] = [];
-      imported.session.subscribe((event) => liveAfterImport.push(event));
-      expect(liveAfterImport).toEqual([]);
+      const postReadyDelivered = Promise.withResolvers<void>();
+      imported.session.subscribe((event) => {
+        liveAfterImport.push(event);
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.id === "import-child" &&
+          event.event.item.type === "assistant_message" &&
+          event.event.item.text === "Delivered once"
+        ) {
+          postReadyDelivered.resolve();
+        }
+      });
+      await postReadyDelivered.promise;
+
+      expect(liveAfterImport).toEqual([
+        expect.objectContaining({ type: "turn_started", turnId: "post-ready-import-turn" }),
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            id: "import-child",
+            item: expect.objectContaining({ text: "Delivered once" }),
+          }),
+        }),
+      ]);
 
       await imported.session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("isolates per-session-tree ingress queues so a slow image write does not stall another session or catalog", async () => {
+    const logger = createTestLogger();
+    const sessionAGate = Promise.withResolvers<{ path: string }>();
+    const sessionAStarted = Promise.withResolvers<void>();
+    const openedIds: string[] = [];
+
+    const harness = createProviderHarness({
+      capabilities: [...CAPABILITIES, "session.list"],
+      handleInput: async (input, emit) => {
+        if (input.type === "session.open") {
+          openedIds.push(input.sessionId);
+          return false;
+        }
+        if (input.type === "catalog") {
+          emit({
+            type: "catalog",
+            requestId: input.requestId,
+            catalog: { models: [{ id: "m1", label: "M1" }], modes: [] },
+          });
+          return true;
+        }
+        if (input.type === "sessions") {
+          emit({ type: "sessions", requestId: input.requestId, sessions: [] });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => {
+        sessionAStarted.resolve();
+        return await sessionAGate.promise;
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const sessionA = await client.createSession({ provider: harness.registration.id, cwd: "/a" });
+      const sessionB = await client.createSession({ provider: harness.registration.id, cwd: "/b" });
+      const [sessionAId, sessionBId] = openedIds;
+
+      const eventsA: AgentStreamEvent[] = [];
+      const eventsB: AgentStreamEvent[] = [];
+      sessionA.subscribe((event) => eventsA.push(event));
+      sessionB.subscribe((event) => eventsB.push(event));
+
+      // Stall session A's ingress queue on a slow inline image write.
+      harness.emit({
+        type: "timeline.item",
+        sessionId: sessionAId!,
+        item: {
+          id: "slow-a",
+          type: "tool_call",
+          callId: "slow-a",
+          name: "capture",
+          detail: { type: "read", filePath: "/a/shot.png" },
+          images: [{ type: "inline", data: "YWJj", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      await sessionAStarted.promise;
+
+      // Session B events, catalog, and session listing must all proceed immediately without waiting on session A.
+      harness.emit({
+        type: "timeline.item",
+        sessionId: sessionBId!,
+        item: { type: "assistant_message", id: "msg-b", text: "Unblocked session B" },
+      });
+      expect(eventsB).toEqual([
+        expect.objectContaining({
+          type: "timeline",
+          item: expect.objectContaining({
+            type: "assistant_message",
+            text: "Unblocked session B",
+          }),
+        }),
+      ]);
+      expect(eventsA).toEqual([]);
+
+      await expect(client.fetchCatalog({ scope: "global" })).resolves.toMatchObject({
+        models: [expect.objectContaining({ id: "m1" })],
+      });
+      await expect(client.listImportableSessions!()).resolves.toEqual([]);
+
+      // Unblock session A and verify its materialized image arrives cleanly.
+      const pathA = `/tmp/paseo-attachments/${"7".repeat(64)}.png`;
+      const deliveredA = Promise.withResolvers<void>();
+      sessionA.subscribe((event) => {
+        if (event.type === "timeline") deliveredA.resolve();
+      });
+      sessionAGate.resolve({ path: pathA });
+      await deliveredA.promise;
+
+      expect(eventsA).toEqual([
+        expect.objectContaining({
+          type: "timeline",
+          item: expect.objectContaining({
+            type: "tool_call",
+            callId: "slow-a",
+            images: [{ source: pathA, mimeType: "image/png" }],
+          }),
+        }),
+      ]);
+
+      await sessionA.close();
+      await sessionB.close();
     } finally {
       await registry.shutdown();
     }

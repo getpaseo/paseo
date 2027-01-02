@@ -3,7 +3,6 @@ import {
   getRasterImageExtension,
   hasSvgExtension,
   isSupportedRasterImageMimeType,
-  isSvgMimeType,
   isSvgPath,
   normalizeMimeType,
   RASTER_IMAGE_MIME_TYPES,
@@ -24,7 +23,6 @@ describe("raster-image", () => {
     expect(isSupportedRasterImageMimeType("image/jp2")).toBe(false);
     expect(getRasterImageExtension("image/png; charset=utf-8")).toBe("png");
     expect(normalizeMimeType(" Image/WebP ; charset=binary ")).toBe("image/webp");
-    expect(isSvgMimeType("IMAGE/SVG+XML; charset=utf-8")).toBe(true);
   });
 
   test("detects .svg extensions across POSIX, Windows, percent-encoded, literal backslash, and literal # paths", () => {

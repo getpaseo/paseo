@@ -1,4 +1,4 @@
-import { stripLocalImageQueryAndFragment } from "./path-utils.js";
+import { decodeFileUriComponentOnce, stripLocalImageQueryAndFragment } from "./path-utils.js";
 
 interface RasterImageFormat {
   readonly extension: string;
@@ -47,10 +47,6 @@ export function normalizeMimeType(mimeType: string | null | undefined): string |
   return base.length > 0 ? base : null;
 }
 
-export function isSvgMimeType(mimeType: string | null | undefined): boolean {
-  return normalizeMimeType(mimeType) === "image/svg+xml";
-}
-
 export function getRasterImageExtension(mimeType: string | null | undefined): string | null {
   const normalized = normalizeMimeType(mimeType);
   if (!normalized) return null;
@@ -59,14 +55,6 @@ export function getRasterImageExtension(mimeType: string | null | undefined): st
 
 export function isSupportedRasterImageMimeType(mimeType: string | null | undefined): boolean {
   return getRasterImageExtension(mimeType) !== null;
-}
-
-function decodeUriPathOnce(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
 }
 
 function extnameLower(value: string, separators: "posix" | "win32"): string {
@@ -94,7 +82,7 @@ export function hasSvgExtension(decodedPath: string): boolean {
   const trimmed = decodedPath.trim();
   if (!trimmed) return false;
   if (isSvgExtname(trimmed)) return true;
-  return isSvgExtname(decodeUriPathOnce(trimmed));
+  return isSvgExtname(decodeFileUriComponentOnce(trimmed));
 }
 
 /** Checks whether a raw path string (possibly carrying `?query#fragment`) targets an `.svg` file. */
