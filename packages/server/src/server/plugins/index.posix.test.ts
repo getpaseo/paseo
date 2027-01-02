@@ -110,6 +110,7 @@ fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
       icon,
     ]);
     let stderr = "";
+    let released = false;
     lease.stderr.setEncoding("utf8");
     lease.stderr.on("data", (data: string) => (stderr += data));
     const failure = new Promise<never>((_resolve, reject) => {
@@ -117,11 +118,13 @@ fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
         reject(new Error(`Unable to start python3 lease helper: ${error.message}`)),
       );
       lease.on("exit", (code) => {
-        if (code !== 0)
+        if (!released && code !== 0)
           reject(new Error(`python3 lease helper exited with code ${code}: ${stderr}`));
       });
     });
-    const lines = createInterface({ input: lease.stdout })[Symbol.asyncIterator]();
+    void failure.catch(() => {});
+    const reader = createInterface({ input: lease.stdout });
+    const lines = reader[Symbol.asyncIterator]();
     const nextLine = () => Promise.race([lines.next(), failure]);
     const service = createPluginTestService(home, {
       [pluginId]: { source: "directory", path: directory, enabled: false },
@@ -133,7 +136,6 @@ fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
       void promise.catch(() => {});
       return promise;
     };
-    let released = false;
     const release = () => {
       if (released) return;
       released = true;
@@ -149,6 +151,7 @@ fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
       release();
       await Promise.allSettled(pending);
       await service.stopAllPlugins();
+      reader.close();
       lease.kill();
     }
   }
@@ -193,7 +196,7 @@ fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
       const disabling = track(service.disablePlugin(pluginId));
       await waitForDisabled(service);
       release();
-      await expect(enabling).resolves.toMatchObject({ id: pluginId, enabled: false });
+      await expect(enabling).rejects.toThrow("start cancelled");
       await disabling;
       expect(service.getProviderRegistrations()).toEqual([]);
       await service.enablePlugin(pluginId);
@@ -206,7 +209,7 @@ fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
       const removing = track(service.removePlugin(pluginId));
       await waitForRemoved(service);
       release();
-      await expect(enabling).rejects.toThrow("not configured");
+      await expect(enabling).rejects.toThrow("start cancelled");
       await removing;
       expect(service.getProviderRegistrations()).toEqual([]);
     });
@@ -219,8 +222,15 @@ fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
       const reenabling = track(service.enablePlugin(pluginId));
       await waitForEnabled(service);
       release();
-      await Promise.all([enabling, disabling, reenabling]);
+      await expect(enabling).rejects.toThrow("start cancelled");
+      await Promise.all([disabling, reenabling]);
       await expectOneLiveProvider(service);
+      expect((await service.listPlugins())[0]).toMatchObject({
+        id: pluginId,
+        enabled: true,
+        status: "running",
+      });
+      expect((await service.listPlugins())[0]?.error).toBeUndefined();
     });
   }, 20_000);
 
