@@ -1,4 +1,3 @@
-import { readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -8,6 +7,10 @@ import express from "express";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import pino from "pino";
 
+import {
+  cancelHttpDownloadAfterFirstChunk,
+  expectFileDescriptorsClosed,
+} from "./test-utils/http-download-descriptors.js";
 import { createWebUiMiddleware } from "./web-ui.js";
 
 const logger = pino({ level: "silent" });
@@ -70,55 +73,14 @@ async function request(
   }
 }
 
-// Linux exposes the real open descriptors without replacing file or HTTP methods.
-function openDescriptors(filePath: string): string[] {
-  const realFilePath = realpathSync(filePath);
-  return readdirSync("/proc/self/fd").filter((fd) => {
-    try {
-      return readlinkSync(`/proc/self/fd/${fd}`) === realFilePath;
-    } catch (error) {
-      // A descriptor can close between listing it and reading its link.
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-      throw error;
-    }
-  });
-}
-
-async function cancelAfterFirstChunk(
-  port: number,
-  requestPath: string,
-  fileSize: number,
-): Promise<void> {
-  const req = http.get({ hostname: "127.0.0.1", port, path: requestPath, agent: false });
-  try {
-    const [res] = (await once(req, "response")) as [http.IncomingMessage];
-    expect(res.statusCode).toBe(200);
-    const [chunk] = (await once(res, "data")) as [Buffer];
-    expect(chunk.length).toBeGreaterThan(0);
-    expect(chunk.length).toBeLessThan(fileSize);
-    const closed = once(res, "close");
-    req.on("error", () => {});
-    res.destroy();
-    req.destroy();
-    await closed;
-  } finally {
-    req.destroy();
-  }
-}
-
 function deferUntilResponseClosed(
-  targetPath: string,
   onArrived: () => void,
-  onMiddlewareDone: () => void,
+  onAfterNext: (headers: ReturnType<express.Response["getHeaders"]>) => void,
 ): express.RequestHandler {
-  return (req, res, next) => {
-    if (req.path !== targetPath) {
-      next();
-      return;
-    }
+  return (_req, res, next) => {
     res.once("close", () => {
       next();
-      onMiddlewareDone();
+      onAfterNext({ ...res.getHeaders() });
     });
     onArrived();
   };
@@ -411,17 +373,18 @@ describe("daemon web UI route module", () => {
       server.listen(0, "127.0.0.1");
       await once(server, "listening");
       const { port } = server.address() as { port: number };
+      const assetUrl = `http://127.0.0.1:${port}/_expo/large.js`;
 
       try {
-        const completed = await fetch(`http://127.0.0.1:${port}/_expo/large.js`);
+        const completed = await fetch(assetUrl);
         expect(completed.status).toBe(200);
         expect((await completed.arrayBuffer()).byteLength).toBe(fileSize);
-        await expect.poll(() => openDescriptors(assetPath), { timeout: 10_000 }).toEqual([]);
+        await expectFileDescriptorsClosed(assetPath);
 
         for (let attempt = 0; attempt < 3; attempt++) {
-          await cancelAfterFirstChunk(port, "/_expo/large.js", fileSize);
+          await cancelHttpDownloadAfterFirstChunk(assetUrl, fileSize);
         }
-        await expect.poll(() => openDescriptors(assetPath), { timeout: 10_000 }).toEqual([]);
+        await expectFileDescriptorsClosed(assetPath);
       } finally {
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -429,52 +392,40 @@ describe("daemon web UI route module", () => {
     },
   );
 
-  test.skipIf(process.platform !== "linux")(
-    "does not open the asset file when the response is already closed",
-    async () => {
-      const assetPath = path.join(distDir, "_expo", "large.js");
-      const fileSize = 32 * 1024 * 1024;
-      await mkdir(path.dirname(assetPath), { recursive: true });
-      await writeFile(assetPath, Buffer.alloc(fileSize));
+  test("skips serving an asset when the response is already closed", async () => {
+    const requestArrived = Promise.withResolvers<void>();
+    const headersAfterNext = Promise.withResolvers<ReturnType<express.Response["getHeaders"]>>();
+    const app = express();
+    app.use(deferUntilResponseClosed(requestArrived.resolve, headersAfterNext.resolve));
+    app.use(createWebUiMiddleware({ enabled: true, distDir, label: "test-label", logger }));
 
-      const requestArrived = Promise.withResolvers<void>();
-      const middlewareDone = Promise.withResolvers<void>();
-      const app = express();
-      app.use(
-        deferUntilResponseClosed("/_expo/large.js", requestArrived.resolve, middlewareDone.resolve),
-      );
-      app.use(createWebUiMiddleware({ enabled: true, distDir, label: "test-label", logger }));
+    const server = http.createServer(app);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as { port: number };
 
-      const server = http.createServer(app);
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
-      const { port } = server.address() as { port: number };
+    let req: http.ClientRequest | undefined;
+    try {
+      req = http.get({
+        hostname: "127.0.0.1",
+        port,
+        path: "/styles.css",
+        agent: false,
+      });
+      req.on("error", () => {});
+      await requestArrived.promise;
+      req.destroy();
 
-      let req: http.ClientRequest | undefined;
-      try {
-        req = http.get({
-          hostname: "127.0.0.1",
-          port,
-          path: "/_expo/large.js",
-          agent: false,
-        });
-        req.on("error", () => {});
-        await requestArrived.promise;
-        req.destroy();
-        await middlewareDone.promise;
-
-        // Exercise a full request after the closed-response handoff so any leaked
-        // createReadStream() open has completed before checking /proc/self/fd.
-        const followUp = await fetch(`http://127.0.0.1:${port}/styles.css`);
-        expect(followUp.status).toBe(200);
-        await expect.poll(() => openDescriptors(assetPath), { timeout: 10_000 }).toEqual([]);
-      } finally {
-        req?.destroy();
-        server.closeAllConnections();
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-      }
-    },
-  );
+      const headers = await headersAfterNext.promise;
+      expect(headers["content-type"]).toBeUndefined();
+      expect(headers["cache-control"]).toBeUndefined();
+      expect(headers.vary).toBeUndefined();
+    } finally {
+      req?.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 
   test("only handles GET and HEAD requests", async () => {
     const app = createApp({ enabled: true, distDir });

@@ -927,7 +927,6 @@
               "server/daemon-e2e/checkout-diff-subscription.e2e.test.ts",
               "server/daemon-e2e/creation-status.e2e.test.ts",
               "server/daemon-e2e/daemon-restart-resume.e2e.test.ts",
-              "server/daemon-e2e/file-download.e2e.test.ts",
               "server/daemon-e2e/models.e2e.test.ts",
               "server/daemon-e2e/peer-message-permissions.test.ts",
               "server/daemon-e2e/permissions-claude.e2e.test.ts",
