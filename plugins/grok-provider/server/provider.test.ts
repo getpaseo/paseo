@@ -62,7 +62,7 @@ interface FakeGrok {
   promptResult?: { stopReason: string; _meta?: unknown };
   /** Sequential `session/prompt` results for multi-turn tests (falls back to `promptResult`). */
   promptResults?: Array<{ stopReason: string; _meta?: unknown }>;
-  /** Notifications sent before `session/set_model` answers, keyed by the requested model. */
+  /** Notifications sent before the first `session/set_model` for a model answers. */
   modelSwitches?: Record<string, Array<{ method: string; params: unknown }>>;
   /** Reply to `_x.ai/interject`; omitted means unknown method. */
   interject?: { result: unknown } | { error: { code: number; message: string } };
@@ -200,6 +200,7 @@ function fakeGrokSource(grok: FakeGrok): string {
           else reply(grok.interject.result);
         } else if (method === "session/set_model") {
           for (const note of grok.modelSwitches?.[params.modelId] ?? []) send(note);
+          delete grok.modelSwitches?.[params.modelId];
           reply({});
         } else if (method === "session/prompt") {
           if (grok.promptError) return fail(grok.promptError);
@@ -350,22 +351,28 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
     });
     await until("session.ready", (event) => event.sessionId === sessionId);
   }
-  async function startPrompt(sessionId = "session", clientMessageId = `message-${sessionId}`) {
+  let prompts = 0;
+  async function startPrompt(sessionId = "session") {
+    prompts += 1;
     await connection.send({
       type: "session.prompt",
       sessionId,
       prompt: {
-        clientMessageId,
+        clientMessageId: `message-${sessionId}-${prompts}`,
         delivery: "auto",
         input: { type: "message", content: [{ type: "text", text: "hello" }] },
       },
     });
   }
-  async function prompt(sessionId = "session", clientMessageId = `message-${sessionId}`) {
-    await startPrompt(sessionId, clientMessageId);
+  async function prompt(sessionId = "session") {
+    const earlier = events.length;
+    await startPrompt(sessionId);
     return until(
       "session.turn",
-      (event) => event.turnId === `acp:${clientMessageId}` && event.state !== "started",
+      (event) =>
+        event.sessionId === sessionId &&
+        event.state !== "started" &&
+        events.indexOf(event) >= earlier,
     );
   }
   return { connection, directory, events, until, discover, open, startPrompt, prompt };
@@ -393,6 +400,8 @@ const grok47 = {
   _meta: { totalContextTokens: 256000 },
 };
 const router = { modelId: "default", name: "Auto" };
+/** Grok 5 running with its larger context window. */
+const extendedGrok5 = { ...grok5, _meta: { ...grok5._meta, totalContextTokens: 576000 } };
 
 describe("Grok Build registration", () => {
   it("is enabled by default and launches the unified CLI's ACP agent", () => {
@@ -1653,7 +1662,7 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
           configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
           models: {
             currentModelId: "grok-5-beta",
-            availableModels: [{ ...grok5, _meta: { ...grok5._meta, totalContextTokens: 576000 } }],
+            availableModels: [extendedGrok5],
           },
           promptResult: {
             stopReason: "end_turn",
@@ -1688,10 +1697,7 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
           ]),
           models: {
             currentModelId: "grok-4.7",
-            availableModels: [
-              grok47,
-              { ...grok5, _meta: { ...grok5._meta, totalContextTokens: 576000 } },
-            ],
+            availableModels: [grok47, extendedGrok5],
           },
           promptResult: {
             stopReason: "end_turn",
@@ -1726,7 +1732,7 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
           configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
           models: {
             currentModelId: "grok-5-beta",
-            availableModels: [{ ...grok5, _meta: { totalContextTokens: 576000 } }],
+            availableModels: [extendedGrok5],
           },
           promptResult: { stopReason: "end_turn", _meta: { totalTokens: 30000 } },
         },
@@ -1935,19 +1941,7 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
     });
     await session.open();
     await session.prompt();
-    await session.connection.send({
-      type: "session.prompt",
-      sessionId: "session",
-      prompt: {
-        clientMessageId: "message-2",
-        delivery: "auto",
-        input: { type: "message", content: [{ type: "text", text: "second" }] },
-      },
-    });
-    await session.until(
-      "session.turn",
-      (event) => event.turnId === "acp:message-2" && event.state !== "started",
-    );
+    await session.prompt();
 
     const usages = session.events.filter((event) => event.type === "session.usage");
     expect(usages[0]?.usage.cachedInputTokens).toBe(2560);
@@ -2114,11 +2108,15 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
     };
 
     await switchTo("grok-5-beta");
-    await session.prompt("session", "on-grok-5");
+    await session.prompt();
     expect(latestContextWindow(session.events)).toBe(576000);
 
     await switchTo("grok-4.7");
-    await session.prompt("session", "on-grok-4.7");
+    await session.prompt();
+    expect(latestContextWindow(session.events)).toBe(256000);
+
+    await switchTo("grok-5-beta");
+    await session.prompt();
     expect(latestContextWindow(session.events)).toBe(256000);
   });
 
