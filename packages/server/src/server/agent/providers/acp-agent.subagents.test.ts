@@ -582,13 +582,21 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     );
     expect(canceledChildTool).toBeDefined();
 
-    // Still accepts later tool_call_update after local cancel mark.
+    // Still accepts later tool_call_update after local cancel mark; non-terminal statuses keep it canceled.
     await session.sessionUpdate({
       sessionId: "c1",
       update: {
         sessionUpdate: "tool_call_update",
         toolCallId: "shared-tc",
         title: "Late update",
+      } as never,
+    });
+    await session.sessionUpdate({
+      sessionId: "c1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "shared-tc",
+        status: "in_progress",
       } as never,
     });
     await session.sessionUpdate({
@@ -609,7 +617,7 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
           ? e.event.item.status
           : null,
       );
-    expect(childToolUpdates).toEqual(["running", "canceled", "canceled", "completed"]);
+    expect(childToolUpdates).toEqual(["running", "canceled", "canceled", "canceled", "completed"]);
 
     // idle + error emits error once (never re-emitted on metadata-only update).
     await session.sessionUpdate({
@@ -938,6 +946,9 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
           type: "upsert",
           id: "c1",
           parentSubagentId: null,
+          title: "Read two files",
+          description: "general-purpose",
+          cwd: peer.dir,
           status: "completed",
           subtitle: "State unknown",
         },
@@ -980,10 +991,29 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
         state: { state: "running" },
       } as never,
     });
+    await session.sessionUpdate({
+      sessionId: "c1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "bg-tc",
+        title: "Long tool",
+        status: "in_progress",
+      } as never,
+    });
     expect(await session.canStopRuntime()).toBe(false);
 
     await session.close();
 
+    expect(
+      subagentEvents(events).some(
+        (e) =>
+          e.event.type === "timeline" &&
+          e.event.id === "c1" &&
+          e.event.item.type === "tool_call" &&
+          e.event.item.callId === "bg-tc" &&
+          e.event.item.status === "canceled",
+      ),
+    ).toBe(true);
     expect(subagentEvents(events).at(-1)).toEqual({
       type: "provider_subagent",
       provider: "acp-subagent-peer",
@@ -1127,6 +1157,9 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
           type: "upsert",
           id: "c1",
           parentSubagentId: null,
+          title: "Pre-subscribe child",
+          description: "general-purpose",
+          cwd: peer.dir,
           status: "completed",
           subtitle: null,
         },
@@ -1181,11 +1214,7 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
       undefined,
       { workspaceId: undefined },
     );
-    const liveSession = (
-      firstManager as unknown as {
-        agents: Map<string, { session: ACPAgentSession }>;
-      }
-    ).agents.get(firstSession.id)?.session;
+    const liveSession = firstManager.getAgent(firstSession.id)?.session as ACPAgentSession;
     expect(liveSession).toBeDefined();
 
     await liveSession!.sessionUpdate({

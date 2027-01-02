@@ -3529,6 +3529,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       this.connection = null;
       this.retiredAfterInterrupt = true;
       this.synthesizeCanceledToolCalls();
+      this.settleActiveSubagentsOnDisconnect();
       this.toolCallsBySession.clear();
       this.canceledToolCallsBySession.clear();
     } finally {
@@ -3539,8 +3540,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       return;
     }
 
-    // The process is dead, so withdraw pending permissions and settle active children.
-    this.settleActiveSubagentsOnDisconnect();
+    // The process is dead, so withdraw pending permissions across all sessions.
     this.cancelPendingPermissions();
     this.finishTurn({
       type: "turn_canceled",
@@ -3724,7 +3724,13 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
           mcpServerNames: this.mcpServerNames(),
         }),
     );
-    const request = mapPermissionRequest(this.provider, requestId, params, toolSnapshot, child);
+    const request = mapPermissionRequest({
+      provider: this.provider,
+      requestId,
+      params,
+      snapshot: toolSnapshot,
+      child,
+    });
 
     const promise = new Promise<RequestPermissionResponse>((resolve, reject) => {
       const onAbort = signal
@@ -4613,7 +4619,11 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       if (canceledSet.has(snapshot.toolCallId)) continue;
       if (mapToolStatus(snapshot.status) !== "running") continue;
       canceledSet.add(snapshot.toolCallId);
-      const mapped = mapToolSnapshotToTimeline(snapshot, this.terminalEntries, this.subagents);
+      const mapped = mapToolSnapshotToTimeline({
+        snapshot,
+        terminals: this.terminalEntries,
+        subagents: this.subagents,
+      });
       events.push(
         this.wrapSubagentTimeline(childSessionId, {
           ...mapped,
@@ -4656,6 +4666,9 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       this.cancelPendingPermissions(
         (pending) => pending.ownerSessionId === settlement.child.nativeSessionId,
       );
+      for (const event of this.markOpenChildToolCallsCanceled(settlement.child.nativeSessionId)) {
+        this.pushEvent(event);
+      }
       this.pushEvent(this.wrapSubagentUpsert(settlement.upsertPatch));
     }
   }
@@ -4669,6 +4682,11 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       getChildLabel: (id) => this.subagents.getChild(id)?.displayLabel,
     });
     if (intent.kind === "omit") {
+      return [];
+    }
+    // Paseo's timeline merges consecutive assistant_message chunks by messageId;
+    // user_message and notification rows are append-only and must not duplicate.
+    if (message.isContinuation && intent.kind !== "assistant_message") {
       return [];
     }
     let item: AgentTimelineItem;
@@ -4829,7 +4847,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     this.getToolCallMap(ownerSessionId).set(toolCallId, snapshot);
 
     const canceledSet = this.canceledToolCallsBySession.get(ownerSessionId);
-    if (update.status !== undefined && update.status !== null && canceledSet) {
+    if ((update.status === "completed" || update.status === "failed") && canceledSet) {
       canceledSet.delete(toolCallId);
     }
 
@@ -4848,7 +4866,11 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       }
     }
 
-    const mapped = mapToolSnapshotToTimeline(snapshot, this.terminalEntries, this.subagents);
+    const mapped = mapToolSnapshotToTimeline({
+      snapshot,
+      terminals: this.terminalEntries,
+      subagents: this.subagents,
+    });
     const item: ToolCallTimelineItem = canceledSet?.has(toolCallId)
       ? { ...mapped, status: "canceled", error: null }
       : mapped;
@@ -5101,6 +5123,11 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     if (this.sessionId) {
       this.deliverTranslatedEvents(this.flushPendingMessagesForSession(this.sessionId));
     }
+    this.deliverTranslatedEvents(
+      this.sessionMessages
+        .flushCompleteMessages()
+        .flatMap((message) => this.translateAssembledSessionMessage(message)),
+    );
     // Failed and canceled turns clear every root-owned request in the manager. Answer the
     // same set here so an outside-turn root request cannot keep the provider blocked, while
     // leaving non-root session permissions alive.
@@ -5163,7 +5190,11 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
     const rootToolCalls = this.getToolCallMap(this.sessionId);
     for (const snapshot of rootToolCalls.values()) {
-      const mapped = mapToolSnapshotToTimeline(snapshot, this.terminalEntries, this.subagents);
+      const mapped = mapToolSnapshotToTimeline({
+        snapshot,
+        terminals: this.terminalEntries,
+        subagents: this.subagents,
+      });
       if (mapped.status === "running") {
         this.pushEvent(
           this.wrapTimeline({
@@ -5505,13 +5536,17 @@ function mapPlanToTimeline(plan: Plan): AgentTimelineItem {
   };
 }
 
-function mapToolSnapshotToTimeline(
-  snapshot: ACPToolSnapshot,
-  terminals: Map<string, TerminalEntry>,
-  subagents?: AcpSubagentRegistry,
-): ToolCallTimelineItem {
+function mapToolSnapshotToTimeline({
+  snapshot,
+  terminals,
+  subagents,
+}: {
+  snapshot: ACPToolSnapshot;
+  terminals: Map<string, TerminalEntry>;
+  subagents?: AcpSubagentRegistry;
+}): ToolCallTimelineItem {
   const status = mapToolStatus(snapshot.status);
-  const detail = mapToolDetail(snapshot, terminals, subagents);
+  const detail = mapToolDetail({ snapshot, terminals, subagents });
   const base = {
     type: "tool_call" as const,
     callId: snapshot.toolCallId,
@@ -5567,11 +5602,15 @@ interface MapToolDetailContext {
   rawOutput: ReturnType<typeof readRecord>;
 }
 
-function mapToolDetail(
-  snapshot: ACPToolSnapshot,
-  terminals: Map<string, TerminalEntry>,
-  subagents?: AcpSubagentRegistry,
-): ToolCallDetail {
+function mapToolDetail({
+  snapshot,
+  terminals,
+  subagents,
+}: {
+  snapshot: ACPToolSnapshot;
+  terminals: Map<string, TerminalEntry>;
+  subagents?: AcpSubagentRegistry;
+}): ToolCallDetail {
   const referencedSessionIds = extractSessionContentIds(snapshot.content);
   if (shouldCollapseToSubAgentDetail(referencedSessionIds, snapshot.content)) {
     const childSessionId = referencedSessionIds[0];
@@ -5819,13 +5858,19 @@ function extractTerminalContent(
   };
 }
 
-function mapPermissionRequest(
-  provider: string,
-  requestId: string,
-  params: RequestPermissionRequest,
-  snapshot: ACPToolSnapshot,
-  child?: AcpSubagentRecord,
-): AgentPermissionRequest {
+function mapPermissionRequest({
+  provider,
+  requestId,
+  params,
+  snapshot,
+  child,
+}: {
+  provider: string;
+  requestId: string;
+  params: RequestPermissionRequest;
+  snapshot: ACPToolSnapshot;
+  child?: AcpSubagentRecord;
+}): AgentPermissionRequest {
   const kind: AgentPermissionRequestKind = snapshot.kind === "switch_mode" ? "mode" : "tool";
   const chooserText = isACPChooserRequest(params.options)
     ? extractToolText(params.toolCall.content)
@@ -5853,7 +5898,7 @@ function mapPermissionRequest(
           text: chooserText,
           icon: "wrench",
         }
-      : mapToolDetail(snapshot, new Map()),
+      : mapToolDetail({ snapshot, terminals: new Map() }),
     actions: params.options.map((option) => ({
       id: option.optionId,
       label: option.name,

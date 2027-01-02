@@ -3,11 +3,24 @@ import {
   AcpSessionMessageAssembler,
   AcpSubagentRegistry,
   extractSessionContentIds,
-  hasRichNonSessionOutput,
-  inferSessionMessageDirection,
   mapSessionMessageToRenderIntent,
   shouldCollapseToSubAgentDetail,
+  type AcpSubagentUpdateResult,
 } from "./subagents.js";
+
+function expectOpened(
+  result: AcpSubagentUpdateResult,
+): Extract<AcpSubagentUpdateResult, { kind: "opened" }> {
+  expect(result.kind).toBe("opened");
+  return result as Extract<AcpSubagentUpdateResult, { kind: "opened" }>;
+}
+
+function expectUpdated(
+  result: AcpSubagentUpdateResult,
+): Extract<AcpSubagentUpdateResult, { kind: "updated" }> {
+  expect(result.kind).toBe("updated");
+  return result as Extract<AcpSubagentUpdateResult, { kind: "updated" }>;
+}
 
 describe("AcpSubagentRegistry", () => {
   it("keeps state instance-owned across two registries with identical session IDs", () => {
@@ -53,31 +66,25 @@ describe("AcpSubagentRegistry", () => {
       reason: "unknown_parent",
     });
 
-    const child = registry.applySubagentUpdate("root", { sessionId: "c1", title: "Child" });
-    expect(child.kind).toBe("opened");
+    expectOpened(registry.applySubagentUpdate("root", { sessionId: "c1", title: "Child" }));
 
-    const grandchild = registry.applySubagentUpdate("c1", { sessionId: "g1", title: "Grand" });
-    expect(grandchild.kind).toBe("opened");
-    if (grandchild.kind === "opened") {
-      expect(grandchild.upsertPatch.parentSubagentId).toBe("c1");
-    }
+    const grandchild = expectOpened(
+      registry.applySubagentUpdate("c1", { sessionId: "g1", title: "Grand" }),
+    );
+    expect(grandchild.upsertPatch.parentSubagentId).toBe("c1");
 
-    // Self-parent
     expect(registry.applySubagentUpdate("c1", { sessionId: "c1" })).toEqual({
       kind: "ignored",
       reason: "cycle_or_reparent",
     });
-    // Root-as-child
     expect(registry.applySubagentUpdate("c1", { sessionId: "root" })).toEqual({
       kind: "ignored",
       reason: "cycle_or_reparent",
     });
-    // Ancestor cycle
     expect(registry.applySubagentUpdate("g1", { sessionId: "c1" })).toEqual({
       kind: "ignored",
       reason: "cycle_or_reparent",
     });
-    // Cross-parent reparent
     expect(registry.applySubagentUpdate("root", { sessionId: "g1" })).toEqual({
       kind: "ignored",
       reason: "cycle_or_reparent",
@@ -91,14 +98,15 @@ describe("AcpSubagentRegistry", () => {
     const registry = new AcpSubagentRegistry();
     registry.setRootSessionId("root", "/repo");
 
-    const opened = registry.applySubagentUpdate("root", {
-      sessionId: "c1",
-      title: "Scout",
-      description: "Find files",
-      capabilities: { cancel: {} },
-      state: { state: "running" },
-    });
-    expect(opened.kind).toBe("opened");
+    expectOpened(
+      registry.applySubagentUpdate("root", {
+        sessionId: "c1",
+        title: "Scout",
+        description: "Find files",
+        capabilities: { cancel: {} },
+        state: { state: "running" },
+      }),
+    );
     expect(registry.getChild("c1")).toMatchObject({
       title: "Scout",
       description: "Find files",
@@ -108,8 +116,7 @@ describe("AcpSubagentRegistry", () => {
     });
 
     // Omitted fields stay unchanged.
-    const bare = registry.applySubagentUpdate("root", { sessionId: "c1" });
-    expect(bare).toMatchObject({
+    expect(registry.applySubagentUpdate("root", { sessionId: "c1" })).toMatchObject({
       kind: "updated",
       metadataChanged: false,
       stateChanged: false,
@@ -118,11 +125,12 @@ describe("AcpSubagentRegistry", () => {
     });
 
     // Capabilities replaced wholesale; empty object or null disables cancel.
-    const emptyCaps = registry.applySubagentUpdate("root", {
-      sessionId: "c1",
-      capabilities: {},
-    });
-    expect(emptyCaps).toMatchObject({ kind: "updated", capabilitiesChanged: true });
+    expect(
+      registry.applySubagentUpdate("root", {
+        sessionId: "c1",
+        capabilities: {},
+      }),
+    ).toMatchObject({ kind: "updated", capabilitiesChanged: true });
     expect(registry.getChild("c1")?.capabilities).toEqual({ cancel: false });
 
     registry.applySubagentUpdate("root", { sessionId: "c1", capabilities: { cancel: {} } });
@@ -130,24 +138,23 @@ describe("AcpSubagentRegistry", () => {
     expect(registry.getChild("c1")?.capabilities).toEqual({ cancel: false });
 
     // Null clears title/description and leaves state unconfirmed.
-    const cleared = registry.applySubagentUpdate("root", {
-      sessionId: "c1",
-      title: null,
-      description: null,
-      state: null,
-    });
-    expect(cleared.kind).toBe("updated");
-    if (cleared.kind === "updated") {
-      expect(cleared.upsertPatch).toEqual({
-        id: "c1",
-        parentSubagentId: null,
+    const cleared = expectUpdated(
+      registry.applySubagentUpdate("root", {
+        sessionId: "c1",
         title: null,
         description: null,
-        status: "completed",
-        subtitle: "State unknown",
-      });
-      expect(cleared.effects).toEqual([]);
-    }
+        state: null,
+      }),
+    );
+    expect(cleared.upsertPatch).toEqual({
+      id: "c1",
+      parentSubagentId: null,
+      title: null,
+      description: null,
+      status: "completed",
+      subtitle: "State unknown",
+    });
+    expect(cleared.effects).toEqual([]);
     expect(registry.getChild("c1")?.isActive).toBe(false);
     expect(registry.getChild("c1")?.displayLabel).toBe("c1");
   });
@@ -174,16 +181,15 @@ describe("AcpSubagentRegistry", () => {
     registry.applySubagentUpdate("c1", { sessionId: "g2", cwd: "/pinned" });
 
     // Updating parent cwd propagates only to inheriting descendants.
-    const patched = registry.applySubagentUpdate("root", {
-      sessionId: "c1",
-      cwd: "/c1-dir",
-    });
-    expect(patched.kind).toBe("updated");
-    if (patched.kind === "updated") {
-      expect(patched.descendantPatches).toEqual([
-        { id: "g1", parentSubagentId: "c1", cwd: "/c1-dir" },
-      ]);
-    }
+    const patched = expectUpdated(
+      registry.applySubagentUpdate("root", {
+        sessionId: "c1",
+        cwd: "/c1-dir",
+      }),
+    );
+    expect(patched.descendantPatches).toEqual([
+      { id: "g1", parentSubagentId: "c1", cwd: "/c1-dir" },
+    ]);
     expect(registry.getEffectiveCwd("g1")).toBe("/c1-dir");
     expect(registry.getEffectiveCwd("g2")).toBe("/pinned");
 
@@ -218,11 +224,12 @@ describe("AcpSubagentRegistry", () => {
     });
 
     // Unrecognized state preserves current confirmed state.
-    const custom = registry.applySubagentUpdate("root", {
-      sessionId: "c1",
-      state: { state: "_paused" },
-    });
-    expect(custom).toMatchObject({ kind: "updated", stateChanged: false, effects: [] });
+    expect(
+      registry.applySubagentUpdate("root", {
+        sessionId: "c1",
+        state: { state: "_paused" },
+      }),
+    ).toMatchObject({ kind: "updated", stateChanged: false, effects: [] });
     expect(registry.getChild("c1")).toMatchObject({
       status: "running",
       subtitle: null,
@@ -230,76 +237,70 @@ describe("AcpSubagentRegistry", () => {
     });
 
     // unknown stops presenting as running without canceling permissions.
-    const unknown = registry.applySubagentUpdate("root", {
-      sessionId: "c1",
-      state: { state: "unknown" },
+    const unknown = expectUpdated(
+      registry.applySubagentUpdate("root", {
+        sessionId: "c1",
+        state: { state: "unknown" },
+      }),
+    );
+    expect(unknown.effects).toEqual([]);
+    expect(unknown.upsertPatch).toMatchObject({
+      status: "completed",
+      subtitle: "State unknown",
     });
-    expect(unknown.kind).toBe("updated");
-    if (unknown.kind === "updated") {
-      expect(unknown.effects).toEqual([]);
-      expect(unknown.upsertPatch).toMatchObject({
-        status: "completed",
-        subtitle: "State unknown",
-      });
-    }
     expect(registry.getChild("c1")?.isActive).toBe(false);
 
     // idle + cancelled cancels ONLY this child's own permissions and open tool calls.
     registry.applySubagentUpdate("root", { sessionId: "c1", state: { state: "running" } });
-    const cancelled = registry.applySubagentUpdate("root", {
-      sessionId: "c1",
-      state: { state: "idle", stopReason: "cancelled" },
-    });
-    expect(cancelled.kind).toBe("updated");
-    if (cancelled.kind === "updated") {
-      expect(cancelled.effects).toEqual([
-        { type: "cancel_own_permissions", sessionId: "c1" },
-        { type: "mark_open_tool_calls_canceled", sessionId: "c1" },
-      ]);
-      expect(cancelled.upsertPatch).toMatchObject({ status: "canceled", subtitle: null });
-    }
+    const cancelled = expectUpdated(
+      registry.applySubagentUpdate("root", {
+        sessionId: "c1",
+        state: { state: "idle", stopReason: "cancelled" },
+      }),
+    );
+    expect(cancelled.effects).toEqual([
+      { type: "cancel_own_permissions", sessionId: "c1" },
+      { type: "mark_open_tool_calls_canceled", sessionId: "c1" },
+    ]);
+    expect(cancelled.upsertPatch).toMatchObject({ status: "canceled", subtitle: null });
 
     // idle + error emits error once (idempotent on duplicate or metadata-only updates).
-    const failed = registry.applySubagentUpdate("root", {
-      sessionId: "c1",
-      state: { state: "idle", stopReason: "error", error: { code: -32000, message: "Boom" } },
+    const failed = expectUpdated(
+      registry.applySubagentUpdate("root", {
+        sessionId: "c1",
+        state: { state: "idle", stopReason: "error", error: { code: -32000, message: "Boom" } },
+      }),
+    );
+    expect(failed.upsertPatch).toMatchObject({ status: "failed", subtitle: null });
+    expect(failed.effects).toEqual([{ type: "emit_error", sessionId: "c1", message: "Boom" }]);
+
+    const metaOnly = expectUpdated(
+      registry.applySubagentUpdate("root", { sessionId: "c1", title: "Renamed" }),
+    );
+    expect(metaOnly.effects).toEqual([]);
+    expect(metaOnly.upsertPatch).toEqual({
+      id: "c1",
+      parentSubagentId: null,
+      title: "Renamed",
     });
-    expect(failed.kind).toBe("updated");
-    if (failed.kind === "updated") {
-      expect(failed.upsertPatch).toMatchObject({ status: "failed", subtitle: null });
-      expect(failed.effects).toEqual([{ type: "emit_error", sessionId: "c1", message: "Boom" }]);
-    }
-    const metaOnly = registry.applySubagentUpdate("root", { sessionId: "c1", title: "Renamed" });
-    expect(metaOnly.kind).toBe("updated");
-    if (metaOnly.kind === "updated") {
-      expect(metaOnly.effects).toEqual([]);
-      expect(metaOnly.upsertPatch).toEqual({
-        id: "c1",
-        parentSubagentId: null,
-        title: "Renamed",
-      });
-    }
-    const dupError = registry.applySubagentUpdate("root", {
-      sessionId: "c1",
-      state: { state: "idle", stopReason: "error", error: { code: -32000, message: "Boom" } },
-    });
-    expect(dupError.kind).toBe("updated");
-    if (dupError.kind === "updated") {
-      expect(dupError.effects).toEqual([]);
-    }
+
+    const dupError = expectUpdated(
+      registry.applySubagentUpdate("root", {
+        sessionId: "c1",
+        state: { state: "idle", stopReason: "error", error: { code: -32000, message: "Boom" } },
+      }),
+    );
+    expect(dupError.effects).toEqual([]);
 
     // Re-running clears error dedupe so a subsequent failure with the same message emits again.
     registry.applySubagentUpdate("root", { sessionId: "c1", state: { state: "running" } });
-    const failedAgain = registry.applySubagentUpdate("root", {
-      sessionId: "c1",
-      state: { state: "idle", stopReason: "error", error: { message: "Boom" } },
-    });
-    expect(failedAgain.kind).toBe("updated");
-    if (failedAgain.kind === "updated") {
-      expect(failedAgain.effects).toEqual([
-        { type: "emit_error", sessionId: "c1", message: "Boom" },
-      ]);
-    }
+    const failedAgain = expectUpdated(
+      registry.applySubagentUpdate("root", {
+        sessionId: "c1",
+        state: { state: "idle", stopReason: "error", error: { message: "Boom" } },
+      }),
+    );
+    expect(failedAgain.effects).toEqual([{ type: "emit_error", sessionId: "c1", message: "Boom" }]);
 
     // Non-normal stop reasons fail with readable messages.
     const failureCases: Array<[string, string]> = [
@@ -308,17 +309,16 @@ describe("AcpSubagentRegistry", () => {
       ["max_turn_requests", "Subagent stopped after reaching max turn requests"],
     ];
     for (const [stopReason, expectedMessage] of failureCases) {
-      const result = registry.applySubagentUpdate("root", {
-        sessionId: "c1",
-        state: { state: "idle", stopReason },
-      });
-      expect(result.kind).toBe("updated");
-      if (result.kind === "updated") {
-        expect(result.child.status).toBe("failed");
-        expect(result.effects).toEqual([
-          { type: "emit_error", sessionId: "c1", message: expectedMessage },
-        ]);
-      }
+      const result = expectUpdated(
+        registry.applySubagentUpdate("root", {
+          sessionId: "c1",
+          state: { state: "idle", stopReason },
+        }),
+      );
+      expect(result.child.status).toBe("failed");
+      expect(result.effects).toEqual([
+        { type: "emit_error", sessionId: "c1", message: expectedMessage },
+      ]);
     }
 
     // end_turn / omitted / null stopReason completes without canceling permissions.
@@ -327,13 +327,12 @@ describe("AcpSubagentRegistry", () => {
       { state: "idle", stopReason: null },
       { state: "idle" },
     ]) {
-      const result = registry.applySubagentUpdate("root", { sessionId: "c1", state });
-      expect(result.kind).toBe("updated");
-      if (result.kind === "updated") {
-        expect(result.child.status).toBe("completed");
-        expect(result.child.subtitle).toBeNull();
-        expect(result.effects).toEqual([]);
-      }
+      const result = expectUpdated(
+        registry.applySubagentUpdate("root", { sessionId: "c1", state }),
+      );
+      expect(result.child.status).toBe("completed");
+      expect(result.child.subtitle).toBeNull();
+      expect(result.effects).toEqual([]);
     }
   });
 
@@ -342,26 +341,25 @@ describe("AcpSubagentRegistry", () => {
     registry.beginLoad("root", "/repo");
     expect(registry.currentPhase).toBe("replaying");
 
-    const replayed = registry.applySubagentUpdate("root", {
-      sessionId: "c1",
-      title: "Read two files",
-      description: "general-purpose",
-      capabilities: { cancel: {} },
-      state: { state: "running" },
-    });
-    expect(replayed.kind).toBe("opened");
-    if (replayed.kind === "opened") {
-      expect(replayed.phase).toBe("replaying");
-      expect(replayed.upsertPatch).toMatchObject({
-        id: "c1",
+    const replayed = expectOpened(
+      registry.applySubagentUpdate("root", {
+        sessionId: "c1",
         title: "Read two files",
         description: "general-purpose",
-        status: "completed",
-        subtitle: "State unknown",
-      });
-      expect(replayed.child.capabilities).toEqual({ cancel: false });
-      expect(replayed.child.isActive).toBe(false);
-    }
+        capabilities: { cancel: {} },
+        state: { state: "running" },
+      }),
+    );
+    expect(replayed.phase).toBe("replaying");
+    expect(replayed.upsertPatch).toMatchObject({
+      id: "c1",
+      title: "Read two files",
+      description: "general-purpose",
+      status: "completed",
+      subtitle: "State unknown",
+    });
+    expect(replayed.child.capabilities).toEqual({ cancel: false });
+    expect(replayed.child.isActive).toBe(false);
 
     const unconfirmed = registry.endLoad();
     expect(registry.currentPhase).toBe("live");
@@ -369,26 +367,28 @@ describe("AcpSubagentRegistry", () => {
     expect(unconfirmed[0]?.upsertPatch).toEqual({
       id: "c1",
       parentSubagentId: null,
+      title: "Read two files",
+      description: "general-purpose",
+      cwd: "/repo",
       status: "completed",
       subtitle: "State unknown",
     });
 
     // Bare post-load live update preserves title/description.
-    const livePatch = registry.applySubagentUpdate("root", {
-      sessionId: "c1",
-      state: { state: "idle", stopReason: "end_turn" },
+    const livePatch = expectUpdated(
+      registry.applySubagentUpdate("root", {
+        sessionId: "c1",
+        state: { state: "idle", stopReason: "end_turn" },
+      }),
+    );
+    expect(livePatch.child.title).toBe("Read two files");
+    expect(livePatch.child.description).toBe("general-purpose");
+    expect(livePatch.upsertPatch).toEqual({
+      id: "c1",
+      parentSubagentId: null,
+      status: "completed",
+      subtitle: null,
     });
-    expect(livePatch.kind).toBe("updated");
-    if (livePatch.kind === "updated") {
-      expect(livePatch.child.title).toBe("Read two files");
-      expect(livePatch.child.description).toBe("general-purpose");
-      expect(livePatch.upsertPatch).toEqual({
-        id: "c1",
-        parentSubagentId: null,
-        status: "completed",
-        subtitle: null,
-      });
-    }
 
     // beginResume discards prior live state and capabilities immediately.
     registry.applySubagentUpdate("root", {
@@ -448,15 +448,55 @@ describe("AcpSubagentRegistry", () => {
 });
 
 describe("AcpSessionMessageAssembler", () => {
-  it("matches Zed direction inference rules", () => {
-    expect(inferSessionMessageDirection("root", "root", "child")).toBe("outgoing");
-    expect(inferSessionMessageDirection("child", "root", "child")).toBe("incoming");
-    expect(inferSessionMessageDirection("root", "child", null)).toBe("incoming");
-    expect(inferSessionMessageDirection("root", null, "child")).toBe("outgoing");
-    expect(inferSessionMessageDirection("root", null, null)).toBe("unknown");
+  it("infers direction through assembly rules matching Zed semantics", () => {
+    const assembler = new AcpSessionMessageAssembler();
+    const collected = [
+      ...assembler.apply("root", {
+        sessionUpdate: "session_message",
+        messageId: "d1",
+        senderSessionId: "root",
+        recipientSessionId: "child",
+        content: [{ type: "text", text: "out" }],
+      }),
+      ...assembler.apply("child", {
+        sessionUpdate: "session_message",
+        messageId: "d2",
+        senderSessionId: "root",
+        recipientSessionId: "child",
+        content: [{ type: "text", text: "in" }],
+      }),
+      ...assembler.apply("root", {
+        sessionUpdate: "session_message",
+        messageId: "d3",
+        senderSessionId: "child",
+        recipientSessionId: null,
+        content: [{ type: "text", text: "sender-only" }],
+      }),
+      ...assembler.apply("root", {
+        sessionUpdate: "session_message",
+        messageId: "d4",
+        senderSessionId: null,
+        recipientSessionId: "child",
+        content: [{ type: "text", text: "recipient-only" }],
+      }),
+      ...assembler.apply("root", {
+        sessionUpdate: "session_message",
+        messageId: "d5",
+        content: [{ type: "text", text: "unknown" }],
+      }),
+      ...assembler.flushAll(),
+    ];
+
+    expect(collected.map((m) => [m.messageId, m.direction]).sort()).toEqual([
+      ["d1", "outgoing"],
+      ["d2", "incoming"],
+      ["d3", "incoming"],
+      ["d4", "outgoing"],
+      ["d5", "unknown"],
+    ]);
   });
 
-  it("handles replace, clear, preserve, chunk append, distinct omitted IDs, and locked row role", () => {
+  it("handles replace, clear, preserve, chunk append, distinct omitted IDs, and delta continuations", () => {
     let seq = 0;
     const assembler = new AcpSessionMessageAssembler({
       createMessageId: () => `gen-${++seq}`,
@@ -495,24 +535,57 @@ describe("AcpSessionMessageAssembler", () => {
       }),
     ]);
 
-    // Late patch on an already-emitted row never retypes direction.
-    const late = assembler.apply("child", {
-      sessionUpdate: "session_message",
-      messageId: "m1",
-      senderSessionId: "child",
-      recipientSessionId: "root",
-      content: [{ type: "text", text: "Updated" }],
-    });
-    expect(late).toEqual([
+    // Late chunk emits ONLY the delta and keeps direction locked.
+    expect(
+      assembler.apply("child", {
+        sessionUpdate: "session_message_chunk",
+        messageId: "m1",
+        content: { type: "text", text: "!" },
+      }),
+    ).toEqual([
       expect.objectContaining({
         messageId: "m1",
-        text: "Updated",
+        text: "!",
         direction: "incoming",
         lockedDirection: "incoming",
+        isContinuation: true,
       }),
     ]);
 
-    // Non-empty content replaces; [] and null clear.
+    // Growing suffix replacement emits only the suffix delta; non-prefix rewrite and clear emit nothing.
+    expect(
+      assembler.apply("child", {
+        sessionUpdate: "session_message",
+        messageId: "m1",
+        senderSessionId: "child",
+        recipientSessionId: "root",
+        content: [{ type: "text", text: "Hello! world" }],
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        messageId: "m1",
+        text: " world",
+        direction: "incoming",
+        lockedDirection: "incoming",
+        isContinuation: true,
+      }),
+    ]);
+    expect(
+      assembler.apply("child", {
+        sessionUpdate: "session_message",
+        messageId: "m1",
+        content: [{ type: "text", text: "Completely rewritten" }],
+      }),
+    ).toEqual([]);
+    expect(
+      assembler.apply("child", {
+        sessionUpdate: "session_message",
+        messageId: "m1",
+        content: [],
+      }),
+    ).toEqual([]);
+
+    // Non-empty content replaces before flush; [] and null clear before flush.
     assembler.apply("root", {
       sessionUpdate: "session_message",
       messageId: "m2",
@@ -558,7 +631,6 @@ describe("AcpSessionMessageAssembler", () => {
   it("retains participant-only headers across interleaved message IDs until content arrives", () => {
     const assembler = new AcpSessionMessageAssembler();
 
-    // Header A and Header B arrive with no content yet.
     expect(
       assembler.apply("root", {
         sessionUpdate: "session_message",
@@ -575,7 +647,6 @@ describe("AcpSessionMessageAssembler", () => {
         recipientSessionId: "child-2",
       }),
     ).toEqual([]);
-    // Chunk for A arrives after B interleaved; A must keep its original participants.
     expect(
       assembler.apply("root", {
         sessionUpdate: "session_message_chunk",
@@ -585,7 +656,6 @@ describe("AcpSessionMessageAssembler", () => {
     ).toEqual([]);
     expect(assembler.hasRenderableActiveMessage("root")).toBe(true);
 
-    // Chunk for B flushes A with direction "incoming" and sender "child-1".
     const flushedOnB = assembler.apply("root", {
       sessionUpdate: "session_message_chunk",
       messageId: "B",
@@ -601,8 +671,7 @@ describe("AcpSessionMessageAssembler", () => {
       }),
     ]);
 
-    const flushedEnd = assembler.flushSession("root");
-    expect(flushedEnd).toEqual([
+    expect(assembler.flushSession("root")).toEqual([
       expect.objectContaining({
         messageId: "B",
         senderSessionId: "root",
@@ -610,6 +679,29 @@ describe("AcpSessionMessageAssembler", () => {
         direction: "outgoing",
         text: "Prompt to child 2",
       }),
+    ]);
+  });
+
+  it("flushes only complete upsert messages while keeping bare chunk streams buffered", () => {
+    const assembler = new AcpSessionMessageAssembler();
+    assembler.apply("child-1", {
+      sessionUpdate: "session_message",
+      messageId: "complete",
+      senderSessionId: "child-1",
+      recipientSessionId: "root",
+      content: [{ type: "text", text: "Finished" }],
+    });
+    assembler.apply("child-2", {
+      sessionUpdate: "session_message_chunk",
+      messageId: "streaming",
+      content: { type: "text", text: "Partial" },
+    });
+
+    expect(assembler.flushCompleteMessages().map((m) => [m.targetSessionId, m.text])).toEqual([
+      ["child-1", "Finished"],
+    ]);
+    expect(assembler.flushAll().map((m) => [m.targetSessionId, m.text])).toEqual([
+      ["child-2", "Partial"],
     ]);
   });
 
@@ -629,7 +721,6 @@ describe("AcpSessionMessageAssembler", () => {
           recipientSessionId: "c1",
           senderMessageId: null,
           recipientMessageId: null,
-          content: [],
           text: "Check files",
           direction: "incoming",
           lockedDirection: "incoming",
@@ -649,7 +740,6 @@ describe("AcpSessionMessageAssembler", () => {
           recipientSessionId: "root",
           senderMessageId: null,
           recipientMessageId: null,
-          content: [],
           text: "Found 2 files",
           direction: "outgoing",
           lockedDirection: "outgoing",
@@ -669,7 +759,6 @@ describe("AcpSessionMessageAssembler", () => {
           recipientSessionId: "c1",
           senderMessageId: null,
           recipientMessageId: null,
-          content: [],
           text: "Check files",
           direction: "outgoing",
           lockedDirection: "outgoing",
@@ -689,7 +778,6 @@ describe("AcpSessionMessageAssembler", () => {
           recipientSessionId: "root",
           senderMessageId: null,
           recipientMessageId: null,
-          content: [],
           text: "Found 2 files",
           direction: "incoming",
           lockedDirection: "incoming",
@@ -709,7 +797,6 @@ describe("AcpSessionMessageAssembler", () => {
           recipientSessionId: null,
           senderMessageId: null,
           recipientMessageId: null,
-          content: [],
           text: "Note",
           direction: "unknown",
           lockedDirection: "unknown",
@@ -742,12 +829,10 @@ describe("session tool-call content helpers", () => {
 
     expect(extractSessionContentIds(single)).toEqual(["c1"]);
     expect(extractSessionContentIds(multi)).toEqual(["c1", "c2"]);
-    expect(hasRichNonSessionOutput(single)).toBe(false);
-    expect(hasRichNonSessionOutput(withText)).toBe(true);
-    expect(hasRichNonSessionOutput(withDiff)).toBe(true);
-    expect(hasRichNonSessionOutput(withTerminal)).toBe(true);
     expect(shouldCollapseToSubAgentDetail(["c1"], single)).toBe(true);
     expect(shouldCollapseToSubAgentDetail(["c1", "c2"], multi)).toBe(false);
     expect(shouldCollapseToSubAgentDetail(["c1"], withText)).toBe(false);
+    expect(shouldCollapseToSubAgentDetail(["c1"], withDiff)).toBe(false);
+    expect(shouldCollapseToSubAgentDetail(["c1"], withTerminal)).toBe(false);
   });
 });
