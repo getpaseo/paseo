@@ -334,8 +334,14 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   readonly i18n: import("./translations.js").PluginI18n;
   /** Controller for this plugin's registered sidebar views and `"default"`. */
   readonly sidebarView: PluginSidebarViewController;
-  /** Play a base64-encoded audio file on this client; resolves when playback ends. */
-  playAudio(source: { base64: string; mimeType: string }): Promise<void>;
+  /**
+   * Play a base64-encoded audio file on this client; resolves when playback ends.
+   * Aborting `signal` stops the clip, or drops it from the queue, and rejects.
+   */
+  playAudio(
+    source: { base64: string; mimeType: string },
+    options?: { signal?: AbortSignal },
+  ): Promise<void>;
   addSettingsScreen(contribution: PluginSettingsScreenContribution<PluginText>): PluginCleanup;
   addScreen(contribution: PluginScreenContribution<PluginText>): PluginCleanup;
   addSidebarView(contribution: PluginSidebarViewContribution<PluginText>): PluginCleanup;

@@ -10,6 +10,7 @@ import {
   startNpmRegistry,
 } from "../../../../scripts/test-support/npm-registry.mjs";
 import overviewCorpus from "../../../protocol/tests/fixtures/plugin-overview.json";
+import { buildPcm16Wav } from "../../src/test-utils/pcm16-wav";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
@@ -580,7 +581,7 @@ const TINY_PNG = Buffer.from(
 const HOST_UI_PLUGIN_SOURCE = `import { usePaseo } from "@getpaseo/plugin/client";
 import { Icon, Modal, ProviderIcon, useToast, Markdown } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
 function ModalBody({ onSaved }) {
@@ -607,9 +608,11 @@ function ModalBody({ onSaved }) {
 
 function Surface({ host, theme, playAudio }) {
   const [audioStatus, setAudioStatus] = useState("Audio ready");
+  const clip = useRef(null);
   async function play(base64) {
+    clip.current = new AbortController();
     setAudioStatus("Playing audio");
-    try { await playAudio({ base64, mimeType: "audio/wav" }); setAudioStatus("Audio finished"); }
+    try { await playAudio({ base64, mimeType: "audio/wav" }, { signal: clip.current.signal }); setAudioStatus("Audio finished"); }
     catch { setAudioStatus("Audio rejected"); }
   }
   const [open, setOpen] = useState(false);
@@ -630,6 +633,8 @@ function Surface({ host, theme, playAudio }) {
     <Markdown>{"![Before](" + SCREENSHOT_PATH + ")\\n\\n![After](" + SCREENSHOT_FILE_URL + ")"}</Markdown>
     <Pressable accessibilityRole="button" onPress={() => play(AUDIO_BASE64)}><Text>Play plugin audio</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={() => play("UklGRg==")}><Text>Play invalid audio</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => play(LONG_AUDIO_BASE64)}><Text>Play long audio</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => clip.current.abort()}><Text>Stop plugin audio</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={() => setOpen(true)}>
       <View style={{ flexDirection: "row" }}>
         <Icon name="Pencil" size={18} />
@@ -1708,9 +1713,13 @@ test("plugin host UI renders provider icons, Markdown images, audio playback, an
     await writeFile(beforePath, TINY_PNG);
     await writeFile(afterPath, TINY_PNG);
     const audio = await readFile(path.resolve(__dirname, "../../assets/audio/thinking-tone.wav"));
+    // One minute of silence, so only a stop can end it before the assertion times out.
+    const longAudio = Buffer.from(
+      buildPcm16Wav({ sampleRate: 8000, samples: Array.from({ length: 8000 * 60 }, () => 0) }),
+    );
     await writeFile(
       path.join(directory, "index.client.tsx"),
-      `const AUDIO_BASE64 = ${JSON.stringify(audio.toString("base64"))};\nconst SCREENSHOT_PATH = ${JSON.stringify(beforePath)};\nconst SCREENSHOT_FILE_URL = ${JSON.stringify(afterFileUrl)};\n${HOST_UI_PLUGIN_SOURCE}`,
+      `const AUDIO_BASE64 = ${JSON.stringify(audio.toString("base64"))};\nconst LONG_AUDIO_BASE64 = ${JSON.stringify(longAudio.toString("base64"))};\nconst SCREENSHOT_PATH = ${JSON.stringify(beforePath)};\nconst SCREENSHOT_FILE_URL = ${JSON.stringify(afterFileUrl)};\n${HOST_UI_PLUGIN_SOURCE}`,
     );
 
     await withInstalledPreparedPlugins(
@@ -1754,6 +1763,12 @@ test("plugin host UI renders provider icons, Markdown images, audio playback, an
         await test.step("plugin audio finishes, rejects corrupt files, and recovers", async () => {
           await playPluginAudio(page, "Play plugin audio", "Audio finished");
           await playPluginAudio(page, "Play invalid audio", "Audio rejected");
+          await playPluginAudio(page, "Play plugin audio", "Audio finished");
+        });
+
+        await test.step("a plugin stops its own audio and can play again", async () => {
+          await playPluginAudio(page, "Play long audio", "Playing audio");
+          await playPluginAudio(page, "Stop plugin audio", "Audio rejected");
           await playPluginAudio(page, "Play plugin audio", "Audio finished");
         });
 

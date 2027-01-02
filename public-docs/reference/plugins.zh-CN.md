@@ -265,6 +265,16 @@ await client.playAudio(audio);
 
 promise 在播放结束时 resolve，在文件无效、播放失败或插件卸载时 reject。调用共享 Paseo 的语音播放队列，并按顺序播放。卸载插件会取消它正在播放和排队中的音频。语音播放控件也可以中断这个共享队列。播放不会请求麦克风权限。
 
+传入 `signal` 可以自行停止一段音频，例如在用户按下暂停时：
+
+```ts
+const clip = new AbortController();
+const playing = client.playAudio(audio, { signal: clip.signal });
+clip.abort(); // 停止这段音频；如果仍在排队，则将其移出队列。`playing` 会 reject
+```
+
+队列中的其他音频会继续播放。**`signal` 尚未发布。** Paseo 0.23.2 及更早版本会忽略它，并把音频播放到结束。发布依赖它的插件之前，请将 [`requirements.paseo`](#requirements) 设置为引入它的版本。
+
 为了可移植性，请使用 PCM WAV 或 MP3 文件。其他编解码格式取决于客户端的解码器。接受 MIME 参数。请传入完整的音频文件；不支持原始 PCM 采样。浏览器要求用户交互后才允许播放声音；请处理 reject 并提供一个播放按钮。该函数在运行插件客户端的设备上播放，而不是在 daemon 上，并且不保证应用被挂起或关闭时仍能播放。
 
 ### 外部链接和工作区浏览器 {#external-links-and-workspace-browsers}
