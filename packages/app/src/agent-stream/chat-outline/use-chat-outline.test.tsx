@@ -1264,4 +1264,44 @@ describe("useChatOutline", () => {
     expect(runtime.fetchAgentTimeline).not.toHaveBeenCalled();
     expect(scrollToMessage).toHaveBeenCalledTimes(1);
   });
+
+  it("suppresses onJumpError when a superseded or unmounted live retry fails", async () => {
+    let rejectRetry!: (error: Error) => void;
+    const retryFetch = new Promise<void>((_resolve, reject) => {
+      rejectRetry = reject;
+    });
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [
+        { seq: 1, timestamp: new Date(1).toISOString(), preview: "p1" },
+        { seq: 2, timestamp: new Date(2).toISOString(), preview: "p2" },
+      ],
+    });
+    runtime.fetchAgentTimeline.mockReturnValueOnce(retryFetch);
+    runtime.fetchAgentTimeline.mockResolvedValueOnce(undefined);
+    const onJumpError = vi.fn();
+    const { viewportRef } = createOutlineViewport();
+    const { result } = renderHook(() =>
+      useChatOutline({
+        agentId: "agent-1",
+        serverId: "server-1",
+        timelineEpoch: "epoch-1",
+        tail: [],
+        head: [],
+        enabled: true,
+        viewportRef,
+        onJumpError,
+      }),
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(2));
+    act(() => {
+      result.current.jumpToPrompt(1);
+      result.current.jumpToPrompt(2);
+    });
+    await act(async () => {
+      rejectRetry(new Error("timed out"));
+    });
+    expect(onJumpError).not.toHaveBeenCalled();
+  });
 });

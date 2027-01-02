@@ -3,8 +3,6 @@ import { TIMELINE_PROMPT_JUMP_PAGE_SIZE } from "@/timeline/timeline-sync-plan";
 const MAX_PREFETCHED_PAGES = 4;
 
 export interface OutlinePrefetchBuffer<TPage> {
-  hasBuffered(epoch: string, seq: number): boolean;
-  touch(epoch: string, seq: number): boolean;
   take(epoch: string, seq: number): TPage | null;
   deleteBuffered(epoch: string, seq: number): void;
   getInFlight(epoch: string, seq: number): Promise<TPage> | undefined;
@@ -37,17 +35,14 @@ export function createOutlinePrefetchBuffer<TPage>(): OutlinePrefetchBuffer<TPag
   const inFlight = new Map<string, Promise<TPage>>();
   let version = 0;
 
+  function touch(key: string): boolean {
+    const page = buffered.get(key);
+    if (page === undefined) return false;
+    writeLru(buffered, key, page);
+    return true;
+  }
+
   return {
-    hasBuffered(epoch, seq) {
-      return buffered.has(buildPrefetchKey(epoch, seq));
-    },
-    touch(epoch, seq) {
-      const key = buildPrefetchKey(epoch, seq);
-      const page = buffered.get(key);
-      if (page === undefined) return false;
-      writeLru(buffered, key, page);
-      return true;
-    },
     take(epoch, seq) {
       const key = buildPrefetchKey(epoch, seq);
       const page = buffered.get(key);
@@ -63,7 +58,7 @@ export function createOutlinePrefetchBuffer<TPage>(): OutlinePrefetchBuffer<TPag
     },
     start(epoch, seq, create) {
       const key = buildPrefetchKey(epoch, seq);
-      if (this.touch(epoch, seq) || inFlight.has(key)) return;
+      if (touch(key) || inFlight.has(key)) return;
       const startVersion = version;
       const promise = create();
       inFlight.set(key, promise);

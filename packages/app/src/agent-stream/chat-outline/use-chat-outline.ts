@@ -236,10 +236,17 @@ export function useChatOutline({
 
   const startLiveFetchJump = useStableEvent(
     (requestId: number, seq: number, request: PromptJumpRequest) => {
+      const chatVersion = activeChatVersionRef.current;
       setPendingJump({ requestId, seq, fetchSettled: false });
       void getHostRuntimeStore()
         .fetchAgentTimeline(serverId, agentId, request)
         .catch((error: unknown) => {
+          if (
+            chatVersion !== activeChatVersionRef.current ||
+            requestId !== nextJumpRequestIdRef.current
+          ) {
+            return;
+          }
           console.warn("Failed to load a Chat outline window", error);
           onJumpError();
         })

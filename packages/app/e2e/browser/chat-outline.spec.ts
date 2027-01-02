@@ -101,9 +101,14 @@ test.describe("desktop chat outline", () => {
       await expectChatOutlinePrompts(page, 24);
       await expectTimelinePromptNotMounted(page, agent.oldestPrompt);
 
+      const promptIndex = await agent.client.listAgentTimelinePrompts(agent.agentId);
+      const targetCursorSeq = promptIndex.prompts[39]!.seq + 1;
+      const targetRequests = () =>
+        jumps.requests().filter((request) => request.cursorSeq === targetCursorSeq);
+
       await clickChatOutlineListPrompt(page, 40, 80);
       await expectTimelinePromptLandedBelowTop(page, agent.prompts[39]);
-      await expect.poll(() => jumps.requests().length).toBeGreaterThanOrEqual(1);
+      await expect.poll(targetRequests).toHaveLength(1);
       // Opening the list hovers a range tick and may briefly rest on a neighbor row before click,
       // so speculative dwell prefetches can appear alongside the clicked prompt. Every request must
       // use the narrower jump window and each cursor must be fetched at most once.

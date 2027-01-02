@@ -625,32 +625,17 @@ export class DirectorySync {
   }
 
   /**
-   * Fetches a timeline page with in-flight deduplication without mutating agent/permission state
-   * or persisting a checkpoint. Call `commitAgent()` only if the page is applied.
+   * Fetches a timeline page with in-flight deduplication without touching agent or permission
+   * state or persisting a checkpoint. Used for speculative reads where applying a stale snapshot
+   * on click could overwrite newer live approvals.
    */
   async prefetchTimeline(
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
     options?: TimelineReadOptions,
-  ): Promise<{
-    page: Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
-    commitAgent: () => void;
-  }> {
+  ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const { client } = this.requireOnline();
-    const token = this.agents.captureTimeline(agentId);
-    const page = await fetchAgentTimelineOnce(client, agentId, request, options);
-    let committed = false;
-    return {
-      page,
-      commitAgent: () => {
-        if (committed) return;
-        committed = true;
-        if (page.agent && this.agents.submitTimelineAgent(token, page.agent)) {
-          this.revision += 1;
-          this.persistCheckpoint();
-        }
-      },
-    };
+    return fetchAgentTimelineOnce(client, agentId, request, options);
   }
 
   async fetchTimeline(
@@ -658,8 +643,13 @@ export class DirectorySync {
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
     options?: TimelineReadOptions,
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
-    const { page, commitAgent } = await this.prefetchTimeline(agentId, request, options);
-    commitAgent();
+    const { client } = this.requireOnline();
+    const token = this.agents.captureTimeline(agentId);
+    const page = await fetchAgentTimelineOnce(client, agentId, request, options);
+    if (page.agent && this.agents.submitTimelineAgent(token, page.agent)) {
+      this.revision += 1;
+      this.persistCheckpoint();
+    }
     return page;
   }
 

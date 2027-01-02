@@ -7092,10 +7092,11 @@ describe("HostRuntimeStore reloading a chat", () => {
     expect(store.applyAgentTimelinePage(host.serverId, "other-agent", entryA)).toBe("discarded");
     expect(permissionIds()).toEqual([]);
 
-    // Applying for the matching agent mutates the store, commits permissions, and reports "applied".
+    // Applying for the matching agent applies the timeline page without overwriting live
+    // agent/permission state from the speculative snapshot.
     expect(store.applyAgentTimelinePage(host.serverId, agentId, entryA)).toBe("applied");
     expect(shownTexts()).toContain("prefetched");
-    expect(permissionIds()).toEqual([`${agentId}:prefetched-permission`]);
+    expect(permissionIds()).toEqual([]);
 
     // After a rewind retires seq 1, applying a page served before that rewind reports "stale".
     owner.applyStreamEvent(agentId, {
