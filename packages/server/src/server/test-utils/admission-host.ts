@@ -1,7 +1,8 @@
-import { cp, mkdir } from "node:fs/promises";
+import { cp, mkdir, readdir } from "node:fs/promises";
 import { request } from "node:http";
 import { connect } from "node:net";
 import path from "node:path";
+import { backup, DatabaseSync } from "node:sqlite";
 import { compare, hashSync } from "bcryptjs";
 import { ACCESS_PERMISSION_PRESETS, type AccessPolicy } from "@getpaseo/protocol/access";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
@@ -182,6 +183,35 @@ function writeConfigRelay(paseoHome: string, port: number): void {
   });
 }
 
+const SQLITE_HOME_FILES = new Set(["paseo.db", "paseo.db-wal", "paseo.db-shm", "paseo.db-journal"]);
+const SNAPSHOT_SQLITE_BUSY_TIMEOUT_MS = 10_000;
+
+/**
+ * Clones a stopped seed home into a cold snapshot directory.
+ *
+ * Copying a recently closed WAL home with recursive `cp` can race SQLite unlinking `paseo.db-wal`
+ * or `paseo.db-shm` (for example while the off-thread WAL checkpointer finishes closing under load
+ * on Windows) and fail with `ENOENT` on `lstat`. Skipping root SQLite files during the copy and
+ * exporting `paseo.db` through SQLite's online backup API produces a self-contained snapshot with
+ * all committed WAL frames and no sidecars.
+ */
+export async function snapshotSeededHome(source: string, destination: string): Promise<void> {
+  await mkdir(destination, { recursive: true });
+  for (const name of await readdir(source)) {
+    if (SQLITE_HOME_FILES.has(name)) continue;
+    await cp(path.join(source, name), path.join(destination, name), { recursive: true });
+  }
+  const database = new DatabaseSync(path.join(source, "paseo.db"), {
+    readOnly: true,
+    timeout: SNAPSHOT_SQLITE_BUSY_TIMEOUT_MS,
+  });
+  try {
+    await backup(database, path.join(destination, "paseo.db"));
+  } finally {
+    database.close();
+  }
+}
+
 /** Owns every home and daemon a suite creates. Call `dispose` when the suite is done. */
 export function createAdmissionHosts() {
   const homes: string[] = [];
@@ -217,11 +247,20 @@ export function createAdmissionHosts() {
     if (!seeded) {
       seeded = (async () => {
         const host = await boot(await createHome(), undefined);
-        const home = await seedDevices(host, stored);
-        await stop(host);
-        return home;
+        let home: SeededHome;
+        try {
+          home = await seedDevices(host, stored);
+        } finally {
+          await stop(host);
+        }
+        const snapshotRoot = await createHome();
+        await snapshotSeededHome(host.paseoHome, path.join(snapshotRoot, ".paseo"));
+        return { ...home, homeRoot: snapshotRoot };
       })();
       seeds.set(stored, seeded);
+      void seeded.catch(() => {
+        if (seeds.get(stored) === seeded) seeds.delete(stored);
+      });
     }
     return seeded;
   }
