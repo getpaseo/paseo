@@ -347,3 +347,210 @@ it("opens non-Pressable View and Text tooltips and fires Pressable callbacks onc
   expect(childHoverOut).toHaveBeenCalledTimes(1);
   expect(triggerHoverOut).toHaveBeenCalledTimes(1);
 });
+
+it("does not open a tooltip when window focus returns to a mouse-clicked trigger after a key press", async () => {
+  const onFocus = vi.fn();
+  const onOpenChange = vi.fn();
+  act(() => {
+    root.render(
+      <div style={triggerRowStyle}>
+        <Tooltip delayDuration={0} onOpenChange={onOpenChange}>
+          <TooltipTrigger accessibilityRole="button" onFocus={onFocus}>
+            <Text>Dictation</Text>
+          </TooltipTrigger>
+          <TooltipContent>
+            <Text>Dictation shortcut</Text>
+          </TooltipContent>
+        </Tooltip>
+        <button type="button">Outside</button>
+      </div>,
+    );
+  });
+
+  const trigger = page.getByRole("button", { name: "Dictation" });
+  const outside = page.getByRole("button", { name: "Outside" });
+  const tooltip = page.getByRole("tooltip");
+
+  // Click the trigger with the pointer, then move the pointer away while the trigger retains focus.
+  await trigger.click();
+  await outside.hover();
+  await expect.element(trigger).toHaveFocus();
+  await expect.element(tooltip).not.toBeInTheDocument();
+  const focusCallsBeforeSwitch = onFocus.mock.calls.length;
+  onOpenChange.mockClear();
+
+  // Pressing a modifier key (e.g. Cmd+Tab or tapping Shift before switching apps) must not make
+  // window focus restoration open the tooltip on a pointer-focused trigger.
+  await userEvent.keyboard("{Shift}");
+  act(() => {
+    trigger.element().dispatchEvent(new FocusEvent("blur"));
+    trigger.element().dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    window.dispatchEvent(new Event("blur"));
+  });
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  // Chromium runs a microtask checkpoint between `window` focus and restoring focus to the
+  // previously active element (`focus` / `focusin`).
+  await Promise.resolve();
+  act(() => {
+    trigger.element().dispatchEvent(new FocusEvent("focus"));
+    trigger.element().dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+  });
+
+  expect(onFocus.mock.calls.length).toBeGreaterThan(focusCallsBeforeSwitch);
+  expect(onOpenChange).not.toHaveBeenCalledWith(true);
+  await expect.element(tooltip).not.toBeInTheDocument();
+
+  // Subsequent keyboard navigation still opens the tooltip normally.
+  await outside.click();
+  await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+  await expect.element(trigger).toHaveFocus();
+  await expect.element(tooltip).toBeVisible();
+});
+
+it("dismisses a hovered tooltip on window blur and still opens on subsequent hover", async () => {
+  act(() => {
+    root.render(
+      <div style={triggerRowStyle}>
+        <Tooltip delayDuration={0}>
+          <TooltipTrigger accessibilityRole="button">
+            <Text>Send</Text>
+          </TooltipTrigger>
+          <TooltipContent>
+            <Text>Send message</Text>
+          </TooltipContent>
+        </Tooltip>
+        <button type="button">Outside</button>
+      </div>,
+    );
+  });
+
+  const trigger = page.getByRole("button", { name: "Send" });
+  const outside = page.getByRole("button", { name: "Outside" });
+  const tooltip = page.getByRole("tooltip");
+
+  await trigger.hover();
+  await expect.element(tooltip).toBeVisible();
+
+  act(() => {
+    window.dispatchEvent(new Event("blur"));
+  });
+  await expect.element(tooltip).not.toBeInTheDocument();
+
+  await outside.hover();
+  await trigger.hover();
+  await expect.element(tooltip).toBeVisible();
+
+  await outside.hover();
+  await expect.element(tooltip).not.toBeInTheDocument();
+});
+
+it("dismisses a hovered tooltip when the document becomes hidden", async () => {
+  act(() => {
+    root.render(
+      <Tooltip delayDuration={0}>
+        <TooltipTrigger accessibilityRole="button">
+          <Text>Send</Text>
+        </TooltipTrigger>
+        <TooltipContent>
+          <Text>Send message</Text>
+        </TooltipContent>
+      </Tooltip>,
+    );
+  });
+
+  const trigger = page.getByRole("button", { name: "Send" });
+  const tooltip = page.getByRole("tooltip");
+
+  await trigger.hover();
+  await expect.element(tooltip).toBeVisible();
+
+  const hiddenDescriptor = Object.getOwnPropertyDescriptor(document, "hidden");
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+  try {
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect.element(tooltip).not.toBeInTheDocument();
+  } finally {
+    if (hiddenDescriptor) {
+      Object.defineProperty(document, "hidden", hiddenDescriptor);
+    } else {
+      Reflect.deleteProperty(document, "hidden");
+    }
+  }
+});
+
+it("cancels a pending delayed tooltip when the window blurs before the delay elapses", () => {
+  vi.useFakeTimers();
+  const onHoverIn = vi.fn();
+  const onOpenChange = vi.fn();
+  try {
+    act(() => {
+      root.render(
+        <Tooltip delayDuration={300} onOpenChange={onOpenChange}>
+          <TooltipTrigger accessibilityRole="button" onHoverIn={onHoverIn}>
+            <Text>Send</Text>
+          </TooltipTrigger>
+          <TooltipContent>
+            <Text>Send message</Text>
+          </TooltipContent>
+        </Tooltip>,
+      );
+    });
+
+    const trigger = document.querySelector('[role="button"]');
+    if (!(trigger instanceof HTMLElement)) throw new Error("Expected button trigger");
+
+    act(() => {
+      trigger.dispatchEvent(
+        new PointerEvent("pointerover", { bubbles: true, relatedTarget: null }),
+      );
+      trigger.dispatchEvent(new PointerEvent("pointerenter", { relatedTarget: null }));
+    });
+    expect(onHoverIn).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(100);
+      window.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(300);
+    });
+
+    expect(onOpenChange).not.toHaveBeenCalledWith(true);
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("dismisses an open tooltip when its trigger becomes disabled under the pointer", async () => {
+  let setTriggerDisabled: ((disabled: boolean) => void) | null = null;
+  function Harness() {
+    const [disabled, setDisabled] = useState(false);
+    setTriggerDisabled = setDisabled;
+    return (
+      <Tooltip delayDuration={0}>
+        <TooltipTrigger accessibilityRole="button" disabled={disabled}>
+          <Text>Send</Text>
+        </TooltipTrigger>
+        <TooltipContent>
+          <Text>Send message</Text>
+        </TooltipContent>
+      </Tooltip>
+    );
+  }
+
+  act(() => root.render(<Harness />));
+
+  const trigger = page.getByRole("button", { name: "Send" });
+  const tooltip = page.getByRole("tooltip");
+
+  await trigger.hover();
+  await expect.element(tooltip).toBeVisible();
+
+  act(() => {
+    setTriggerDisabled?.(true);
+  });
+  await expect.element(tooltip).not.toBeInTheDocument();
+});

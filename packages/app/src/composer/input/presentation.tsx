@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactNode, type Ref } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { View, type ViewProps } from "react-native";
 import Maximize2 from "lucide-react-native/icons/maximize-2";
 import Minimize2 from "lucide-react-native/icons/minimize-2";
@@ -36,9 +36,9 @@ export function ComposerInputPresentation({
   send,
   error,
   onExit,
-  inputWrapperRef,
   inputWrapperStyle,
   inputPointerEvents,
+  inputHidden = false,
   attachmentSlot,
   showFullscreenButton,
   onEnter,
@@ -52,9 +52,10 @@ export function ComposerInputPresentation({
   send: ReactNode;
   error: ReactNode;
   onExit: () => void;
-  inputWrapperRef: Ref<View>;
   inputWrapperStyle: ViewProps["style"];
   inputPointerEvents: ViewProps["pointerEvents"];
+  /** True while an inline overlay covers the mounted composer surface. */
+  inputHidden?: boolean;
   attachmentSlot: ReactNode;
   showFullscreenButton: boolean;
   onEnter: () => void;
@@ -81,6 +82,19 @@ export function ComposerInputPresentation({
   // Fullscreen controls share the text rail; the toolbar disc owns its separate corner inset.
   const enterStyle = useMemo(() => [styles.enterButton, { right: railOffset }], [railOffset]);
   const exitStyle = useMemo(() => [styles.iconButton, { marginRight: railOffset }], [railOffset]);
+  const isInputHidden = !fullscreen && inputHidden;
+  const inputWrapperRef = useRef<View | null>(null);
+  // When an overlay (dictation or realtime voice) covers the mounted composer, mark the hidden
+  // surface inert so controls underneath lose focus and cannot be reached by Tab or window refocus.
+  useLayoutEffect(() => {
+    if (!isWeb) return;
+    const node = inputWrapperRef.current;
+    if (!(node instanceof HTMLElement)) return;
+    node.inert = isInputHidden;
+    return () => {
+      node.inert = false;
+    };
+  }, [isInputHidden]);
   return (
     <View
       ref={exitScopeRef}
@@ -110,6 +124,9 @@ export function ComposerInputPresentation({
           collapsable={false}
           style={fullscreen ? styles.fullscreenInputWrapper : inputWrapperStyle}
           pointerEvents={inputPointerEvents}
+          aria-hidden={isInputHidden || undefined}
+          accessibilityElementsHidden={isInputHidden}
+          importantForAccessibility={isInputHidden ? "no-hide-descendants" : "auto"}
         >
           {fullscreen ? null : attachmentSlot}
           <View style={fullscreen ? styles.fullscreenTextSurface : styles.inlineTextSurface}>
