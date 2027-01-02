@@ -58,7 +58,7 @@ export interface V2RuntimeOptions {
   settings?: ProviderRuntimeSettings;
   managedProcesses?: ManagedProcessRegistry;
   externalServer?: ExternalOpenCodeServer;
-  selection?: OpenCodeServiceSelection;
+  selection?: OpenCodeServiceSelection | (() => Promise<OpenCodeServiceSelection>);
   bridge?: OpenCodeBridge;
 }
 
@@ -81,12 +81,17 @@ export class V2Runtime {
   private generations = new Set<Generation>();
   private starts = new Set<Promise<Generation>>();
   private closed = false;
-  private readonly selection: Promise<OpenCodeServiceSelection>;
+  private readonly selectService: () => Promise<OpenCodeServiceSelection>;
 
   constructor(private readonly options: V2RuntimeOptions) {
-    this.selection = options.selection
-      ? Promise.resolve(options.selection)
-      : selectOpenCodeService({
+    if (typeof options.selection === "function") {
+      this.selectService = options.selection;
+    } else if (options.selection) {
+      const selection = options.selection;
+      this.selectService = () => Promise.resolve(selection);
+    } else {
+      this.selectService = () =>
+        selectOpenCodeService({
           explicit:
             options.externalServer ??
             resolveExternalOpenCodeServer({
@@ -95,17 +100,18 @@ export class V2Runtime {
             }),
           env: options.settings?.env,
         });
+    }
   }
 
   async acquire(input: V2RuntimeAcquireOptions = {}): Promise<V2Connection> {
     if (this.closed) throw new Error("OpenCode runtime is closed");
     input.signal?.throwIfAborted();
     this.assertBridgePort();
-    const selection = await raceProviderRefreshAbort(input.signal, this.selection);
+    const selection = await raceProviderRefreshAbort(input.signal, this.selectService());
     if (selection.kind === "explicit") this.assertExplicitConfiguration();
     const pending = input.dedicated
-      ? this.startTracked(input.dedicated)
-      : (this.current ??= this.startTracked());
+      ? this.startTracked(input.dedicated, selection)
+      : (this.current ??= this.startTracked(undefined, selection));
     let generation: Generation;
     try {
       generation = await raceProviderRefreshAbort(input.signal, pending);
@@ -192,8 +198,11 @@ export class V2Runtime {
     this.current = null;
   }
 
-  private startTracked(dedicated?: V2DedicatedLaunch): Promise<Generation> {
-    const pending = this.start(dedicated);
+  private startTracked(
+    dedicated: V2DedicatedLaunch | undefined,
+    selection: OpenCodeServiceSelection,
+  ): Promise<Generation> {
+    const pending = this.start(dedicated, selection);
     this.starts.add(pending);
     void pending.then(
       (generation) =>
@@ -210,8 +219,10 @@ export class V2Runtime {
     return pending;
   }
 
-  private async start(dedicated: V2DedicatedLaunch | undefined): Promise<Generation> {
-    const selection = await this.selection;
+  private async start(
+    dedicated: V2DedicatedLaunch | undefined,
+    selection: OpenCodeServiceSelection,
+  ): Promise<Generation> {
     if (dedicated && selection.kind === "explicit")
       throw new Error(
         "OpenCode is configured to use an existing server, so Paseo cannot start it behind a launch wrap",
