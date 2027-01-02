@@ -1329,11 +1329,11 @@ function resolvePermissionKind(
 // whole question object, so the notification reads as JSON. Summarize the first
 // question the same way the OMP and Pi providers do for their ask_user
 // permissions.
-function buildClaudeQuestionPermissionSummary(
-  toolName: string,
-  input: AgentMetadata,
-): { title?: string; description?: string } {
-  if (toolName !== "AskUserQuestion" || !Array.isArray(input.questions)) {
+function buildClaudeQuestionPermissionSummary(input: AgentMetadata): {
+  title?: string;
+  description?: string;
+} {
+  if (!Array.isArray(input.questions)) {
     return {};
   }
 
@@ -1353,6 +1353,69 @@ function buildClaudeQuestionPermissionSummary(
     : [];
 
   return labels.length > 0 ? { title, description: labels.join(" / ") } : { title };
+}
+
+function readValidPort(value: unknown): number | null {
+  let port: number;
+  if (typeof value === "number") {
+    port = value;
+  } else if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return null;
+    }
+    port = Number(trimmed);
+  } else {
+    return null;
+  }
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+function formatSandboxNetworkTarget(input: AgentMetadata): string | null {
+  const host = readNonEmptyString(input.host)?.trim();
+  if (!host) {
+    return null;
+  }
+
+  const port = readValidPort(input.port);
+  if (port === null) {
+    return host;
+  }
+
+  if (host.startsWith("[")) {
+    return host.endsWith("]") ? `${host}:${port}` : host;
+  }
+  const colonCount = host.split(":").length - 1;
+  if (colonCount === 1) {
+    return host;
+  }
+  if (colonCount > 1) {
+    return `[${host}]:${port}`;
+  }
+  return `${host}:${port}`;
+}
+
+// Claude Code asks this when a command in its sandbox reaches for a host that is not allowed. The
+// host is the whole input, so without a title it reads as the internal name or as JSON.
+function buildClaudeNetworkPermissionSummary(input: AgentMetadata): { title?: string } {
+  const target = formatSandboxNetworkTarget(input);
+  return target ? { title: `Allow network access to ${target}` } : {};
+}
+
+function buildClaudePermissionSummary(
+  toolName: string,
+  input: AgentMetadata,
+): { title?: string; description?: string } {
+  if (!isMetadata(input)) {
+    return {};
+  }
+  if (toolName === "AskUserQuestion") {
+    return buildClaudeQuestionPermissionSummary(input);
+  }
+  if (toolName === "SandboxNetworkAccess") {
+    return buildClaudeNetworkPermissionSummary(input);
+  }
+  return {};
 }
 
 function getClaudeModeLabel(modeId: PermissionMode): string {
@@ -6540,7 +6603,7 @@ class ClaudeAgentSession implements AgentSession {
       ...(mcp ? { mcp } : {}),
       kind,
       description: readNonEmptyString(stripAnsi(options.decisionReason ?? ""))?.trim(),
-      ...buildClaudeQuestionPermissionSummary(toolName, input),
+      ...buildClaudePermissionSummary(toolName, input),
       input: requestInput,
       detail: toolDetail,
       suggestions: options.suggestions?.map((suggestion) => ({
