@@ -13,7 +13,9 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeQueryFactory } from "./query.js";
+import { FakeClaude } from "./test-utils/fake-claude.js";
 import {
+  createAbortedResult,
   createInitMessage,
   createQueryFactoryForTurns,
   createSuccessResult,
@@ -33,8 +35,9 @@ import {
   toClaudeSdkMcpConfig,
 } from "./agent.js";
 import { AgentManager } from "../../agent-manager.js";
+import { AgentTimeline } from "../../timeline/index.js";
 import { ensureAgentLoaded } from "../../agent-loading.js";
-import { AgentStorage } from "../../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../../test-utils/agent-storage.js";
 import { listImportableProviderSessions } from "../../import-sessions.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
 import { claudeProjectDirSync } from "./project-dir.js";
@@ -446,19 +449,12 @@ describe("convertClaudeHistoryEntry", () => {
 describe("ClaudeAgentClient.fetchCatalog", () => {
   const logger = createTestLogger();
 
-  test("returns hardcoded claude models", async () => {
+  test("returns manifest fallback claude models when discovery returns empty", async () => {
     const emptyConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-models-empty-"));
     try {
       const client = new ClaudeAgentClient({
         logger,
-        discoverModels: async () => [
-          {
-            value: "mythos",
-            resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
-            description: "",
-          },
-        ],
+        discoverModels: async () => ({ models: [] }),
         resolveBinary: async () => "/test/claude/bin",
         resolveVersion: async () => "2.1.219",
         runtimeSettings: { env: { CLAUDE_CONFIG_DIR: emptyConfigDir } },
@@ -471,7 +467,6 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
 
       expect(models.map((m) => m.id)).toEqual([
         "claude-opus-5",
-        "claude-mythos-5-1",
         "claude-fable-5-1",
         "claude-fable-5",
         "claude-fable-5[1m]",
@@ -506,14 +501,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     try {
       const client = new ClaudeAgentClient({
         logger,
-        discoverModels: async () => [
-          {
-            value: "mythos",
-            resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
-            description: "",
-          },
-        ],
+        discoverModels: async () => ({ models: [] }),
         resolveVersion: async () => {
           throw new Error("unrecognized version output");
         },
@@ -525,26 +513,19 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         force: false,
       });
 
-      expect(models.find((model) => model.isDefault)?.id).toBe("claude-opus-5-5");
+      expect(models.find((model) => model.isDefault)?.id).toBe("claude-opus-5-6");
       expect(models.map((model) => model.id)).toContain("claude-fable-5");
     } finally {
       await fs.rm(emptyConfigDir, { recursive: true, force: true });
     }
   });
 
-  test("exposes Ultra Code on xhigh-capable Claude models", async () => {
+  test("exposes independent Ultracode on xhigh-capable Claude models", async () => {
     const emptyConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-models-empty-"));
     try {
       const client = new ClaudeAgentClient({
         logger,
-        discoverModels: async () => [
-          {
-            value: "mythos",
-            resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
-            description: "",
-          },
-        ],
+        discoverModels: async () => ({ models: [] }),
         resolveBinary: async () => "/test/claude/bin",
         resolveVersion: async () => "2.1.293",
         runtimeSettings: { env: { CLAUDE_CONFIG_DIR: emptyConfigDir } },
@@ -559,27 +540,13 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       };
 
       expect(getThinkingIds("claude-opus-5")).not.toContain("ultracode");
-      expect(getThinkingIds("claude-mythos-5-1")).toEqual([
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-      ]);
       expect(getThinkingIds("claude-fable-5-1")).not.toContain("ultracode");
       expect(getThinkingIds("claude-fable-5")).not.toContain("ultracode");
       expect(getThinkingIds("claude-opus-4-8[1m]")).not.toContain("ultracode");
       expect(getThinkingIds("claude-opus-4-8")).not.toContain("ultracode");
       expect(getThinkingIds("claude-sonnet-5")).toContain("xhigh");
       expect(getThinkingIds("claude-sonnet-5")).not.toContain("ultracode");
-      expect(getThinkingIds("claude-haiku-5-5")).toEqual([
-        "off",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-      ]);
+      expect(getThinkingIds("claude-haiku-5-5")).toEqual(["low", "medium", "high", "xhigh", "max"]);
       expect(getThinkingIds("claude-sonnet-5-5")).toContain("xhigh");
       expect(getThinkingIds("claude-sonnet-5-5")).not.toContain("off");
       expect(getThinkingIds("claude-opus-4-7[1m]")).not.toContain("ultracode");
@@ -770,17 +737,19 @@ describe("ClaudeAgentSession features", () => {
         });
       },
     });
-    return {
-      ...mock,
-      push(message: SDKMessage) {
-        if (pending) {
-          pending({ done: false, value: message });
-          pending = null;
-        } else {
-          messages.push(message);
-        }
-      },
+    const push = (message: SDKMessage) => {
+      if (pending) {
+        pending({ done: false, value: message });
+        pending = null;
+      } else {
+        messages.push(message);
+      }
     };
+    const interrupt = async () => {
+      push(createAbortedResult() as unknown as SDKMessage);
+    };
+    Object.assign(mock.queryMock, { interrupt });
+    return { ...mock, push };
   }
 
   async function startToolForClosure() {
@@ -975,7 +944,7 @@ describe("ClaudeAgentSession features", () => {
   });
 
   test("does not duplicate a resolution when interruption later aborts the SDK callback", async () => {
-    const { queryFactory } = createQueryMock();
+    const { queryFactory } = createStreamingQueryMock();
     const session = await new ClaudeAgentClient({
       logger,
       queryFactory,
@@ -995,10 +964,11 @@ describe("ClaudeAgentSession features", () => {
         { signal: abort.signal, toolUseID: "tool-interrupted" },
       );
 
+      const rejected = expect(permission).rejects.toThrow("Permission request canceled");
       await session.interrupt();
       abort.abort();
 
-      await expect(permission).rejects.toThrow("Permission request canceled");
+      await rejected;
       expect(events.filter(isPermissionResolvedEvent)).toEqual([
         expect.objectContaining({
           provider: "claude",
@@ -1617,12 +1587,15 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
-  test.each([{ reportedVersion: "2.1.300" }, { reportedVersion: undefined }])(
+  test.each([
+    { reportedVersion: "2.1.300", deliveryPhrase: "over stdin" },
+    { reportedVersion: undefined, deliveryPhrase: "from the initialize request" },
+  ])(
     "retries without external MCP servers when an unreadable wrapper hits the SDK old-version initialize error (version=$reportedVersion)",
-    async ({ reportedVersion }) => {
+    async ({ reportedVersion, deliveryPhrase }) => {
       const versionPart = reportedVersion ? ` (version ${reportedVersion})` : "";
       const sdkError = new Error(
-        `This Claude Code${versionPart} is too old to read MCP servers from the initialize request, so it started without them. The session was ended and no further prompt was sent. Use the Claude Code bundled with this SDK, update the one you start (pathToClaudeCodeExecutable or spawnClaudeCodeProcess) to at least the bundled version, or set mcpServersDelivery: 'argv', which puts the servers' env and headers on Claude Code's command line, where other users of the machine can read them.`,
+        `This Claude Code${versionPart} is too old to read MCP servers ${deliveryPhrase}, so the session was ended and no further prompt was sent. Update the Claude Code you start through pathToClaudeCodeExecutable or spawnClaudeCodeProcess to 2.1.326 or newer, stop setting those options to use the bundled one, or set mcpServersDelivery: 'argv', which puts the servers' env and headers on Claude Code's command line, where other users of the machine can read them.`,
       );
       const launches: Array<{ options: Record<string, unknown> }> = [];
       const fallbackMock = createQueryMock();
@@ -2287,33 +2260,17 @@ describe("ClaudeAgentSession features", () => {
   });
 
   test("a human steer supersedes blocking permissions until Claude reads it", async () => {
-    const { queryFactory } = createQueryMock();
-    const client = new ClaudeAgentClient({
+    const claude = new FakeClaude();
+    const session = await new ClaudeAgentClient({
       logger,
-      queryFactory,
+      queryFactory: claude.queryFactory,
       resolveBinary: async () => "/test/claude/bin",
-    });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
-    const internal = session as unknown as {
-      handlePermissionRequest(
-        name: string,
-        input: Record<string, unknown>,
-        options: Record<string, unknown>,
-      ): Promise<PermissionResult>;
-      translateMessageToEvents(message: SDKMessage): Promise<AgentStreamEvent[]>;
-    };
+    }).createSession({ provider: "claude", cwd: process.cwd() });
 
     try {
       const { turnId } = await session.startTurn("first turn");
-      const input = queryFactory.mock.calls[0]?.[0].prompt as AsyncIterable<SDKUserMessage>;
-      const iterator = input[Symbol.asyncIterator]();
-      await iterator.next();
-
-      const firstPermission = internal.handlePermissionRequest(
-        "ExitPlanMode",
-        { plan: "First plan" },
-        { toolUseID: "tool-1" },
-      );
+      await claude.received("first turn");
+      const firstPermission = claude.askPermission("ExitPlanMode", { toolUseID: "tool-1" });
       expect(session.getPendingPermissions()).toHaveLength(1);
 
       await expect(
@@ -2327,29 +2284,15 @@ describe("ClaudeAgentSession features", () => {
         interrupt: undefined,
         message: expect.stringContaining("message instead of approving"),
       });
+      await expect(claude.askPermission("Write", { toolUseID: "tool-2" })).resolves.toMatchObject({
+        behavior: "deny",
+        interrupt: undefined,
+      });
 
-      const steer = await iterator.next();
-      const steerUuid = steer.value?.uuid;
-      expect(steerUuid).toEqual(expect.any(String));
-
-      await expect(
-        internal.handlePermissionRequest(
-          "Write",
-          { file_path: "SECOND.md" },
-          { toolUseID: "tool-2" },
-        ),
-      ).resolves.toMatchObject({ behavior: "deny", interrupt: undefined });
-
-      await internal.translateMessageToEvents({
-        type: "command_lifecycle",
-        command_uuid: steerUuid,
-        state: "started",
-      } as unknown as SDKMessage);
-      const laterPermission = internal.handlePermissionRequest(
-        "Write",
-        { file_path: "LATER.md" },
-        { toolUseID: "tool-3" },
-      );
+      await claude.received("review this instead");
+      claude.emit(claude.lifecycle("review this instead", "started"));
+      await claude.drained();
+      const laterPermission = claude.askPermission("Write", { toolUseID: "tool-3" });
       expect(session.getPendingPermissions()).toHaveLength(1);
       const requestId = session.getPendingPermissions()[0]!.id;
       await session.respondToPermission(requestId, { behavior: "deny", message: "test cleanup" });
@@ -2392,10 +2335,10 @@ describe("ClaudeAgentSession features", () => {
 
   test.each([
     ["supported model", "claude-opus-4-8", { type: "disabled" }, undefined],
-    ["Mythos 5.1", "claude-mythos-5-1", { type: "adaptive", display: "summarized" }, "high"],
+    ["Opus 5.6", "claude-opus-5-6", { type: "adaptive", display: "summarized" }, "medium"],
+    ["Sonnet 5.6", "claude-sonnet-5-6", { type: "adaptive", display: "summarized" }, "medium"],
     ["Fable 5.2", "claude-fable-5-2", { type: "adaptive", display: "summarized" }, "medium"],
-    ["Mythos 5.2", "claude-mythos-5-2", { type: "adaptive", display: "summarized" }, "medium"],
-    ["Haiku 5.5", "claude-haiku-5-5", { type: "disabled" }, undefined],
+    ["Haiku 5.5", "claude-haiku-5-5", { type: "adaptive", display: "summarized" }, "medium"],
     ["unsupported model", "claude-fable-5", { type: "adaptive", display: "summarized" }, "high"],
     ["custom model", "openrouter/anthropic/claude-opus-4-8", undefined, undefined],
     ["provider default", null, undefined, undefined],
@@ -2442,25 +2385,60 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
-  test("rejects disabled thinking on Sonnet 5.5, which only runs with adaptive thinking", async () => {
-    const { queryFactory } = createQueryMock();
-    const client = new ClaudeAgentClient({
-      logger,
-      queryFactory,
-      resolveBinary: async () => "/test/claude/bin",
-    });
-    const session = await client.createSession({
-      provider: "claude",
-      cwd: process.cwd(),
-      model: "claude-sonnet-5-5",
-    });
+  test.each(["claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"])(
+    "rejects disabled thinking on %s, which only runs with adaptive thinking",
+    async (model) => {
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        model,
+      });
 
-    await expect(session.setThinkingOption?.("off")).rejects.toThrow(
-      "Thinking option 'off' is not available for model 'claude-sonnet-5-5'",
-    );
+      await expect(session.setThinkingOption?.("off")).rejects.toThrow(
+        `Thinking option 'off' is not available for model '${model}'`,
+      );
 
-    await session.close();
-  });
+      await session.close();
+    },
+  );
+
+  test.each(["claude-opus-5-7", "my-gateway/coder"])(
+    "sends Off and Extra High for the unknown model %s to Claude Code",
+    async (model) => {
+      const { queryFactory, launches } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        resolveVersion: async () => "2.1.354",
+      });
+      const session = await client.createSession({ provider: "claude", cwd: process.cwd(), model });
+
+      expect(session.controls?.map((control) => control.key)).toEqual(["ultracode"]);
+      await session.setThinkingOption?.("off");
+      await session.startTurn("hello");
+      expect(launches.at(-1)?.options.thinking).toEqual({ type: "disabled" });
+
+      await session.close();
+
+      const xhigh = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        model,
+        thinkingOptionId: "xhigh",
+      });
+      await xhigh.startTurn("hello");
+      expect(launches.at(-1)?.options.effort).toBe("xhigh");
+
+      await xhigh.close();
+    },
+  );
 
   test("opens an incompatible disabled-thinking config without wedging and rejects it on prompt send", async () => {
     const { queryFactory } = createQueryMock();
@@ -2479,7 +2457,9 @@ describe("ClaudeAgentSession features", () => {
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
     try {
-      await session.startTurn("hello");
+      await expect(session.startTurn("hello")).rejects.toThrow(
+        "Thinking option 'off' is not available for model 'claude-fable-5'",
+      );
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "turn_failed",
@@ -2751,7 +2731,7 @@ describe("ClaudeAgentSession features", () => {
         agentId,
         { workspaceId: undefined },
       );
-      await manager.setAgentOptions(agentId, { fast_mode: true });
+      await manager.applyAgentConfig(agentId, { options: { fast_mode: true } });
       await manager.closeAgent(agentId);
       await manager.flush();
       await storage.flush();
@@ -3842,8 +3822,7 @@ describe("ClaudeAgentClient.listImportableSessions", () => {
           nativeHandle: parentId,
           metadata: { provider: "claude", cwd },
         },
-        lifecycle: "closed",
-        runtimeInfo: null,
+        lastStatus: "closed",
       });
 
       const client = new ClaudeAgentClient({
@@ -5570,6 +5549,198 @@ describe("ClaudeAgentSession context window usage", () => {
     }
   });
 
+  test("deduplicates repeated same-key Claude notifications between turns while logging every raw event", async () => {
+    const logs: Array<{ level: number; msg: string; key?: string; text?: string }> = [];
+    let counter = 0;
+    const notification = (key: string, text: string, priority = "high") => ({
+      type: "system",
+      subtype: "notification",
+      key,
+      text,
+      priority,
+      timeout_ms: 8000,
+      uuid: `uuid-${key}-${++counter}`,
+      session_id: "session-1",
+    });
+    const client = new ClaudeAgentClient({
+      logger: pino({}, { write: (line: string) => logs.push(JSON.parse(line)) }),
+      queryFactory: createQueryFactoryForTurns([
+        [
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 1)'),
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 2)'),
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 3)'),
+          notification("mcp-reconnect-failed-linear", 'MCP server "linear" failed (attempt 1)'),
+          notification("mcp-reconnect-failed-linear", 'MCP server "linear" failed (attempt 2)'),
+          createSuccessResult(),
+        ],
+        [
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 4)'),
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 5)'),
+          createSuccessResult(),
+        ],
+      ]),
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+
+    try {
+      const turn1 = await collectStreamEvents(session, "turn 1");
+      const turn2 = await collectStreamEvents(session, "turn 2");
+
+      const turn1Notifs = turn1.flatMap((event) =>
+        event.type === "timeline" && event.item.type === "notification" ? [event.item] : [],
+      );
+      const turn2Notifs = turn2.flatMap((event) =>
+        event.type === "timeline" && event.item.type === "notification" ? [event.item] : [],
+      );
+
+      expect(turn1Notifs).toEqual([
+        {
+          type: "notification",
+          level: "warning",
+          message: 'MCP server "github" failed (attempt 1)',
+        },
+        {
+          type: "notification",
+          level: "warning",
+          message: 'MCP server "linear" failed (attempt 1)',
+        },
+      ]);
+      // Starting turn 2 resets the notice window so the key records once again,
+      // while suppressing the immediate repeat within turn 2.
+      expect(turn2Notifs).toEqual([
+        {
+          type: "notification",
+          level: "warning",
+          message: 'MCP server "github" failed (attempt 4)',
+        },
+      ]);
+
+      // Every raw occurrence must still reach daemon logs.
+      const logged = logs.filter((entry) => entry.msg === "claude.notification");
+      expect(logged).toHaveLength(7);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("routes keyed Claude notifications through AgentTimeline delivery and clears them on rewind", async () => {
+    let counter = 0;
+    const notification = (key: string, text: string) => ({
+      type: "system",
+      subtype: "notification",
+      key,
+      text,
+      priority: "high",
+      timeout_ms: 8000,
+      uuid: `uuid-tl-${++counter}`,
+      session_id: "session-tl",
+    });
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: createQueryFactoryForTurns([
+        [
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 1)'),
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 2)'),
+          createSuccessResult(),
+        ],
+        [
+          notification("mcp-reconnect-failed-github", 'MCP server "github" failed (attempt 3)'),
+          createSuccessResult(),
+        ],
+      ]),
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const timeline = new AgentTimeline();
+    const scope = { agentId: "claude-key-rewind" };
+    await timeline.create(scope);
+
+    const writes: Promise<unknown>[] = [];
+    let turnResolved!: () => void;
+    let turnDone = new Promise<void>((resolve) => {
+      turnResolved = resolve;
+    });
+    const unsubscribe = session.subscribe(
+      (event, delivery) => {
+        if (event.type === "timeline") {
+          writes.push(
+            timeline.ingest(
+              scope,
+              { provider: "claude", item: event.item, turnId: event.turnId },
+              { delivery },
+            ),
+          );
+        }
+        if (event.type === "turn_completed" || event.type === "turn_failed") {
+          turnResolved();
+        }
+      },
+      { timelineOwner: true },
+    );
+
+    const observerNotifications: string[] = [];
+    const unsubscribeObserver = session.subscribe((event) => {
+      if (event.type === "timeline" && event.item.type === "notification") {
+        observerNotifications.push(event.item.message);
+      }
+    });
+
+    try {
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "user_message", messageId: "u1", text: "turn 1" },
+      });
+      await session.startTurn("turn 1");
+      await turnDone;
+      await Promise.all(writes.splice(0));
+
+      const afterTurn1 = (await timeline.fetch(scope)).rows
+        .map((row) => row.item)
+        .filter((item) => item.type === "notification");
+      expect(afterTurn1).toEqual([
+        {
+          type: "notification",
+          level: "warning",
+          message: 'MCP server "github" failed (attempt 1)',
+        },
+      ]);
+      // Direct observers attached alongside a timeline owner still see every raw occurrence.
+      expect(observerNotifications).toEqual([
+        'MCP server "github" failed (attempt 1)',
+        'MCP server "github" failed (attempt 2)',
+      ]);
+
+      // Rewind to before u1 so the recorded claude-key is retired.
+      const intent = await timeline.beginRewind(scope, "u1");
+      await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+      await timeline.completeRewind(scope, intent.id);
+
+      // Next turn with the same key must record again after rewind.
+      turnDone = new Promise<void>((resolve) => {
+        turnResolved = resolve;
+      });
+      await session.startTurn("turn 2");
+      await turnDone;
+      await Promise.all(writes.splice(0));
+
+      const afterRewind = (await timeline.fetch(scope)).rows
+        .map((row) => row.item)
+        .filter((item) => item.type === "notification");
+      expect(afterRewind).toEqual([
+        {
+          type: "notification",
+          level: "warning",
+          message: 'MCP server "github" failed (attempt 3)',
+        },
+      ]);
+    } finally {
+      unsubscribeObserver();
+      unsubscribe();
+      await session.close();
+    }
+  });
+
   test("an interrupted compaction does not suppress the next compaction marker", async () => {
     // The first turn starts compacting and is then interrupted, so it never reaches a
     // compact_boundary and the marker it opened is never resolved.
@@ -5613,7 +5784,7 @@ describe("ClaudeAgentSession context window usage", () => {
         createMessageStartEvent(),
         createCompactingStatus(),
       ],
-      [createCompactingStatus(), createSuccessResult()],
+      [createInitMessage(), createCompactingStatus(), createSuccessResult()],
     ]);
 
     try {

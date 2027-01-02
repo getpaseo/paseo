@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { isWeb } from "@/constants/platform";
+import { submitEditingOwnsEnter } from "./focused-control";
 import type { AddProjectActions } from "./use-add-project-actions";
 import type { AddProjectFlowState, AddProjectHost } from "./model";
 import { LocationField } from "./location-field";
@@ -82,7 +82,7 @@ export function NewFolderTab({
         <FormTextInput
           initialValue={name}
           onChangeText={onNameChange}
-          onSubmitEditing={isWeb ? undefined : (view.primary.submit ?? undefined)}
+          onSubmitEditing={submitEditingOwnsEnter ? (view.primary.submit ?? undefined) : undefined}
           placeholder="my-project"
           accessibilityLabel="Folder name"
           autoFocus={autoFocus}

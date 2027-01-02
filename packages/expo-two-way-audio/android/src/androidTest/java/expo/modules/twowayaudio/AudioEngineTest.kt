@@ -19,6 +19,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class AudioEngineTestActivity : Activity()
@@ -97,6 +99,51 @@ class AudioEngineTest {
             engine.resumeRecordingAndPlayer()
         }
         assertFalse(engine.isRecording)
+    }
+
+    @Test fun stoppingAsyncWhileBackgroundedDoesNotRestartOnResume() {
+        startDictation()
+        main {
+            engine.pauseRecordingAndPlayer()
+            assertFalse(engine.stopRecordingAsync {})
+            engine.releaseAudioSession()
+            engine.resumeRecordingAndPlayer()
+        }
+        assertFalse(engine.isRecording)
+    }
+
+    @Test fun dictationStartedWhileBackgroundedOpensTheMicrophoneOnResume() {
+        main {
+            engine.pauseRecordingAndPlayer()
+            assertTrue(engine.startDictation())
+            assertFalse("Microphone opened in the background", engine.isRecording)
+        }
+        assertTrue(audio.activeRecordingConfigurations.isEmpty())
+        main { engine.resumeRecordingAndPlayer() }
+        await("microphone data after resume") { packets.get() > 3 }
+        assertTrue(engine.isRecording)
+    }
+
+    @Test fun conversationStartedWhileBackgroundedOpensTheMicrophoneOnResume() {
+        main {
+            engine.pauseRecordingAndPlayer()
+            assertTrue(engine.toggleRecording(true))
+            assertFalse("Microphone opened in the background", engine.isRecording)
+            engine.resumeRecordingAndPlayer()
+        }
+        await("microphone data after resume") { packets.get() > 3 }
+    }
+
+    @Test fun switchingInputKeepsDictationRecordingAcrossPauseAndResume() {
+        startDictation()
+        val switched = CountDownLatch(1)
+        main { engine.switchDictationInput("android:builtin") { switched.countDown() } }
+        assertTrue(switched.await(5, TimeUnit.SECONDS))
+        main { engine.pauseRecordingAndPlayer(); assertFalse(engine.isRecording) }
+        val pausedAt = packets.get()
+        main { engine.resumeRecordingAndPlayer() }
+        await("microphone data after resume") { packets.get() > pausedAt + 3 }
+        assertFalse(events.contains("blocked"))
     }
 
     @Test fun dictationKeepsItsCaptureModeAfterBackgroundResume() {

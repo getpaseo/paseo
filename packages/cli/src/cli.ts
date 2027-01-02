@@ -186,8 +186,8 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   },
   {
     name: "hooks",
-    args: ["<agent>", "<event>"],
-    description: "Record agent hook activity",
+    args: ["[agent]", "[event]"],
+    description: "Deprecated no-op retained for leftover terminal agent hook configs",
     load: async () => (await import("./commands/hooks.js")).createHooksCommand(),
   },
   {
@@ -262,7 +262,7 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   {
     name: "access",
     args: [],
-    description: "Manage access control, accounts, devices, and invitations",
+    description: "Manage access control, accounts, devices, and invites",
     load: async () => (await import("./commands/access/index.js")).createAccessCommand(),
   },
   {

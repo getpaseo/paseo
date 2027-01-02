@@ -9,7 +9,12 @@ import type {
   JsonObject,
   JsonSchema,
   JsonValue,
-  TerminalStatus,
+  OutcomeIR,
+  StepLimitsIR,
+  StepPaceIR,
+  StepRetryBackoffStrategy,
+  StepRetryIR,
+  FinishStatus,
   WorkflowIR,
 } from "./ir.js";
 
@@ -22,7 +27,12 @@ export type {
   JsonObject,
   JsonSchema,
   JsonValue,
-  TerminalStatus,
+  OutcomeIR,
+  StepLimitsIR,
+  StepPaceIR,
+  StepRetryBackoffStrategy,
+  StepRetryIR,
+  FinishStatus,
   WorkflowIR,
 };
 export {
@@ -31,8 +41,14 @@ export {
   validateWorkflowIR,
   WorkflowValidationError,
 } from "./ir.js";
-export type { ExpressionContext, GateEvalState, StepEvalState } from "./ir.js";
+export type {
+  ExpressionContext,
+  GateEvalState,
+  StepEvalState,
+  ValidateWorkflowOptions,
+} from "./ir.js";
 export { buildExpressionContext } from "./internal/expression-context.js";
+export { createIntegrationRegistry } from "./internal/integration-registry.js";
 
 export interface Clock {
   now(): Date;
@@ -192,39 +208,20 @@ export interface IntegrationRegistry {
   list(): readonly WorkflowIntegration[];
 }
 
-export function createIntegrationRegistry(
-  integrations: readonly WorkflowIntegration[],
-): IntegrationRegistry {
-  const byId = new Map<string, WorkflowIntegration>();
-  for (const integration of integrations) {
-    if (byId.has(integration.id)) {
-      throw new Error(`duplicate workflow integration id "${integration.id}"`);
-    }
-    byId.set(integration.id, integration);
-  }
-  return {
-    get(id: string): WorkflowIntegration | undefined {
-      return byId.get(id);
-    },
-    list(): readonly WorkflowIntegration[] {
-      return [...byId.values()];
-    },
-  };
-}
-
 export interface ActiveAuthLease {
   readonly integrationId: string;
   readonly leaseId: string;
 }
+
+/** A run ends once. `cancelled` is an external stop, never something a workflow chooses. */
+export type TerminalWorkflowRunStatus = "succeeded" | "failed" | "skipped" | "cancelled";
 
 export type WorkflowRunStatus =
   | "queued"
   | "running"
   | "waiting"
   | "paused"
-  | "done"
-  | "failed"
-  | "cancelled";
+  | TerminalWorkflowRunStatus;
 
 export type StepAttemptStatus =
   | "running"
@@ -232,7 +229,7 @@ export type StepAttemptStatus =
   | "completed"
   | "failed"
   | "cancelled"
-  | "skipped";
+  | "timed_out";
 
 export type StepWaitSpec =
   | {
@@ -259,7 +256,15 @@ export type StepWaitSpec =
       readonly wakeAt: Date;
     }
   | {
-      /** An agent step that has not started. Leases still on its attempt failed to revoke. */
+      /**
+       * A step that has not started: its agent could not, a `concurrency` or `pace` limit holds
+       * it (`StepLimitWaitReason`), or a retry is sleeping through backoff (`StepRetryWaitReason`).
+       * Leases still on its attempt failed to revoke.
+       *
+       * When `reason` is `"step_retry_backoff"`, `advance()` and `resume()` keep the run waiting
+       * until `wakeAt`. For other reasons, `wakeAt` is a backstop for `tick()` and `advance()` /
+       * `resume()` retry immediately.
+       */
       readonly kind: "pending";
       readonly reason: string;
       /** When `tick()` retries. Absent means only `advance()` or `resume()` retries. */
@@ -342,6 +347,9 @@ export interface WorkflowRunSnapshot {
     readonly note: string | null;
     readonly actor: string | null;
   };
+  /** Names how a `succeeded` or `skipped` run ended. */
+  readonly finishOutcome?: string;
+  /** A diagnostic for people. */
   readonly terminalReason?: string;
   readonly terminalOutputs?: JsonObject;
   readonly createdAt: Date;
@@ -375,18 +383,40 @@ export interface BeginStepAttemptInput {
   readonly runId: string;
   readonly stepId: string;
   readonly incrementLoop: boolean;
+  /** Set for a step with `concurrency` or `pace`: the store admits the attempt or parks it. */
+  readonly limits?: StepLimitsIR;
+  /** Atomically park the new attempt on a pending wait (e.g. `step_retry_backoff`) without starting it. */
+  readonly park?: Extract<StepWaitSpec, { readonly kind: "pending" }>;
   readonly now: Date;
 }
 
-export interface CompleteStepAttemptInput {
+/** The `pending` reasons of an attempt that a step limit holds back. */
+export type StepLimitWaitReason = "step_concurrency_limit" | "step_pace_limit";
+
+/** The engine-reserved `pending` reason of a retry sleeping through backoff until `wakeAt`. */
+export type StepRetryWaitReason = "step_retry_backoff";
+
+export interface ResumeStepAttemptOptions {
+  /** Checked again before the attempt is admitted. */
+  readonly limits?: StepLimitsIR;
+  /** Becomes the attempt's `startedAt` when it is admitted. */
+  readonly now?: Date;
+}
+
+/** Only a completed attempt has an outcome. */
+export type CompleteStepAttemptInput = {
   readonly runId: string;
   readonly attemptId: string;
-  readonly status: "completed" | "failed" | "cancelled" | "skipped";
-  readonly outcome?: string;
   readonly output?: JsonObject;
   readonly error?: string;
   readonly now: Date;
-}
+} & (
+  | { readonly status: "completed"; readonly outcome: string }
+  | {
+      readonly status: "failed" | "cancelled" | "timed_out";
+      readonly outcome?: never;
+    }
+);
 
 export interface TransitionRunInput {
   readonly runId: string;
@@ -394,6 +424,7 @@ export interface TransitionRunInput {
   readonly currentState?: string;
   readonly pausedFromStatus?: "running" | "waiting";
   readonly lastGate?: WorkflowRunSnapshot["lastGate"];
+  readonly finishOutcome?: string;
   readonly terminalReason?: string;
   readonly terminalOutputs?: JsonObject;
   readonly now: Date;
@@ -425,6 +456,16 @@ export interface ListOpenGatesFilter {
 
 /** Persistence seam implemented by host storage backends (remote, embedded, or in-memory). */
 export interface WorkflowStore {
+  /**
+   * Set once `beginStepAttempt` and `resumeStepAttempt` apply `limits`. Without it the engine
+   * refuses to register a workflow that has a limit.
+   */
+  readonly enforcesStepLimits?: true;
+  /**
+   * Set once `beginStepAttempt` honors `park` atomically without starting the attempt. Without it
+   * the engine refuses to register a workflow that uses step `retry`.
+   */
+  readonly supportsStepRetry?: true;
   acceptRun(input: AcceptWorkflowRunInput): Promise<AcceptWorkflowRunResult>;
   loadRun(runId: string): Promise<WorkflowRunSnapshot | undefined>;
   listRuns(filter?: ListRunsFilter): Promise<readonly WorkflowRunSnapshot[]>;
@@ -434,6 +475,22 @@ export interface WorkflowStore {
     now: Date,
   ): Promise<WorkflowRunSnapshot | undefined>;
 
+  /**
+   * Adds an attempt. With `limits`, the same atomic write decides admission across every run of the
+   * workflow, so concurrent callers cannot both take the last place:
+   *
+   * - `concurrency` attempts of the step are `running` in runs that have not ended: the attempt is
+   *   `waiting` on
+   *   `{ kind: "pending", reason: "step_concurrency_limit" }`, with `wakeAt` 60 seconds out as a
+   *   backstop for a lost wakeup.
+   * - `pace.max` starts fall in `(now - pace.windowMs, now]`: `waiting` on `step_pace_limit`, with
+   *   `wakeAt` when the oldest of them leaves the window.
+   * - Otherwise it is `running`, started at `now`.
+   *
+   * A start is an admitted attempt. An attempt parked on a `pending` wait is not one, even if it
+   * is cancelled there. A waiting or running run takes the attempt's status. A paused or ended
+   * run keeps its own, and its attempt is recorded `cancelled`, so it holds no place.
+   */
   beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord>;
   setAttemptLeases(attemptId: string, leases: readonly ActiveAuthLease[]): Promise<void>;
   setAttemptExecutionId(attemptId: string, executionId: string): Promise<void>;
@@ -453,9 +510,24 @@ export interface WorkflowStore {
    * and the wait is dropped, keeping the attempt number and execution id. Resolves to
    * `undefined`, changing nothing, unless the attempt is waiting and its run is waiting or
    * running. So only one caller can claim it, and a cancelled or paused run stays that way.
+   * With `limits`, a claim over a limit stays `waiting`, on the new wait, and is returned so.
    */
-  resumeStepAttempt(attemptId: string): Promise<StepAttemptRecord | undefined>;
+  resumeStepAttempt(
+    attemptId: string,
+    options?: ResumeStepAttemptOptions,
+  ): Promise<StepAttemptRecord | undefined>;
+  /**
+   * The wait of the oldest attempt of the step that is held for one of `reasons` and whose run is
+   * `waiting`. A store without this leaves held runs to their `wakeAt`.
+   */
+  findNextStepLimitWait?(
+    workflowId: string,
+    stepId: string,
+    reasons: readonly StepLimitWaitReason[],
+  ): Promise<SuspendedWaitRecord | undefined>;
+  /** Changes nothing when the run has ended or the attempt has. */
   completeStepAttempt(input: CompleteStepAttemptInput): Promise<WorkflowRunSnapshot>;
+  /** Changes nothing when the run has ended. */
   transitionRun(input: TransitionRunInput): Promise<WorkflowRunSnapshot>;
 
   listSuspendedWaits(
@@ -498,6 +570,8 @@ export interface AgentStepRequest {
    * when launching the agent. Keep them in memory: runners must never persist them.
    */
   readonly secrets: Readonly<Record<string, string>>;
+  /** The step's declared outcomes. Absent means the agent is not asked for one. */
+  readonly outcomes?: readonly OutcomeIR[];
   readonly outputSchema?: JsonSchema;
   readonly tools?: Readonly<Record<string, JsonValue>>;
   readonly allowOutputs?: Readonly<Record<string, AllowOutputIR>>;
@@ -511,7 +585,7 @@ export interface AgentStepRequest {
 export type AgentStepStartResult =
   | { readonly status: "completed"; readonly outcome?: string; readonly output?: JsonObject }
   | { readonly status: "running"; readonly executionId?: string }
-  | { readonly status: "failed"; readonly error: string }
+  | { readonly status: "failed"; readonly error: string; readonly retryable?: boolean }
   /**
    * The agent did not start and can be retried. The engine revokes the step's credentials and
    * calls `start` again later with fresh ones, for the same attempt and execution id.
@@ -550,6 +624,8 @@ export interface CompleteAgentStepInput {
   readonly outcome?: string;
   readonly output?: JsonObject;
   readonly error?: string;
+  /** Default `true`; host sets `false` on permanent denials so retries are skipped. */
+  readonly retryable?: boolean;
 }
 
 export interface PublishOutputInput {
@@ -584,6 +660,12 @@ export interface WorkflowEngineOptions {
   readonly connections?: IntegrationConnections;
   readonly fetch?: typeof globalThis.fetch;
   readonly log?: IntegrationLogger;
+  /**
+   * Called when a step limit has room again, with the run next in line: queue an `advance(runId)`
+   * for it. Without this the engine advances that run itself, inside the current call, so a host
+   * that serializes runs must provide it.
+   */
+  readonly scheduleRunWakeup?: (runId: string, at: Date) => Promise<void>;
 }
 
 /** Opaque durable execution engine interface (storage- and runtime-agnostic). */
@@ -593,16 +675,20 @@ export interface WorkflowEngine {
   start(input: StartWorkflowInput): Promise<WorkflowRunSnapshot>;
   /**
    * Continues a run that was accepted durably but not yet executed (for example by an ingress
-   * that hands execution to a worker), or retries one waiting on a `pending` agent start (for
-   * example when its target reconnects). Safe to call on any run: a terminal, paused or queued
-   * run, one waiting on anything else, or one with a step already in flight, is returned
-   * unchanged. Resolves to `undefined` when the run does not exist.
+   * that hands execution to a worker), or retries one waiting on a `pending` step (an agent whose
+   * target has reconnected, or a step held by a limit). Safe to call on any run: a terminal,
+   * paused or queued run, one waiting on anything else, or one with a step already in flight, is
+   * returned unchanged. Resolves to `undefined` when the run does not exist.
    *
    * Hosts must not advance the same run from two workers at once: the in-flight guard is local
    * to one engine, so concurrent advancers over a shared store can both start the current step.
    * Serialize per run (a lease, queue partition or advisory lock) before calling.
    */
   advance(runId: string): Promise<WorkflowRunSnapshot | undefined>;
+  /**
+   * Throws, changing nothing, when `outcome` is not one the step declares, so the agent can call
+   * again. A step that declares none takes no outcome.
+   */
   completeAgentStep(input: CompleteAgentStepInput): Promise<WorkflowRunSnapshot>;
   resolveGate(gateId: string, resolution: GateResolutionInput): Promise<WorkflowRunSnapshot>;
   publishOutput(input: PublishOutputInput): Promise<PublishOutputResult>;
@@ -610,8 +696,8 @@ export interface WorkflowEngine {
   resume(runId: string): Promise<WorkflowRunSnapshot>;
   /**
    * Ends the run and releases its agents, leases and gates. Repeat it on a cancelled run to release
-   * what is still held: the run keeps its end time and no queued run starts. A run that is done or
-   * failed is returned unchanged.
+   * what is still held: the run keeps its end time and no queued run starts. A run that ended any
+   * other way is returned unchanged.
    */
   cancel(runId: string, reason?: string): Promise<WorkflowRunSnapshot>;
   tick(): Promise<TickResult>;

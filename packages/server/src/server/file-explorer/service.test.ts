@@ -5,6 +5,8 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
+  realpath,
   rm,
   stat,
   truncate,
@@ -13,6 +15,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { createTempDir as createTestTempDir } from "../../test-utils/temp-dir.js";
 import { runGitCommand, snapshotGitCommandRuntimeMetrics } from "../../utils/run-git-command.js";
 import {
   createExplorerEntry,
@@ -20,11 +23,13 @@ import {
   duplicateExplorerEntry,
   getExplorerFileVersion,
   getDownloadableFileInfo,
+  listDirectoryEntries,
   readExplorerFileBytes,
   readExplorerFile,
   renameExplorerEntry,
   streamExplorerFile,
   writeExplorerFile,
+  type EntryFileSystem,
 } from "./service.js";
 
 async function createHomeTempDir(prefix: string): Promise<string> {
@@ -35,7 +40,51 @@ async function createTempDir(prefix: string): Promise<string> {
   return mkdtemp(path.join(os.tmpdir(), prefix));
 }
 
+async function createCrowdedDir(entryCount: number): Promise<string> {
+  const root = await createTestTempDir("paseo-file-explorer-crowded-");
+  await Promise.all(
+    Array.from({ length: entryCount }, (_, index) => writeFile(path.join(root, `${index}`), "")),
+  );
+  return root;
+}
+
 describe("file explorer service", () => {
+  it("looks up at most 16 entries of a directory at once", async () => {
+    const root = await createCrowdedDir(50);
+    let running = 0;
+    let peak = 0;
+    async function count<T>(lookup: Promise<T>): Promise<T> {
+      running += 1;
+      peak = Math.max(peak, running);
+      try {
+        return await lookup;
+      } finally {
+        running -= 1;
+      }
+    }
+    const entryFileSystem: EntryFileSystem = {
+      realpath: (target) => count(realpath(target)),
+      stat: (target) => count(stat(target)),
+    };
+    const listing = await listDirectoryEntries({ root, entryFileSystem });
+
+    expect(listing.entries).toHaveLength(50);
+    expect(peak).toBe(16);
+  });
+
+  it("fails the listing when entry lookups run out of file descriptors", async () => {
+    const root = await createCrowdedDir(50);
+    // Neither lookup reads the disk, so no queued entry is still running at cleanup.
+    const entryFileSystem: EntryFileSystem = {
+      realpath: async (target) => target,
+      stat: () =>
+        Promise.reject(Object.assign(new Error("too many open files"), { code: "EMFILE" })),
+    };
+    await expect(listDirectoryEntries({ root, entryFileSystem })).rejects.toMatchObject({
+      code: "EMFILE",
+    });
+  });
+
   it("atomically writes an existing text file at the expected revision", async () => {
     const root = await createTempDir("paseo-file-write-");
     try {
@@ -478,6 +527,20 @@ describe("file explorer service", () => {
     }
   });
 
+  it("omits a literal ~ entry, whose listed path means the home directory", async () => {
+    const root = await createTempDir("paseo-file-explorer-");
+    try {
+      await mkdir(path.join(root, "~"));
+      await writeFile(path.join(root, "notes.txt"), "notes");
+
+      const listing = await listDirectoryEntries({ root });
+
+      expect(listing.entries.map((entry) => entry.path)).toEqual(["notes.txt"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("creates files and directories, refusing duplicates and separator names", async () => {
     const root = await createTempDir("paseo-entry-create-");
     try {
@@ -798,6 +861,77 @@ describe("file explorer service", () => {
       await expect(
         deleteExplorerEntry({ root, relativePath: "../outside" }),
       ).resolves.toMatchObject({ status: "error" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  const inlineLimit = 10 * 1024 * 1024;
+
+  it("rejects a file larger than the inline cap without reading it", async () => {
+    const root = await createTempDir("paseo-file-inline-cap-");
+    try {
+      const filePath = path.join(root, "huge.txt");
+      await writeFile(filePath, "");
+      // Sparse file one byte over the cap: no bulk allocation needed to create it.
+      await truncate(filePath, inlineLimit + 1);
+
+      await expect(readExplorerFileBytes({ root, relativePath: "huge.txt" })).rejects.toThrow(
+        "File is too large to display",
+      );
+      await expect(readExplorerFile({ root, relativePath: "huge.txt" })).rejects.toThrow(
+        "File is too large to display",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a file exactly at the inline cap unchanged", async () => {
+    const root = await createTempDir("paseo-file-inline-cap-exact-");
+    try {
+      const filePath = path.join(root, "exact.txt");
+      await writeFile(filePath, "");
+      await truncate(filePath, inlineLimit - 1);
+      await appendFile(filePath, Buffer.from([0x7f]));
+
+      const result = await readExplorerFileBytes({ root, relativePath: "exact.txt" });
+
+      expect(result.size).toBe(inlineLimit);
+      expect(result.bytes.byteLength).toBe(inlineLimit);
+      expect(result.bytes[inlineLimit - 1]).toBe(0x7f);
+      // Sparse zeros classify as binary, as before the cap existed.
+      expect(result.kind).toBe("binary");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts only one concurrent save of the same revision", async () => {
+    const root = await createTempDir("paseo-file-write-race-");
+    try {
+      const target = { root, relativePath: "notes.txt" };
+      const filePath = path.join(root, target.relativePath);
+      await writeFile(filePath, "before");
+      const current = await readExplorerFileBytes(target);
+      const edits = Array.from({ length: 16 }, (_, i) => `edit ${i}`);
+      const results = await Promise.all(
+        edits.map((content) =>
+          writeExplorerFile({
+            ...target,
+            content,
+            expectedModifiedAt: current.modifiedAt,
+            expectedRevision: current.revision,
+          }),
+        ),
+      );
+      expect(results.filter((result) => result.status === "written")).toHaveLength(1);
+      expect(results.filter((result) => result.status === "conflict")).toHaveLength(
+        edits.length - 1,
+      );
+      const winner = results.findIndex((result) => result.status === "written");
+      expect(await readFile(filePath, "utf8")).toBe(edits[winner]);
+      expect(await readdir(root)).toEqual([target.relativePath]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

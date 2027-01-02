@@ -35,6 +35,11 @@ export interface RowAnchor {
   into: number;
 }
 
+export interface RowLocation {
+  anchor: RowAnchor | null;
+  stickyFileIndex: number | null;
+}
+
 function sum(heights: readonly number[], start: number, end: number): number {
   let total = 0;
   for (let index = start; index < end; index += 1) total += heights[index] ?? 0;
@@ -105,23 +110,36 @@ export function resolveRowWindow(
   return { leading, trailing, files };
 }
 
-/** The row or header at a scroll offset, or null past the end of the document. */
-export function rowAnchorAt(geometry: RowWindowGeometry, offset: number): RowAnchor | null {
+/** Finds the row anchor and sticky file header at `offset` in a single pass over the files. */
+export function locateRowAt(geometry: RowWindowGeometry, offset: number): RowLocation {
   let fileTop = 0;
   for (const [fileIndex, rows] of geometry.files.entries()) {
     const height = fileHeight(geometry, rows);
-    if (fileTop + height > offset) {
+    const fileBottom = fileTop + height;
+    if (fileBottom > offset) {
+      // Only stick once the inline header has passed the viewport top, and only over a body.
+      const stickyFileIndex =
+        offset > fileTop && rows.length > 0 && geometry.headerHeight > 0 ? fileIndex : null;
       let rowTop = fileTop + geometry.headerHeight + geometry.bodyBorderHeight;
-      if (offset < rowTop) return { fileIndex, rowIndex: -1, into: offset - fileTop };
+      if (offset < rowTop) {
+        return { anchor: { fileIndex, rowIndex: -1, into: offset - fileTop }, stickyFileIndex };
+      }
       for (const [rowIndex, rowHeight] of rows.entries()) {
-        if (rowTop + rowHeight > offset) return { fileIndex, rowIndex, into: offset - rowTop };
+        if (rowTop + rowHeight > offset) {
+          return { anchor: { fileIndex, rowIndex, into: offset - rowTop }, stickyFileIndex };
+        }
         rowTop += rowHeight;
       }
-      return null;
+      return { anchor: null, stickyFileIndex };
     }
-    fileTop += height;
+    fileTop = fileBottom;
   }
-  return null;
+  return { anchor: null, stickyFileIndex: null };
+}
+
+/** The row or header at a scroll offset, or null past the end of the document. */
+export function rowAnchorAt(geometry: RowWindowGeometry, offset: number): RowAnchor | null {
+  return locateRowAt(geometry, offset).anchor;
 }
 
 /** The scroll offset that puts an anchor back where it was. */
@@ -134,4 +152,13 @@ export function rowAnchorOffset(geometry: RowWindowGeometry, anchor: RowAnchor):
   const rows = geometry.files[anchor.fileIndex] ?? [];
   const bodyTop = fileTop + geometry.headerHeight + geometry.bodyBorderHeight;
   return bodyTop + sum(rows, 0, anchor.rowIndex) + anchor.into;
+}
+
+/** The file index whose header is pinned at the top of the viewport, or null when none is sticking. */
+export function resolveStickyFileIndex(
+  geometry: RowWindowGeometry,
+  scrollOffset: number,
+): number | null {
+  if (scrollOffset <= 0) return null;
+  return locateRowAt(geometry, scrollOffset).stickyFileIndex;
 }

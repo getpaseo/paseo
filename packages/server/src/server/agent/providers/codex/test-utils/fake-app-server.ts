@@ -129,6 +129,7 @@ export interface FakeCodexAppServer {
   declinesCommand(params: FakeTerminalCommand): void;
   declinesFileChange(params: FakeFileChange): void;
   typesIntoTerminal(params: FakeTerminalInput): void;
+  streamsText(params: { threadId: string; itemId: string; delta: string }): void;
   says(params: { threadId: string; itemId?: string; text: string; chunks?: string[] }): void;
   requestCommandApproval(params: {
     itemId: string;
@@ -715,6 +716,9 @@ export function createFakeCodexAppServer(
         processId: params.processId,
         stdin: params.text,
       });
+    },
+    streamsText(params) {
+      writeNotification("item/agentMessage/delta", params);
     },
     says(params) {
       if (params.itemId) {

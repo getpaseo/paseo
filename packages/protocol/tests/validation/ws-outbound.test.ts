@@ -601,3 +601,151 @@ it("validates agent.queue outbound responses and update events via zod-aot", () 
     });
   }
 });
+
+it("validates heartbeat.live outbound responses and update events via zod-aot", () => {
+  const heartbeat = {
+    id: "hb-1",
+    name: "Daily probe",
+    prompt: "Check upstream",
+    cadence: { type: "cron", expression: "0 8 * * *" },
+    target: { type: "agent", agentId: "11111111-1111-4111-8111-111111111111" },
+    status: "active",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    nextRunAt: "2026-12-09T08:00:00.000Z",
+    lastRunAt: null,
+    pausedAt: null,
+    expiresAt: null,
+    maxRuns: null,
+  };
+  for (const message of [
+    {
+      type: "heartbeat.live.sync.response",
+      payload: {
+        requestId: "req-1",
+        subscriptionId: "sub-1",
+        sync: { mode: "snapshot", epoch: "epoch-1", headSeq: 1, reason: "no_cursor" },
+        snapshot: { items: [{ seq: 1, value: heartbeat }], meta: null },
+        error: null,
+      },
+    },
+    {
+      type: "heartbeat.live.sync.response",
+      payload: {
+        requestId: "req-2",
+        error: "Not allowed",
+        errorCode: "forbidden",
+      },
+    },
+    {
+      type: "heartbeat.live.update",
+      payload: {
+        subscriptionId: "sub-1",
+        epoch: "epoch-1",
+        prevSeq: 1,
+        seq: 2,
+        event: { upserts: [], removals: [{ id: "hb-1", seq: 2 }] },
+      },
+    },
+  ]) {
+    const envelope = { type: "session", message };
+    expect(validateWSOutboundMessage(envelope)).toEqual({
+      success: true,
+      data: envelope,
+      skipped: [],
+    });
+  }
+});
+
+it("preserves workspace PR runtime fields and strips unknown keys via zod-aot", () => {
+  const pullRequest = {
+    number: 15784,
+    url: "https://gitlab.example.com/group/subgroup/repo/-/merge_requests/15784",
+    title: "Preserve PR runtime fields",
+    state: "open",
+    baseRefName: "main",
+    headRefName: "fix/workspace-pr-head-sha",
+    headSha: "a".repeat(40),
+    projectPath: "group/subgroup/repo",
+    isMerged: false,
+    isDraft: false,
+    mergeable: "MERGEABLE" as const,
+    checks: [
+      {
+        name: "ci",
+        status: "success" as const,
+        url: "https://gitlab.example.com/group/subgroup/repo/-/jobs/101",
+        workflow: "build",
+        duration: "12s",
+        checkRunId: 101,
+        workflowRunId: 202,
+        traits: ["manual"],
+      },
+    ],
+    checksStatus: "success" as const,
+    reviewDecision: "approved" as const,
+    repoOwner: "group/subgroup",
+    repoName: "repo",
+    forgeSpecific: { forge: "gitlab", detailedMergeStatus: "mergeable" },
+  };
+  const workspace = {
+    id: "ws-pr-fields",
+    projectId: "remote:gitlab.example.com/group/subgroup/repo",
+    projectDisplayName: "group/subgroup/repo",
+    projectRootPath: "/tmp/repo",
+    workspaceDirectory: "/tmp/repo",
+    projectKind: "git" as const,
+    workspaceKind: "local_checkout" as const,
+    name: "main",
+    status: "done" as const,
+    activityAt: null,
+    githubRuntime: {
+      featuresEnabled: true,
+      pullRequest: {
+        ...pullRequest,
+        unknownPullRequestField: "drop-me",
+        checks: [{ ...pullRequest.checks[0], unknownCheckField: "drop-me-too" }],
+      },
+      error: null,
+    },
+  };
+
+  for (const message of [
+    {
+      type: "fetch_workspaces_response" as const,
+      payload: {
+        requestId: "req-pr-fields",
+        entries: [workspace],
+        pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
+      },
+    },
+    {
+      type: "workspace_update" as const,
+      payload: {
+        kind: "upsert" as const,
+        workspace,
+      },
+    },
+  ]) {
+    const input = { type: "session", message };
+    const expected = WSOutboundMessageSchema.safeParse(structuredClone(input));
+    const result = validateWSOutboundMessage(structuredClone(input));
+
+    expect(expected.success).toBe(true);
+    expect(result).toEqual({ ...expected, skipped: [] });
+    if (!result.success) {
+      throw new Error(`Expected ${message.type} to validate`);
+    }
+    const parsedMessage = result.data.message;
+    if (parsedMessage.type === "fetch_workspaces_response") {
+      expect(parsedMessage.payload.entries[0]?.githubRuntime?.pullRequest).toEqual(pullRequest);
+    } else if (
+      parsedMessage.type === "workspace_update" &&
+      parsedMessage.payload.kind === "upsert"
+    ) {
+      expect(parsedMessage.payload.workspace.githubRuntime?.pullRequest).toEqual(pullRequest);
+    } else {
+      throw new Error(`Unexpected parsed message type: ${parsedMessage.type}`);
+    }
+  }
+});

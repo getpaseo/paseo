@@ -1,9 +1,11 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { CheckoutPrMergeMethod } from "@getpaseo/protocol/messages";
 import { create } from "zustand";
 import { queryClient as appQueryClient } from "@/data/query-client";
 import { useSessionStore } from "@/stores/session-store";
 import { invalidateCheckoutGitQueriesForClient } from "@/git/query-keys";
 import { i18n } from "@/i18n/i18next";
+import { generateMessageId } from "@/types/stream";
 import { normalizeWorkspacePath } from "@/utils/workspace-identity";
 
 const SUCCESS_DISPLAY_MS = 1000;
@@ -12,9 +14,14 @@ export type CheckoutGitActionStatus = "idle" | "pending" | "success";
 
 export type CheckoutGitAsyncActionId =
   | "commit"
+  | "commit-and-push"
+  | "commit-push-and-create-pr"
+  | "fetch"
   | "pull"
+  | "pull-rebase"
   | "push"
-  | "pull-and-push"
+  | "force-push"
+  | "sync"
   | "refresh"
   | "create-pr"
   | "merge-pr-squash"
@@ -28,8 +35,36 @@ export type CheckoutGitAsyncActionId =
   | "merge-from-base"
   | "discard-changes";
 
+/** A Git operation the host reported as failed, with what Git printed while failing. */
+export class GitOperationError extends Error {
+  readonly output: string | undefined;
+
+  constructor(message: string, output?: string) {
+    super(message);
+    this.name = "GitOperationError";
+    this.output = output;
+  }
+}
+
+interface GitPayload {
+  error?: { message: string; output?: string } | null;
+}
+
+type GitStep = (client: DaemonClient, cwd: string) => Promise<GitPayload>;
+
+const commitChanges: GitStep = (client, cwd) => client.checkoutCommit(cwd, { addAll: true });
+const pushBranch: GitStep = (client, cwd) => client.checkoutPush(cwd);
+const createPullRequest: GitStep = (client, cwd) => client.checkoutPrCreate(cwd, {});
+
+function throwOnGitError(payload: GitPayload) {
+  if (payload.error) {
+    throw new GitOperationError(payload.error.message, payload.error.output);
+  }
+}
+
 type CheckoutKey = string;
 type StatusMap = Partial<Record<CheckoutGitAsyncActionId, CheckoutGitActionStatus>>;
+const NO_STATUSES: StatusMap = {};
 
 function checkoutKey(serverId: string, cwd: string): CheckoutKey {
   return `${serverId}::${normalizeWorkspacePath(cwd) ?? cwd}`;
@@ -88,10 +123,17 @@ function invalidateCheckoutGitQueries(serverId: string, cwd: string) {
 }
 
 const successTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const inFlight = new Map<string, Promise<unknown>>();
+// One operation runs per checkout at a time, because Git locks the index and each operation
+// decides from the state the previous one left.
+const inFlight = new Map<string, { actionId: CheckoutGitAsyncActionId; promise: Promise<void> }>();
 
-function inFlightKey(key: CheckoutKey, actionId: CheckoutGitAsyncActionId): string {
-  return `${key}::${actionId}`;
+/** Whether an action takes the checkout's one turn. Refresh only reads, so it has its own. */
+function holdsCheckout(actionId: CheckoutGitAsyncActionId): boolean {
+  return actionId !== "refresh";
+}
+
+function inFlightSlot(key: CheckoutKey, actionId: CheckoutGitAsyncActionId): string {
+  return holdsCheckout(actionId) ? key : `${key}::${actionId}`;
 }
 
 interface CheckoutGitActionsStoreState {
@@ -102,11 +144,20 @@ interface CheckoutGitActionsStoreState {
     cwd: string;
     actionId: CheckoutGitAsyncActionId;
   }) => CheckoutGitActionStatus;
+  /** The status of every action that has run on this checkout; absent ones are idle. */
+  getStatuses: (params: { serverId: string; cwd: string }) => StatusMap;
+  /** Whether an operation is changing this checkout or its remote. */
+  isBusy: (params: { serverId: string; cwd: string }) => boolean;
 
   commit: (params: { serverId: string; cwd: string }) => Promise<void>;
+  commitAndPush: (params: { serverId: string; cwd: string }) => Promise<void>;
+  commitPushAndCreatePr: (params: { serverId: string; cwd: string }) => Promise<void>;
+  fetch: (params: { serverId: string; cwd: string }) => Promise<void>;
   pull: (params: { serverId: string; cwd: string }) => Promise<void>;
+  pullRebase: (params: { serverId: string; cwd: string }) => Promise<void>;
   push: (params: { serverId: string; cwd: string }) => Promise<void>;
-  pullAndPush: (params: { serverId: string; cwd: string }) => Promise<void>;
+  forcePush: (params: { serverId: string; cwd: string }) => Promise<void>;
+  sync: (params: { serverId: string; cwd: string }) => Promise<void>;
   refresh: (params: { serverId: string; cwd: string }) => Promise<void>;
   createPr: (params: { serverId: string; cwd: string }) => Promise<void>;
   mergePr: (params: {
@@ -137,42 +188,85 @@ async function runCheckoutAction({
   run: () => Promise<void>;
 }): Promise<void> {
   const key = checkoutKey(serverId, cwd);
-  const inflightId = inFlightKey(key, actionId);
+  const slot = inFlightSlot(key, actionId);
+  const timerKey = `${key}::${actionId}`;
 
-  const existing = inFlight.get(inflightId);
-  if (existing) {
-    await existing;
+  const running = inFlight.get(slot);
+  if (running) {
+    if (running.actionId !== actionId) {
+      throw new Error(i18n.t("workspace.git.actions.unavailable.busy"));
+    }
+    await running.promise;
     return;
   }
 
-  const prevTimer = successTimers.get(inflightId);
+  const prevTimer = successTimers.get(timerKey);
   if (prevTimer) {
     clearTimeout(prevTimer);
-    successTimers.delete(inflightId);
+    successTimers.delete(timerKey);
   }
 
   setStatus(key, actionId, "pending");
 
   const promise = (async () => {
     try {
-      await run();
-      await invalidateCheckoutGitQueries(serverId, cwd);
+      try {
+        await run();
+      } finally {
+        // A failed operation can leave the checkout changed, such as a commit whose push failed.
+        await invalidateCheckoutGitQueries(serverId, cwd);
+      }
       setStatus(key, actionId, "success");
       const timer = setTimeout(() => {
         setStatus(key, actionId, "idle");
-        successTimers.delete(inflightId);
+        successTimers.delete(timerKey);
       }, SUCCESS_DISPLAY_MS);
-      successTimers.set(inflightId, timer);
+      successTimers.set(timerKey, timer);
     } catch (error) {
       setStatus(key, actionId, "idle");
       throw error;
     } finally {
-      inFlight.delete(inflightId);
+      inFlight.delete(slot);
     }
   })();
 
-  inFlight.set(inflightId, promise);
+  inFlight.set(slot, { actionId, promise });
   await promise;
+}
+
+async function readCurrentBranch(serverId: string, cwd: string): Promise<string | null> {
+  const client = resolveClient(serverId);
+  // The host answers status from its last read, which can predate a switch made in a terminal.
+  throwOnGitError(await client.checkoutRefresh(cwd));
+  // A request ID of its own keeps the client from answering with a status it asked for earlier.
+  const status = await client.getCheckoutStatus(cwd, { requestId: generateMessageId() });
+  throwOnGitError(status);
+  return status.currentBranch;
+}
+
+/** Runs the steps in order and stops at the first that fails. Finished steps stay done. */
+function runGitSteps(
+  params: { serverId: string; cwd: string },
+  actionId: CheckoutGitAsyncActionId,
+  steps: readonly GitStep[],
+): Promise<void> {
+  const { serverId, cwd } = params;
+  return runCheckoutAction({
+    serverId,
+    cwd,
+    actionId,
+    run: async () => {
+      // The host runs each step on whatever is checked out when it arrives, so a chain ends
+      // once the branch it started on is no longer the current one.
+      const startBranch = steps.length > 1 ? await readCurrentBranch(serverId, cwd) : null;
+      for (const [index, step] of steps.entries()) {
+        if (index > 0 && (await readCurrentBranch(serverId, cwd)) !== startBranch) {
+          throw new Error(i18n.t("workspace.git.actions.unavailable.branchChanged"));
+        }
+        throwOnGitError(await step(resolveClient(serverId), cwd));
+      }
+    },
+  });
 }
 
 export const useCheckoutGitActionsStore = create<CheckoutGitActionsStoreState>()((set, get) => ({
@@ -183,99 +277,50 @@ export const useCheckoutGitActionsStore = create<CheckoutGitActionsStoreState>()
     return get().statusByCheckout[key]?.[actionId] ?? "idle";
   },
 
-  commit: async ({ serverId, cwd }) => {
-    await runCheckoutAction({
-      serverId,
-      cwd,
-      actionId: "commit",
-      run: async () => {
-        const client = resolveClient(serverId);
-        const payload = await client.checkoutCommit(cwd, { addAll: true });
-        if (payload.error) {
-          throw new Error(payload.error.message);
-        }
-      },
-    });
+  getStatuses: ({ serverId, cwd }) =>
+    get().statusByCheckout[checkoutKey(serverId, cwd)] ?? NO_STATUSES,
+
+  isBusy: (params) => {
+    const statuses = get().getStatuses(params);
+    const actionIds = Object.keys(statuses) as CheckoutGitAsyncActionId[];
+    return actionIds.some(
+      (actionId) => holdsCheckout(actionId) && statuses[actionId] === "pending",
+    );
   },
 
-  pull: async ({ serverId, cwd }) => {
-    await runCheckoutAction({
-      serverId,
-      cwd,
-      actionId: "pull",
-      run: async () => {
-        const client = resolveClient(serverId);
-        const payload = await client.checkoutPull(cwd);
-        if (payload.error) {
-          throw new Error(payload.error.message);
-        }
-      },
-    });
-  },
+  commit: (params) => runGitSteps(params, "commit", [commitChanges]),
 
-  push: async ({ serverId, cwd }) => {
-    await runCheckoutAction({
-      serverId,
-      cwd,
-      actionId: "push",
-      run: async () => {
-        const client = resolveClient(serverId);
-        const payload = await client.checkoutPush(cwd);
-        if (payload.error) {
-          throw new Error(payload.error.message);
-        }
-      },
-    });
-  },
+  commitAndPush: (params) => runGitSteps(params, "commit-and-push", [commitChanges, pushBranch]),
 
-  refresh: async ({ serverId, cwd }) => {
-    await runCheckoutAction({
-      serverId,
-      cwd,
-      actionId: "refresh",
-      run: async () => {
-        const client = resolveClient(serverId);
-        const payload = await client.checkoutRefresh(cwd);
-        if (payload.error) {
-          throw new Error(payload.error.message);
-        }
-      },
-    });
-  },
+  commitPushAndCreatePr: (params) =>
+    runGitSteps(params, "commit-push-and-create-pr", [
+      commitChanges,
+      pushBranch,
+      createPullRequest,
+    ]),
 
-  pullAndPush: async ({ serverId, cwd }) => {
-    await runCheckoutAction({
-      serverId,
-      cwd,
-      actionId: "pull-and-push",
-      run: async () => {
-        const client = resolveClient(serverId);
-        const pullPayload = await client.checkoutPull(cwd);
-        if (pullPayload.error) {
-          throw new Error(pullPayload.error.message);
-        }
-        const pushPayload = await client.checkoutPush(cwd);
-        if (pushPayload.error) {
-          throw new Error(pushPayload.error.message);
-        }
-      },
-    });
-  },
+  fetch: (params) => runGitSteps(params, "fetch", [(client, cwd) => client.checkoutFetch(cwd)]),
 
-  createPr: async ({ serverId, cwd }) => {
-    await runCheckoutAction({
-      serverId,
-      cwd,
-      actionId: "create-pr",
-      run: async () => {
-        const client = resolveClient(serverId);
-        const payload = await client.checkoutPrCreate(cwd, {});
-        if (payload.error) {
-          throw new Error(payload.error.message);
-        }
-      },
-    });
-  },
+  pull: (params) => runGitSteps(params, "pull", [(client, cwd) => client.checkoutPull(cwd)]),
+
+  pullRebase: (params) =>
+    runGitSteps(params, "pull-rebase", [
+      (client, cwd) => client.checkoutPull(cwd, undefined, { rebase: true }),
+    ]),
+
+  push: (params) => runGitSteps(params, "push", [pushBranch]),
+
+  forcePush: (params) =>
+    runGitSteps(params, "force-push", [
+      (client, cwd) => client.checkoutPush(cwd, undefined, { forceWithLease: true }),
+    ]),
+
+  sync: (params) => runGitSteps(params, "sync", [(client, cwd) => client.checkoutSync(cwd)]),
+
+  refresh: (params) =>
+    runGitSteps(params, "refresh", [(client, cwd) => client.checkoutRefresh(cwd)]),
+
+  createPr: (params) => runGitSteps(params, "create-pr", [createPullRequest]),
 
   mergePr: async ({ serverId, cwd, method }) => {
     await runCheckoutAction({
@@ -285,9 +330,7 @@ export const useCheckoutGitActionsStore = create<CheckoutGitActionsStoreState>()
       run: async () => {
         const client = resolveClient(serverId);
         const payload = await client.checkoutPrMerge(cwd, { method });
-        if (payload.error) {
-          throw new Error(payload.error.message);
-        }
+        throwOnGitError(payload);
       },
     });
   },
@@ -307,9 +350,7 @@ export const useCheckoutGitActionsStore = create<CheckoutGitActionsStoreState>()
           rpc === "forge"
             ? await client.checkoutForgeSetAutoMerge(cwd, { enabled: true, method })
             : await client.checkoutGithubSetAutoMerge(cwd, { enabled: true, method });
-        if (payload.error) {
-          throw new Error(payload.error.message);
-        }
+        throwOnGitError(payload);
       },
     });
   },
@@ -329,9 +370,7 @@ export const useCheckoutGitActionsStore = create<CheckoutGitActionsStoreState>()
           rpc === "forge"
             ? await client.checkoutForgeSetAutoMerge(cwd, { enabled: false })
             : await client.checkoutGithubSetAutoMerge(cwd, { enabled: false });
-        if (payload.error) {
-          throw new Error(payload.error.message);
-        }
+        throwOnGitError(payload);
       },
     });
   },
@@ -348,9 +387,7 @@ export const useCheckoutGitActionsStore = create<CheckoutGitActionsStoreState>()
           strategy: "merge",
           requireCleanTarget: true,
         });
-        if (payload.error) {
-          throw new Error(payload.error.message);
-        }
+        throwOnGitError(payload);
       },
     });
   },
@@ -366,9 +403,7 @@ export const useCheckoutGitActionsStore = create<CheckoutGitActionsStoreState>()
           baseRef,
           requireCleanTarget: true,
         });
-        if (payload.error) {
-          throw new Error(payload.error.message);
-        }
+        throwOnGitError(payload);
       },
     });
   },
@@ -382,8 +417,9 @@ export const useCheckoutGitActionsStore = create<CheckoutGitActionsStoreState>()
         const client = resolveClient(serverId);
         const payload = await client.checkoutDiscardChanges(cwd, { paths });
         if (!payload.success) {
-          throw new Error(
+          throw new GitOperationError(
             payload.error?.message ?? i18n.t("workspace.fileActions.confirmRevert.failed"),
+            payload.error?.output,
           );
         }
       },

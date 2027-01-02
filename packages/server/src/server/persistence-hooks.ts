@@ -1,25 +1,11 @@
-import type { AgentManager } from "./agent/agent-manager.js";
 import { stripInternalPaseoMcpServer } from "./agent/runtime-mcp-config.js";
 import type {
   AgentPersistenceHandle,
   AgentProvider,
   AgentSessionConfig,
 } from "./agent/agent-sdk-types.js";
-import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
+import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import type { AttentionState } from "./agent/agent-manager.js";
-
-interface LoggerLike {
-  child(bindings: Record<string, unknown>): LoggerLike;
-  error(...args: unknown[]): void;
-  warn(...args: unknown[]): void;
-}
-
-function getLogger(logger: LoggerLike): LoggerLike {
-  return logger.child({ module: "persistence" });
-}
-
-type AgentStoragePersistence = Pick<AgentStorage, "applySnapshot">;
-type AgentManagerStateSource = Pick<AgentManager, "subscribe">;
 
 interface BuildSessionConfigOptions {
   validProviders?: Iterable<AgentProvider>;
@@ -36,31 +22,6 @@ function isProviderRegistered(
     return validProviders.has(provider);
   }
   return new Set(validProviders).has(provider);
-}
-
-/**
- * Attach AgentStorage persistence to an AgentManager instance so every
- * agent_state snapshot is flushed to disk.
- */
-export function attachAgentStoragePersistence(
-  logger: LoggerLike,
-  agentManager: AgentManagerStateSource,
-  storage: AgentStoragePersistence,
-): () => void {
-  const log = getLogger(logger);
-  const unsubscribe = agentManager.subscribe((event) => {
-    if (event.type !== "agent_state") {
-      return;
-    }
-    if (event.agent.lifecycle === "closed") {
-      return;
-    }
-    void storage.applySnapshot(event.agent).catch((error) => {
-      log.error({ err: error, agentId: event.agent.id }, "Failed to persist agent snapshot");
-    });
-  });
-
-  return unsubscribe;
 }
 
 export function buildConfigOverrides(record: StoredAgentRecord): Partial<AgentSessionConfig> {
@@ -102,7 +63,7 @@ export function buildSessionConfig(
 }
 
 export function isStoredAgentProviderAvailable(
-  record: StoredAgentRecord,
+  record: Pick<StoredAgentRecord, "provider">,
   validProviders?: Iterable<AgentProvider>,
 ): boolean {
   return isProviderRegistered(validProviders, record.provider);
@@ -115,21 +76,15 @@ export function isStoredAgentProviderAvailable(
  * field alone hands consumers a time older than one they have already seen, and
  * `acceptAgentDirectoryUpdate` drops every state update that goes backwards.
  */
-export function resolveStoredAgentUpdatedAt(record: StoredAgentRecord): string {
-  const timestamps = [record.updatedAt, record.lastActivityAt]
-    .filter((value): value is string => typeof value === "string" && value.length > 0)
-    .map((value) => ({
-      raw: value,
-      parsed: Date.parse(value),
-    }))
-    .filter((value) => !Number.isNaN(value.parsed));
-
-  if (timestamps.length === 0) {
-    return record.updatedAt;
-  }
-
-  timestamps.sort((a, b) => b.parsed - a.parsed);
-  return timestamps[0].raw;
+export function resolveStoredAgentUpdatedAt(
+  record: Pick<StoredAgentRecord, "updatedAt" | "lastActivityAt">,
+): string {
+  const activity = record.lastActivityAt;
+  if (!activity || activity === record.updatedAt) return record.updatedAt;
+  const activityMs = Date.parse(activity);
+  if (Number.isNaN(activityMs)) return record.updatedAt;
+  const updatedMs = Date.parse(record.updatedAt);
+  return Number.isNaN(updatedMs) || activityMs > updatedMs ? activity : record.updatedAt;
 }
 
 /**

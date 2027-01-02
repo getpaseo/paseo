@@ -51,6 +51,7 @@ const CALLBACK_OPTION = {
   device_attributes: "DEVICE_ATTRIBUTES",
   color_scheme: "COLOR_SCHEME",
   reset: "RESET",
+  program_status: "PROGRAM_STATUS",
 } as const satisfies Record<string, keyof GhosttyAbi["option"]>;
 
 export type CallbackName = keyof typeof CALLBACK_OPTION;
@@ -67,6 +68,20 @@ export interface DeviceAttributesReply {
   secondaryDeviceType: number;
 }
 
+export type GhosttyProgramStatusState = "idle" | "working" | "done" | "blocked" | "error" | "clear";
+
+export type GhosttyProgramStatusKind = "permission" | "question" | "auth";
+
+export interface GhosttyProgramStatus {
+  readonly state: GhosttyProgramStatusState;
+  readonly kind: GhosttyProgramStatusKind | null;
+  readonly progress: number | null;
+  readonly id: string;
+  readonly app: string;
+  readonly title: string;
+  readonly message: string;
+}
+
 /** What libghostty-vt asks its host for, with the C structs already decoded. */
 export interface GhosttyCallbackHandlers {
   writePty(data: string): void;
@@ -74,8 +89,9 @@ export interface GhosttyCallbackHandlers {
   /** An OSC the parser does not know, such as OSC 633; never called for truncated ones. */
   unknownOsc(content: string): void;
   deviceAttributes(): DeviceAttributesReply;
-  colorScheme(): "light" | "dark";
+  colorScheme(): "light" | "dark" | undefined;
   reset(): void;
+  programStatus(status: GhosttyProgramStatus): void;
 }
 
 const CHUNK_BYTES = 64 * 1024;
@@ -214,17 +230,23 @@ export class GhosttyRuntime {
         case "device_attributes":
           this.encodeDeviceAttributes(a, handlers.deviceAttributes());
           return 1;
-        case "color_scheme":
+        case "color_scheme": {
+          const scheme = handlers.colorScheme();
+          if (scheme === undefined) {
+            return 0;
+          }
           this.view.setUint32(
             a,
-            handlers.colorScheme() === "dark"
-              ? this.abi.colorScheme.DARK
-              : this.abi.colorScheme.LIGHT,
+            scheme === "dark" ? this.abi.colorScheme.DARK : this.abi.colorScheme.LIGHT,
             true,
           );
           return 1;
+        }
         case "reset":
           handlers.reset();
+          return 0;
+        case "program_status":
+          this.decodeProgramStatus(handlers, a);
           return 0;
         default:
           return 0;
@@ -253,6 +275,72 @@ export class GhosttyRuntime {
         view.getUint32(sequence + layout.oscContentLen, true),
       ),
     );
+  }
+
+  private decodeProgramStatus(handlers: GhosttyCallbackHandlers, statusPtr: number): void {
+    const layout = this.abi.layout.programStatus;
+    const states = this.abi.programStatusState;
+    const kinds = this.abi.programStatusKind;
+    const view = this.view;
+
+    const rawState = view.getInt32(statusPtr + layout.state, true);
+    let state: GhosttyProgramStatusState;
+    switch (rawState) {
+      case states.IDLE:
+        state = "idle";
+        break;
+      case states.WORKING:
+        state = "working";
+        break;
+      case states.DONE:
+        state = "done";
+        break;
+      case states.BLOCKED:
+        state = "blocked";
+        break;
+      case states.ERROR:
+        state = "error";
+        break;
+      case states.CLEAR:
+        state = "clear";
+        break;
+      default:
+        return;
+    }
+
+    const rawKind = view.getInt32(statusPtr + layout.kind, true);
+    let kind: GhosttyProgramStatusKind | null = null;
+    switch (rawKind) {
+      case kinds.PERMISSION:
+        kind = "permission";
+        break;
+      case kinds.QUESTION:
+        kind = "question";
+        break;
+      case kinds.AUTH:
+        kind = "auth";
+        break;
+      default:
+        kind = null;
+        break;
+    }
+
+    const rawProgress = view.getInt8(statusPtr + layout.progress);
+    const readField = (field: { ptr: number; len: number }): string =>
+      this.readString(
+        view.getUint32(statusPtr + field.ptr, true),
+        view.getUint32(statusPtr + field.len, true),
+      );
+
+    handlers.programStatus({
+      state,
+      kind,
+      progress: rawProgress < 0 ? null : rawProgress,
+      id: readField(layout.id),
+      app: readField(layout.app),
+      title: readField(layout.title),
+      message: readField(layout.message),
+    });
   }
 
   private encodeDeviceAttributes(out: number, reply: DeviceAttributesReply): void {

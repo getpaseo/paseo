@@ -327,9 +327,6 @@ describe("runWorktreeAutoTerminals", () => {
         return session;
       },
       registerCwdEnv() {},
-      validateTerminalActivityToken() {
-        return "unknown" as const;
-      },
       getTerminal(id) {
         return sessionsById.get(id);
       },

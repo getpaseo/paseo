@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveAppClientIdentity } from "./client-info";
+import { resolveAppClientIdentity as resolveGpuiClientIdentity } from "./client-info.gpui";
 import { resolveNativeClientIdentity } from "./client-info-parsers";
 
 describe("resolveAppClientIdentity (Electron and Web)", () => {
@@ -246,6 +247,99 @@ describe("resolveNativeClientIdentity (Android and iOS)", () => {
         osVersion: "18.3",
         deviceModel: "iPad",
         name: "iPad",
+      },
+    });
+  });
+});
+
+describe("resolveAppClientIdentity (GPUI)", () => {
+  it("reports desktop identity with PaseoDesktop hostname on macOS, Linux, and Windows", () => {
+    expect(
+      resolveGpuiClientIdentity({
+        getPlatformOS: () => "macos",
+        getPlatformVersion: () => "15.3",
+        getPlatformConstants: () => ({ osVersion: "15.3.1", interfaceIdiom: "desktop" }),
+        getPaseoDesktopModule: () => ({ hostname: () => "MacBook-Pro" }),
+      }),
+    ).toEqual({
+      clientType: "browser",
+      clientInfo: {
+        appKind: "desktop",
+        platform: "macos",
+        name: "MacBook-Pro",
+        osName: "macOS",
+        osVersion: "15.3.1",
+      },
+    });
+
+    expect(
+      resolveGpuiClientIdentity({
+        getPlatformOS: () => "linux",
+        getPlatformVersion: () => "24.04",
+        getPlatformConstants: () => ({ osVersion: "", interfaceIdiom: "desktop" }),
+        getPaseoDesktopModule: () => ({ hostname: () => "devbox" }),
+      }),
+    ).toEqual({
+      clientType: "browser",
+      clientInfo: {
+        appKind: "desktop",
+        platform: "linux",
+        name: "devbox",
+        osName: "Linux",
+        osVersion: "24.04",
+      },
+    });
+
+    expect(
+      resolveGpuiClientIdentity({
+        getPlatformOS: () => "windows",
+        getPlatformVersion: () => "10.0.26100",
+        getPlatformConstants: () => ({ osVersion: "10.0.26100", interfaceIdiom: "desktop" }),
+        getPaseoDesktopModule: () => ({ hostname: () => "WIN-DEV" }),
+      }),
+    ).toEqual({
+      clientType: "browser",
+      clientInfo: {
+        appKind: "desktop",
+        platform: "windows",
+        name: "WIN-DEV",
+        osName: "Windows",
+        osVersion: "10.0.26100",
+      },
+    });
+  });
+
+  it("omits name when PaseoDesktop hostname is unavailable or blank", () => {
+    expect(
+      resolveGpuiClientIdentity({
+        getPlatformOS: () => "macos",
+        getPlatformVersion: () => "15.3",
+        getPlatformConstants: () => undefined,
+        getPaseoDesktopModule: () => ({ hostname: () => "   " }),
+      }),
+    ).toEqual({
+      clientType: "browser",
+      clientInfo: {
+        appKind: "desktop",
+        platform: "macos",
+        osName: "macOS",
+        osVersion: "15.3",
+      },
+    });
+
+    expect(
+      resolveGpuiClientIdentity({
+        getPlatformOS: () => "linux",
+        getPlatformVersion: () => undefined,
+        getPlatformConstants: () => undefined,
+        getPaseoDesktopModule: () => null,
+      }),
+    ).toEqual({
+      clientType: "browser",
+      clientInfo: {
+        appKind: "desktop",
+        platform: "linux",
+        osName: "Linux",
       },
     });
   });

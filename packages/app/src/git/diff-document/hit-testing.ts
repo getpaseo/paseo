@@ -1,3 +1,4 @@
+import { pinnedHeaderTop } from "./header-layout";
 import { fileAtDocumentOffset, fragmentWidthForRange } from "./model";
 import type {
   DiffCell,
@@ -56,7 +57,8 @@ export function hitTestDiffDocument(input: {
   };
 }
 
-// The pinned header covers the rows behind it, so those rows must not take the pointer.
+// The active pinned header stays on top at the viewport top while incoming headers slide
+// underneath it, so points inside the pinned header always hit the pinned file.
 function pinnedHeaderFileAt(
   files: readonly DiffFileSection[],
   scrollTop: number,
@@ -64,7 +66,7 @@ function pinnedHeaderFileAt(
 ): DiffFileSection | null {
   const file = fileAtDocumentOffset(files, scrollTop);
   if (!file) return null;
-  const headerTop = Math.max(file.top, Math.min(scrollTop, file.bottom - file.headerHeight));
+  const headerTop = pinnedHeaderTop(file, scrollTop);
   return documentY >= headerTop && documentY < headerTop + file.headerHeight ? file : null;
 }
 

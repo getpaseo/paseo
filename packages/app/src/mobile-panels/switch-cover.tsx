@@ -1,4 +1,9 @@
 import {
+  unstable_LowPriority as LowPriority,
+  unstable_scheduleCallback as scheduleTask,
+} from "scheduler";
+import { watchdog } from "@/watchdog";
+import {
   createContext,
   useCallback,
   useContext,
@@ -10,21 +15,9 @@ import {
   type ReactNode,
 } from "react";
 import { Keyboard, StyleSheet as RNStyleSheet, View } from "react-native";
-import Animated, {
-  useAnimatedProps,
-  useAnimatedStyle,
-  useSharedValue,
-  ReduceMotion,
-  withDelay,
-  withTiming,
-  type SharedValue,
-} from "react-native-reanimated";
-import { runOnUISync } from "react-native-worklets";
 import { NavigationContainerRefContext } from "expo-router/react-navigation";
-import { StyleSheet } from "react-native-unistyles";
-import { LoadingState } from "@/components/ui/loading-state";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative, isWeb } from "@/constants/platform";
+import { isNative } from "@/constants/platform";
 import { getFocusedWorkspaceSelection } from "@/navigation/workspace-route-navigation";
 import {
   navigateToWorkspace,
@@ -42,9 +35,17 @@ import {
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-visibility";
 import { selectVisibleAgentIds } from "@/screens/workspace/visible-agent-ids";
+import { afterPaintScheduler } from "@/utils/after-paint-scheduler";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { SettledPanelContext } from "./settled-panel";
 import { subscribeMobilePanelSelection } from "./selection";
+import {
+  SWITCH_SPINNER_DELAY_MS,
+  SwitchCoverDeckView,
+  SwitchMountMarker,
+  useSwitchCoverSurface,
+  type SwitchCoverSurface,
+} from "./switch-cover-surface";
 import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
@@ -56,11 +57,10 @@ import {
   type WorkspaceSwitchController,
 } from "./workspace-switch";
 
-export { loadingSwitchContent, SWITCH_ERROR_CONTENT };
+export { loadingSwitchContent, SWITCH_ERROR_CONTENT, SWITCH_SPINNER_DELAY_MS, SwitchMountMarker };
 export type { FirstContent, SwitchDestination, WorkspaceSwitchCommand };
 
-/** Switches that finish sooner than this never show a spinner behind the closing drawer. */
-export const SWITCH_SPINNER_DELAY_MS = 180;
+let nextPrepareLeaseId = 0;
 
 function prepareHistory(destination: ActiveWorkspaceSelection) {
   const sessions = useSessionStore.getState();
@@ -82,57 +82,41 @@ function prepareHistory(destination: ActiveWorkspaceSelection) {
           createWorkspaceAgentVisibilitySelector(destination)(sessions).autoOpenAgentIds,
         ).slice(0, 1);
   // Share the replica's in-flight read with the destination until its own visibility takes over.
-  const owner = "mobile-switch:" + key;
+  // Release in a `LowPriority` task (after the commit task ends and `useViewedAgentTimelines`
+  // publishes in passive effects at `NormalPriority`) so releasing the lease never fires sync store
+  // writes inside the destination commit or drops visibility to zero during handoff.
+  const owner = `mobile-switch:${++nextPrepareLeaseId}:${key}`;
   sync?.replaceVisibleAgentIds(owner, ids);
-  return () => sync?.replaceVisibleAgentIds(owner, []);
-}
-
-/** Runs on the UI thread, so a busy JS thread neither delays the cover nor its spinner. */
-function applySwitchPresentation(
-  covering: SharedValue<boolean>,
-  spinnerOpacity: SharedValue<number>,
-  nextCovering: boolean,
-): void {
-  "worklet";
-  covering.value = nextCovering;
-  // The delay is not motion, so reduced-motion settings must not skip it.
-  spinnerOpacity.value = nextCovering
-    ? withDelay(
-        SWITCH_SPINNER_DELAY_MS,
-        withTiming(1, { duration: 0, reduceMotion: ReduceMotion.Never }),
-        ReduceMotion.Never,
-      )
-    : 0;
+  return () => {
+    if (!sync) return;
+    scheduleTask(LowPriority, () => {
+      sync.replaceVisibleAgentIds(owner, []);
+    });
+  };
 }
 
 interface SwitchControllerRuntime {
   controller: WorkspaceSwitchController;
-  covering: SharedValue<boolean>;
-  spinnerOpacity: SharedValue<number>;
+  cover: SwitchCoverSurface;
 }
 
 function createRuntime(
-  covering: SharedValue<boolean>,
-  spinnerOpacity: SharedValue<number>,
+  cover: SwitchCoverSurface,
   overrides?: {
     prepare?: (destination: ActiveWorkspaceSelection) => () => void;
     navigate?: (destination: ActiveWorkspaceSelection) => void;
   },
 ): SwitchControllerRuntime {
   const controller = createWorkspaceSwitch({
-    present(next) {
-      if (isWeb) {
-        applySwitchPresentation(covering, spinnerOpacity, next.covering);
-        return;
-      }
-      runOnUISync(applySwitchPresentation, covering, spinnerOpacity, next.covering);
-    },
+    diagnostics: watchdog?.workspaceSwitch,
+    cover,
     prepare: overrides?.prepare ?? prepareHistory,
     navigate:
       overrides?.navigate ??
       (({ serverId, workspaceId }) => navigateToWorkspace({ serverId, workspaceId })),
+    afterPaint: afterPaintScheduler,
   });
-  return { controller, covering, spinnerOpacity };
+  return { controller, cover };
 }
 
 const SwitchContext = createContext<SwitchControllerRuntime | null>(null);
@@ -140,7 +124,7 @@ const SwitchDestinationContext = createContext<SwitchDestination | null>(null);
 const noopUnsubscribe = () => {};
 
 /**
- * Provides the single persistent center-viewport switch controller and UI-thread cover state
+ * Provides the single persistent center-viewport switch controller and cover surface state
  * for this window.
  */
 export function WorkspaceSwitchProvider({
@@ -156,9 +140,8 @@ export function WorkspaceSwitchProvider({
   /** Set false in isolated harnesses that mount outside a NavigationContainer. */
   bindNavigation?: boolean;
 }) {
-  const covering = useSharedValue(false);
-  const spinnerOpacity = useSharedValue(0);
-  const [runtime] = useState(() => createRuntime(covering, spinnerOpacity, overrides));
+  const cover = useSwitchCoverSurface();
+  const [runtime] = useState(() => createRuntime(cover, overrides));
   const { controller } = runtime;
   const settled = useContext(SettledPanelContext);
 
@@ -228,6 +211,7 @@ export function useWorkspaceSwitchCommand(): WorkspaceSwitchCommand {
 
   const [command] = useState<WorkspaceSwitchCommand>(() =>
     createWorkspaceSwitchCommand({
+      pressClock: watchdog?.now,
       isCompactNative: () => isNative && stateRef.current.isCompact,
       getController: () => stateRef.current.runtime?.controller ?? null,
       getFocusedWorkspace: getFocusedWorkspaceSelection,
@@ -273,16 +257,16 @@ export function useRelinquishWorkspaceSwitch(): (workspace: WorkspaceRef) => voi
  * Returns a stable reader for whether any compact native workspace switch is active.
  * Never subscribes the caller to switch state.
  */
-export function useGetIsWorkspaceSwitchActive(): () => boolean {
+function useGetIsWorkspaceSwitchActive(): () => boolean {
   const controller = useContext(SwitchContext)?.controller ?? null;
-  return useCallback(() => (controller ? controller.getSnapshot() !== null : false), [controller]);
+  return useCallback(() => controller?.isActive() ?? false, [controller]);
 }
 
 /**
  * Returns a stable subscriber notified whenever compact native workspace switch activity flips
  * between idle and active.
  */
-export function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) => () => void {
+function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) => () => void {
   const controller = useContext(SwitchContext)?.controller ?? null;
   return useCallback(
     (listener: () => void) =>
@@ -291,11 +275,61 @@ export function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) 
   );
 }
 
-/** True while a compact native workspace switch is in flight. */
-export function useIsWorkspaceSwitchActive(): boolean {
+/**
+ * Mounts `children` once the switch the caller mounted into has ended, or at once outside one, and
+ * keeps them through later switches. For what nothing on screen needs before the reveal; `needed`
+ * mounts them regardless.
+ */
+export function AfterWorkspaceSwitch({
+  needed = false,
+  children,
+}: {
+  needed?: boolean;
+  children: ReactNode;
+}) {
   const subscribe = useSubscribeToWorkspaceSwitchActivity();
-  const getSnapshot = useGetIsWorkspaceSwitchActive();
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const getIsActive = useGetIsWorkspaceSwitchActive();
+  const settledRef = useRef(false);
+  const getSettled = useCallback(() => {
+    settledRef.current ||= !getIsActive();
+    return settledRef.current;
+  }, [getIsActive]);
+  const settled = useSyncExternalStore(subscribe, getSettled, getSettled);
+  return settled || needed ? children : null;
+}
+
+/**
+ * Returns a stable runner for work that nothing on screen needs before a switch reveals its
+ * destination. Work runs at once outside a switch, otherwise when the switch ends; calling what the
+ * runner returns drops work that has not run. Never subscribes the caller to switch state.
+ */
+export function useRunAfterWorkspaceSwitch(): (work: () => void) => () => void {
+  const subscribe = useSubscribeToWorkspaceSwitchActivity();
+  const getIsActive = useGetIsWorkspaceSwitchActive();
+  return useCallback(
+    (work: () => void) => {
+      if (!getIsActive()) {
+        work();
+        return noopUnsubscribe;
+      }
+      const stop = subscribe(() => {
+        if (getIsActive()) return;
+        stop();
+        work();
+      });
+      return stop;
+    },
+    [subscribe, getIsActive],
+  );
+}
+
+/** The same wait as a promise, for a read that is already asynchronous. */
+export function useWaitForWorkspaceSwitch(): () => Promise<void> {
+  const runAfterSwitch = useRunAfterWorkspaceSwitch();
+  return useCallback(
+    () => new Promise<void>((resolve) => void runAfterSwitch(resolve)),
+    [runAfterSwitch],
+  );
 }
 
 /**
@@ -387,101 +421,9 @@ export function WorkspaceSwitchDeck({ children }: { children: ReactNode }) {
   if (!runtime) {
     return <View style={rnStyles.deck}>{children}</View>;
   }
-  return <SwitchDeck runtime={runtime}>{children}</SwitchDeck>;
-}
-
-function SwitchDeck({
-  runtime: { covering, spinnerOpacity },
-  children,
-}: {
-  runtime: SwitchControllerRuntime;
-  children: ReactNode;
-}) {
-  const deckProps = useAnimatedProps(
-    () => ({
-      pointerEvents: covering.value ? ("none" as const) : ("auto" as const),
-      accessibilityElementsHidden: covering.value,
-      importantForAccessibility: covering.value
-        ? ("no-hide-descendants" as const)
-        : ("auto" as const),
-    }),
-    null,
-    undefined,
-  );
-  const maskStyle = useAnimatedStyle(
-    () => ({
-      opacity: covering.value ? 1 : 0,
-      pointerEvents: covering.value ? ("auto" as const) : ("none" as const),
-    }),
-    [covering],
-  );
-  const maskProps = useAnimatedProps(
-    () => ({
-      accessibilityViewIsModal: covering.value,
-      accessibilityElementsHidden: !covering.value,
-      importantForAccessibility: covering.value
-        ? ("auto" as const)
-        : ("no-hide-descendants" as const),
-    }),
-    null,
-    undefined,
-  );
-  const indicatorStyle = useAnimatedStyle(
-    () => ({
-      opacity: spinnerOpacity.value,
-    }),
-    [spinnerOpacity],
-  );
-  const indicatorProps = useAnimatedProps(
-    () => ({
-      accessibilityElementsHidden: !spinnerOpacity.value,
-      importantForAccessibility: spinnerOpacity.value
-        ? ("auto" as const)
-        : ("no-hide-descendants" as const),
-    }),
-    null,
-    undefined,
-  );
-  // Keep Animated.View hosts on plain RN styles; Unistyles-generated styles on
-  // Reanimated nodes can crash when both mutate the same Fabric node on theme change.
-  // Keep the centered indicator mounted at a fixed parent/index with constant props so
-  // Android's ProgressBarContainerView never recreates its inner ProgressBar mid-wait.
-  return (
-    <View style={rnStyles.deck} collapsable={false}>
-      <Animated.View style={rnStyles.deck} animatedProps={deckProps} collapsable={false}>
-        {children}
-      </Animated.View>
-      <Animated.View
-        testID="workspace-switch-mask"
-        animatedProps={maskProps}
-        style={[rnStyles.overlay, maskStyle]}
-        collapsable={false}
-      >
-        <View style={styles.maskSurface} />
-      </Animated.View>
-      <Animated.View
-        testID="workspace-switch-indicator-host"
-        pointerEvents="none"
-        animatedProps={indicatorProps}
-        style={[rnStyles.overlay, indicatorStyle]}
-        collapsable={false}
-      >
-        <LoadingState testID="workspace-switch-indicator" />
-      </Animated.View>
-    </View>
-  );
+  return <SwitchCoverDeckView cover={runtime.cover}>{children}</SwitchCoverDeckView>;
 }
 
 const rnStyles = RNStyleSheet.create({
   deck: { flex: 1 },
-  overlay: {
-    ...RNStyleSheet.absoluteFill,
-  },
 });
-
-const styles = StyleSheet.create((theme) => ({
-  maskSurface: {
-    flex: 1,
-    backgroundColor: theme.colors.surface0,
-  },
-}));

@@ -1,5 +1,5 @@
 import { requireNativeModule } from "expo-modules-core";
-import type { ClaimedShortcut, HardwareKeyboardEvent } from "./hardware";
+import type { ClaimedShortcut, HardwareKeyboardEvent, ShortcutClaimPolicy } from "./hardware";
 interface HardwareKeyboardModule {
   getHardwareKeyboardPresent(): boolean;
   addListener(event: "onHardwareKeyboardPresenceChanged", handler: () => void): { remove(): void };
@@ -10,6 +10,12 @@ interface HardwareKeyboardModule {
   ): { remove(): void };
 }
 const module = requireNativeModule<HardwareKeyboardModule>("PaseoHardwareKeyboard");
+export const hardwareKeyboardClaimPolicy: ShortcutClaimPolicy = "typing-keys";
+export function subscribeHardwareKeyboardClaimedShortcuts(
+  _listener: (shortcuts: readonly ClaimedShortcut[]) => void,
+): () => void {
+  return () => {};
+}
 export function subscribeHardwareKeyboard(
   handler: (event: HardwareKeyboardEvent) => void,
 ): () => void {

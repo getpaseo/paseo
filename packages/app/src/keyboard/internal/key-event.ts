@@ -1,4 +1,4 @@
-import { parseChordString, type KeyCombo } from "../shortcut-string";
+import { parseChordString, resolveModifiers, type KeyCombo } from "../shortcut-string";
 
 /** What holds keyboard focus when a key is pressed. */
 export type KeyboardFocusScope =
@@ -65,7 +65,7 @@ function matchesKeyOrCode(combo: KeyCombo, event: KeyboardShortcutInput): boolea
     return event.code === combo.code;
   }
   const eventKey = event.key.toLowerCase();
-  if (eventKey === combo.key) return true;
+  if (eventKey === combo.key.toLowerCase()) return true;
   if (combo.shift === true && combo.shiftedKey !== undefined && eventKey === combo.shiftedKey) {
     return true;
   }
@@ -89,18 +89,9 @@ export function matchesCombo(
   event: KeyboardShortcutInput,
   isMac: boolean,
 ): boolean {
-  if (combo.mod) {
-    if (isMac) {
-      if (!event.metaKey) return false;
-      if (!!combo.ctrl !== event.ctrlKey) return false;
-    } else {
-      if (!event.ctrlKey) return false;
-      if (!!combo.meta !== event.metaKey) return false;
-    }
-  } else {
-    if (!!combo.meta !== event.metaKey) return false;
-    if (!!combo.ctrl !== event.ctrlKey) return false;
-  }
+  const { ctrl, meta } = resolveModifiers(combo, isMac);
+  if (meta !== event.metaKey) return false;
+  if (ctrl !== event.ctrlKey) return false;
   if (!!combo.alt !== event.altKey) return false;
   if (!!combo.shift !== event.shiftKey) return false;
   if (combo.repeat === false && event.repeat) return false;

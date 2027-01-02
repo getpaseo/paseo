@@ -26,6 +26,7 @@ export const AGENT_PAGES = [
   { slug: "muse-code", name: "Muse Code" },
   { slug: "antigravity", name: "Antigravity" },
   { slug: "mistral-vibe", name: "Mistral Vibe" },
+  { slug: "grok", name: "Grok Build" },
   { slug: "fx", name: "fx" },
   { slug: "hoplite", name: "Hoplite" },
   { slug: "copilot", name: "GitHub Copilot" },
@@ -59,7 +60,6 @@ export const AGENT_PAGES = [
   { slug: "vtcode", name: "VT Code" },
   { slug: "agoragentic", name: "Agoragentic" },
   { slug: "autohand", name: "Autohand Code" },
-  { slug: "grok", name: "Grok" },
 ] as const satisfies readonly AgentPageIdentity[];
 
 export type AgentPageSlug = (typeof AGENT_PAGES)[number]["slug"];

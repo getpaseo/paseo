@@ -8,13 +8,13 @@ const MAX_TRANSIENT_DETACHED_PANES = 2;
 
 const SETTINGS_DESTINATIONS = [
   "General",
-  "Hosts",
   "Appearance",
   "Sidebar",
   "Chat & panes",
   "Shortcuts",
   "Notifications",
   "About",
+  "Connection",
   "Providers",
   "Tools & prompts",
   "Projects",
@@ -22,7 +22,6 @@ const SETTINGS_DESTINATIONS = [
   "Voice",
   "Usage",
   "Terminals",
-  "Plugins",
   "Devices",
   "Daemon",
 ];

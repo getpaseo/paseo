@@ -24,6 +24,8 @@ import {
   openArchivedAgentFromMenu,
   openArchivedAgentsFromCommandCenter,
   openArchivedAgentsMenu,
+  reconnectWithFailingArchivedAgents,
+  reopenArchivedAgentsMenu,
   scrollArchivedAgentsUntil,
   searchArchivedAgents,
   seedArchivedAgents,
@@ -81,7 +83,11 @@ import {
   submitAgentChatAndExpectCwd,
 } from "../support/helpers/workspace-lifecycle";
 import { openArchivedWorkspaceFromSidebar } from "../support/helpers/workspace-recovery";
-import { getWorkspaceTabTestIds, openFilesPanel } from "../support/helpers/workspace-tabs";
+import {
+  getWorkspaceTabTestIds,
+  openFilesPanel,
+  waitForWorkspaceTabsVisible,
+} from "../support/helpers/workspace-tabs";
 import {
   waitForSidebarHydration,
   waitForWorkspaceInSidebar,
@@ -739,6 +745,36 @@ test.describe("Workspace archived agents", () => {
     });
   });
 
+  test("the list stays through a failed refresh and catches up on the retry", async ({ page }) => {
+    const nonce = randomUUID().slice(0, 6);
+    const workspace = { cwd: repo.path, workspaceId };
+    const [heron, otter] = await seedArchivedAgents(client, {
+      ...workspace,
+      titles: [`Heron ${nonce}`, `Otter ${nonce}`],
+    });
+    const gate = await installDaemonWebSocketGate(page);
+    await page.goto(buildHostWorkspaceRoute(getServerId(), workspaceId));
+    await waitForWorkspaceTabsVisible(page);
+    await openArchivedAgentsMenu(page);
+    await expectArchivedAgentsMenu(page, [otter.title, heron.title]);
+
+    const refresh = await reconnectWithFailingArchivedAgents(page, gate);
+
+    await test.step("the rows stay, with no load error", async () => {
+      await reopenArchivedAgentsMenu(page, [otter.title, heron.title]);
+      expect(await refresh.sawLoadError()).toBe(false);
+    });
+
+    await test.step("the retry brings in what was archived meanwhile", async () => {
+      const [marmot] = await seedArchivedAgents(client, {
+        ...workspace,
+        titles: [`Marmot ${nonce}`],
+      });
+      await refresh.recover();
+      await reopenArchivedAgentsMenu(page, [marmot.title, otter.title, heron.title]);
+    });
+  });
+
   test("subagents archived with their parent stay out of the list", async ({ page }) => {
     const nonce = randomUUID().slice(0, 6);
     const workspace = { cwd: repo.path, workspaceId };
@@ -759,6 +795,7 @@ test.describe("Workspace archived agents", () => {
     const roots = [parent, ...standalone.toReversed()].map((agent) => agent.title);
 
     await page.goto(buildHostWorkspaceRoute(getServerId(), workspaceId));
+    await waitForWorkspaceTabsVisible(page);
 
     await test.step("the menu fills its rows with agents that have no parent", async () => {
       await openArchivedAgentsMenu(page);

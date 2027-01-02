@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { useTranslation } from "react-i18next";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import {
   type DraftOptionsModel,
@@ -10,8 +9,7 @@ import {
   viewDraftOptions,
 } from "@/agent-controls/draft-options-model";
 import type { ComposerOptionControls } from "@/agent-controls/option-controls";
-import { useFetchQuery } from "@/data/query";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostQuery } from "@/data/host-query";
 import { mergeProviderPreferences, useFormPreferences } from "./use-form-preferences";
 
 /**
@@ -28,10 +26,11 @@ export function useDraftProviderOptions(input: {
   modelId: string | null | undefined;
   thinkingOptionId: string | null | undefined;
   initialOptions?: ProviderOptions;
+  /** Called before an explicit option edit is applied (e.g. to supersede a queued profile). */
+  onUserOptionEdit?: () => void;
   /** A staged switch owns its model, including its initial selection and remembered values. */
   model?: DraftOptionsModel;
 }) {
-  const { t } = useTranslation();
   const {
     serverId,
     provider,
@@ -41,21 +40,20 @@ export function useDraftProviderOptions(input: {
     modelId,
     thinkingOptionId,
     initialOptions,
+    onUserOptionEdit,
   } = input;
   const [formModel] = useState(() =>
     openDraftOptions({ provider, seed: initialOptions, currentProvider: getProvider }),
   );
   const model = input.model ?? formModel;
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
-  const client = useHostRuntimeClient(serverId ?? "");
-  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const { preferences, updatePreferences } = useFormPreferences();
   const normalizedCwd = cwd?.trim() || "";
   const persisted = preferences.providerPreferences?.[provider ?? ""]?.options;
 
   useEffect(() => {
-    if (model === formModel) model.observeProvider(provider);
-  }, [formModel, model, provider]);
+    if (model === formModel) model.observeProvider(getProvider());
+  }, [formModel, getProvider, model, provider]);
   useEffect(() => {
     if (model === formModel) model.setRemembered(persisted ?? {});
   }, [formModel, model, persisted]);
@@ -86,16 +84,17 @@ export function useDraftProviderOptions(input: {
     [model, requestKey, thinkingOptionId],
   );
 
-  const { data } = useFetchQuery({
+  const { data } = useHostQuery({
+    serverId,
     queryKey,
     dataShape: "value",
     staleTimeMs: 5 * 60 * 1000,
-    enabled: Boolean(serverId && client && isConnected && draftConfig),
-    queryFn: async () => {
-      if (!client || !draftConfig) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
+    enabled: Boolean(serverId && draftConfig),
+    read: async (hostClient) => {
+      if (!draftConfig) {
+        throw new Error("Missing provider controls request");
       }
-      const payload = await client.listProviderControls(draftConfig);
+      const payload = await hostClient.listProviderControls(draftConfig);
       if (payload.error) {
         throw new Error(payload.error);
       }
@@ -110,6 +109,7 @@ export function useDraftProviderOptions(input: {
   // An edit belongs to the provider the form has now, even before the render that shows it.
   const setOption = useCallback(
     (key: string, value: unknown) => {
+      onUserOptionEdit?.();
       model.setOption(key, value);
       const current = getProvider();
       if (!current) return;
@@ -123,7 +123,7 @@ export function useDraftProviderOptions(input: {
         console.warn("[useDraftProviderOptions] persist option preference failed", error);
       });
     },
-    [getProvider, model, updatePreferences],
+    [getProvider, model, onUserOptionEdit, updatePreferences],
   );
 
   const view = viewDraftOptions(state, { provider, requestKey });

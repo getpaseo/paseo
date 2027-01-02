@@ -4,7 +4,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { traceRuntimeClosure } from "./trace-daemon.mjs";
+import { getDaemonTraceAssetInputs } from "../packages/server/scripts/runtime-assets.mjs";
+import { listNativeFiles, traceRuntimeClosure } from "./trace-daemon.mjs";
 
 async function writeFixtureFile(root, relativePath, contents) {
   const filePath = path.join(root, relativePath);
@@ -219,6 +220,60 @@ test("fails loudly when a runtime dependency importer is never reached even if a
         return true;
       },
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("lists native runtime files recursively so nested conpty binaries are retained", async () => {
+  const nativeRoot = await mkdtemp(path.join(os.tmpdir(), "trace-daemon-native-"));
+  try {
+    await writeFixtureFile(nativeRoot, "conpty.node", "addon");
+    await writeFixtureFile(nativeRoot, "conpty/conpty.dll", "dll");
+    await writeFixtureFile(nativeRoot, "conpty/OpenConsole.exe", "exe");
+
+    const files = await listNativeFiles(nativeRoot);
+    const relative = files.map((file) => path.relative(nativeRoot, file).split(path.sep).join("/"));
+    assert.deepEqual(relative, ["conpty.node", "conpty/OpenConsole.exe", "conpty/conpty.dll"]);
+  } finally {
+    await rm(nativeRoot, { recursive: true, force: true });
+  }
+});
+
+test("server manifest trace inputs retain terminal worker, ghostty wasm, and OpenCode v2 state without static URL references", async () => {
+  const root = await createWorkspaceFixture();
+  try {
+    const expectedFiles = [
+      "packages/server/dist/server/skills/paseo/SKILL.md",
+      "packages/server/dist/server/builtin-plugins/demo/paseo-plugin.json",
+      "packages/server/dist/server/terminal-worker/terminal-worker.mjs",
+      "packages/server/dist/server/terminal-worker/shell-integration/zsh/.zshenv",
+      "packages/server/dist/server/terminal-worker/wasm/ghostty-vt.wasm",
+      "packages/server/dist/server/terminal-worker/wasm/ghostty-callbacks.wasm",
+      "packages/server/dist/server/terminal/shell-integration/zsh/.zshenv",
+      "packages/server/dist/server/terminal/ghostty-vt/wasm/ghostty-vt.wasm",
+      "packages/server/dist/server/terminal/ghostty-vt/wasm/ghostty-callbacks.wasm",
+      "packages/server/dist/server/terminal/terminal-ts-loader.mjs",
+      "packages/server/dist/server/server/speech/providers/local/sherpa/assets/silero_vad.onnx",
+      "packages/server/dist/server/server/agent/providers/opencode/bridge-plugin.bundle.mjs",
+      "packages/server/dist/server/server/agent/providers/opencode/v2/bridge-plugin.bundle.mjs",
+      "packages/server/dist/server/server/agent/providers/opencode/v2/state.mjs",
+      "packages/server/.env.example",
+    ];
+    for (const rel of expectedFiles) {
+      await writeFixtureFile(root, rel, `fixture:${rel}\n`);
+    }
+
+    const { files } = await traceRuntimeClosure({
+      repoRoot: root,
+      entries: ["packages/server/dist/exports.js"],
+      additionalInputs: getDaemonTraceAssetInputs(),
+    });
+    const traced = new Set(files);
+
+    for (const rel of expectedFiles) {
+      assert.ok(traced.has(rel), `expected manifest trace inputs to include ${rel}`);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -2,7 +2,7 @@ import type { DiffFileSection } from "./types";
 
 export interface VisibleDiffFileSections {
   files: DiffFileSection[];
-  sticky: { file: DiffFileSection; y: number } | null;
+  sticky: DiffFileSection | null;
 }
 
 export function diffInteractionWindowTop(scrollTop: number, viewportHeight: number): number {
@@ -19,6 +19,18 @@ export function diffMaterializationWindow(
     top: Math.max(0, windowTop - viewportHeight * 2),
     height: viewportHeight * 5,
   };
+}
+
+/**
+ * Where a file's header sits in the document: pinned at the viewport top on top of incoming
+ * headers until the next file reaches the top and swaps in.
+ */
+export function pinnedHeaderTop(
+  file: Pick<DiffFileSection, "top" | "bottom" | "headerHeight">,
+  scrollTop: number,
+): number {
+  "worklet";
+  return Math.max(file.top, Math.min(scrollTop, file.bottom));
 }
 
 export function resolveVisibleFileSections(input: {
@@ -39,13 +51,7 @@ export function resolveVisibleFileSections(input: {
     if (!file || file.top >= visibleBottom) break;
     files.push(file);
   }
-  const stickyFile = input.files[firstFileWhoseEndExceeds(input.files, input.scrollTop)] ?? null;
-  const sticky = stickyFile
-    ? {
-        file: stickyFile,
-        y: Math.min(0, stickyFile.bottom - input.scrollTop - stickyFile.headerHeight),
-      }
-    : null;
+  const sticky = input.files[firstFileWhoseEndExceeds(input.files, input.scrollTop)] ?? null;
   return { files, sticky };
 }
 

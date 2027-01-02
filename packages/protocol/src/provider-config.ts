@@ -54,10 +54,16 @@ export const ProviderProfileModelSchema = z.object({
   thinkingOptions: z.array(ProviderProfileThinkingOptionSchema).optional(),
 });
 
+export const DirectoryFieldValueSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("managed") }),
+  z.object({ mode: z.literal("custom"), path: z.string().trim().min(1) }),
+]);
+export type DirectoryFieldValue = Readonly<z.infer<typeof DirectoryFieldValueSchema>>;
+
 /** A field is shown only while the instance setting at `key` equals `equals` (any member of an array). */
 const ProviderConfigFieldVisibilitySchema = z.object({
   key: z.string(),
-  equals: JsonWireValueSchema,
+  equals: JsonWireValueSchema as z.ZodType<JsonValue | readonly JsonValue[]>,
 });
 
 const ProviderConfigFieldBase = {
@@ -72,6 +78,11 @@ const ProviderConfigFieldBase = {
  * (`safeParseSkippingUnknownVariants`), so new field types are additive.
  */
 export const ProviderConfigFieldSchema = z.discriminatedUnion("type", [
+  z.object({
+    ...ProviderConfigFieldBase,
+    type: z.literal("directory"),
+    required: z.boolean().optional(),
+  }),
   z.object({
     ...ProviderConfigFieldBase,
     type: z.enum(["text", "secret"]),
@@ -93,9 +104,94 @@ export const ProviderConfigFieldSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
+/** Saved values safe to show in provider settings. Defaults are applied separately. */
+export function publicProviderSettings<T>(
+  fields: readonly z.infer<typeof ProviderConfigFieldSchema>[],
+  stored: Readonly<Record<string, T>>,
+): Record<string, T> {
+  const keys = new Set(fields.map((field) => field.key));
+  for (const field of fields) {
+    if (field.type === "secret") keys.delete(field.key);
+  }
+  return Object.fromEntries(
+    Object.entries(stored).filter(([key, value]) => keys.has(key) && value !== undefined),
+  );
+}
+
+/**
+ * What each setting stands at: the stored value, else the field's declared default, else absent.
+ * Without a prototype, so a key named like an Object property reads as absent.
+ */
+export function effectiveProviderSettings(
+  fields: readonly z.infer<typeof ProviderConfigFieldSchema>[],
+  settings: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  return Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    Object.fromEntries(
+      fields.flatMap((field) =>
+        "default" in field && field.default !== undefined ? [[field.key, field.default]] : [],
+      ),
+    ),
+    settings,
+  );
+}
+
+function equalJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (
+    !a ||
+    !b ||
+    typeof a !== "object" ||
+    typeof b !== "object" ||
+    Array.isArray(a) !== Array.isArray(b)
+  ) {
+    return false;
+  }
+  return (
+    Object.keys(a).length === Object.keys(b).length &&
+    Object.entries(a).every(
+      ([key, value]) => Object.hasOwn(b, key) && equalJson(value, Reflect.get(b, key)),
+    )
+  );
+}
+
+/**
+ * The fields a form shows for these settings: those whose `visibleWhen` condition holds against the
+ * effective values. The daemon and the app both decide it here.
+ */
+export function visibleProviderConfigFields(
+  fields: readonly z.infer<typeof ProviderConfigFieldSchema>[],
+  settings: Readonly<Record<string, unknown>>,
+): z.infer<typeof ProviderConfigFieldSchema>[] {
+  const values = effectiveProviderSettings(fields, settings);
+  return fields.filter((field) => {
+    if (!field.visibleWhen) return true;
+    const expected = field.visibleWhen.equals;
+    const actual = values[field.visibleWhen.key];
+    return Array.isArray(expected)
+      ? expected.some((candidate) => equalJson(candidate, actual))
+      : equalJson(expected, actual);
+  });
+}
+
+/**
+ * The visible required secret fields with nothing stored. An instance cannot run while there is one.
+ */
+export function missingRequiredSecretFields(
+  fields: readonly z.infer<typeof ProviderConfigFieldSchema>[],
+  settings: Readonly<Record<string, unknown>>,
+  isStored: (key: string) => boolean,
+): z.infer<typeof ProviderConfigFieldSchema>[] {
+  return visibleProviderConfigFields(fields, settings).filter(
+    (field) => field.type === "secret" && field.required && !isStored(field.key),
+  );
+}
+
 /** What a client needs to render an instance's settings form. Carries no secret value. */
 export const ProviderInstanceSettingsSnapshotSchema = z.object({
   fields: z.array(ProviderConfigFieldSchema),
+  managedDirPath: z.string().optional(),
   /** Current non-secret values, keyed by field. */
   values: z.record(z.string(), JsonWireValueSchema),
   /** Whether each `secret` field has a stored value. */
@@ -118,8 +214,6 @@ export const ProviderOverrideSchema = z.object({
   paseoTools: ProviderPaseoToolsPolicySchema.optional(),
   enabled: z.boolean().optional(),
   order: z.number().optional(),
-  /** Give this instance its own directory under the daemon home. */
-  instanceDir: z.literal(true).optional(),
   /** Non-secret values for the fields the base provider declares. Secrets never live here. */
   instanceSettings: z.record(z.string(), JsonWireValueSchema).optional(),
 });

@@ -102,6 +102,49 @@ test("TLS guidance keeps port 80 from the bare endpoint", () => {
   expect(result.details).toContain("wss://example.test:80/ws");
 });
 
+test("a refused connection points at the endpoint and credentials", () => {
+  const result = buildDaemonConnectionCommandError({
+    target: { kind: "endpoint", host: "example.test:12345" },
+    error: new Error("connect ECONNREFUSED"),
+  });
+  expect(result.details).toContain("Check the selected endpoint and credentials");
+});
+
+test.each([
+  "connect EPERM /tmp/paseo/owner.sock",
+  "connect EACCES /tmp/paseo/owner.sock",
+  "EPERM: operation not permitted, open '/tmp/paseo/home/cli-client-id'",
+])("a process the system keeps from the daemon is not told to start one: %s", (message) => {
+  const target = { kind: "instance", home: "/tmp/paseo/home" } as const;
+  const result = buildDaemonConnectionCommandError({ target, error: new Error(message) });
+  expect(result.details).toBe(
+    "This process is not permitted to reach the daemon. If it runs in a sandbox, run the command outside it.",
+  );
+  // `paseo project` and `paseo auth` wrap the error a second time.
+  expect(buildDaemonConnectionCommandError({ target, error: result })).toEqual(result);
+});
+
+test.each(["EPERM", "EACCES"])(
+  "a structured %s error code gets permission advice without matching message text",
+  (code) => {
+    const target = { kind: "instance", home: "/tmp/paseo/home" } as const;
+    const error = Object.assign(new Error("operation not permitted"), { code });
+    const result = buildDaemonConnectionCommandError({ target, error });
+    expect(result.details).toBe(
+      "This process is not permitted to reach the daemon. If it runs in a sandbox, run the command outside it.",
+    );
+    expect(buildDaemonConnectionCommandError({ target, error: result })).toEqual(result);
+  },
+);
+
+test("a path that only mentions EPERM keeps the usual advice", () => {
+  const target = { kind: "instance", home: "/tmp/EPERM" } as const;
+  const error = new Error("connect ENOENT /tmp/EPERM/owner.sock");
+  const result = buildDaemonConnectionCommandError({ target, error });
+  expect(result.details).toBe('Start with: paseo daemon start --home "/tmp/EPERM"');
+  expect(buildDaemonConnectionCommandError({ target, error: result })).toEqual(result);
+});
+
 test("explicit network targets use the supplied password", () => {
   expect(resolveDaemonPassword("tcp://localhost:6767?password=explicit")).toBe("explicit");
 });

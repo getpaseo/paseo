@@ -2,15 +2,17 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -137,16 +139,24 @@ describe("desktop packaging", () => {
 
   it("uses the server skill catalog without a duplicate desktop resource", () => {
     const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
-    const serverPackage = readFileSync(join(packageRoot, "..", "server", "package.json"), "utf8");
-    const runtimeTrace = readFileSync(
-      join(packageRoot, "..", "..", "scripts", "trace-daemon.mjs"),
-      "utf8",
-    );
+    const repoSkillsDir = join(packageRoot, "..", "..", "skills");
+    const builtServerSkillsDir = join(packageRoot, "..", "server", "dist", "server", "skills");
 
     expect(config).not.toContain("from: ../../skills");
-    expect(serverPackage).toContain("fs.rmSync('dist/server/skills',{recursive:true,force:true})");
-    expect(serverPackage).toContain("fs.cpSync('../../skills','dist/server/skills'");
-    expect(runtimeTrace).toContain('"packages/server/dist/server/skills/**"');
+    expect(
+      existsSync(builtServerSkillsDir),
+      "expected built server skills directory (run npm run build:server first)",
+    ).toBe(true);
+
+    const listRelativeFiles = (rootDir: string): string[] =>
+      readdirSync(rootDir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => relative(rootDir, join(entry.parentPath, entry.name)).split(sep).join("/"))
+        .sort();
+
+    const expectedFiles = listRelativeFiles(repoSkillsDir);
+    expect(expectedFiles.length).toBeGreaterThan(0);
+    expect(listRelativeFiles(builtServerSkillsDir)).toEqual(expectedFiles);
   });
 
   it("registers Paseo agent links with the operating system", () => {
@@ -586,4 +596,69 @@ it("installs the Linux helper as root-owned 4755 regardless of root's namespace 
   expect(installer).toContain("chown root:root '/opt/${sanitizedProductName}/chrome-sandbox'");
   expect(installer).toContain("chmod 4755 '/opt/${sanitizedProductName}/chrome-sandbox'");
   expect(installer).not.toContain("chmod 0755");
+});
+
+it("prunes bundled Claude Agent SDK binaries whether hoisted or nested under @getpaseo/server", async () => {
+  const afterPack = requireFromTest("../../scripts/after-pack.js").default as (context: {
+    appOutDir: string;
+    electronPlatformName: string;
+    arch: number;
+  }) => Promise<void>;
+
+  const root = mkdtempSync(join(tmpdir(), "paseo-after-pack-claude-sdk-"));
+  try {
+    const appOutDir = join(root, "dist");
+    const unpackedNodeModules = join(
+      appOutDir,
+      "Paseo.app",
+      "Contents",
+      "Resources",
+      "app.asar.unpacked",
+      "node_modules",
+    );
+    const roots = [
+      unpackedNodeModules,
+      join(unpackedNodeModules, "@getpaseo", "server", "node_modules"),
+    ];
+
+    const fixtures = roots.map((moduleRoot) => {
+      const bundledDir = join(moduleRoot, "@anthropic-ai", "claude-agent-sdk-darwin-arm64");
+      const bundledBinary = join(bundledDir, "claude");
+      const foreignRipgrepDir = join(
+        moduleRoot,
+        "@anthropic-ai",
+        "claude-agent-sdk",
+        "vendor",
+        "ripgrep",
+        "x64-linux",
+      );
+      const foreignRipgrep = join(foreignRipgrepDir, "rg");
+      const keptRipgrep = join(
+        moduleRoot,
+        "@anthropic-ai",
+        "claude-agent-sdk",
+        "vendor",
+        "ripgrep",
+        "arm64-darwin",
+        "rg",
+      );
+      mkdirSync(dirname(bundledBinary), { recursive: true });
+      mkdirSync(dirname(foreignRipgrep), { recursive: true });
+      mkdirSync(dirname(keptRipgrep), { recursive: true });
+      writeFileSync(bundledBinary, "fake-claude-binary");
+      writeFileSync(foreignRipgrep, "foreign-rg");
+      writeFileSync(keptRipgrep, "kept-rg");
+      return { bundledDir, foreignRipgrepDir, keptRipgrep };
+    });
+
+    await afterPack({ appOutDir, electronPlatformName: "darwin", arch: 3 });
+
+    for (const { bundledDir, foreignRipgrepDir, keptRipgrep } of fixtures) {
+      expect(existsSync(bundledDir)).toBe(false);
+      expect(existsSync(foreignRipgrepDir)).toBe(false);
+      expect(existsSync(keptRipgrep)).toBe(true);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

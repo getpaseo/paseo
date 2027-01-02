@@ -21,7 +21,7 @@ const listing: PluginListing = {
     "zh-CN": { name: "项目工具", description: "整理项目记录" },
   },
   categories: [],
-  author: { github: "acme" },
+  author: { github: "acme", name: "Jane" },
   repository: { url: "https://github.com/acme/example" },
   artifact: { kind: "git", commit: "a".repeat(40) },
   media: [],
@@ -85,9 +85,19 @@ describe("matchesInstalledQuery", () => {
     expect(matchesInstalledQuery(plugin, undefined, "ko-KR", query)).toBe(true);
   });
 
+  it.each([
+    ["ko", "Listing name"],
+    ["ko-KR", "listing description"],
+    ["zh-CN", "Listing description"],
+  ])("still matches canonical English listing fields when localized for %s", (language, query) => {
+    expect(matchesInstalledQuery(plugin, listing, language, query)).toBe(true);
+  });
+
   it("does not match unrelated text or translations outside the active locale", () => {
     expect(matchesInstalledQuery(plugin, listing, "ko", "unrelated")).toBe(false);
+    expect(matchesInstalledQuery(plugin, listing, "ko", "Jane")).toBe(false);
     expect(matchesInstalledQuery(plugin, undefined, "ko", "작업 도구")).toBe(false);
+    expect(matchesInstalledQuery(plugin, listing, "ko", "项目工具")).toBe(false);
     expect(matchesInstalledQuery(plugin, listing, "en-US", "작업 도구")).toBe(false);
   });
 });

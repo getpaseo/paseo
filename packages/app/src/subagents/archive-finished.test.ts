@@ -5,6 +5,7 @@ import type { PaseoSubagentRow, ProviderSubagentRow } from "./select";
 function paseo(id: string, status: PaseoSubagentRow["status"] = "idle"): PaseoSubagentRow {
   return {
     kind: "paseo",
+    hasBusyDescendant: false,
     address: { serverId: "server-1", agentId: id },
     id,
     provider: "codex",
@@ -49,6 +50,7 @@ function managed(
     status,
     parentAgentId: "parent",
     archivedAt: null,
+    hasBusyDescendant: false,
     ...overrides,
   };
 }
@@ -638,44 +640,47 @@ describe("closed managed subagents", () => {
   });
 });
 
-it("keeps a child that waits on agents it started out of Archive finished, then rechecks before archiving", async () => {
-  const awaiting = { ...paseo("awaiting"), waitingOn: 1 };
-  const current = new Map([
-    ["awaiting", managed("awaiting", "idle", { waitingOn: 1 })],
-    ["done", managed("done")],
-  ]);
-  const archive = createArchiveFinishedSubagents([awaiting, paseo("done")], {
-    parentAgentId: "parent",
-    getManagedSubagent: ({ agentId }) => current.get(agentId),
-    archiveManagedSubagentsBatch: () => undefined,
-    whenManagedSubagentSettled: async () => undefined,
-    archiveProviderSubagents: async () => ({
-      archivedIds: [],
-      skippedIds: [],
-      dismissedIds: [],
-      failures: [],
-    }),
-  });
+it.each([{ waitingOn: 1 }, { hasBusyDescendant: true }])(
+  "excludes pending work %o and rechecks before archiving",
+  async (pending) => {
+    const awaiting = { ...paseo("awaiting"), ...pending };
+    const current = new Map([
+      ["awaiting", managed("awaiting", "idle", pending)],
+      ["done", managed("done")],
+    ]);
+    const archive = createArchiveFinishedSubagents([awaiting, paseo("done")], {
+      parentAgentId: "parent",
+      getManagedSubagent: ({ agentId }) => current.get(agentId),
+      archiveManagedSubagentsBatch: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: async () => ({
+        archivedIds: [],
+        skippedIds: [],
+        dismissedIds: [],
+        failures: [],
+      }),
+    });
 
-  expect(archive.getState().eligibleCount).toBe(1);
+    expect(archive.getState().eligibleCount).toBe(1);
 
-  const stale = createArchiveFinishedSubagents([paseo("done")], {
-    parentAgentId: "parent",
-    getManagedSubagent: () => managed("done", "idle", { waitingOn: 2 }),
-    archiveManagedSubagentsBatch: () => undefined,
-    whenManagedSubagentSettled: async () => undefined,
-    archiveProviderSubagents: async () => ({
-      archivedIds: [],
-      skippedIds: [],
-      dismissedIds: [],
-      failures: [],
-    }),
-  });
-  expect(await stale.archiveFinished()).toMatchObject({
-    archivedPaseoIds: [],
-    skippedPaseoIds: ["done"],
-  });
-});
+    const stale = createArchiveFinishedSubagents([paseo("done")], {
+      parentAgentId: "parent",
+      getManagedSubagent: () => managed("done", "idle", pending),
+      archiveManagedSubagentsBatch: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: async () => ({
+        archivedIds: [],
+        skippedIds: [],
+        dismissedIds: [],
+        failures: [],
+      }),
+    });
+    expect(await stale.archiveFinished()).toMatchObject({
+      archivedPaseoIds: [],
+      skippedPaseoIds: ["done"],
+    });
+  },
+);
 
 it("excludes live background work and rechecks it before dispatching batch archive", async () => {
   const active = { ...paseo("active"), backgroundWork: { count: 1 } };

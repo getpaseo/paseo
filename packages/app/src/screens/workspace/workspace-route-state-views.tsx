@@ -12,7 +12,6 @@ import { Button } from "@/components/ui/button";
 import { LoadingState } from "@/components/ui/loading-state";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { isWeb } from "@/constants/platform";
 import { useTimeAgo } from "@/hooks/use-time-ago";
 import { HostRefusalEmptyState } from "@/hosts/host-refusal-alert";
 import { formatConnectionStatus } from "@/utils/daemons";
@@ -21,9 +20,13 @@ import {
   loadingSwitchContent,
   useSwitchDestination,
   useSwitchDestinationReport,
+  type FirstContent,
 } from "@/mobile-panels/switch-cover";
 import { useSettingsCoversWorkspace } from "@/navigation/settings-presentation/covers-workspace";
-import { useEnterToUnarchive } from "@/screens/workspace/use-enter-to-unarchive";
+import {
+  showsEnterToUnarchiveHint,
+  useEnterToUnarchive,
+} from "@/screens/workspace/use-enter-to-unarchive";
 import type {
   GatedWorkspaceRouteState,
   WorkspaceLoadingSource,
@@ -32,7 +35,7 @@ import type {
 
 const ARCHIVED_GLYPH_SIZE = 40;
 const ARCHIVED_GLYPH_STROKE = 1.25;
-const ENTER_HINT = isWeb ? <Shortcut keys={["Enter"]} /> : undefined;
+const ENTER_HINT = showsEnterToUnarchiveHint ? <Shortcut keys={["Enter"]} /> : undefined;
 
 export interface WorkspaceRouteStateActions {
   onRetryHost: () => void;
@@ -114,6 +117,12 @@ function getWorkspaceHostStateTitle(
   return t("workspace.route.cannotReachHost", { hostName: state.hostName });
 }
 
+export function resolveWorkspaceLoadingSwitchContent(
+  waitingFor: WorkspaceLoadingSource,
+): FirstContent {
+  return loadingSwitchContent(waitingFor === "cache" ? "cache" : "host");
+}
+
 /**
  * The one loading state of a workspace, from the route waiting for its workspace to the content
  * waiting for its tabs. The launch splash stays up while the cache can still deliver; after that
@@ -123,10 +132,7 @@ export function WorkspaceLoading({ waitingFor }: { waitingFor: WorkspaceLoadingS
   const { t } = useTranslation();
   const switchDestination = useSwitchDestination();
   useNativeSplashHold(waitingFor === "cache");
-  useSwitchDestinationReport(
-    switchDestination,
-    loadingSwitchContent(waitingFor === "cache" ? "cache" : "host"),
-  );
+  useSwitchDestinationReport(switchDestination, resolveWorkspaceLoadingSwitchContent(waitingFor));
   if (waitingFor === "cache") {
     return <LoadingState testID="workspace-loading" />;
   }

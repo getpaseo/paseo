@@ -1,5 +1,6 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
+import { readFileStamp } from "../../../utils/file-stamp.js";
 import { isWebUrl } from "./tool-call-detail-primitives.js";
 import {
   createBoundedNdJsonStream,
@@ -11,7 +12,9 @@ import { assertChangesAreLive } from "../provider-options.js";
 import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -26,18 +29,20 @@ import type {
   WritableStream as NodeWritableStream,
 } from "node:stream/web";
 import {
-  ClientSideConnection,
+  client,
+  methods,
   PROTOCOL_VERSION,
   type AgentCapabilities as ACPAgentCapabilities,
   type Error as ACPError,
   type AnyMessage,
-  type Client as ACPClient,
   type ClientCapabilities as ACPClientCapabilities,
+  type ClientConnection,
   type ConfigOptionUpdate,
   type ContentBlock,
   type CreateTerminalRequest,
   type CurrentModeUpdate,
   type EnvVariable,
+  type InitializeRequest,
   type InitializeResponse,
   type KillTerminalRequest,
   type ListSessionsResponse,
@@ -46,15 +51,16 @@ import {
   type NewSessionResponse,
   type PermissionOption,
   type Plan,
+  type PromptRequest,
   type PromptResponse,
   type ReadTextFileRequest,
+  type ReleaseTerminalRequest,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
   type ResumeSessionResponse,
   type SessionConfigOption,
   type SessionInfoUpdate,
   type SessionMode,
-  type SessionModelState,
   type SessionNotification,
   type SessionUpdate,
   type TerminalOutputRequest,
@@ -65,7 +71,6 @@ import {
   type ToolCallStatus,
   type ToolCallUpdate,
   type ToolKind,
-  type Usage,
   type UsageUpdate,
   type WaitForTerminalExitRequest,
   type WriteTextFileRequest,
@@ -135,7 +140,9 @@ import {
   createProviderEnv,
   createProviderEnvSpec,
   resolveProviderLaunch,
+  type ProviderCommand,
   type ProviderRuntimeSettings,
+  type ResolvedProviderLaunch,
 } from "../provider-launch-config.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "./provider-runner.js";
@@ -154,6 +161,208 @@ import { withTimeout } from "../../../utils/promise-timeout.js";
 
 const ACP_AUTO_ACCEPT_FEATURE_ID = "auto_accept";
 
+interface AcpSessionUpdateSchema {
+  $defs?: {
+    SessionUpdate?: {
+      oneOf?: ReadonlyArray<{
+        properties?: {
+          sessionUpdate?: {
+            const?: unknown;
+          };
+        };
+      }>;
+    };
+  };
+}
+
+interface AcpSessionUpdateNotificationMessage {
+  jsonrpc: "2.0";
+  method: string;
+  params: unknown;
+}
+
+const LegacySessionModelSchema = z.object({
+  modelId: z.string(),
+  name: z.string(),
+  description: z.string().nullish(),
+  _meta: z.record(z.string(), z.unknown()).nullish(),
+});
+
+const LegacySessionModelStateSchema = z.object({
+  currentModelId: z.string(),
+  availableModels: z.array(LegacySessionModelSchema),
+  _meta: z.record(z.string(), z.unknown()).nullish(),
+});
+
+/**
+ * Legacy ACP 0.17 model state returned at runtime on session setup responses
+ * by providers that have not migrated to `configOptions`. SDK 2.x omits this
+ * from its stable TypeScript types.
+ */
+export type SessionModelState = z.infer<typeof LegacySessionModelStateSchema>;
+
+/**
+ * Legacy ACP 0.17 usage summary returned at runtime on `PromptResponse.usage`.
+ * SDK 2.x omits this from its stable TypeScript types.
+ */
+export interface Usage {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  totalTokens?: number | null;
+  cachedReadTokens?: number | null;
+  cachedWriteTokens?: number | null;
+  thoughtTokens?: number | null;
+  [key: string]: unknown;
+}
+
+interface ACPClientHandlers {
+  requestPermission(
+    params: RequestPermissionRequest,
+    signal?: AbortSignal,
+  ): Promise<RequestPermissionResponse>;
+  sessionUpdate(params: SessionNotification): Promise<void>;
+  extNotification?(method: string, params: Record<string, unknown>): Promise<void>;
+  unknownSessionUpdate?(params: unknown): void;
+  readTextFile?(params: ReadTextFileRequest): Promise<{ content: string }>;
+  writeTextFile?(params: WriteTextFileRequest): Promise<Record<string, never>>;
+  createTerminal?(params: CreateTerminalRequest): Promise<{ terminalId: string }>;
+  terminalOutput?(params: TerminalOutputRequest): Promise<TerminalOutputResponse>;
+  waitForTerminalExit?(params: WaitForTerminalExitRequest): Promise<TerminalExit>;
+  releaseTerminal?(params: ReleaseTerminalRequest): Promise<void>;
+  killTerminal?(params: KillTerminalRequest): Promise<Record<string, never>>;
+}
+
+const UNKNOWN_SESSION_UPDATE_METHOD = "$paseo/unknown_session_update";
+const require = createRequire(import.meta.url);
+
+function readKnownSessionUpdates(): ReadonlySet<string> {
+  const schema =
+    require("@agentclientprotocol/sdk/schema/v1/schema.json") as AcpSessionUpdateSchema;
+  const updates = new Set<string>();
+  for (const variant of schema.$defs?.SessionUpdate?.oneOf ?? []) {
+    const tag = variant.properties?.sessionUpdate?.const;
+    if (typeof tag === "string") updates.add(tag);
+  }
+  if (updates.size === 0) {
+    throw new Error("ACP schema.json did not define any SessionUpdate variants");
+  }
+  return updates;
+}
+
+// SDK 2.x validates session/update against a closed union in SessionUpdateRouter.
+// Rewrite unknown variants in-band so they bypass that router in FIFO wire order
+// without throwing -32602 or logging console.error.
+const KNOWN_SESSION_UPDATES: ReadonlySet<string> = readKnownSessionUpdates();
+
+function isSessionUpdateNotification(
+  message: unknown,
+): message is AcpSessionUpdateNotificationMessage {
+  if (!isRecord(message)) return false;
+  return !("id" in message) && message.method === methods.client.session.update;
+}
+
+function isUnknownSessionUpdateTag(params: unknown): boolean {
+  if (!isRecord(params)) return false;
+  const update = params.update;
+  if (!isRecord(update)) return false;
+  const tag = update.sessionUpdate;
+  return typeof tag === "string" && !KNOWN_SESSION_UPDATES.has(tag);
+}
+
+function bypassUnknownSessionUpdates(stream: ACPStream): ACPStream {
+  return {
+    writable: stream.writable,
+    readable: stream.readable.pipeThrough(
+      // highWaterMark: 0 keeps transform() strictly 1-for-1 with the SDK's reader loop
+      // so unknown session/update frames stay in exact FIFO wire order.
+      new TransformStream<AnyMessage, AnyMessage>(
+        {
+          transform(message, controller) {
+            if (isSessionUpdateNotification(message) && isUnknownSessionUpdateTag(message.params)) {
+              controller.enqueue({ ...message, method: UNKNOWN_SESSION_UPDATE_METHOD });
+              return;
+            }
+            controller.enqueue(message);
+          },
+        },
+        undefined,
+        { highWaterMark: 0 },
+      ),
+    ),
+  };
+}
+
+function connectACPClient(stream: ACPStream, handlers: ACPClientHandlers): ClientConnection {
+  const app = client()
+    .onRequest(methods.client.session.requestPermission, ({ params, signal }) =>
+      handlers.requestPermission(params, signal),
+    )
+    .onNotification(methods.client.session.update, ({ params }) => handlers.sessionUpdate(params))
+    .onNotification(
+      UNKNOWN_SESSION_UPDATE_METHOD,
+      (params) => params,
+      ({ params }) => {
+        handlers.unknownSessionUpdate?.(params);
+      },
+    )
+    .onNotification("*", ({ method, params }) =>
+      handlers.extNotification?.(method, isRecord(params) ? params : {}),
+    );
+
+  if (handlers.readTextFile) {
+    const readTextFile = handlers.readTextFile.bind(handlers);
+    app.onRequest(methods.client.fs.readTextFile, ({ params }) => readTextFile(params));
+  }
+  if (handlers.writeTextFile) {
+    const writeTextFile = handlers.writeTextFile.bind(handlers);
+    app.onRequest(methods.client.fs.writeTextFile, ({ params }) => writeTextFile(params));
+  }
+  if (handlers.createTerminal) {
+    const createTerminal = handlers.createTerminal.bind(handlers);
+    app.onRequest(methods.client.terminal.create, ({ params }) => createTerminal(params));
+  }
+  if (handlers.terminalOutput) {
+    const terminalOutput = handlers.terminalOutput.bind(handlers);
+    app.onRequest(methods.client.terminal.output, ({ params }) => terminalOutput(params));
+  }
+  if (handlers.waitForTerminalExit) {
+    const waitForTerminalExit = handlers.waitForTerminalExit.bind(handlers);
+    app.onRequest(methods.client.terminal.waitForExit, ({ params }) => waitForTerminalExit(params));
+  }
+  if (handlers.releaseTerminal) {
+    const releaseTerminal = handlers.releaseTerminal.bind(handlers);
+    app.onRequest(methods.client.terminal.release, ({ params }) => releaseTerminal(params));
+  }
+  if (handlers.killTerminal) {
+    const killTerminal = handlers.killTerminal.bind(handlers);
+    app.onRequest(methods.client.terminal.kill, ({ params }) => killTerminal(params));
+  }
+
+  return app.connect(bypassUnknownSessionUpdates(stream));
+}
+
+function readFiniteTokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function readPromptUsage(response: PromptResponse): Usage | undefined {
+  const usage = (response as { usage?: unknown }).usage;
+  if (!isRecord(usage)) return undefined;
+  const inputTokens = readFiniteTokenCount(usage.inputTokens);
+  const outputTokens = readFiniteTokenCount(usage.outputTokens);
+  const cachedReadTokens = readFiniteTokenCount(usage.cachedReadTokens);
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
+  };
+}
+
+function readSessionModels(models: unknown): SessionModelState | null {
+  const parsed = LegacySessionModelStateSchema.safeParse(models);
+  return parsed.success ? parsed.data : null;
+}
+
 function assertChildWithPipes(
   child: ChildProcess,
 ): asserts child is ChildProcessWithoutNullStreams {
@@ -162,9 +371,10 @@ function assertChildWithPipes(
   }
 }
 
-// Watch process failures as well as spawn errors: the SDK leaves initialize
-// pending when the child exits without replying. `close` waits for stderr to
-// drain, so the failure includes the launcher's diagnostic.
+// Watch process failures as well as spawn errors: SDK 0.17 left initialize
+// pending on EOF, while SDK 2.x rejects with a generic closed error before
+// `close` drains stderr. Wait for `close` on transport close so the failure
+// includes the launcher's diagnostic.
 function rejectOnProcessFailure(child: ChildProcess, stderrChunks: string[]): Promise<never> {
   return new Promise<never>((_, reject) => {
     child.once("error", (error) => {
@@ -183,6 +393,26 @@ function rejectOnProcessFailure(child: ChildProcess, stderrChunks: string[]): Pr
       );
     });
   });
+}
+
+function awaitInitializeResponse({
+  initialize,
+  signal,
+  processError,
+  timeout,
+}: {
+  initialize: Promise<InitializeResponse>;
+  signal: AbortSignal;
+  processError: Promise<never>;
+  timeout?: Promise<never> | null;
+}): Promise<InitializeResponse> {
+  const initializeOrProcessError = initialize.catch((error: unknown) => {
+    if (signal.aborted && !isACPError(error)) {
+      return processError;
+    }
+    throw error;
+  });
+  return Promise.race([initializeOrProcessError, processError, ...(timeout ? [timeout] : [])]);
 }
 
 function describeACPDisconnect(
@@ -273,6 +503,17 @@ function toACPRequestError(error: unknown): Error {
     return error instanceof Error ? error : new Error(String(error));
   }
   return new ACPRequestError(error);
+}
+
+async function resolveACPLaunch(
+  commandConfig: ProviderCommand | undefined,
+  [defaultBinary, ...defaultArgs]: [string, ...string[]],
+): Promise<ResolvedProviderLaunch> {
+  const launch = await resolveProviderLaunch({ commandConfig, defaultBinary });
+  if (launch.source === "override") {
+    return launch;
+  }
+  return { ...launch, args: [...launch.args, ...defaultArgs] };
 }
 
 function resolveTerminalCommand(
@@ -459,7 +700,7 @@ export type ACPExtensionCommandsParser = (
  * the catalog plumbing.
  */
 export interface ACPCatalogModelResolverContext {
-  connection: Pick<ClientSideConnection, "setSessionConfigOption" | "extMethod">;
+  connection: Pick<ClientConnection, "agent">;
   sessionId: string;
   models: AgentModelDefinition[];
   configOptions: SessionConfigOption[] | null | undefined;
@@ -477,6 +718,25 @@ export interface ACPCatalogModelResolverContext {
 export type ACPCatalogModelResolver = (
   context: ACPCatalogModelResolverContext,
 ) => Promise<AgentModelDefinition[]>;
+
+async function checkACPLaunch(
+  runtimeSettings: ProviderRuntimeSettings | undefined,
+  defaultCommand: [string, ...string[]],
+  launchEnv?: Record<string, string>,
+) {
+  const launch = await resolveACPLaunch(runtimeSettings?.command, defaultCommand);
+  const availability = await checkProviderLaunchAvailable({
+    ...launch,
+    env: createProviderEnv({ runtimeSettings, overlays: [launchEnv] }),
+  });
+  return {
+    launch,
+    availability,
+    command: availability.available ? (availability.resolvedPath ?? launch.command) : undefined,
+  };
+}
+
+export type ACPProcessSpawner = typeof spawnProcess;
 
 interface ACPAgentClientOptions {
   provider: string;
@@ -501,7 +761,7 @@ interface ACPAgentClientOptions {
   selectInitialModelExplicitly?: boolean;
   beforeModeWriter?: (context: ACPProviderModeWriterContext) => Promise<ACPBeforeModeWriteResult>;
   thinkingOptionWriter?: (
-    connection: ClientSideConnection,
+    connection: ClientConnection,
     sessionId: string,
     thinkingOptionId: string,
   ) => Promise<void>;
@@ -512,6 +772,7 @@ interface ACPAgentClientOptions {
   interruptGraceMs?: number;
   interruptKillGraceMs?: number;
   terminateProcess?: ProcessTerminator;
+  spawnProcess?: ACPProcessSpawner;
   now?: () => number;
 }
 
@@ -536,7 +797,7 @@ interface ACPAgentSessionOptions {
   selectInitialModelExplicitly?: boolean;
   beforeModeWriter?: (context: ACPProviderModeWriterContext) => Promise<ACPBeforeModeWriteResult>;
   thinkingOptionWriter?: (
-    connection: ClientSideConnection,
+    connection: ClientConnection,
     sessionId: string,
     thinkingOptionId: string,
   ) => Promise<void>;
@@ -554,11 +815,12 @@ interface ACPAgentSessionOptions {
   interruptGraceMs?: number;
   interruptKillGraceMs?: number;
   terminateProcess?: ProcessTerminator;
+  spawnProcess?: ACPProcessSpawner;
 }
 
 export interface SpawnedACPProcess {
   child: ChildProcessWithoutNullStreams;
-  connection: ClientSideConnection;
+  connection: ClientConnection;
   initialize: InitializeResponse;
   stderrChunks?: string[];
 }
@@ -571,7 +833,7 @@ type UninitializedACPProcess = Omit<ACPProbeProcess, "initialize"> & {
 interface ACPProcessTransport {
   child: ChildProcessWithoutNullStreams;
   ownsProcessGroup?: boolean;
-  connection: ClientSideConnection;
+  connection: ClientConnection;
   stderrChunks: string[];
   spawnReady: Promise<void>;
   processError: Promise<never>;
@@ -676,8 +938,10 @@ interface PendingPermission {
   options: PermissionOption[];
   resolve: (response: RequestPermissionResponse) => void;
   reject: (error: Error) => void;
+  ownerSessionId: string;
   turnId: string | null;
   toolCallId: string;
+  cleanup?: () => void;
 }
 
 interface PendingUserMessage {
@@ -685,7 +949,13 @@ interface PendingUserMessage {
   messageId?: string;
 }
 
-export type SessionStateResponse = NewSessionResponse | LoadSessionResponse | ResumeSessionResponse;
+export type SessionStateResponse = (
+  | NewSessionResponse
+  | LoadSessionResponse
+  | ResumeSessionResponse
+) & {
+  models?: SessionModelState | null;
+};
 
 interface TerminalExit {
   exitCode?: number | null;
@@ -751,7 +1021,7 @@ interface ACPModelSelection {
 }
 
 export interface ACPProviderModeWriterContext {
-  connection: ClientSideConnection;
+  connection: ClientConnection;
   sessionId: string;
   requestedModeId: string;
   currentModeId: string | null;
@@ -925,6 +1195,25 @@ const ACPModelReasoningSchema = z.object({
   thinking_levels: z.array(z.string().min(1)).optional(),
 });
 
+const ACPEffortOptionsSchema = z.array(z.object({ value: z.string().min(1), name: z.string() }));
+
+function deriveEffortOptions(
+  input: unknown,
+  session: ACPModelThinking,
+): ACPReasoningEffort[] | undefined {
+  const { data: options } = ACPEffortOptionsSchema.safeParse(input);
+  if (!options?.length) return undefined;
+  const efforts: ACPReasoningEffort[] = options.map(({ value, name }) => ({
+    id: value,
+    label: name,
+  }));
+  const enabled = session.thinkingOptions?.find((option) => option.id === "enabled");
+  if (enabled && !efforts.some((effort) => effort.id === enabled.id)) {
+    efforts.push({ id: enabled.id, label: enabled.label, description: enabled.description });
+  }
+  return efforts;
+}
+
 function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
@@ -957,7 +1246,8 @@ function deriveACPModelThinking(input: {
   const { supportsReasoningEffort, reasoningEffort, thinking_levels } = parsed.data;
   const reasoningEfforts: ACPReasoningEffort[] | undefined =
     parsed.data.reasoningEfforts ??
-    thinking_levels?.map((level) => ({ id: level, label: capitalize(level) }));
+    thinking_levels?.map((level) => ({ id: level, label: capitalize(level) })) ??
+    deriveEffortOptions(metadata?.effortOptions, sessionThinking);
   if (supportsReasoningEffort === false || reasoningEfforts?.length === 0) {
     return NO_THINKING;
   }
@@ -1119,7 +1409,7 @@ export class ACPAgentClient implements AgentClient {
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPBeforeModeWriteResult>;
   private readonly thinkingOptionWriter?: (
-    connection: ClientSideConnection,
+    connection: ClientConnection,
     sessionId: string,
     thinkingOptionId: string,
   ) => Promise<void>;
@@ -1131,11 +1421,13 @@ export class ACPAgentClient implements AgentClient {
   private readonly importPromptCache = new Map<string, ACPImportPromptCacheEntry>();
   private readonly now: () => number;
   protected readonly terminateProcess: ProcessTerminator;
+  private readonly spawnChildProcess: ACPProcessSpawner;
 
   constructor(options: ACPAgentClientOptions) {
     this.provider = options.provider;
     this.usageProvider = options.usageProvider;
     this.terminateProcess = options.terminateProcess ?? terminateWithTreeKill;
+    this.spawnChildProcess = options.spawnProcess ?? spawnProcess;
     this.capabilities = {
       supportsAppendSystemPrompt: false,
       ...(options.capabilities ?? DEFAULT_ACP_CAPABILITIES),
@@ -1218,6 +1510,7 @@ export class ACPAgentClient implements AgentClient {
         interruptGraceMs: this.interruptGraceMs,
         interruptKillGraceMs: this.interruptKillGraceMs,
         terminateProcess: this.terminateProcess,
+        spawnProcess: this.spawnChildProcess,
       },
     );
     await session.initializeNewSession();
@@ -1273,6 +1566,7 @@ export class ACPAgentClient implements AgentClient {
       interruptGraceMs: this.interruptGraceMs,
       interruptKillGraceMs: this.interruptKillGraceMs,
       terminateProcess: this.terminateProcess,
+      spawnProcess: this.spawnChildProcess,
     });
     await session.initializeResumedSession();
     return session;
@@ -1328,7 +1622,7 @@ export class ACPAgentClient implements AgentClient {
       );
       probe = initializedProbe;
       probeSessionPromise = this.runACPRequest(() =>
-        initializedProbe.connection.newSession({
+        initializedProbe.connection.agent.request(methods.agent.session.new, {
           cwd,
           mcpServers: [],
         }),
@@ -1389,7 +1683,7 @@ export class ACPAgentClient implements AgentClient {
     let probeSessionId: string | null = null;
     try {
       const response = await this.runACPRequest(() =>
-        probe.connection.newSession({
+        probe.connection.agent.request(methods.agent.session.new, {
           cwd: config.cwd,
           mcpServers: [],
         }),
@@ -1459,7 +1753,10 @@ export class ACPAgentClient implements AgentClient {
       const page: ListSessionsResponse = await raceProviderRefreshAbort(
         signal,
         this.runACPRequest(() =>
-          probe.connection.listSessions(acpSessionListRequest(cursor, options?.cwd)),
+          probe.connection.agent.request(
+            methods.agent.session.list,
+            acpSessionListRequest(cursor, options?.cwd),
+          ),
         ),
       );
       for (const session of page.sessions) {
@@ -1535,7 +1832,7 @@ export class ACPAgentClient implements AgentClient {
         raceProviderRefreshAbort(
           signal,
           this.runACPRequest(() =>
-            probe.connection.loadSession({
+            probe.connection.agent.request(methods.agent.session.load, {
               sessionId: session.sessionId,
               cwd: session.cwd,
               mcpServers: [],
@@ -1577,7 +1874,10 @@ export class ACPAgentClient implements AgentClient {
     const closeTimeoutMs = Math.min(ACP_PROBE_CLOSE_TIMEOUT_MS, remainingMs);
     try {
       await withTimeout(
-        raceProviderRefreshAbort(signal, probe.connection.unstable_closeSession({ sessionId })),
+        raceProviderRefreshAbort(
+          signal,
+          probe.connection.agent.request(methods.agent.session.close, { sessionId }),
+        ),
         closeTimeoutMs,
         `ACP loaded session/close timed out after ${closeTimeoutMs}ms`,
       );
@@ -1611,17 +1911,10 @@ export class ACPAgentClient implements AgentClient {
     let command: string;
     let args: string[];
     try {
-      const prefix = await resolveProviderLaunch({
-        commandConfig: this.runtimeSettings?.command,
-        defaultBinary: this.defaultCommand[0],
-      });
-      const resolvedArgs =
-        prefix.source === "override"
-          ? prefix.args
-          : [...prefix.args, ...this.defaultCommand.slice(1)];
+      const launch = await resolveACPLaunch(this.runtimeSettings?.command, this.defaultCommand);
       const availability = await checkProviderLaunchAvailable(
         {
-          ...prefix,
+          ...launch,
           env,
         },
         undefined,
@@ -1629,8 +1922,8 @@ export class ACPAgentClient implements AgentClient {
       );
       command = availability.resolvedPath
         ? path.resolve(availability.resolvedPath)
-        : `unresolved:${prefix.command}`;
-      args = resolvedArgs;
+        : `unresolved:${launch.command}`;
+      args = launch.args;
     } catch {
       command = `unresolved:${this.defaultCommand[0]}`;
       args = this.defaultCommand.slice(1);
@@ -1656,8 +1949,7 @@ export class ACPAgentClient implements AgentClient {
         { probe: false },
       );
       if (!availability.resolvedPath) return undefined;
-      const info = await fs.stat(path.resolve(availability.resolvedPath));
-      return `${info.mtimeMs}:${info.size}`;
+      return await readFileStamp(path.resolve(availability.resolvedPath));
     } catch {
       return undefined;
     }
@@ -1678,7 +1970,7 @@ export class ACPAgentClient implements AgentClient {
       initializeTimeoutMs?: number;
       providerOptions?: Record<string, unknown>;
       onSpawned?: (probe: UninitializedACPProcess) => void;
-      client?: ACPClient;
+      client?: ACPClientHandlers;
       signal?: AbortSignal;
       deferCleanupOnError?: boolean;
       ownsProcessGroup?: boolean;
@@ -1755,12 +2047,12 @@ export class ACPAgentClient implements AgentClient {
 
   protected async spawnTransport(
     launchEnv?: Record<string, string>,
-    client: ACPClient = this.buildProbeClient(),
+    clientHandlers: ACPClientHandlers = this.buildProbeClient(),
     ownsProcessGroup = false,
   ): Promise<ACPProcessTransport> {
-    const { command, args } = await this.resolveLaunchCommand();
+    const { command, args } = await this.resolveLaunchCommand(launchEnv);
     const detached = ownsProcessGroup && process.platform !== "win32";
-    const child = spawnProcess(command, args, {
+    const child = this.spawnChildProcess(command, args, {
       cwd: process.cwd(),
       detached,
       ...createProviderEnvSpec({
@@ -1801,7 +2093,7 @@ export class ACPAgentClient implements AgentClient {
         },
       },
     );
-    const connection = new ClientSideConnection(() => client, stream);
+    const connection = connectACPClient(stream, clientHandlers);
 
     return {
       child,
@@ -1839,19 +2131,21 @@ export class ACPAgentClient implements AgentClient {
       : null;
 
     try {
+      const initRequest: InitializeRequest = {
+        protocolVersion: PROTOCOL_VERSION,
+        clientCapabilities: buildACPClientCapabilities(
+          this.clientCapabilityMeta,
+          clientCapabilities ?? this.clientCapabilities,
+        ),
+        clientInfo: resolveAcpClientInfo(),
+      };
       return await this.runACPRequest(() =>
-        Promise.race([
-          transport.connection.initialize({
-            protocolVersion: PROTOCOL_VERSION,
-            clientCapabilities: buildACPClientCapabilities(
-              this.clientCapabilityMeta,
-              clientCapabilities ?? this.clientCapabilities,
-            ),
-            clientInfo: resolveAcpClientInfo(),
-          }),
-          transport.processError,
-          ...(initializeTimeoutPromise ? [initializeTimeoutPromise] : []),
-        ]),
+        awaitInitializeResponse({
+          initialize: transport.connection.agent.request(methods.agent.initialize, initRequest),
+          signal: transport.connection.signal,
+          processError: transport.processError,
+          timeout: initializeTimeoutPromise,
+        }),
       );
     } finally {
       if (timeout) {
@@ -1862,7 +2156,7 @@ export class ACPAgentClient implements AgentClient {
 
   protected buildProbeClient(
     onSessionUpdate?: (params: SessionNotification) => void | Promise<void>,
-  ): ACPClient {
+  ): ACPClientHandlers {
     return {
       async requestPermission(): Promise<RequestPermissionResponse> {
         return { outcome: { outcome: "cancelled" } };
@@ -1894,7 +2188,7 @@ export class ACPAgentClient implements AgentClient {
     try {
       if (sessionId && probe.initialize?.agentCapabilities?.sessionCapabilities?.close) {
         await withTimeout(
-          probe.connection.unstable_closeSession({ sessionId }),
+          probe.connection.agent.request(methods.agent.session.close, { sessionId }),
           ACP_PROBE_CLOSE_TIMEOUT_MS,
           `ACP probe session/close timed out after ${ACP_PROBE_CLOSE_TIMEOUT_MS}ms`,
         );
@@ -1969,7 +2263,7 @@ export class ACPAgentClient implements AgentClient {
       try {
         const response = await withTimeout(
           this.runACPRequest(() =>
-            activeTransport.connection.newSession({
+            activeTransport.connection.agent.request(methods.agent.session.new, {
               cwd,
               mcpServers: [],
             }),
@@ -2033,36 +2327,32 @@ export class ACPAgentClient implements AgentClient {
     }
   }
 
-  protected async resolveLaunchCommand(): Promise<{ command: string; args: string[] }> {
-    const prefix = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
-      defaultBinary: this.defaultCommand[0],
-    });
-    const availability = await checkProviderLaunchAvailable(prefix);
-    if (!availability.available) {
-      const message = `${this.provider} command '${prefix.command}' not found`;
-      if (prefix.source === "override") {
-        throw new Error(message);
-      }
-      throw await defaultProviderExecutableError(prefix.command, message);
+  protected checkLaunch(launchEnv?: Record<string, string>) {
+    return checkACPLaunch(this.runtimeSettings, this.defaultCommand, launchEnv);
+  }
+
+  private async resolveLaunchCommand(launchEnv?: Record<string, string>) {
+    const { launch, command } = await this.checkLaunch(launchEnv);
+    if (!command) {
+      throw await this.missingCommandError(launch);
     }
-    return {
-      command: prefix.command,
-      args: [...prefix.args, ...this.defaultCommand.slice(1)],
-    };
+    return { command, args: launch.args };
+  }
+
+  protected async missingCommandError(launch: ResolvedProviderLaunch): Promise<Error> {
+    const message = `${this.provider} command '${launch.command}' not found`;
+    return launch.source === "override"
+      ? new Error(message)
+      : defaultProviderExecutableError(launch.command, message);
   }
 
   async resolveUsageLaunch(): Promise<ProviderLaunch | undefined> {
-    const prefix = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
-      defaultBinary: this.defaultCommand[0],
-    });
-    const args =
-      prefix.source === "override"
-        ? prefix.args
-        : [...prefix.args, ...this.defaultCommand.slice(1)];
+    const { command, args } = await resolveACPLaunch(
+      this.runtimeSettings?.command,
+      this.defaultCommand,
+    );
     return {
-      command: prefix.command,
+      command,
       args,
       env: createProviderEnv({ baseEnv: process.env, runtimeSettings: this.runtimeSettings }),
     };
@@ -2075,9 +2365,13 @@ export class ACPAgentClient implements AgentClient {
   }
 
   protected transformSessionResponse(response: SessionStateResponse): SessionStateResponse {
+    const normalized: SessionStateResponse = {
+      ...response,
+      models: readSessionModels(response.models),
+    };
     const transformed = this.sessionResponseTransformer
-      ? this.sessionResponseTransformer(response)
-      : response;
+      ? this.sessionResponseTransformer(normalized)
+      : normalized;
     if (!this.configOptionsTransformer || !transformed.configOptions) {
       return transformed;
     }
@@ -2088,7 +2382,7 @@ export class ACPAgentClient implements AgentClient {
   }
 }
 
-export class ACPAgentSession implements AgentSession, ACPClient {
+export class ACPAgentSession implements AgentSession, ACPClientHandlers {
   readonly provider: string;
   private readonly baseCapabilities: AgentCapabilityFlags;
 
@@ -2117,7 +2411,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPBeforeModeWriteResult>;
   private readonly thinkingOptionWriter?: (
-    connection: ClientSideConnection,
+    connection: ClientConnection,
     sessionId: string,
     thinkingOptionId: string,
   ) => Promise<void>;
@@ -2139,7 +2433,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private readonly config: AgentSessionConfig;
   private child: ChildProcessWithoutNullStreams | null = null;
-  private connection: ClientSideConnection | null = null;
+  private connection: ClientConnection | null = null;
   private agentCapabilities: ACPAgentCapabilities | null = null;
   private sessionId: string | null = null;
   private readonly earlySessionUpdates: SessionNotification[] = [];
@@ -2184,12 +2478,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private readonly interruptGraceMs: number;
   private readonly interruptKillGraceMs: number;
   private readonly terminateProcess: ProcessTerminator;
+  private readonly spawnChildProcess: ACPProcessSpawner;
 
   constructor(config: AgentSessionConfig, options: ACPAgentSessionOptions) {
     this.provider = options.provider;
     this.interruptGraceMs = options.interruptGraceMs ?? ACP_INTERRUPT_GRACE_MS;
     this.interruptKillGraceMs = options.interruptKillGraceMs ?? ACP_INTERRUPT_KILL_GRACE_MS;
     this.terminateProcess = options.terminateProcess ?? terminateWithTreeKill;
+    this.spawnChildProcess = options.spawnProcess ?? spawnProcess;
     this.baseCapabilities = { ...options.capabilities };
     this.logger = options.logger.child({ module: "agent", provider: options.provider });
     this.runtimeSettings = options.runtimeSettings;
@@ -2264,7 +2560,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.agentCapabilities = spawned.initialize.agentCapabilities ?? null;
 
       const response = await this.runACPRequest(() =>
-        this.connection!.newSession({
+        this.connection!.agent.request(methods.agent.session.new, {
           cwd: this.config.cwd,
           mcpServers: this.acpMcpServers(),
         }),
@@ -2284,7 +2580,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   /**
    * IMPORTANT: Some ACP providers (e.g., Devin CLI) require all three params
    * (sessionId, cwd, mcpServers) to be present in session/load or
-   * unstable_resumeSession — even when mcpServers is an empty array — and
+   * session/resume — even when mcpServers is an empty array — and
    * return "Invalid params" if any are omitted. Never drop cwd or mcpServers
    * from these calls regardless of capabilities.
    */
@@ -2306,7 +2602,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       if (this.agentCapabilities?.loadSession) {
         this.replayingHistory = true;
         const response = await this.runACPRequest(() =>
-          this.connection!.loadSession({
+          this.connection!.agent.request(methods.agent.session.load, {
             sessionId: handle.sessionId,
             cwd: this.config.cwd,
             mcpServers: this.acpMcpServers(),
@@ -2318,7 +2614,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         this.applySessionState(response);
       } else if (sessionCapabilities?.resume) {
         const response = await this.runACPRequest(() =>
-          this.connection!.unstable_resumeSession({
+          this.connection!.agent.request(methods.agent.session.resume, {
             sessionId: handle.sessionId,
             cwd: this.config.cwd,
             mcpServers: this.acpMcpServers(),
@@ -2433,14 +2729,20 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     const connection = this.connection;
     const child = this.child;
-    const failOnDisconnect = () => void this.failDisconnectedTurn(turnId, child);
+    let disconnectHandled = false;
+    const failOnDisconnect = () => {
+      if (disconnectHandled) return;
+      disconnectHandled = true;
+      void this.failDisconnectedTurn(turnId, child);
+    };
     connection.signal.addEventListener("abort", failOnDisconnect, { once: true });
-    void connection
-      .prompt({
-        sessionId: this.sessionId,
-        messageId,
-        prompt: toACPContentBlocks(prompt),
-      })
+    const promptRequest: PromptRequest & { messageId: string } = {
+      sessionId: this.sessionId,
+      messageId,
+      prompt: toACPContentBlocks(prompt),
+    };
+    void connection.agent
+      .request(methods.agent.session.prompt, promptRequest)
       .then((response) => {
         if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
           return;
@@ -2450,6 +2752,12 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       })
       .catch((error) => {
         if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
+          return;
+        }
+        // SDK 2.x rejects pending prompts on transport close before the child exit
+        // event fires; let failDisconnectedTurn own exit status and tool cancellation.
+        if (connection.signal.aborted && !isACPError(error)) {
+          failOnDisconnect();
           return;
         }
         const summary = summarizeACPRequestError(error);
@@ -2467,7 +2775,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     return { turnId };
   }
 
-  // The SDK aborts the connection without rejecting the pending prompt, and before the child's
+  // The SDK aborts the connection and rejects pending prompts before the child's
   // exit event, so wait for the exit status before failing the turn.
   private async failDisconnectedTurn(turnId: string, child: ChildProcess | null): Promise<void> {
     await setImmediate();
@@ -2653,7 +2961,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     if (selection.hasAvailableModes) {
       const { connection, sessionId } = this;
-      await this.runACPRequest(() => connection.setSessionMode({ sessionId, modeId }));
+      await this.runACPRequest(() =>
+        connection.agent.request(methods.agent.session.setMode, { sessionId, modeId }),
+      );
       this.currentMode = modeId;
       this.pushEvent({
         type: "mode_changed",
@@ -2672,7 +2982,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const { connection, sessionId } = this;
     const before = this.featureValues();
     const response = await this.runACPRequest(() =>
-      connection.setSessionConfigOption({
+      connection.agent.request(methods.agent.session.setConfigOption, {
         sessionId,
         configId: modeOption.id,
         value: modeId,
@@ -2766,8 +3076,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const { connection, sessionId } = this;
     const modelOption = selection.configOption;
     if (!selection.configChoice || !modelOption) {
-      if (selection.availableModel && typeof connection.unstable_setSessionModel === "function") {
-        await this.runACPRequest(() => connection.unstable_setSessionModel({ sessionId, modelId }));
+      if (selection.availableModel) {
+        await this.runACPRequest(() =>
+          connection.agent.request("session/set_model", { sessionId, modelId }),
+        );
         this.currentModel = modelId;
         this.pushEvent({
           type: "model_changed",
@@ -2801,7 +3113,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     const before = this.featureValues();
     const response = await this.runACPRequest(() =>
-      connection.setSessionConfigOption({
+      connection.agent.request(methods.agent.session.setConfigOption, {
         sessionId,
         configId: modelOption.id,
         value: modelId,
@@ -2857,7 +3169,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const { connection, sessionId } = this;
     const before = this.featureValues();
     const response = await this.runACPRequest(() =>
-      connection.setSessionConfigOption({
+      connection.agent.request(methods.agent.session.setConfigOption, {
         sessionId,
         configId: option.id,
         value: thinkingOptionId,
@@ -2990,7 +3302,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     const { connection, sessionId } = this;
     const response = await this.runACPRequest(() =>
-      connection.setSessionConfigOption({
+      connection.agent.request(methods.agent.session.setConfigOption, {
         sessionId,
         configId: option.id,
         value: requestedValue,
@@ -3055,6 +3367,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
 
     this.pendingPermissions.delete(requestId);
+    pending.cleanup?.();
     pending.resolve(
       selectedOption
         ? {
@@ -3075,7 +3388,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     });
 
     if (response.behavior === "deny" && response.interrupt && this.connection && this.sessionId) {
-      await this.connection.cancel({ sessionId: this.sessionId });
+      await this.connection.agent.notify(methods.agent.session.cancel, {
+        sessionId: this.sessionId,
+      });
     }
   }
 
@@ -3103,10 +3418,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
-    this.cancelPendingPermissions();
+    this.cancelPendingPermissions((pending) => pending.ownerSessionId === this.sessionId);
 
     const turnId = this.activeForegroundTurnId;
     if (!turnId) {
+      await withTimeout(
+        this.connection.agent.notify(methods.agent.session.cancel, {
+          sessionId: this.sessionId,
+        }),
+        ACP_CLOSE_REQUEST_TIMEOUT_MS,
+        `ACP cancel timed out after ${ACP_CLOSE_REQUEST_TIMEOUT_MS}ms`,
+      ).catch((error) => {
+        this.logger.debug({ err: error }, "ACP session/cancel notification failed");
+      });
       return;
     }
 
@@ -3132,7 +3456,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     // Fire session/cancel without awaiting it before the grace timer so a stalled
     // child stdin pipe cannot block escalation past the cancel window.
-    void connection.cancel({ sessionId }).catch((error) => {
+    void connection.agent.notify(methods.agent.session.cancel, { sessionId }).catch((error) => {
       this.logger.debug({ err: error, turnId }, "ACP session/cancel notification failed");
     });
 
@@ -3165,6 +3489,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
+    // The process is dead, so withdraw pending permissions across all sessions.
+    this.cancelPendingPermissions();
     this.finishTurn({
       type: "turn_canceled",
       provider: this.provider,
@@ -3268,7 +3594,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       try {
         if (this.activeForegroundTurnId) {
           await withTimeout(
-            this.connection.cancel({ sessionId: this.sessionId }),
+            this.connection.agent.notify(methods.agent.session.cancel, {
+              sessionId: this.sessionId,
+            }),
             ACP_CLOSE_REQUEST_TIMEOUT_MS,
             `ACP cancel timed out after ${ACP_CLOSE_REQUEST_TIMEOUT_MS}ms`,
           );
@@ -3278,7 +3606,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       try {
         if (this.agentCapabilities?.sessionCapabilities?.close) {
           await withTimeout(
-            this.connection.unstable_closeSession({ sessionId: this.sessionId }),
+            this.connection.agent.request(methods.agent.session.close, {
+              sessionId: this.sessionId,
+            }),
             ACP_CLOSE_REQUEST_TIMEOUT_MS,
             `ACP closeSession timed out after ${ACP_CLOSE_REQUEST_TIMEOUT_MS}ms`,
           );
@@ -3300,7 +3630,13 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.activeForegroundTurnId = null;
   }
 
-  async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+  async requestPermission(
+    params: RequestPermissionRequest,
+    signal?: AbortSignal,
+  ): Promise<RequestPermissionResponse> {
+    if (signal?.aborted) {
+      return { outcome: { outcome: "cancelled" } };
+    }
     const canAutoAccept =
       isACPAutoAcceptEnabled(this.config) && !isACPChooserRequest(params.options);
     if (canAutoAccept) {
@@ -3316,10 +3652,16 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       }
     }
 
+    const isRootSession = params.sessionId === this.sessionId;
+    const turnId = isRootSession ? this.activeForegroundTurnId : null;
+
     // Match Zed acp.rs:3189-3220 when Paseo is not handling the request locally.
     const requestId = randomUUID();
+    const previousToolCall = isRootSession
+      ? this.toolCalls.get(params.toolCall.toolCallId)
+      : undefined;
     const toolSnapshot = this.transformToolSnapshot(
-      this.toolCalls.get(params.toolCall.toolCallId) ??
+      previousToolCall ??
         mergeToolSnapshot({
           toolCallId: params.toolCall.toolCallId,
           update: params.toolCall,
@@ -3329,21 +3671,32 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const request = mapPermissionRequest(this.provider, requestId, params, toolSnapshot);
 
     const promise = new Promise<RequestPermissionResponse>((resolve, reject) => {
+      const onAbort = signal
+        ? () => {
+            if (this.closed || this.retiringForInterrupt || this.connection?.signal.aborted) return;
+            this.cancelPendingPermissions((pending) => pending.request.id === requestId);
+          }
+        : undefined;
       this.pendingPermissions.set(requestId, {
         request,
         options: params.options,
         resolve,
         reject,
-        turnId: this.activeForegroundTurnId,
+        ownerSessionId: params.sessionId,
+        turnId,
         toolCallId: params.toolCall.toolCallId,
+        cleanup: signal && onAbort ? () => signal.removeEventListener("abort", onAbort) : undefined,
       });
+      if (signal && onAbort) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
     });
 
     this.pushEvent({
       type: "permission_requested",
       provider: this.provider,
       request,
-      turnId: this.activeForegroundTurnId ?? undefined,
+      turnId: turnId ?? undefined,
     });
     return promise;
   }
@@ -3363,6 +3716,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
     if (params.sessionId !== this.sessionId) {
+      const { update } = params;
+      if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+        return;
+      }
+      if (update.status !== "completed" && update.status !== "failed") return;
+      this.cancelPendingPermissions(
+        (pending) =>
+          pending.ownerSessionId === params.sessionId && pending.toolCallId === update.toolCallId,
+      );
       return;
     }
 
@@ -3394,6 +3756,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     for (const event of events) {
       this.pushEvent(event);
     }
+  }
+
+  unknownSessionUpdate(params: unknown): void {
+    this.logger.trace(
+      {
+        agentId: this.agentId,
+        provider: this.provider,
+        sessionId:
+          isRecord(params) && typeof params.sessionId === "string" ? params.sessionId : undefined,
+        rawEvent: params,
+      },
+      "provider.acp.raw_event",
+    );
   }
 
   async extNotification(method: string, params: Record<string, unknown>): Promise<void> {
@@ -3447,14 +3822,37 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async readTextFile(params: ReadTextFileRequest): Promise<{ content: string }> {
-    const raw = await fs.readFile(params.path, "utf8");
-    if (!params.line && !params.limit) {
-      return { content: raw };
-    }
-    const lines = raw.split(/\r?\n/);
     const start = Math.max((params.line ?? 1) - 1, 0);
-    const end = params.limit ? start + params.limit : undefined;
-    return { content: lines.slice(start, end).join("\n") };
+    if (!params.limit || params.limit < 0) {
+      const raw = await fs.readFile(params.path, "utf8");
+      if (!params.line && !params.limit) return { content: raw };
+      const end = params.limit ? start + params.limit : undefined;
+      return { content: raw.split(/\r?\n/).slice(start, end).join("\n") };
+    }
+
+    const lines: string[] = [];
+    let index = 0;
+    let pending = "";
+    for await (const chunk of createReadStream(params.path, { encoding: "utf8" })) {
+      let cursor = 0;
+      for (
+        let newline = chunk.indexOf("\n");
+        newline !== -1;
+        newline = chunk.indexOf("\n", cursor)
+      ) {
+        if (index >= start) {
+          const line = pending + chunk.slice(cursor, newline);
+          lines.push(line.endsWith("\r") ? line.slice(0, -1) : line);
+          if (lines.length === params.limit) return { content: lines.join("\n") };
+        }
+        pending = "";
+        index++;
+        cursor = newline + 1;
+      }
+      if (index >= start) pending += chunk.slice(cursor);
+    }
+    if (index >= start) lines.push(pending);
+    return { content: lines.join("\n") };
   }
 
   async writeTextFile(params: WriteTextFileRequest): Promise<Record<string, never>> {
@@ -3547,7 +3945,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     return entry.waitForExit;
   }
 
-  async releaseTerminal(params: { sessionId: string; terminalId: string }): Promise<void> {
+  async releaseTerminal(params: ReleaseTerminalRequest): Promise<void> {
     const entry = this.getTerminalEntry(params.terminalId);
     if (entry.running) {
       await this.terminateProcess(entry.child, { gracefulTimeoutMs: 2_000, forceTimeoutMs: 2_000 });
@@ -3571,18 +3969,16 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private async spawnProcess(): Promise<SpawnedACPProcess> {
-    const prefix = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
-      defaultBinary: this.defaultCommand[0],
-    });
-    const availability = await checkProviderLaunchAvailable(prefix);
-    if (!availability.available) {
-      throw new Error(`${this.provider} command '${this.defaultCommand[0]}' not found`);
+    const { launch, command } = await checkACPLaunch(
+      this.runtimeSettings,
+      this.defaultCommand,
+      this.launchEnv,
+    );
+    if (!command) {
+      throw new Error(`${this.provider} command '${launch.command}' not found`);
     }
 
-    const command = prefix.command;
-    const args = [...prefix.args, ...this.defaultCommand.slice(1)];
-    const child = spawnProcess(command, args, {
+    const child = this.spawnChildProcess(command, launch.args, {
       wrap: this.wrap,
       cwd: await this.resolveProcessCwd(),
       ...createProviderEnvSpec({
@@ -3611,6 +4007,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         { pid: child.pid, code, signal, idle: !this.activeForegroundTurnId },
         "ACP agent process exited unexpectedly",
       );
+      this.cancelPendingPermissions();
       if (this.activeForegroundTurnId) {
         this.synthesizeCanceledToolCalls();
         this.finishTurn({
@@ -3646,23 +4043,35 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         },
       },
     );
-    const connection = new ClientSideConnection(() => this, stream);
+    const connection = connectACPClient(stream, this);
     // Take ownership before initialize so the outer initialization guard can
     // close the process even when the ACP handshake itself rejects.
     this.child = child;
     this.connection = connection;
+    // Clear pending permissions across all sessions when the transport closes even if the
+    // subprocess has not exited yet (e.g. stdout EOF while idle or mid-turn).
+    connection.signal.addEventListener(
+      "abort",
+      () => {
+        if (this.connection !== connection || this.closed || this.retiringForInterrupt) return;
+        this.cancelPendingPermissions();
+      },
+      { once: true },
+    );
+    const initRequest: InitializeRequest = {
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: buildACPClientCapabilities(
+        this.clientCapabilityMeta,
+        this.clientCapabilities,
+      ),
+      clientInfo: resolveAcpClientInfo(),
+    };
     const initialize = await this.runACPRequest(() =>
-      Promise.race([
-        connection.initialize({
-          protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: buildACPClientCapabilities(
-            this.clientCapabilityMeta,
-            this.clientCapabilities,
-          ),
-          clientInfo: resolveAcpClientInfo(),
-        }),
+      awaitInitializeResponse({
+        initialize: connection.agent.request(methods.agent.initialize, initRequest),
+        signal: connection.signal,
         processError,
-      ]),
+      }),
     );
 
     return { child, connection, initialize };
@@ -3682,10 +4091,12 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
     const streamFailurePromise = this.streamFailurePromise;
     try {
+      const pending = request();
       if (!streamFailurePromise) {
-        return await request();
+        return await pending;
       }
-      return await Promise.race([request(), streamFailurePromise]);
+      pending.catch(() => undefined);
+      return await Promise.race([pending, streamFailurePromise]);
     } catch (error) {
       throw toACPRequestError(error);
     }
@@ -3714,9 +4125,13 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private applySessionState(response: SessionStateResponse): void {
+    const normalized: SessionStateResponse = {
+      ...response,
+      models: readSessionModels(response.models),
+    };
     const transformed = this.sessionResponseTransformer
-      ? this.sessionResponseTransformer(response)
-      : response;
+      ? this.sessionResponseTransformer(normalized)
+      : normalized;
 
     this.configOptions = this.transformConfigOptions(transformed.configOptions ?? []);
     this.sessionModeState = transformed.modes ?? null;
@@ -4013,7 +4428,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     );
     this.toolCalls.set(toolCallId, snapshot);
     if (update.status === "completed" || update.status === "failed") {
-      this.cancelPendingPermissions((pending) => pending.toolCallId === toolCallId);
+      this.cancelPendingPermissions(
+        (pending) => pending.ownerSessionId === this.sessionId && pending.toolCallId === toolCallId,
+      );
     }
     return [this.wrapTimeline(mapToolSnapshotToTimeline(snapshot, this.terminalEntries))];
   }
@@ -4159,7 +4576,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private handlePromptResponse(response: PromptResponse, turnId: string): void {
-    this.currentTurnUsage = mapACPUsage(response.usage) ?? this.currentTurnUsage;
+    this.currentTurnUsage = mapACPUsage(readPromptUsage(response)) ?? this.currentTurnUsage;
 
     switch (response.stopReason) {
       case "cancelled":
@@ -4253,10 +4670,13 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
   ): void {
     this.deliverTranslatedEvents(this.flushPendingUserMessage());
-    // Failed and canceled turns clear every request in the manager. Answer the
-    // same set here so an outside-turn request cannot keep the provider blocked.
+    // Failed and canceled turns clear every root-owned request in the manager. Answer the
+    // same set here so an outside-turn root request cannot keep the provider blocked, while
+    // leaving non-root session permissions alive.
     this.cancelPendingPermissions(
-      (pending) => event.type !== "turn_completed" || pending.turnId === event.turnId,
+      (pending) =>
+        pending.ownerSessionId === this.sessionId &&
+        (event.type !== "turn_completed" || pending.turnId === event.turnId),
     );
     const settledTurn =
       this.activeTurn && (!event.turnId || this.activeTurn.turnId === event.turnId)
@@ -4280,6 +4700,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     for (const [requestId, pending] of this.pendingPermissions) {
       if (!matches(pending)) continue;
       this.pendingPermissions.delete(requestId);
+      pending.cleanup?.();
       pending.resolve({ outcome: { outcome: "cancelled" } });
       this.pushEvent({
         type: "permission_resolved",
