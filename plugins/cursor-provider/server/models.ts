@@ -139,7 +139,13 @@ export async function discoverCursorModels(
     return entry;
   });
 
-  return { ...catalog, models };
+  // Replace the probed model's thinking fields so Auto and models without selectors inherit none.
+  return {
+    ...catalog,
+    models,
+    thinkingOptions: undefined,
+    defaultThinkingOption: undefined,
+  };
 }
 
 function specializeFastControl(control: ProviderOptionControl): ProviderOptionControl {

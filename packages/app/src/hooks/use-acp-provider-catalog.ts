@@ -14,6 +14,15 @@ export function readAcpProviderInstallGuide(provider: string): string | null {
   return ACP_PROVIDER_CATALOG.find((entry) => entry.id === provider)?.installLink ?? null;
 }
 
+// COMPAT(gooseProvider): added in v0.17.0, remove after 2027-05-20 once host floor includes the bundled adapter.
+// COMPAT(hermesProvider): added in v0.17.4, remove after 2027-05-23 once host floor includes the bundled adapter.
+// COMPAT(cursorProvider): added in v0.24.0, remove after 2028-01-01 once host floor includes the bundled adapter.
+const LEGACY_ACP_FALLBACK_FEATURES: ReadonlySet<HostFeatureName> = new Set([
+  "gooseProvider",
+  "hermesProvider",
+  "cursorProvider",
+]);
+
 export function buildAcpProviderConfigPatch(
   entry: AcpProviderCatalogItem,
   hostSupports: (feature: HostFeatureName) => boolean = () => false,
@@ -23,16 +32,9 @@ export function buildAcpProviderConfigPatch(
     if (hostSupports(feature)) {
       return { providers: { [entry.id]: { enabled: true } } };
     }
-    // COMPAT(gooseProvider): added in v0.17.0, remove after 2027-05-20 once host floor includes the bundled adapter.
-    // COMPAT(hermesProvider): added in v0.17.4, remove after 2027-05-23 once host floor includes the bundled adapter.
-    // COMPAT(cursorProvider): added in v0.24.0, remove after 2028-01-01 once host floor includes the bundled adapter.
     // COMPAT(hopliteProvider): added after v0.11.2, remove after 2027-04-15 once host floor includes the bundled adapter.
     // COMPAT(fxProvider): added after v0.15.3, remove after 2027-05-09 once host floor includes the bundled adapter.
-    if (
-      feature !== "gooseProvider" &&
-      feature !== "hermesProvider" &&
-      feature !== "cursorProvider"
-    ) {
+    if (!LEGACY_ACP_FALLBACK_FEATURES.has(feature)) {
       throw new Error(`Update the host to add ${entry.title}.`);
     }
   }

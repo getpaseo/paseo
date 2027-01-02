@@ -43,6 +43,13 @@ export const cursorTransformer: AcpTransformer = {
   discover(catalog, { request }) {
     return discoverCursorModels(catalog, request);
   },
+  async configure(change) {
+    // Clearing saved model or thinking preferences drops the override without a native write.
+    if ((change.target === "model" || change.target === "thinking") && change.value === null) {
+      return "handled";
+    }
+    return "pass";
+  },
   config(state) {
     return toCursorConfigState(state);
   },

@@ -46,10 +46,14 @@ export function createCursorInstallation(): ProviderInstallation {
       if (!launch?.resolved) return { status: "not_installed" };
       try {
         const output = await readCursorVersion(launch, signal);
+        if (isUnifiedGrokVersion(output)) {
+          return { status: "installed", version: output };
+        }
         const version = parseVersion(output);
         if (!version) return { status: "installed" };
         return { status: "installed", version };
-      } catch {
+      } catch (error) {
+        if (signal.aborted) throw signal.reason ?? error;
         return { status: "installed" };
       }
     },

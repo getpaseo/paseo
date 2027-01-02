@@ -105,8 +105,17 @@ describe("discoverCursorModels", () => {
       };
     });
 
-    const result = await discoverCursorModels(baseCatalog, request);
+    const result = await discoverCursorModels(
+      {
+        ...baseCatalog,
+        thinkingOptions: [{ id: "high", label: "High", isDefault: true }],
+        defaultThinkingOption: "high",
+      },
+      request,
+    );
 
+    expect(result.thinkingOptions).toBeUndefined();
+    expect(result.defaultThinkingOption).toBeUndefined();
     expect(result.models).toEqual([
       { id: "default", label: "Auto", isDefault: true },
       {
@@ -481,6 +490,32 @@ describe("Cursor status and installation", () => {
         signal: AbortSignal.timeout(5_000),
       });
       expect(inspected).toEqual({ status: "installed", version: "2026.10.01-e373342" });
+
+      const unifiedVersion = "grok 2.0.31 (6601fc1d2a9d, public 1.0.122) [unified]";
+      const inspectedUnified = await createCursorInstallation().inspect({
+        launch: {
+          command: process.execPath,
+          args: [script, "acp"],
+          env: { ...process.env, FAKE_VERSION: unifiedVersion },
+          resolved: true,
+        },
+        signal: AbortSignal.timeout(5_000),
+      });
+      expect(inspectedUnified).toEqual({ status: "installed", version: unifiedVersion });
+
+      const controller = new AbortController();
+      controller.abort(new Error("cancelled"));
+      await expect(
+        createCursorInstallation().inspect({
+          launch: {
+            command: process.execPath,
+            args: [script, "acp"],
+            env: { ...process.env, FAKE_VERSION: "2026.10.01-e373342" },
+            resolved: true,
+          },
+          signal: controller.signal,
+        }),
+      ).rejects.toThrow("cancelled");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -820,6 +855,14 @@ describe("registered cursor provider ACP dispatch", () => {
       changes: { thinkingOption: "false" },
     });
     await until("request.completed", (e) => e.requestId === "cfg-false");
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-clear-model",
+      sessionId: "sess-1",
+      changes: { model: null, thinkingOption: null },
+    });
+    await until("request.completed", (e) => e.requestId === "cfg-clear-model");
 
     const writes = (await log()).filter((entry) => entry.setConfig);
     expect(writes).toEqual([
