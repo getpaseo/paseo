@@ -213,7 +213,17 @@ describe("Codex app-server startup coordinator", () => {
         logger: createTestLogger(),
       });
 
-    await expect(start()).rejects.toThrow("failed to initialize sqlite state runtime");
+    const startupFailure = start();
+    await expect(startupFailure).rejects.toBeInstanceOf(CodexAppServerExitError);
+    await expect(startupFailure).rejects.toMatchObject({
+      reason: "sqlite_state_initialization",
+      stderr: "failed to initialize sqlite state runtime",
+      message: [
+        "Codex stopped unexpectedly.",
+        "Check any interrupted commands, then send a message to continue.",
+        "Technical details are in the host's daemon log.",
+      ].join("\n\n"),
+    });
     expect(spawned).toBe(3);
     expect(disposed).toBe(3);
     locked = false;
