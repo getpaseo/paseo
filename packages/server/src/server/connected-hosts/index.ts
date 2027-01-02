@@ -116,6 +116,7 @@ export class ConnectedHosts {
     return {
       self: { serverId: this.self.serverId, label: this.self.label },
       hosts: this.rows.map((row) => this.summary(row)),
+      hostCount: this.rows.length,
     };
   }
   observe(changed: () => void): () => void {

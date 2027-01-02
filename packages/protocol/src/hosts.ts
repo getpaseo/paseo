@@ -35,6 +35,10 @@ export const HostSummarySchema = z.object({
 export const HostDirectorySchema = z.object({
   self: z.object({ serverId: z.string(), label: z.string() }),
   hosts: z.array(HostSummarySchema),
+  // A client skips a host whose status or other enum it does not know, so a shorter `hosts` than this
+  // is an incomplete read, not a removal.
+  // COMPAT(hostDirectoryCount): added in v0.23.2. Older daemons omit it.
+  hostCount: z.number().optional(),
 });
 export type HostAdd = z.infer<typeof HostAddSchema>;
 export type HostUpdate = z.infer<typeof HostUpdateSchema>;

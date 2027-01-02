@@ -210,6 +210,28 @@ describe("PluginExecutionApprovals", () => {
     expect(reloaded.getDecision("host-b", "alpha")).toBe("approved");
   });
 
+  it("keeps what another tab saved when it clears a host that tab already cleared", async () => {
+    const storage = new MemoryStorage();
+    const approvals = new PluginExecutionApprovals(storage);
+    approvals.setDecision("host-a", "alpha", "approved");
+    approvals.setDecision("host-b", "alpha", "approved");
+    await approvals.load();
+    await approvals.flushPersistence();
+    const otherTab = new PluginExecutionApprovals(storage);
+    await otherTab.load();
+    otherTab.clearHost("host-a");
+    otherTab.setDecision("host-b", "alpha", "declined");
+    await otherTab.flushPersistence();
+
+    approvals.clearHost("host-a", { persist: false });
+    await approvals.flushPersistence();
+
+    expect(approvals.getDecision("host-a", "alpha")).toBeNull();
+    const reloaded = new PluginExecutionApprovals(storage);
+    await reloaded.load();
+    expect(reloaded.getDecision("host-b", "alpha")).toBe("declined");
+  });
+
   it("fails closed and clears corrupt persisted data", async () => {
     const storage = new MemoryStorage();
     storage.values.set("@paseo:plugin-execution-approvals", "{not valid json");
