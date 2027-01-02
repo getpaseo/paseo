@@ -19,7 +19,7 @@ export type DirectorySuggestionKind = "file" | "directory";
 export type DirectorySuggestionPathFormat = "absolute" | "relative";
 export type DirectorySuggestionMatchMode = "fuzzy" | "suffix";
 export type PathQueryPolicy = "rooted" | "slashes";
-export type BlankQueryBehavior = "none" | "children";
+export type BlankQueryBehavior = "none" | "children" | "tree";
 
 export interface DirectorySuggestionEntry {
   path: string;
@@ -79,11 +79,17 @@ interface WalkStart {
   resolvedPath: string;
 }
 
+interface WalkBudget {
+  scanned: number;
+  countDirectoriesOnly: boolean;
+}
+
 interface WalkChildrenOptions {
   parent: WalkStart;
   depth: number;
   input: SearchInput;
   visited: Set<string>;
+  budget: WalkBudget;
 }
 
 interface TraversedEntry extends ChildEntry {
@@ -443,20 +449,21 @@ async function searchTree(
 ): Promise<RankedEntry[]> {
   if (!(input.maxEntriesScanned > 0)) return [];
   const visited = new Set<string>([start.resolvedPath]);
-  const entries = walkChildren({ parent: start, depth: 1, input, visited });
+  const budget: WalkBudget = {
+    scanned: 0,
+    // A nested suffix can start in any directory. Wide sibling folders should not
+    // exhaust the search budget before we reach that directory.
+    countDirectoriesOnly:
+      input.matchMode === "suffix" && Boolean(input.plan.parentPart) && !resolvesTypedPath(input),
+  };
+  const entries = walkChildren({ parent: start, depth: 1, input, visited, budget });
   const ranked = input.found;
-  let scanned = 0;
   const threshold = input.confidentResultScanThreshold;
-  // A nested suffix can start in any directory. Wide sibling folders should not
-  // exhaust the search budget before we reach that directory.
-  const countDirectoriesOnly =
-    input.matchMode === "suffix" && input.plan.parentPart && !resolvesTypedPath(input);
   const maxConfidentFuzzyScore =
     (input.plan.normalizedQuery || input.plan.searchTerm).length *
     MAX_CONFIDENT_FUZZY_SKIPS_PER_CHARACTER;
   let foundConfidentMatch = false;
   for await (const entry of entries) {
-    if (!countDirectoriesOnly || entry.kind === "directory") scanned += 1;
     const scored = rankSuggestion(entry, input);
     if (scored) {
       // A match can meet the scan threshold even if it misses the ranked result limit.
@@ -467,8 +474,9 @@ async function searchTree(
     }
     if (
       input.signal.aborted ||
-      scanned >= input.maxEntriesScanned ||
-      (threshold && scanned >= threshold && foundConfidentMatch)
+      (!input.plan.normalizedQuery && ranked.length >= input.limit) ||
+      budget.scanned >= input.maxEntriesScanned ||
+      (threshold && budget.scanned >= threshold && foundConfidentMatch)
     )
       break;
   }
@@ -479,6 +487,7 @@ async function* walkBranch(
   entry: TraversedEntry,
   input: SearchInput,
   visited: Set<string>,
+  budget: WalkBudget,
 ): AsyncGenerator<TraversedEntry> {
   if (visited.has(entry.resolvedPath)) return;
   visited.add(entry.resolvedPath);
@@ -487,6 +496,7 @@ async function* walkBranch(
     depth: entry.depth + 1,
     input,
     visited,
+    budget,
   });
 }
 
@@ -495,25 +505,34 @@ async function* walkChildren({
   depth,
   input,
   visited,
+  budget,
 }: WalkChildrenOptions): AsyncGenerator<TraversedEntry> {
   // Visit siblings first. Only directories can contribute another turn.
   let active: AsyncGenerator<TraversedEntry>[] = [];
   for await (const child of readChildren(parent.resolvedPath, input)) {
+    if (input.signal.aborted || budget.scanned >= input.maxEntriesScanned) return;
     if (!staysInsideRoot(child, input.root) || !shouldDiscover(child, input)) continue;
     const entry = {
       ...child,
       visiblePath: path.join(parent.visiblePath, child.name),
       depth,
     };
-    yield entry;
+    if (!budget.countDirectoriesOnly || entry.kind === "directory") {
+      budget.scanned += 1;
+    }
+    if (shouldYieldEntry(entry, input)) {
+      yield entry;
+    }
+    if (budget.scanned >= input.maxEntriesScanned) return;
     if (entry.kind === "directory" && depth < input.maxDepth) {
-      active.push(walkBranch(entry, input, visited));
+      active.push(walkBranch(entry, input, visited, budget));
     }
   }
 
   while (active.length) {
     const nextRound: AsyncGenerator<TraversedEntry>[] = [];
     for (const branch of active) {
+      if (input.signal.aborted || budget.scanned >= input.maxEntriesScanned) return;
       const next = await branch.next();
       if (!next.done) {
         nextRound.push(branch);
@@ -522,6 +541,11 @@ async function* walkChildren({
     }
     active = nextRound;
   }
+}
+
+function shouldYieldEntry(entry: ChildEntry, input: SearchInput): boolean {
+  if (entry.kind === "file") return input.includeFiles;
+  return input.includeDirectories && !entry.name.startsWith(".");
 }
 
 // Only a symlink can resolve outside the tree being walked. Every other child is its parent's
@@ -761,8 +785,13 @@ function parseQuery(input: {
 
   if (!normalized) {
     const explicitlyBrowseRoot = rooted || typed === ".";
-    if (!explicitlyBrowseRoot && input.blankBehavior !== "children") return null;
-    return { isPathQuery: true, parentPart: "", searchTerm: "", normalizedQuery: "" };
+    if (explicitlyBrowseRoot || input.blankBehavior === "children") {
+      return { isPathQuery: true, parentPart: "", searchTerm: "", normalizedQuery: "" };
+    }
+    if (input.blankBehavior === "tree") {
+      return { isPathQuery: false, parentPart: "", searchTerm: "", normalizedQuery: "" };
+    }
+    return null;
   }
   if (normalizedInput.isAbsolute && isFilesystemRoot(input.root) && !normalized.includes("/")) {
     return {
