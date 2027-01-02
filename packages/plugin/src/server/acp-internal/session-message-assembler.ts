@@ -86,6 +86,8 @@ export function contentBlockToText(block: unknown): string {
  */
 export class AcpSessionMessageAssembler {
   private readonly sessions = new Map<string, Map<string, MessageRecord>>();
+  /** The messages a flush has to look at, so it does not revisit the whole history. */
+  private readonly unflushed = new Map<string, Set<string>>();
 
   /**
    * Folds one update into its message. Returns true when it should be shown now:
@@ -94,6 +96,7 @@ export class AcpSessionMessageAssembler {
    */
   apply(targetSessionId: string, update: AcpSessionMessageInput): boolean {
     const record = this.recordFor(targetSessionId, update.messageId);
+    this.unflushedIn(targetSessionId).add(update.messageId);
     if (update.sessionUpdate === "session_message_chunk") {
       record.text += contentBlockToText(update.content);
       return record.direction === "outgoing";
@@ -111,6 +114,7 @@ export class AcpSessionMessageAssembler {
   }
 
   flushMessage(targetSessionId: string, messageId: string): AcpAssembledMessage[] {
+    this.unflushed.get(targetSessionId)?.delete(messageId);
     const record = this.sessions.get(targetSessionId)?.get(messageId);
     if (!record || record.text === "" || record.text === record.shown) return [];
 
@@ -145,12 +149,21 @@ export class AcpSessionMessageAssembler {
   }
 
   flushSession(targetSessionId: string): AcpAssembledMessage[] {
-    const messageIds = Array.from(this.sessions.get(targetSessionId)?.keys() ?? []);
+    const messageIds = Array.from(this.unflushed.get(targetSessionId) ?? []);
     return messageIds.flatMap((messageId) => this.flushMessage(targetSessionId, messageId));
   }
 
   flushAll(): AcpAssembledMessage[] {
-    return Array.from(this.sessions.keys()).flatMap((sessionId) => this.flushSession(sessionId));
+    return Array.from(this.unflushed.keys()).flatMap((sessionId) => this.flushSession(sessionId));
+  }
+
+  private unflushedIn(targetSessionId: string): Set<string> {
+    let messageIds = this.unflushed.get(targetSessionId);
+    if (!messageIds) {
+      messageIds = new Set();
+      this.unflushed.set(targetSessionId, messageIds);
+    }
+    return messageIds;
   }
 
   private recordFor(targetSessionId: string, messageId: string): MessageRecord {
