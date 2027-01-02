@@ -3007,7 +3007,6 @@ class ClaudeAgentSession implements AgentSession {
   private readonly turnNamespace = randomUUID();
   private nextTurnOrdinal = 1;
   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
-  private lastOptionsModel: string | null = null;
   private lastRuntimeModel: string | null = null;
   private resolvedModel: ClaudeResolvedModel | null = null;
   private readonly resultMeter = new ClaudeResultMeter();
@@ -3077,7 +3076,6 @@ class ClaudeAgentSession implements AgentSession {
         storedResolvedModel?.configured === (this.config.model ?? null)
           ? storedResolvedModel
           : null;
-      this.lastOptionsModel = this.modelBeforeInit();
     } else {
       this.claudeSessionId = null;
       this.persistence = null;
@@ -3132,7 +3130,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   /** The last resolved model stays on show until a new query's init reports its own. */
-  private modelBeforeInit(): string | null {
+  private displayModel(): string | null {
     return this.currentResolvedModel()?.resolved ?? this.config.model ?? null;
   }
 
@@ -3144,7 +3142,7 @@ class ClaudeAgentSession implements AgentSession {
     const info: AgentRuntimeInfo = {
       provider: "claude",
       sessionId: this.claudeSessionId,
-      model: this.lastOptionsModel ?? this.config.model ?? null,
+      model: this.displayModel(),
       modeId: this.currentMode ?? null,
       ...(this.independentUltracode &&
       this.config.thinkingOptionId === CLAUDE_ULTRACODE_THINKING_OPTION_ID
@@ -3465,7 +3463,6 @@ class ClaudeAgentSession implements AgentSession {
     const previousUltracode = this.resolveUltracodeSetting();
     const previousQuery = this.query;
     const previousModel = this.config.model;
-    const previousLastOptionsModel = this.lastOptionsModel;
     const previousThinkingOptionId = this.config.thinkingOptionId;
     const previousQueryRestartNeeded = this.queryRestartNeeded;
     const reconciledThinking = this.resolveReconciledThinkingOption(normalizedModelId);
@@ -3482,7 +3479,6 @@ class ClaudeAgentSession implements AgentSession {
       }
     } catch (error) {
       this.config.model = previousModel;
-      this.lastOptionsModel = previousLastOptionsModel;
       this.config.thinkingOptionId = previousThinkingOptionId;
       this.queryRestartNeeded = previousQueryRestartNeeded;
       this.cachedRuntimeInfo = null;
@@ -3517,13 +3513,12 @@ class ClaudeAgentSession implements AgentSession {
     this.contextUsage.setInitialContextWindowMaxTokens(
       this.catalog.resolveCapabilities(this.config.model).contextWindowMaxTokens,
     );
-    this.lastOptionsModel = normalizedModelId;
     this.lastRuntimeModel = null;
     this.resolvedModel = null;
     this.cachedRuntimeInfo = null;
     // Model change affects persistence metadata, so invalidate cached handle.
     this.persistence = null;
-    return { model: this.lastOptionsModel ?? this.config.model ?? null };
+    return { model: this.displayModel() };
   }
 
   private resolveReconciledThinkingOption(modelId: string | null): string | null | undefined {
@@ -4935,7 +4930,6 @@ class ClaudeAgentSession implements AgentSession {
     if (this.config.model) {
       base.model = this.config.model;
     }
-    this.lastOptionsModel = this.modelBeforeInit();
     if (this.claudeSessionId && !this.pendingFreshSessionId) {
       base.resume = this.claudeSessionId;
     }
@@ -6571,6 +6565,7 @@ class ClaudeAgentSession implements AgentSession {
       this.claudeSessionId = newSessionId;
       this.pendingFreshSessionId = null;
       this.resolvedModel = null;
+      this.cachedRuntimeInfo = null;
       threadStartedSessionId = newSessionId;
       notice = this.createClaudeSessionChangedNotice(existingSessionId, newSessionId);
     }
@@ -6592,7 +6587,6 @@ class ClaudeAgentSession implements AgentSession {
         "Captured runtime model from SDK init",
       );
       if (normalizedRuntimeModel) {
-        this.lastOptionsModel = normalizedRuntimeModel;
         const configured = this.config.model ?? null;
         this.resolvedModel =
           normalizedRuntimeModel !== configured
@@ -6601,8 +6595,7 @@ class ClaudeAgentSession implements AgentSession {
                 resolved: normalizedRuntimeModel,
               }
             : null;
-      } else if (this.resolvedModel || !this.lastOptionsModel) {
-        this.lastOptionsModel = this.config.model ?? null;
+      } else {
         this.resolvedModel = null;
       }
       this.lastRuntimeModel = message.model;

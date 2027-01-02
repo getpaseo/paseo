@@ -628,34 +628,26 @@ describe("Provider disk round-trip resume conformance", () => {
     await withTempStorage(
       "resume-claude-model-lifecycle-",
       async ({ root, storage, reopenStorage, logger }) => {
-        const aliasSessionId = "claude-reload-alias-session";
-        const defaultSessionId = "claude-default-session";
-        const concreteSessionId = "claude-concrete-session";
-        const client = new ClaudeAgentClient({
-          logger,
-          queryFactory: createQueryFactoryForTurns([
-            [
-              { ...createInitMessage(aliasSessionId), model: "claude-sonnet-5-6" },
-              createSuccessResult({ session_id: aliasSessionId }),
-            ],
-            // Empty turn for ensureQuery during live setModel after reload
-            [],
-            [
-              { ...createInitMessage(defaultSessionId), model: "claude-sonnet-5-6" },
-              createSuccessResult({ session_id: defaultSessionId }),
-            ],
-            [
-              { ...createInitMessage(concreteSessionId), model: "claude-sonnet-5-6" },
-              createSuccessResult({ session_id: concreteSessionId }),
-            ],
-          ]),
-          resolveBinary: async () => "/test/claude/bin",
-        });
+        const createSingleTurnClaudeClient = (sessionId: string, model: string) =>
+          new ClaudeAgentClient({
+            logger,
+            queryFactory: createQueryFactoryForTurns([
+              [
+                { ...createInitMessage(sessionId), model },
+                createSuccessResult({ session_id: sessionId }),
+              ],
+            ]),
+            resolveBinary: async () => "/test/claude/bin",
+          });
 
-        // 1. Reload agent keeps resolved model; live switch to opus or default clears it across resume.
+        // 1. Reload agent keeps resolved model; live switch to opus clears it across resume.
+        const aliasClient = createSingleTurnClaudeClient(
+          "claude-reload-alias-session",
+          "claude-sonnet-5-6",
+        );
         const aliasAgentId = "00000000-0000-4000-8000-000000001465";
         const manager = new AgentManager({
-          clients: { claude: client },
+          clients: { claude: aliasClient },
           registry: storage,
           logger,
         });
@@ -678,7 +670,7 @@ describe("Provider disk round-trip resume conformance", () => {
 
         const afterLiveSwitchStorage = reopenStorage();
         const afterLiveSwitchManager = new AgentManager({
-          clients: { claude: client },
+          clients: { claude: aliasClient },
           registry: afterLiveSwitchStorage,
           logger,
         });
@@ -691,10 +683,14 @@ describe("Provider disk round-trip resume conformance", () => {
         await afterLiveSwitchStorage.flush();
 
         // 2. Default (cleared) model preserves resolved model on resume and yields on asleep switch.
+        const defaultClient = createSingleTurnClaudeClient(
+          "claude-default-session",
+          "claude-haiku-5-5",
+        );
         const defaultAgentId = "00000000-0000-4000-8000-000000001466";
         const defaultStorage = reopenStorage();
         const defaultManager = new AgentManager({
-          clients: { claude: client },
+          clients: { claude: defaultClient },
           registry: defaultStorage,
           logger,
         });
@@ -709,20 +705,21 @@ describe("Provider disk round-trip resume conformance", () => {
 
         const resumedDefaultStorage = reopenStorage();
         const resumedDefaultManager = new AgentManager({
-          clients: { claude: client },
+          clients: { claude: defaultClient },
           registry: resumedDefaultStorage,
           logger,
         });
         const resumedDefault = await resumedDefaultManager.loadAgentFromRecord(defaultAgentId);
         expect(resumedDefault.config.model).toBeUndefined();
-        expect(resumedDefault.runtimeInfo?.model).toBe("claude-sonnet-5-6");
+        expect(resumedDefault.runtimeInfo?.model).toBe("claude-haiku-5-5");
+        expect(resumedDefault.persistence?.sessionId).toBe("claude-default-session");
         await resumedDefaultManager.closeAgent(defaultAgentId);
         await resumedDefaultManager.flush();
         await resumedDefaultStorage.flush();
 
         const asleepSwitchStorage = reopenStorage();
         const asleepSwitchManager = new AgentManager({
-          clients: { claude: client },
+          clients: { claude: defaultClient },
           registry: asleepSwitchStorage,
           logger,
         });
@@ -735,10 +732,14 @@ describe("Provider disk round-trip resume conformance", () => {
         await asleepSwitchStorage.flush();
 
         // 3. Concrete configured model omits redundant claudeResolvedModel metadata.
+        const concreteClient = createSingleTurnClaudeClient(
+          "claude-concrete-session",
+          "claude-sonnet-5-6",
+        );
         const concreteAgentId = "00000000-0000-4000-8000-000000001467";
         const concreteStorage = reopenStorage();
         const concreteManager = new AgentManager({
-          clients: { claude: client },
+          clients: { claude: concreteClient },
           registry: concreteStorage,
           logger,
         });
@@ -749,6 +750,7 @@ describe("Provider disk round-trip resume conformance", () => {
         );
         await concreteManager.runAgent(concreteAgentId, "hi");
         const concreteRecord = await concreteStorage.get(concreteAgentId);
+        expect(concreteRecord?.persistence?.sessionId).toBe("claude-concrete-session");
         expect(concreteRecord?.persistence?.metadata).not.toHaveProperty("claudeResolvedModel");
         await concreteManager.closeAgent(concreteAgentId);
         await concreteManager.flush();
