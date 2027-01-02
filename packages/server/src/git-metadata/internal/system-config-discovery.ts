@@ -1,5 +1,5 @@
 import { access, realpath } from "node:fs/promises";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { windowsPathEntries } from "@getpaseo/plugin/internal/windows-command";
 import { ownRetainedString } from "./own-retained-string.js";
 
@@ -51,10 +51,12 @@ function isGitConfigNoSystemEnabled(raw: string | undefined): boolean {
   return false;
 }
 
-async function scanPathForGitBinary(pathEnv: string): Promise<string | null> {
-  const names = process.platform === "win32" ? ["git.exe", "git.cmd"] : ["git"];
-  const pathEntries =
-    process.platform === "win32" ? windowsPathEntries(pathEnv) : pathEnv.split(delimiter);
+async function scanPathForGitBinary(
+  pathEnv: string,
+  platform: NodeJS.Platform,
+): Promise<string | null> {
+  const names = platform === "win32" ? ["git.exe", "git.cmd"] : ["git"];
+  const pathEntries = platform === "win32" ? windowsPathEntries(pathEnv) : pathEnv.split(":");
   for (const rawDir of pathEntries) {
     const dir = rawDir.trim();
     if (!dir) {
@@ -75,7 +77,9 @@ async function scanPathForGitBinary(pathEnv: string): Promise<string | null> {
 
 export function createSystemConfigDiscovery(options: {
   readonly now: () => number;
+  readonly platform?: NodeJS.Platform;
 }): SystemConfigDiscovery {
+  const platform = options.platform ?? process.platform;
   const discoveredSystemConfigs = new Map<string, string>();
   let gitBinaryLookup: CachedGitBinaryLookup | null = null;
 
@@ -97,7 +101,7 @@ export function createSystemConfigDiscovery(options: {
         // Binary moved or disappeared; rescan below.
       }
     }
-    const candidate = await scanPathForGitBinary(pathEnv);
+    const candidate = await scanPathForGitBinary(pathEnv, platform);
     gitBinaryLookup = {
       pathEnv,
       expiresAt: nowMs + GIT_PATH_LOOKUP_TTL_MS,
@@ -124,7 +128,7 @@ export function createSystemConfigDiscovery(options: {
         return [];
       }
       const paths = new Set<string>();
-      if (process.platform === "win32" && env.PROGRAMDATA) {
+      if (platform === "win32" && env.PROGRAMDATA) {
         paths.add(join(env.PROGRAMDATA, "Git", "config"));
       }
       if (env.GIT_CONFIG_SYSTEM !== undefined) {
@@ -133,7 +137,7 @@ export function createSystemConfigDiscovery(options: {
         }
         return [...paths];
       }
-      if (process.platform === "win32") {
+      if (platform === "win32") {
         const gitExe = await findGitBinaryOnPath(env);
         if (!gitExe || !isAbsolute(gitExe)) {
           return null;
@@ -156,7 +160,7 @@ export function createSystemConfigDiscovery(options: {
       for (const discovered of discoveredSystemConfigs.values()) {
         paths.add(discovered);
       }
-      if (process.platform === "darwin") {
+      if (platform === "darwin") {
         paths.add("/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig");
         paths.add("/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig");
       }

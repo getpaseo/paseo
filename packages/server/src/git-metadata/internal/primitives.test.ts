@@ -142,17 +142,11 @@ describe("git-metadata internal primitives", () => {
     mkdirSync(cmdDir, { recursive: true });
     writeFileSync(join(cmdDir, "git.exe"), "");
 
-    const originalPlatform = process.platform;
-    Object.defineProperty(process, "platform", { value: "win32", writable: true });
-    try {
-      const discovery = createSystemConfigDiscovery({ now: () => 0 });
-      const paths = await discovery.resolveSystemConfigPaths({
-        PATH: ` "${cmdDir}" ; "unclosed;${tempDir}`,
-      });
-      expect(paths).toContain(join(gitRoot, "etc", "gitconfig"));
-      expect(paths).toContain(join(gitRoot, "mingw64", "etc", "gitconfig"));
-    } finally {
-      Object.defineProperty(process, "platform", { value: originalPlatform, writable: true });
-    }
+    const discovery = createSystemConfigDiscovery({ now: () => 0, platform: "win32" });
+    const paths = await discovery.resolveSystemConfigPaths({
+      PATH: ` "${cmdDir}" ; "unclosed;${tempDir}`,
+    });
+    expect(paths).toContain(join(gitRoot, "etc", "gitconfig"));
+    expect(paths).toContain(join(gitRoot, "mingw64", "etc", "gitconfig"));
   });
 });
