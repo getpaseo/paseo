@@ -175,6 +175,41 @@ describe("searchDirectoryEntries", () => {
     );
   });
 
+  it("searches a Git repository nested in the workspace even when the workspace ignores it", async () => {
+    // A workspace that holds other repositories, such as one folder per repository on the same branch,
+    // ignores them so its own status stays clean. They are the workspace's code, not build output.
+    initGitRepo(searchRoot, "build/\n");
+    writeFileSync(path.join(searchRoot, ".git", "info", "exclude"), "/backend\n");
+    mkdirSync(path.join(searchRoot, "backend", "src"), { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: path.join(searchRoot, "backend") });
+    writeFileSync(path.join(searchRoot, "backend", "src", "server.ts"), "");
+    mkdirSync(path.join(searchRoot, "build", "assets"), { recursive: true });
+
+    await expect(
+      searchRelativeDirectoryEntries({ cwd: searchRoot, query: "backend", respectGitIgnore: true }),
+    ).resolves.toEqual([
+      { path: "backend", kind: "directory" },
+      { path: "backend/src", kind: "directory" },
+    ]);
+    await expect(
+      searchRelativeDirectoryEntries({ cwd: searchRoot, query: "assets", respectGitIgnore: true }),
+    ).resolves.toEqual([]);
+    await expect(
+      searchRelativeDirectoryEntries({
+        cwd: searchRoot,
+        query: "server",
+        includeFiles: true,
+        respectGitIgnore: true,
+      }),
+    ).resolves.toEqual([{ path: "backend/src/server.ts", kind: "file" }]);
+    // The nested repository's own ignore rules still apply inside it.
+    writeFileSync(path.join(searchRoot, "backend", ".gitignore"), "dist/\n");
+    mkdirSync(path.join(searchRoot, "backend", "dist", "bundle"), { recursive: true });
+    await expect(
+      searchRelativeDirectoryEntries({ cwd: searchRoot, query: "bundle", respectGitIgnore: true }),
+    ).resolves.toEqual([]);
+  });
+
   it.skipIf(isWindows)(
     "prunes a symlink whose target is inside a Git-ignored directory",
     async () => {
