@@ -40,6 +40,8 @@ import {
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import { Session } from "./session.js";
+import { InflightBudget } from "./session/inflight-budget.js";
+import { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import {
   createAgentMessageDelivery,
@@ -346,6 +348,8 @@ type SessionAgentStorageOption =
     };
 
 interface SessionForTestBaseOptions {
+  logger?: SessionOptions["logger"];
+  maxInflightRequests?: number;
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
   sendToSource?: SessionOptions["onMessageToSource"];
   clientId?: string;
@@ -367,7 +371,10 @@ interface SessionForTestBaseOptions {
     getWorkspaceGitMetadata?: ReturnType<typeof vi.fn>;
     getProjectSlug?: ReturnType<typeof vi.fn>;
   };
-  workspaceRegistry?: { get: ReturnType<typeof vi.fn> };
+  workspaceRegistry?: {
+    get: ReturnType<typeof vi.fn>;
+    listActive?: ReturnType<typeof vi.fn>;
+  };
   projectRegistry?: Partial<SessionOptions["projectRegistry"]>;
   terminalManager?: SessionOptions["terminalManager"];
   scriptRuntimeStore?: SessionOptions["scriptRuntimeStore"];
@@ -394,6 +401,7 @@ interface SessionForTestBaseOptions {
   agentMessages?: SessionOptions["agentMessages"];
   agentQueue?: AgentQueueBackend;
   messageReceipts?: SessionOptions["messageReceipts"];
+  browserToolsBroker?: SessionOptions["browserToolsBroker"];
 }
 
 type SessionForTestOptions = SessionForTestBaseOptions &
@@ -430,7 +438,7 @@ function resolveSessionAgentDeps(options: SessionForTestOptions): {
 }
 
 function createSessionForTest(options: SessionForTestOptions = {}): Session {
-  const logger = pino({ level: "silent" });
+  const logger = options.logger ?? pino({ level: "silent" });
   const github = options.github ?? {
     invalidate: vi.fn(),
     searchIssuesAndPrs: vi.fn(),
@@ -463,6 +471,8 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
   const messages = options.messages ?? [];
 
   const sessionOptions: SessionOptions = {
+    maxInflightRequests: options.maxInflightRequests,
+    browserToolsBroker: options.browserToolsBroker,
     workspaceRuntimeStore: options.workspaceRuntimeStore ?? createWorkspaceRuntimeStore(),
     messageReceipts: options.messageReceipts ?? createMessageReceiptsStub(),
     agentMessages: options.agentMessages ?? createAgentMessageDeliveryStub(),
@@ -4621,6 +4631,264 @@ describe("session checkout status handling", () => {
 });
 
 describe("session workspace descriptors", () => {
+  test("rejects workspace requests above the session inflight limit and recovers", async () => {
+    const firstWorkspaceList = deferred<[]>();
+    const pendingWorkspaces = deferred<[]>();
+    const listActive = vi.fn(() => pendingWorkspaces.promise);
+    listActive.mockImplementationOnce(() => firstWorkspaceList.promise);
+    const logs: Array<{ msg: string }> = [];
+    const logger = pino({}, { write: (line) => logs.push(JSON.parse(line)) });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      maxInflightRequests: 4,
+      logger,
+      messages,
+      workspaceRegistry: { get: vi.fn(), listActive },
+    });
+    const requestIds = Array.from({ length: 10 }, (_, index) => `workspace-${index}`);
+    const fetchWorkspaces = (requestId: string) =>
+      session.handleMessage({ type: "fetch_workspaces_request", requestId });
+    const requests = requestIds.slice(0, 5).map(fetchWorkspaces);
+    try {
+      firstWorkspaceList.resolve([]);
+      await requests[0];
+      expect(session.getRuntimeMetrics().inflightRequests).toBe(3);
+      expect(logs.some((log) => log.msg === "Concurrent request burst ended")).toBe(false);
+
+      requests.push(fetchWorkspaces("workspace-refill"));
+      requests.push(...requestIds.slice(5).map(fetchWorkspaces));
+      const errors = messages.filter((message) => message.type === "rpc_error");
+      expect(errors).toHaveLength(6);
+      expect(errors.map(({ payload }) => payload)).toEqual(
+        requestIds.slice(4).map((requestId) => ({
+          requestId,
+          requestType: "fetch_workspaces_request",
+          error: "Too many concurrent requests",
+          code: "resource_limit",
+        })),
+      );
+      expect(listActive).toHaveBeenCalledTimes(5);
+      const warnings = logs.filter((log) => log.msg === "Too many concurrent requests");
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatchObject({ level: 40, clientId: "test-client" });
+      expect(session.getRuntimeMetrics().inflightRequests).toBe(4);
+
+      pendingWorkspaces.resolve([]);
+      await Promise.all(requests);
+      const summaries = logs.filter((log) => log.msg === "Concurrent request burst ended");
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0]).toMatchObject({
+        level: 30,
+        clientId: "test-client",
+        rejectedInflightRequests: 6,
+      });
+      await fetchWorkspaces("workspace-next");
+      const responses = messages.filter((message) => message.type === "fetch_workspaces_response");
+      expect(responses.map(({ payload }) => payload.requestId)).toEqual([
+        ...requestIds.slice(0, 4),
+        "workspace-refill",
+        "workspace-next",
+      ]);
+      expect(session.getRuntimeMetrics()).toMatchObject({
+        inflightRequests: 0,
+        rejectedInflightRequests: 6,
+      });
+    } finally {
+      firstWorkspaceList.resolve([]);
+      pendingWorkspaces.resolve([]);
+      await Promise.allSettled(requests);
+      await session.cleanup();
+    }
+  });
+
+  test("bounds ID-less work and reserves inflight capacity for controls on a shared link", async () => {
+    const pending = deferred<void>();
+    const clearAgentAttention = vi.fn(() => pending.promise);
+    const cancelAgentRun = vi.fn(async () => {
+      await pending.promise;
+      return { status: "settled" };
+    });
+    const logs: Array<{ msg: string; clientId: string }> = [];
+    const logger = pino({}, { write: (line) => logs.push(JSON.parse(line)) });
+    const messages: SessionOutboundMessage[] = [];
+    const options = {
+      maxInflightRequests: 4,
+      logger,
+      agentManager: {
+        getAgent: vi.fn(() => ({ lifecycle: "running" })),
+        hasInFlightRun: vi.fn(() => true),
+        clearAgentAttention,
+        cancelAgentRun,
+      },
+    };
+    const session = createSessionForTest(options);
+    const sibling = createSessionForTest({
+      ...options,
+      clientId: "sibling",
+      messages,
+      agentManager: { ...options.agentManager, getAgent: vi.fn() },
+      agentStorage: { get: vi.fn().mockResolvedValue({}) },
+    });
+    const budget = new InflightBudget(4);
+    session.setSharedInflightBudget(budget);
+    sibling.setSharedInflightBudget(budget);
+
+    const clearAttention = { type: "clear_agent_attention", agentId: "agent" } as const;
+    const cancel = { type: "cancel_agent_request", agentId: "agent" } as const;
+    const requests = Array.from({ length: 10 }, () => session.handleMessage(clearAttention));
+    try {
+      expect.soft(session.getRuntimeMetrics()).toMatchObject({
+        inflightRequests: 4,
+        rejectedInflightRequests: 6,
+      });
+      expect.soft(clearAgentAttention).toHaveBeenCalledTimes(4);
+      expect
+        .soft(logs.filter((log) => log.msg === "Too many concurrent requests"))
+        .toEqual([expect.objectContaining({ requestType: clearAttention.type, limit: "session" })]);
+
+      requests.push(sibling.handleMessage({ ...clearAttention, requestId: "link-soft-cap" }));
+      requests.push(...Array.from({ length: 5 }, () => session.handleMessage(cancel)));
+      await vi.waitFor(() => expect(cancelAgentRun).toHaveBeenCalledTimes(4));
+      expect.soft(session.getRuntimeMetrics()).toMatchObject({
+        inflightRequests: 8,
+        rejectedInflightRequests: 7,
+      });
+      requests.push(sibling.handleMessage({ ...cancel, requestId: "link-hard-cap" }));
+      expect.soft(messages).toEqual(
+        ["link-soft-cap", "link-hard-cap"].map((requestId) =>
+          expect.objectContaining({
+            type: "rpc_error",
+            payload: expect.objectContaining({ requestId, code: "resource_limit" }),
+          }),
+        ),
+      );
+      expect.soft(sibling.getRuntimeMetrics().rejectedInflightRequests).toBe(2);
+
+      pending.resolve(undefined);
+      await Promise.all(requests);
+      expect
+        .soft(logs)
+        .not.toContainEqual(
+          expect.objectContaining({ clientId: "sibling", msg: "Concurrent request burst ended" }),
+        );
+      requests.push(sibling.handleMessage(clearAttention));
+      expect
+        .soft(logs)
+        .toContainEqual(
+          expect.objectContaining({ clientId: "sibling", msg: "Concurrent request burst ended" }),
+        );
+    } finally {
+      pending.resolve(undefined);
+      await Promise.allSettled(requests);
+      await Promise.all([session.cleanup(), sibling.cleanup()]);
+    }
+  });
+
+  test.each([
+    { limit: "session", maxInflightRequests: 2, sharedCap: 8, sessionLoad: 2, siblingLoad: 0 },
+    { limit: "host_link", maxInflightRequests: 4, sharedCap: 4, sessionLoad: 2, siblingLoad: 2 },
+  ])(
+    "delivers browser automation responses while the $limit budget is full",
+    async ({ limit, maxInflightRequests, sharedCap, sessionLoad, siblingLoad }) => {
+      const pending = deferred<void>();
+      const clearAgentAttention = vi.fn(() => pending.promise);
+      const logs: Array<{ msg: string; limit?: string }> = [];
+      const logger = pino({}, { write: (line) => logs.push(JSON.parse(line)) });
+      const messages: SessionOutboundMessage[] = [];
+      const browserToolsBroker = new BrowserToolsBroker({});
+      const receiveResponse = vi.spyOn(browserToolsBroker, "receiveResponse");
+      const options = {
+        maxInflightRequests,
+        logger,
+        agentManager: { getAgent: vi.fn(() => ({ lifecycle: "running" })), clearAgentAttention },
+      };
+      const session = createSessionForTest({ ...options, messages, browserToolsBroker });
+      const sibling = createSessionForTest({ ...options, clientId: "sibling" });
+      const budget = new InflightBudget(sharedCap);
+      session.setSharedInflightBudget(budget);
+      sibling.setSharedInflightBudget(budget);
+      const clearAttention = { type: "clear_agent_attention", agentId: "agent" } as const;
+      const fill = () => [
+        ...Array.from({ length: sessionLoad }, () => session.handleMessage(clearAttention)),
+        ...Array.from({ length: siblingLoad }, () => sibling.handleMessage(clearAttention)),
+      ];
+      const rejections = () =>
+        messages.filter((message) => message.type === "rpc_error").map(({ payload }) => payload);
+      const requests = fill();
+      try {
+        requests.push(session.handleMessage({ ...clearAttention, requestId: "over" }));
+        expect(rejections()).toEqual([
+          expect.objectContaining({ requestId: "over", code: "resource_limit" }),
+        ]);
+        expect(logs).toContainEqual(
+          expect.objectContaining({ msg: "Too many concurrent requests", limit }),
+        );
+
+        const response = {
+          type: "browser.automation.execute.response",
+          payload: {
+            requestId: "browser-1",
+            ok: false,
+            error: { code: "browser_timeout", message: "Timed out", retryable: true },
+          },
+        } as const;
+        for (let index = 0; index < 3; index++) await session.handleMessage(response, {});
+        expect(receiveResponse).toHaveBeenCalledTimes(3);
+        expect(receiveResponse).toHaveBeenCalledWith(response, []);
+        expect(rejections()).toHaveLength(1);
+        expect(session.getRuntimeMetrics()).toMatchObject({
+          inflightRequests: sessionLoad,
+          rejectedInflightRequests: 1,
+        });
+
+        requests.push(session.handleMessage({ ...clearAttention, requestId: "still-over" }));
+        expect(rejections()).toHaveLength(2);
+
+        pending.resolve(undefined);
+        await Promise.all(requests);
+        expect(session.getRuntimeMetrics().inflightRequests).toBe(0);
+        expect(budget.tryAcquire()).toBe(true);
+        budget.release();
+        await session.handleMessage({ ...clearAttention, requestId: "recovered" });
+        expect(rejections()).toHaveLength(2);
+      } finally {
+        pending.resolve(undefined);
+        await Promise.allSettled(requests);
+        await Promise.all([session.cleanup(), sibling.cleanup()]);
+      }
+    },
+  );
+
+  test("delivers browser automation responses in a scoped session without a scope lookup", async () => {
+    const browserToolsBroker = new BrowserToolsBroker({});
+    const receiveResponse = vi.spyOn(browserToolsBroker, "receiveResponse");
+    const list = vi.fn(async () => []);
+    const session = createSessionForTest({
+      browserToolsBroker,
+      projectRegistry: { list },
+      workspaceRegistry: { get: vi.fn(async () => null) },
+    });
+    await session.applyScope({ workspaceIds: ["ws-1"] });
+    list.mockClear();
+    try {
+      await session.handleMessage(
+        {
+          type: "browser.automation.execute.response",
+          payload: {
+            requestId: "browser-1",
+            ok: false,
+            error: { code: "browser_timeout", message: "Timed out", retryable: true },
+          },
+        },
+        {},
+      );
+      expect(receiveResponse).toHaveBeenCalledTimes(1);
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("fetch_workspaces_request includes project placement for a GitHub-backed workspace", async () => {
     const messages: unknown[] = [];
     const workspace = {

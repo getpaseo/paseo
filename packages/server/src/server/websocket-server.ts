@@ -26,6 +26,7 @@ import {
 import { runQueuedProviderSwitch } from "./agent/provider-switch-turn.js";
 import { loadAgentHistory } from "./agent/agent-loading.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
+import { InflightBudget } from "./session/inflight-budget.js";
 import type { PaseoMcpServer } from "./mcp-server/index.js";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
 import { ConnectedHosts } from "./connected-hosts/index.js";
@@ -127,6 +128,7 @@ import {
   Session,
   type SessionLifecycleIntent,
   type SessionOptions,
+  DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS,
   type SessionRuntimeMetrics,
 } from "./session.js";
 import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
@@ -307,6 +309,7 @@ export type WebSocketServerPluginRuntime = NonNullable<SessionOptions["pluginRun
 };
 
 export interface SessionAdmission {
+  sharedInflightBudget?: InflightBudget;
   principalId: string;
   accountId?: string;
   accountLabel?: string;
@@ -378,6 +381,7 @@ interface WebSocketConnectionIdentity {
 }
 
 interface WebSocketServerConfig {
+  maxInflightRequests?: number;
   allowedOrigins?: Set<string>;
   hostnames?: HostnamesConfig;
   getAllowedOrigins?: () => Set<string>;
@@ -730,6 +734,7 @@ export interface WebSocketLike {
 }
 
 interface SessionConnectionBase {
+  hostLinkInflightBudget?: InflightBudget;
   hubExecutionAgents?: HubExecutionAgents;
   /** Effective ceiling across caller `sessionPermissions` and any plugin-imposed ceiling. */
   permissionCeiling?: readonly DaemonPermission[];
@@ -790,6 +795,7 @@ interface PluginSessionConnection extends SessionConnectionBase {
 type SessionConnection = ReconnectableSessionConnection | PluginSessionConnection;
 
 interface SocketSessionOptions {
+  sharedInflightBudget?: InflightBudget;
   principalId: string;
   pluginId?: string;
   accountId?: string;
@@ -1067,6 +1073,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly browserToolsBroker: BrowserToolsBroker | null;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private connectionLifecycle: "starting" | "accepting" | "stopping" = "accepting";
+  private readonly maxInflightRequests?: number;
   private readonly advertiseDaemonStatusRpc: boolean;
   private readonly advertiseRelayConfig: boolean;
   private readonly directorySync = new DirectorySyncService();
@@ -1150,6 +1157,7 @@ export class VoiceAssistantWebSocketServer {
     this.projectConfigStore = wsConfig.projectConfigStore;
     this.workspaceSetupRuntime = workspaceSetupRuntime;
     this.workspaceArchiveOperations = resolveWorkspaceArchiveOperations(workspaceArchiveOperations);
+    this.maxInflightRequests = wsConfig.maxInflightRequests;
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
@@ -2340,6 +2348,7 @@ export class VoiceAssistantWebSocketServer {
     let connection: SessionConnection | null = null;
 
     const session = this.createSocketSession({
+      sharedInflightBudget: admission.sharedInflightBudget,
       principalId: admission.principalId,
       pluginId: lifecycle.kind === "ephemeral-plugin" ? lifecycle.pluginId : undefined,
       accountId: admission.accountId,
@@ -2495,6 +2504,8 @@ export class VoiceAssistantWebSocketServer {
 
   private createSocketSession(options: SocketSessionOptions): Session {
     return new Session({
+      maxInflightRequests: this.maxInflightRequests,
+      sharedInflightBudget: options.sharedInflightBudget,
       accessService: this.accessService,
       getAccessCallerContext: options.getAccessCallerContext,
       getAuditOrigin: options.getAuditOrigin,
@@ -3471,6 +3482,9 @@ export class VoiceAssistantWebSocketServer {
     existing.pluginSessionScope = merged.scope;
     existing.expiresAt = merged.expiresAt;
     existing.sessionMetadata = merged.sessionMetadata;
+    if (admission.sharedInflightBudget) {
+      existing.session.setSharedInflightBudget(admission.sharedInflightBudget);
+    }
     existing.session.setPermissions(
       intersectPermissions(admission.permissions, existing.permissionCeiling),
     );
@@ -5335,6 +5349,9 @@ export class VoiceAssistantWebSocketServer {
   private hostLink(ws: WebSocketLike, connection: SessionConnection): DaemonLinkEndpoint {
     let link = this.hostLinks.get(ws);
     if (!link) {
+      const sharedInflightBudget = (connection.hostLinkInflightBudget ??= new InflightBudget(
+        4 * (this.maxInflightRequests ?? DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS),
+      ));
       link = new DaemonLinkEndpoint({
         identity: JSON.stringify([connection.principalId, connection.clientId]),
         permissions: () => connection.session.getPermissions(),
@@ -5347,6 +5364,7 @@ export class VoiceAssistantWebSocketServer {
             admission: {
               principalId: connection.principalId,
               permissions,
+              sharedInflightBudget,
               authMethod: connection.authMethod,
             },
           });
@@ -5513,6 +5531,7 @@ export class VoiceAssistantWebSocketServer {
     let workspaceGitWorkspaceRecordCount = 0;
     let workspaceGitSubscriptionCount = 0;
     let inflightRequests = 0;
+    let rejectedInflightRequests = 0;
     let peakInflightRequests = 0;
 
     for (const connection of uniqueConnections) {
@@ -5523,6 +5542,7 @@ export class VoiceAssistantWebSocketServer {
       workspaceGitWorkspaceRecordCount += sessionMetrics.workspaceGitWorkspaceRecordCount;
       workspaceGitSubscriptionCount += sessionMetrics.workspaceGitSubscriptionCount;
       inflightRequests += sessionMetrics.inflightRequests;
+      rejectedInflightRequests += sessionMetrics.rejectedInflightRequests;
       peakInflightRequests = Math.max(peakInflightRequests, sessionMetrics.peakInflightRequests);
       connection.session.resetPeakInflight();
     }
@@ -5536,6 +5556,7 @@ export class VoiceAssistantWebSocketServer {
       workspaceGitSubscriptionCount,
       inflightRequests,
       peakInflightRequests,
+      rejectedInflightRequests,
     };
   }
 

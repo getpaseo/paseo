@@ -62,6 +62,7 @@ import {
   type AgentBackgroundWorkItem,
 } from "./agent/background-work/index.js";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
+import type { InflightBudget } from "./session/inflight-budget.js";
 import { ensureDirectory } from "./ensure-directory.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
 import {
@@ -515,6 +516,7 @@ export interface SessionRuntimeMetrics {
   workspaceGitWorkspaceRecordCount: number;
   workspaceGitSubscriptionCount: number;
   inflightRequests: number;
+  rejectedInflightRequests: number;
   peakInflightRequests: number;
 }
 
@@ -617,6 +619,37 @@ const nodeSessionFileSystem: SessionFileSystem = {
 // Stub types for features under development (modules not yet available)
 type AgentMcpTransportFactory = () => Promise<unknown>;
 
+export const DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS = 256;
+
+// Cancellation and teardown can use reserved capacity while ordinary work is saturated.
+const INFLIGHT_CONTROL_TYPES: ReadonlySet<SessionInboundMessage["type"]> = new Set([
+  "abort_request",
+  "authentication.cancel.request",
+  "cancel_agent_request",
+  "agent.background_work.stop.request",
+  "close_items_request",
+  "subscription.release.request",
+  "diff.unsubscribe.request",
+  "fs.file.unsubscribe.request",
+  "unsubscribe_checkout_diff_request",
+  "unsubscribe_terminal_request",
+  "unsubscribe_terminals_request",
+  "workspace.script.stop.request",
+  "workspace.script.tunnel.close.request",
+  "dictation_stream_cancel",
+]);
+
+// These settle work the daemon already started, and their handlers return synchronously.
+const INFLIGHT_EXEMPT_TYPES: ReadonlySet<SessionInboundMessage["type"]> = new Set([
+  "browser.automation.execute.response",
+]);
+
+function resolveMaxInflightRequests({
+  maxInflightRequests,
+}: Pick<SessionOptions, "maxInflightRequests">): number {
+  return maxInflightRequests ?? DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS;
+}
+
 function resolveAgentProjector({
   agentProjector,
   agentManager,
@@ -626,6 +659,8 @@ function resolveAgentProjector({
 }
 
 export interface SessionOptions {
+  maxInflightRequests?: number;
+  sharedInflightBudget?: InflightBudget;
   accessService?: AccessService;
   getAccessCallerContext?: () => Omit<AccessCallerContext, "permissions">;
   getAuditOrigin?: () => PluginCallOrigin;
@@ -1097,7 +1132,12 @@ export class Session {
     | ((workspaceId: string, scriptName: string) => ScriptHealthState | null)
     | null;
   private readonly terminalController: TerminalSessionController;
+  private readonly maxInflightRequests: number;
+  private sharedInflightBudget?: InflightBudget;
   private inflightRequests = 0;
+  private rejectedInflightRequests = 0;
+  private rejectedInflightRequestsInBurst = 0;
+  private inflightLimitWarned: "session" | "host_link" | null = null;
   private peakInflightRequests = 0;
   private readonly workspaceSetupObservation: WorkspaceSetupObservation;
   private readonly unsubscribeSetupObservation: () => void;
@@ -1199,6 +1239,8 @@ export class Session {
     this.browserToolsBroker = options.browserToolsBroker;
     this.createNetworkTunnelTicket = createNetworkTunnelTicket;
     this.clientId = clientId;
+    this.maxInflightRequests = resolveMaxInflightRequests(options);
+    this.sharedInflightBudget = options.sharedInflightBudget;
     this.pluginId = options.pluginId;
     this.authorization = new SessionAuthorization(permissions, options.scope);
     this.accessService = options.accessService;
@@ -2335,6 +2377,7 @@ export class Session {
       workspaceGitWorkspaceRecordCount: workspaceGitMetrics.workspaceRecordCount,
       workspaceGitSubscriptionCount: workspaceGitMetrics.subscriptionCount,
       inflightRequests: this.inflightRequests,
+      rejectedInflightRequests: this.rejectedInflightRequests,
       peakInflightRequests: this.peakInflightRequests,
     };
   }
@@ -3133,123 +3176,206 @@ export class Session {
   }
 
   private async handleRequest(msg: SessionInboundMessage, source?: object): Promise<void> {
-    this.inflightRequests++;
+    if (INFLIGHT_EXEMPT_TYPES.has(msg.type)) {
+      await this.runRequest(msg, source);
+      return;
+    }
+    const requestId = sessionRequestId(msg);
+    const isControl = INFLIGHT_CONTROL_TYPES.has(msg.type);
+    const cap = this.maxInflightRequests * (isControl ? 2 : 1);
+    const sharedBudget = this.sharedInflightBudget;
+    const sharedAtCapacity = sharedBudget?.atCapacity ?? false;
+    const atSessionLimit = this.inflightRequests >= cap;
+    if (atSessionLimit || sharedBudget?.tryAcquire(isControl) === false) {
+      const limit = atSessionLimit ? "session" : "host_link";
+      this.rejectInflightRequest({ requestId, requestType: msg.type, limit });
+      return;
+    }
+    const previousInflight = this.inflightRequests++;
     if (this.inflightRequests > this.peakInflightRequests) {
       this.peakInflightRequests = this.inflightRequests;
     }
     try {
-      // Stringifying a binary plugin input costs its size; test logger stubs lack isLevelEnabled.
-      if (this.sessionLogger.isLevelEnabled?.("trace"))
-        this.sessionLogger.trace(
-          {
-            messageType: msg.type,
-            payloadBytes: JSON.stringify(msg).length,
+      this.rearmInflightWarning(previousInflight, sharedAtCapacity);
+      await this.runRequest(msg, source);
+    } finally {
+      this.finishInflightRequest(sharedBudget);
+    }
+  }
+
+  private async runRequest(msg: SessionInboundMessage, source?: object): Promise<void> {
+    // Stringifying a binary plugin input costs its size; test logger stubs lack isLevelEnabled.
+    if (this.sessionLogger.isLevelEnabled?.("trace"))
+      this.sessionLogger.trace(
+        {
+          messageType: msg.type,
+          payloadBytes: JSON.stringify(msg).length,
+        },
+        "agent.session.inbound",
+      );
+    const accessCheck = this.authorization.checkInbound(msg);
+    if (!accessCheck.allowed) {
+      const requestId = sessionRequestId(msg);
+      this.emitAccessDenied({
+        operation: msg.type,
+        requirement: requirementFromPermissionRequirement(accessCheck.requirement),
+        reason: `Session is not authorized for ${msg.type}`,
+      });
+      if (requestId) {
+        this.emit({
+          type: "rpc_error",
+          payload: {
+            requestId,
+            requestType: msg.type,
+            error: `Session is not authorized for ${msg.type}`,
+            code: msg.type.startsWith("hosts.") ? "permission_denied" : "access_denied",
           },
-          "agent.session.inbound",
-        );
-      const accessCheck = this.authorization.checkInbound(msg);
-      if (!accessCheck.allowed) {
-        const requestId = sessionRequestId(msg);
+        });
+      }
+      return;
+    }
+    if (this.authorization.hasScope() && needsScopeCheck(msg)) {
+      await this.scopeResolver.refresh();
+      const scopeCheck = await checkInboundScope(msg, this.scopeResolver);
+      if (!scopeCheck.allowed) {
         this.emitAccessDenied({
           operation: msg.type,
-          requirement: requirementFromPermissionRequirement(accessCheck.requirement),
-          reason: `Session is not authorized for ${msg.type}`,
+          requirement: SCOPE_DENIAL_REQUIREMENT,
+          reason: scopeCheck.reason,
         });
+        const requestId = sessionRequestId(msg);
         if (requestId) {
           this.emit({
             type: "rpc_error",
             payload: {
               requestId,
               requestType: msg.type,
-              error: `Session is not authorized for ${msg.type}`,
-              code: msg.type.startsWith("hosts.") ? "permission_denied" : "access_denied",
+              error: scopeCheck.reason,
+              code: "access_denied",
             },
           });
         }
         return;
       }
-      if (this.authorization.hasScope() && needsScopeCheck(msg)) {
-        await this.scopeResolver.refresh();
-        const scopeCheck = await checkInboundScope(msg, this.scopeResolver);
-        if (!scopeCheck.allowed) {
-          this.emitAccessDenied({
-            operation: msg.type,
-            requirement: SCOPE_DENIAL_REQUIREMENT,
-            reason: scopeCheck.reason,
-          });
-          const requestId = sessionRequestId(msg);
-          if (requestId) {
-            this.emit({
-              type: "rpc_error",
-              payload: {
-                requestId,
-                requestType: msg.type,
-                error: scopeCheck.reason,
-                code: "access_denied",
-              },
-            });
-          }
-          return;
-        }
-      }
-      try {
-        if (isAuthenticationRequest(msg)) await this.authenticationSession.handle(msg, source);
-        else await this.dispatchInboundMessage(msg, source);
-      } catch (error) {
-        if (error instanceof PluginAccessDeniedError) {
-          this.emitAccessDenied({
-            operation: `plugin.rpc:${error.pluginId}.${error.method}`,
-            requirement: { kind: "any_permission", permissions: error.requiredPermissions },
-            reason: error.message,
-          });
-          const requestId = sessionRequestId(msg);
-          if (requestId) {
-            this.emit({
-              type: "rpc_error",
-              payload: {
-                requestId,
-                requestType: msg.type,
-                error: error.message,
-                code: error.code,
-              },
-            });
-          }
-          return;
-        }
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.sessionLogger.error({ err }, "Error handling message");
-
-        const requestId =
-          "requestId" in msg && typeof msg.requestId === "string" ? msg.requestId : undefined;
-        if (typeof requestId === "string") {
-          try {
-            this.emit({
-              type: "rpc_error",
-              payload: {
-                requestId,
-                requestType: msg.type,
-                error: `Request failed: ${err.message}`,
-                code: "handler_error",
-              },
-            });
-          } catch (emitError) {
-            this.sessionLogger.error({ err: emitError }, "Failed to emit rpc_error");
-          }
-        }
-
-        this.emit({
-          type: "activity_log",
-          payload: {
-            id: uuidv4(),
-            timestamp: new Date(),
-            type: "error",
-            content: `Error: ${err.message}`,
-          },
-        });
-      }
-    } finally {
-      this.inflightRequests--;
     }
+    try {
+      if (isAuthenticationRequest(msg)) await this.authenticationSession.handle(msg, source);
+      else await this.dispatchInboundMessage(msg, source);
+    } catch (error) {
+      if (error instanceof PluginAccessDeniedError) {
+        this.emitAccessDenied({
+          operation: `plugin.rpc:${error.pluginId}.${error.method}`,
+          requirement: { kind: "any_permission", permissions: error.requiredPermissions },
+          reason: error.message,
+        });
+        const requestId = sessionRequestId(msg);
+        if (requestId) {
+          this.emit({
+            type: "rpc_error",
+            payload: {
+              requestId,
+              requestType: msg.type,
+              error: error.message,
+              code: error.code,
+            },
+          });
+        }
+        return;
+      }
+      const err = error instanceof Error ? error : new Error(String(error));
+      this.sessionLogger.error({ err }, "Error handling message");
+
+      const requestId =
+        "requestId" in msg && typeof msg.requestId === "string" ? msg.requestId : undefined;
+      if (typeof requestId === "string") {
+        try {
+          this.emit({
+            type: "rpc_error",
+            payload: {
+              requestId,
+              requestType: msg.type,
+              error: `Request failed: ${err.message}`,
+              code: "handler_error",
+            },
+          });
+        } catch (emitError) {
+          this.sessionLogger.error({ err: emitError }, "Failed to emit rpc_error");
+        }
+      }
+
+      this.emit({
+        type: "activity_log",
+        payload: {
+          id: uuidv4(),
+          timestamp: new Date(),
+          type: "error",
+          content: `Error: ${err.message}`,
+        },
+      });
+    }
+  }
+
+  private rejectInflightRequest({
+    requestId,
+    requestType,
+    limit,
+  }: {
+    requestId: string | null;
+    requestType: SessionInboundMessage["type"];
+    limit: "session" | "host_link";
+  }): void {
+    this.rejectedInflightRequests++;
+    this.rejectedInflightRequestsInBurst++;
+    if (this.inflightLimitWarned === null) {
+      this.inflightLimitWarned = limit;
+      this.sessionLogger.warn(
+        {
+          clientId: this.clientId,
+          inflight: this.inflightRequests,
+          cap: this.maxInflightRequests,
+          requestType,
+          limit,
+        },
+        "Too many concurrent requests",
+      );
+    }
+    if (requestId === null) return;
+    this.emit({
+      type: "rpc_error",
+      payload: {
+        requestId,
+        requestType,
+        error: "Too many concurrent requests",
+        code: "resource_limit",
+      },
+    });
+  }
+
+  private finishInflightRequest(sharedBudget: InflightBudget | undefined): void {
+    sharedBudget?.release();
+    this.inflightRequests--;
+    this.rearmInflightWarning(
+      this.inflightRequests,
+      this.sharedInflightBudget?.atCapacity ?? false,
+    );
+  }
+
+  private rearmInflightWarning(inflight: number, sharedAtCapacity: boolean): void {
+    if (this.inflightLimitWarned === null) return;
+    if (inflight > Math.floor(this.maxInflightRequests / 2)) return;
+    if (this.inflightLimitWarned === "host_link" && sharedAtCapacity) return;
+
+    const rejectedInflightRequests = this.rejectedInflightRequestsInBurst;
+    this.inflightLimitWarned = null;
+    this.rejectedInflightRequestsInBurst = 0;
+    this.sessionLogger.info(
+      { clientId: this.clientId, rejectedInflightRequests },
+      "Concurrent request burst ended",
+    );
+  }
+
+  public setSharedInflightBudget(budget: InflightBudget): void {
+    this.sharedInflightBudget = budget;
   }
 
   public setPermissions(permissions: readonly DaemonPermission[]): void {

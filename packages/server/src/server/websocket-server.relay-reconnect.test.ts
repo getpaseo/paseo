@@ -111,6 +111,7 @@ const sessionMock = vi.hoisted(() => {
       terminalDirectorySubscriptionCount: 0,
       terminalSubscriptionCount: 0,
       inflightRequests: 0,
+      rejectedInflightRequests: 0,
       peakInflightRequests: 0,
     }));
     readonly args: Record<string, unknown>;

@@ -396,8 +396,8 @@ async function checkResumeAgent(
 type InboundChecker<T extends SessionInboundMessage["type"]> =
   | "unrestricted"
   /**
-   * Unrestricted, and dispatched without waiting for a scope lookup. For a request that names
-   * nothing a scope covers and is followed at once by binary frames that need it registered.
+   * Unrestricted, and dispatched without waiting for a scope lookup. For a message that names
+   * nothing a scope covers and either precedes binary frames that need it registered or is uncapped.
    */
   | "admit_on_arrival"
   | "deny_scoped"
@@ -518,7 +518,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   archive_workspace_request: loc,
   audio_played: "unrestricted",
   branch_suggestions_request: loc,
-  "browser.automation.execute.response": "unrestricted",
+  "browser.automation.execute.response": "admit_on_arrival",
   cancel_agent_request: loc,
   capture_terminal_request: loc,
   "chat/create": "unrestricted",
