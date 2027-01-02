@@ -84,6 +84,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  type DropdownMenuItemProps,
 } from "@/components/ui/dropdown-menu";
 import { useIosHardwareKeyboardSubmit } from "@/hooks/use-ios-hardware-keyboard-submit";
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
@@ -147,8 +148,8 @@ function resolveSendKeys(sendShortcut: SendShortcut): ShortcutKey[][] {
 export interface AttachmentMenuItem {
   id: string;
   label: string;
-  description?: string;
-  descriptionTone?: "muted" | "warning";
+  description?: DropdownMenuItemProps["description"];
+  descriptionTone?: DropdownMenuItemProps["descriptionTone"];
   onSelect: () => void;
   disabled?: boolean;
   icon?: React.ReactElement | null;

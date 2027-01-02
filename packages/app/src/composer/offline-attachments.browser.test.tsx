@@ -333,7 +333,12 @@ describe("MessageInput offline attachment trigger and paste", () => {
     const onSelectEnabled = vi.fn();
     const onSelectDisabled = vi.fn();
     const getItems = () => [
-      { id: "local", label: "Add image", onSelect: onSelectEnabled },
+      {
+        id: "local",
+        label: "Add image",
+        description: "Available offline",
+        onSelect: onSelectEnabled,
+      },
       {
         id: "online",
         label: "Upload file",
@@ -356,12 +361,29 @@ describe("MessageInput offline attachment trigger and paste", () => {
     await attachButton.click();
 
     await expect.element(page.getByTestId("message-input-attachment-menu")).toBeVisible();
+    const localItem = document.querySelector<HTMLElement>(
+      '[data-testid="message-input-attachment-menu-item-local"]',
+    );
     const onlineItem = document.querySelector<HTMLElement>(
       '[data-testid="message-input-attachment-menu-item-online"]',
     );
+    expect(localItem).not.toBeNull();
     expect(onlineItem).not.toBeNull();
     expect(onlineItem?.getAttribute("data-menu-disabled")).toBe("true");
+    expect(localItem?.textContent).toContain("Available offline");
     expect(onlineItem?.textContent).toContain("Host is disconnected");
+
+    const localDescription = Array.from(localItem!.querySelectorAll("*")).find(
+      (el) => el.childElementCount === 0 && el.textContent === "Available offline",
+    );
+    const onlineDescription = Array.from(onlineItem!.querySelectorAll("*")).find(
+      (el) => el.childElementCount === 0 && el.textContent === "Host is disconnected",
+    );
+    expect(localDescription).toBeTruthy();
+    expect(onlineDescription).toBeTruthy();
+    expect(getComputedStyle(onlineDescription!).color).not.toBe(
+      getComputedStyle(localDescription!).color,
+    );
 
     await page.getByTestId("message-input-attachment-menu-item-local").click();
     expect(onSelectEnabled).toHaveBeenCalledTimes(1);
