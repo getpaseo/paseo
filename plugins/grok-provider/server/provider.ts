@@ -23,7 +23,7 @@ import { askGrokQuestions } from "./questions.js";
 import { checkGrokStatus } from "./status.js";
 import { steerGrokPrompt } from "./steer.js";
 import { createGrokSubagentObserver } from "./subagents.js";
-import { mapGrokToolCall } from "./tool-calls.js";
+import { grokTodoTimeline, mapGrokToolCall } from "./tool-calls.js";
 import { createGrokTurnUsage } from "./turn-usage.js";
 
 const GROK_DOCS_URL = "https://paseo.sh/docs/providers/grok";
@@ -145,7 +145,7 @@ function createGrokTransformer() {
       return { ...command, kind };
     },
     toolCall: mapGrokToolCall,
-    toolCallTimeline: grokPlanTimeline,
+    toolCallTimeline: (call) => grokPlanTimeline(call) ?? grokTodoTimeline(call),
     createSessionObserver: createGrokSubagentObserver,
     turnEnd: turnUsage.turnEnd,
     error: mapGrokError,
@@ -225,6 +225,7 @@ export function createGrokProvider(): ProviderRegistration {
       acpOptions: {
         selectAuthMethod: (context) => selectGrokAuthMethod(env, context),
         waitForInitialCommands: true,
+        clientCapabilities: { meta: { "x.ai/bashOutputNoColor": true } },
         autoAcceptMode: { mode: fullAccessMode, nativeMode: "default" },
         modeMetadata,
       },
