@@ -357,15 +357,19 @@ it("puts the dimmed backdrop under a touch beside the wide drawer", async () => 
     const { gesture: closeGesture } = useCloseAgentListGesture(true);
     latestSettled = useSettledMobilePanel();
     return (
-      <MobilePanelOverlay panel="agent-list" presentation="overlay" closeGesture={closeGesture}>
-        <View style={SIDEBAR_CONTENT_STYLE} testID="sidebar-pane" />
-      </MobilePanelOverlay>
+      <View style={FILL}>
+        <View style={FILL} testID="workspace-pane" />
+        <MobilePanelOverlay panel="agent-list" presentation="overlay" closeGesture={closeGesture}>
+          <View style={SIDEBAR_CONTENT_STYLE} testID="sidebar-pane" />
+        </MobilePanelOverlay>
+      </View>
     );
   }
 
   try {
     await page.viewport(800, 1100);
     await expect.poll(() => Dimensions.get("window").width).toBe(800);
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
     usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
     await act(async () => {
       root.render(
@@ -386,7 +390,8 @@ it("puts the dimmed backdrop under a touch beside the wide drawer", async () => 
       usePanelStore.getState().snapMobileAgentList();
     });
     await expect.poll(() => latestSettled.target).toBe("agent-list");
-    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBeLessThan(700);
+    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBeGreaterThan(0);
+    expect(visiblePanelWidth(host, "agent-list")).toBeLessThan(700);
 
     // Android's Gesture Handler only counts a container as touched when it has a background, which
     // the browser does not require. A transparent target here is a dead zone for the close pan.
@@ -395,12 +400,35 @@ it("puts the dimmed backdrop under a touch beside the wide drawer", async () => 
     expect(backdrop!.contains(touched)).toBe(true);
     expect(getComputedStyle(touched).backgroundColor).toBe("rgba(0, 0, 0, 0.5)");
 
-    // The press still bubbles to the Pressable around it.
-    const closed = waitForPanelTarget("agent");
-    await act(async () => touched.click());
-    await closed;
+    // A short drag on the dimmed backdrop springs back open instead of closing as a tap.
+    await swipeTouch(750, 720, 600);
+    await expect.poll(() => latestSettled.target).toBe("agent-list");
+    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBeGreaterThan(200);
+
+    // A full close drag starting on the dimmed backdrop closes the drawer.
+    const closedByDrag = waitForPanelTarget("agent");
+    await swipeTouch(750, 500, 600);
+    await closedByDrag;
+    await expect.poll(() => latestSettled.target).toBe("agent");
+    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBe(0);
+    expect(host.querySelector('[data-testid="agent-list-backdrop"]')).toBeNull();
+    expect(document.elementFromPoint(750, 600)).toBe(
+      host.querySelector('[data-testid="workspace-pane"]'),
+    );
+
+    // Reopen and verify the press still bubbles to the Pressable around the dimmed backdrop.
+    await act(async () => {
+      usePanelStore.getState().snapMobileAgentList();
+    });
+    await expect.poll(() => latestSettled.target).toBe("agent-list");
+    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBeGreaterThan(0);
+    const touchedAfterReopen = document.elementFromPoint(750, 600) as HTMLElement;
+    const closedByTap = waitForPanelTarget("agent");
+    await act(async () => touchedAfterReopen.click());
+    await closedByTap;
     await expect.poll(() => latestSettled.target).toBe("agent");
   } finally {
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await act(async () => root.unmount());
     host.remove();
     usePanelStore.setState(initial, true);
