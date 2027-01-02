@@ -193,6 +193,13 @@ export interface AgentRowBatch {
   endPosition: AgentQueryPosition | null;
 }
 
+/** One bounded page of records ordered by id. */
+export interface AgentRecordPage {
+  records: StoredAgentRecord[];
+  /** Id of the last row the table returned, even when its record could not be decoded. */
+  lastId: string | null;
+}
+
 /** What a list of a workspace's agents shows and orders them by. */
 export type AgentHead = WorkspaceAgent<
   "id" | "provider" | "title" | "internal" | "background" | "createdAt" | "lastUserMessageAt"
@@ -768,6 +775,28 @@ export class AgentStorageTable {
   }
 
   /**
+   * One bounded page of records in `id` order after `afterId`, archived and internal agents
+   * included. `lastId` comes from the rows read, so a page of unreadable records still moves the
+   * cursor forward.
+   */
+  readPageAfterId(afterId: string | null, limit: number): AgentRecordPage {
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_AGENT_QUERY_LIMIT) {
+      throw new RangeError(
+        `Agent record page limit must be an integer between 1 and ${MAX_AGENT_QUERY_LIMIT}; got ${String(limit)}`,
+      );
+    }
+    const rows =
+      afterId === null
+        ? this.readRecordRows("SELECT id, record_json FROM agents ORDER BY id LIMIT ?", limit)
+        : this.readRecordRows(
+            "SELECT id, record_json FROM agents WHERE id > ? ORDER BY id LIMIT ?",
+            afterId,
+            limit,
+          );
+    return { records: this.decodeRecords(rows), lastId: rows.at(-1)?.id ?? null };
+  }
+
+  /**
    * Strictly bounded slim-row read ordered by `query.order` plus `id ASC`. Never selects
    * `record_json` as an output column and never performs tie-expansion queries.
    */
@@ -1087,10 +1116,16 @@ export class AgentStorageTable {
     return this.database.read((sql) => sql.all<{ id: string }>(query, ...params)).map((r) => r.id);
   }
 
+  private readRecordRows(query: string, ...params: SqlValue[]): RecordRow[] {
+    return this.database.read((sql) => sql.all<RecordRow>(query, ...params));
+  }
+
+  private decodeRecords(rows: readonly RecordRow[]): StoredAgentRecord[] {
+    return rows.flatMap((row) => this.decode(row.record_json, row.id) ?? []);
+  }
+
   private readRecords(query: string, ...params: SqlValue[]): StoredAgentRecord[] {
-    return this.database
-      .read((sql) => sql.all<RecordRow>(query, ...params))
-      .flatMap((row) => this.decode(row.record_json, row.id) ?? []);
+    return this.decodeRecords(this.readRecordRows(query, ...params));
   }
 }
 

@@ -10,6 +10,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import { interceptDatabase, queryPlan, type RecordedQuery } from "../test-utils/database.js";
 import {
+  MAX_AGENT_QUERY_LIMIT,
   agentStorageSchema,
   parseStoredAgentRecord,
   type AgentQueryPosition,
@@ -1439,6 +1440,45 @@ describe("AgentStorage", () => {
     expect(queries.flatMap((query) => queryPlan(database, query))).toContainEqual(
       expect.stringContaining("COVERING INDEX idx_agents_workspace_prompt"),
     );
+  });
+
+  test("pages stored records by id past an unreadable row and archived, internal, loose agents", async () => {
+    const database = openDatabase();
+    const paged = openStorage(database);
+    await paged.upsert({ ...storedRecord("a"), workspaceId: "w" });
+    await paged.upsert({ ...storedRecord("c"), archivedAt: "2026-01-02T00:00:00.000Z" });
+    await paged.upsert({ ...storedRecord("d"), internal: true });
+    database.write((sql) =>
+      sql.run(
+        "INSERT INTO agents (id, provider, cwd, last_status, created_at, updated_at, record_json) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "b",
+        "codex",
+        tmpDir,
+        "idle",
+        "2026-01-01T00:00:00.000Z",
+        "2026-01-01T00:00:00.000Z",
+        "{}",
+      ),
+    );
+
+    const pages: { ids: string[]; lastId: string | null }[] = [];
+    let afterId: string | null = null;
+    do {
+      const page = await paged.listRecordPage(afterId, 1);
+      pages.push({ ids: page.records.map((record) => record.id), lastId: page.lastId });
+      afterId = page.lastId;
+    } while (afterId !== null);
+
+    expect(pages).toEqual([
+      { ids: ["a"], lastId: "a" },
+      { ids: [], lastId: "b" },
+      { ids: ["c"], lastId: "c" },
+      { ids: ["d"], lastId: "d" },
+      { ids: [], lastId: null },
+    ]);
+    await expect(paged.listRecordPage(null, 0)).rejects.toThrow(RangeError);
+    await expect(paged.listRecordPage(null, MAX_AGENT_QUERY_LIMIT + 1)).rejects.toThrow(RangeError);
   });
 
   test("reads a page of history off its index, before and after a cursor", async () => {

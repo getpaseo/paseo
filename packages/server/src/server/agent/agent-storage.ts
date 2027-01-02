@@ -23,6 +23,7 @@ import {
   providerSessionHandles,
   type AgentHead,
   type AgentQueryFilter,
+  type AgentRecordPage,
   type AgentRowBatch,
   type AgentRowQuery,
 } from "./agent-storage-table.js";
@@ -206,6 +207,7 @@ export type {
   AgentQueryFilter,
   AgentQueryPosition,
   AgentQueryRow,
+  AgentRecordPage,
   AgentRowBatch,
   AgentRowOrder,
   AgentRowQuery,
@@ -485,6 +487,13 @@ export class AgentStorage {
     return this.preferCached(table.readWithoutWorkspaceId());
   }
 
+  /** One bounded page of stored records in id order, archived and internal ones included. */
+  async listRecordPage(afterId: string | null, limit: number): Promise<AgentRecordPage> {
+    const table = await this.load();
+    const page = table.readPageAfterId(afterId, limit);
+    return { records: this.preferCached(page.records), lastId: page.lastId };
+  }
+
   async archivedAgentUpdates(workspaceIds: readonly string[]) {
     return (await this.load()).readArchivedAgentUpdates(workspaceIds);
   }
@@ -561,6 +570,14 @@ export class AgentStorage {
   async upsert(record: StoredAgentRecord): Promise<void> {
     await this.load();
     await this.queueRecordMutation(record.id, () => record);
+  }
+
+  async modifyRecord(
+    agentId: string,
+    mutate: (record: StoredAgentRecord) => StoredAgentRecord | null,
+  ): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(agentId, (existing) => (existing ? mutate(existing) : null));
   }
 
   private queueRecordMutation(
