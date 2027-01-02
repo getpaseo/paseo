@@ -1,10 +1,12 @@
-import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ProxiedChildProcess } from "./proxied-child-process.js";
-import { ProxySession, type SpawnDispatchPayload } from "./proxy-session.js";
+import type { DaemonToHelperMessage } from "./protocol.js";
+import { type HelperProcess, ProxySession, type SpawnDispatchPayload } from "./proxy-session.js";
 
-class FakeHelperProcess extends EventEmitter {
+const isLinux = process.platform === "linux";
+
+class FakeHelperProcess extends EventEmitter implements HelperProcess {
   connected = true;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
@@ -12,22 +14,35 @@ class FakeHelperProcess extends EventEmitter {
     ref: vi.fn(),
     unref: vi.fn(),
   });
-  readonly send: ReturnType<typeof vi.fn>;
-  readonly kill = vi.fn();
-  readonly disconnect = vi.fn(() => {
-    this.connected = false;
-  });
-  readonly ref = vi.fn();
-  readonly unref = vi.fn();
+  readonly sendCalls: DaemonToHelperMessage[] = [];
+  readonly killSignals: Array<NodeJS.Signals | number | undefined> = [];
+  private readonly onInit: () => void;
 
   constructor(onInit: () => void) {
     super();
-    this.send = vi.fn((msg: { type: string }) => {
-      if (msg.type === "init") {
-        onInit();
-      }
-    });
+    this.onInit = onInit;
   }
+
+  send(message: DaemonToHelperMessage): boolean {
+    this.sendCalls.push(message);
+    if (message.type === "init") {
+      this.onInit();
+    }
+    return true;
+  }
+
+  kill(signal?: NodeJS.Signals | number): boolean {
+    this.killSignals.push(signal);
+    return true;
+  }
+
+  disconnect(): void {
+    this.connected = false;
+  }
+
+  ref(): void {}
+
+  unref(): void {}
 }
 
 let fakeHelper: FakeHelperProcess;
@@ -47,7 +62,7 @@ function createSession() {
   const onClosed = vi.fn();
   const session = new ProxySession({
     responseTimeoutMs: 1_000,
-    spawnHelper: () => fakeHelper as unknown as ChildProcess,
+    spawnHelper: () => fakeHelper,
     onRetireRequested: vi.fn(),
     onClosed,
   });
@@ -103,7 +118,7 @@ async function runOrder(
   return { ...created, pending };
 }
 
-describe("ProxySession helper disconnect/exit ordering", () => {
+describe.runIf(isLinux)("ProxySession helper disconnect/exit ordering", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     let resolveInit!: () => void;
@@ -158,8 +173,33 @@ describe("ProxySession helper disconnect/exit ordering", () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(pending.errors).toHaveLength(1);
     if (advanceMs) {
-      expect(fakeHelper.kill).toHaveBeenCalledWith("SIGKILL");
+      expect(fakeHelper.killSignals).toContain("SIGKILL");
     }
+    await session.close();
+  });
+
+  test("disconnect stops accepting new spawns immediately while retaining exit code for in-flight dispatches", async () => {
+    const { session, onClosed, pending } = await runOrder(["disconnect"]);
+    expect(session.isAcceptingSpawns).toBe(false);
+    expect(session.helperPid).toBeNull();
+    expect(pending.errors).toEqual([]);
+
+    const lateChild = createPendingChild();
+    session.dispatch(SPAWN_PAYLOAD, lateChild.handle, vi.fn());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lateChild.errors).toHaveLength(1);
+    expect(lateChild.errors[0]?.message).toBe(
+      "Process launcher session is no longer accepting spawns",
+    );
+
+    fakeHelper.exitCode = 42;
+    fakeHelper.emit("exit", 42, null);
+
+    expect(pending.errors).toHaveLength(1);
+    expect(pending.errors[0]?.message).toBe(
+      "Process launcher helper IPC disconnected unexpectedly (code=42, signal=null)",
+    );
+    expect(onClosed).toHaveBeenCalledTimes(1);
     await session.close();
   });
 
