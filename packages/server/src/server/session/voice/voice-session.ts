@@ -378,6 +378,9 @@ export class VoiceSession {
     agentId?: string,
     requestId?: string,
   ): Promise<void> {
+    if (enabled && this.closed) {
+      return;
+    }
     const startedAt = Date.now();
     try {
       this.sessionLogger.info(

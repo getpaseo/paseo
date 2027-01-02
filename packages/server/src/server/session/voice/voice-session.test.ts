@@ -247,6 +247,73 @@ describe("VoiceSession streaming transcription", () => {
     await voiceSession.cleanup();
   });
 
+  test("continues processing queued voice mode switches after an earlier switch rejects", async () => {
+    const { voiceSession, host } = createVoiceSession();
+    let failFirstReload = () => {};
+    const firstReloading = new Promise<void>((_, reject) => {
+      failFirstReload = () => reject(new Error("reload failed"));
+    });
+    let calls = 0;
+    const reload = vi.fn(async (agentId: string) => {
+      calls += 1;
+      if (calls === 1) {
+        await firstReloading;
+      }
+      return { id: agentId } as unknown as ManagedAgent;
+    });
+    host.reloadAgentSession = reload;
+
+    const first = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    const retry = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-retry");
+
+    failFirstReload();
+    await expect(first).rejects.toThrow("reload failed");
+    await retry;
+
+    expect(voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(true);
+    expect(host.emitted).toContainEqual({
+      type: "set_voice_mode_response",
+      payload: {
+        requestId: "req-retry",
+        enabled: true,
+        agentId: VOICE_AGENT_ID,
+        accepted: true,
+        error: null,
+      },
+    });
+    await voiceSession.cleanup();
+  });
+
+  test("skips a queued voice mode enable after cancel closes the session mid-reload", async () => {
+    const { voiceSession, host } = createVoiceSession();
+    const loadAgent = vi.fn(host.loadAgent);
+    host.loadAgent = loadAgent;
+    let finishReload = () => {};
+    const reloading = new Promise<void>((resolve) => {
+      finishReload = resolve;
+    });
+    const reload = vi.fn(async (agentId: string) => {
+      await reloading;
+      return { id: agentId } as unknown as ManagedAgent;
+    });
+    host.reloadAgentSession = reload;
+
+    const first = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-on-1");
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    const queued = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+
+    voiceSession.cancel();
+    finishReload();
+    await Promise.all([first, queued]);
+
+    expect(loadAgent).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledTimes(2);
+    expect(voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(false);
+    expect(host.emitted.filter((m) => m.type === "set_voice_mode_response")).toEqual([]);
+    await voiceSession.cleanup();
+  });
+
   test("surfaces a refused voice-mode agent interruption", async () => {
     const { voiceSession, host } = createVoiceSession();
     host.interruptAgentIfRunning = vi.fn(async () => {
