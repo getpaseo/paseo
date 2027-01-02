@@ -86,6 +86,8 @@ describe("opening the daemon database", () => {
           "PRAGMA checkpoint_fullfsync",
         )!.checkpoint_fullfsync,
         tempStore: sql.get<{ temp_store: number }>("PRAGMA temp_store")!.temp_store,
+        cacheSize: sql.get<{ cache_size: number }>("PRAGMA cache_size")!.cache_size,
+        pageSize: sql.get<{ page_size: number }>("PRAGMA page_size")!.page_size,
         busyTimeout: sql.get<{ timeout: number }>("PRAGMA busy_timeout")!.timeout,
         autoVacuum: sql.get<{ auto_vacuum: number }>("PRAGMA auto_vacuum")!.auto_vacuum,
         walAutocheckpoint: sql.get<{ wal_autocheckpoint: number }>("PRAGMA wal_autocheckpoint")!
@@ -97,6 +99,8 @@ describe("opening the daemon database", () => {
       synchronous: 1,
       checkpointFullfsync: 1,
       tempStore: 2,
+      cacheSize: -65_536,
+      pageSize: 16_384,
       busyTimeout: 5000,
       autoVacuum: 2,
       walAutocheckpoint: 10_000,

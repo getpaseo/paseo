@@ -1234,14 +1234,16 @@ describe("timeline write byte bounds", () => {
     const beforePlan = raw.read((sql) =>
       sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${ROWS_BEFORE_SQL}`, 1, 40, 3),
     );
-    expect(beforePlan.map((row) => row.detail).join("\n")).toContain("timeline_rows_active");
+    const beforeDetail = beforePlan.map((row) => row.detail).join("\n");
+    expect(beforeDetail).toContain("timeline_rows_active");
+    expect(beforeDetail).toContain("INTEGER PRIMARY KEY (rowid=?)");
 
     const beforeUnboundedPlan = raw.read((sql) =>
       sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${ROWS_BEFORE_UNBOUNDED_SQL}`, 1, 3),
     );
-    expect(beforeUnboundedPlan.map((row) => row.detail).join("\n")).toContain(
-      "timeline_rows_active",
-    );
+    const beforeUnboundedDetail = beforeUnboundedPlan.map((row) => row.detail).join("\n");
+    expect(beforeUnboundedDetail).toContain("timeline_rows_active");
+    expect(beforeUnboundedDetail).toContain("INTEGER PRIMARY KEY (rowid=?)");
 
     const afterPlan = raw.read((sql) =>
       sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${ROWS_AFTER_SQL}`, 1, 40, 3),
@@ -1254,6 +1256,83 @@ describe("timeline write byte bounds", () => {
     expect(afterUnboundedPlan.map((row) => row.detail).join("\n")).toContain(
       "timeline_rows_active",
     );
+
+    raw.close();
+  });
+
+  it("hydrates streamed text rows in a single timeline_text scan for rowsBefore, rowsAfter, and fetch", () => {
+    const raw = openTestTimelineDatabase();
+    let textQueries = 0;
+    const isTextHydration = (query: string): boolean =>
+      /\bselect\s+(?:seq_start,\s*)?text_json\s+from\s+timeline_text\b/i.test(query);
+    const instrumented: DaemonDatabase = {
+      write: (fn) => raw.write(fn),
+      read: (fn) =>
+        raw.read((sql) =>
+          fn({
+            ...sql,
+            get: (query, ...params) => {
+              if (isTextHydration(query)) textQueries += 1;
+              return sql.get(query, ...params);
+            },
+            all: (query, ...params) => {
+              if (isTextHydration(query)) textQueries += 1;
+              return sql.all(query, ...params);
+            },
+            iterate: (query, ...params) => {
+              if (isTextHydration(query)) textQueries += 1;
+              return sql.iterate(query, ...params);
+            },
+          }),
+        ),
+      close: () => raw.close(),
+    };
+    const sqlite = new SqliteTimelineBackend(instrumented);
+    sqlite.create(scope, { epoch: "e-text" });
+    for (let i = 1; i <= 5; i += 1) {
+      sqlite.append(scope, [
+        entry({ type: "user_message", text: `u-${i}` }),
+        entry({ type: "assistant_message", text: `a-${i}-` }),
+        entry({ type: "assistant_message", text: "tail" }),
+      ]);
+    }
+    // Retire one turn so retired timeline_text rows sit inside the scanned seq range.
+    const rows = readAllBackendRows(sqlite, scope);
+    const midAssistant = rows.find(
+      (r) => r.item.type === "assistant_message" && r.item.text === "a-3-tail",
+    )!;
+    sqlite.retire(scope, { retireFromSeq: midAssistant.seqStart, selectChildren: () => [] });
+    sqlite.append(scope, [
+      entry({ type: "user_message", text: "u-after" }),
+      entry({ type: "assistant_message", text: "a-after" }),
+    ]);
+
+    textQueries = 0;
+    const before = sqlite.rowsBefore(scope, { limit: 10 });
+    expect(textQueries).toBe(1);
+    expect(
+      before
+        .filter((r) => r.item.type === "assistant_message")
+        .map((r) => (r.item.type === "assistant_message" ? r.item.text : "")),
+    ).toEqual(["a-after", "a-2-tail", "a-1-tail"]);
+
+    textQueries = 0;
+    const after = sqlite.rowsAfter(scope, { limit: 10 });
+    expect(textQueries).toBe(1);
+    expect(
+      after
+        .filter((r) => r.item.type === "assistant_message")
+        .map((r) => (r.item.type === "assistant_message" ? r.item.text : "")),
+    ).toEqual(["a-1-tail", "a-2-tail", "a-after"]);
+
+    textQueries = 0;
+    const all = sqlite.fetch(scope, { direction: "tail", limit: 10 });
+    expect(textQueries).toBe(1);
+    expect(
+      all.rows
+        .filter((r) => r.item.type === "assistant_message")
+        .map((r) => (r.item.type === "assistant_message" ? r.item.text : "")),
+    ).toEqual(["a-1-tail", "a-2-tail", "a-after"]);
 
     raw.close();
   });
