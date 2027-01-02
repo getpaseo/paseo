@@ -57,6 +57,7 @@ import { CONTROL_HEIGHTS, controlHeightForLayout } from "@/components/ui/control
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
+import { getPanelManifest } from "@/panels/panel-manifest";
 import {
   useWorkspaceTabsScroll,
   type WorkspaceTabsScrollHandle,
@@ -116,6 +117,11 @@ const TAB_CLOSE_RESERVED_PADDING_RIGHT = TAB_CLOSE_OVERLAY_RESERVED_WIDTH + SPAC
 // The tab rail only renders in the wide layout, so the device alone picks its glyph size.
 const TAB_RAIL_GLYPH_SIZE = paneContentToolbarIconSize(false);
 const TAB_MIN_WIDTH = 64;
+// On touch devices in the wide tab rail, closable chips keep the close button visible without
+// hover and reserve TAB_CLOSE_RESERVED_PADDING_RIGHT (26px vs 8px on pointer), leaving 52px of
+// fixed chrome inside each chip. Switch to horizontal scrolling at a wider equal-share floor so
+// labels stay readable (~60px) instead of collapsing to ~1 character with no hover tooltip.
+const TAB_MIN_WIDTH_WITH_RESERVED_CLOSE = 112;
 const TAB_MAX_WIDTH = 160;
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -614,6 +620,7 @@ function buildWorkspaceTabLayoutMetrics(input: {
   focusModeEnabled: boolean;
   showPaneSplitActions: boolean;
   showPaneMaximizeAction: boolean;
+  reserveCloseButtonSpace: boolean;
 }) {
   return {
     rowHorizontalInset: 0,
@@ -626,7 +633,7 @@ function buildWorkspaceTabLayoutMetrics(input: {
     ),
     rowPaddingHorizontal: TAB_ROW_PADDING_HORIZONTAL,
     tabGap: TAB_CHIP_GAP,
-    minTabWidth: TAB_MIN_WIDTH,
+    minTabWidth: input.reserveCloseButtonSpace ? TAB_MIN_WIDTH_WITH_RESERVED_CLOSE : TAB_MIN_WIDTH,
     maxTabWidth: TAB_MAX_WIDTH,
   };
 }
@@ -715,6 +722,7 @@ function OverflowTabScrollView({
         ref={scroll.ref}
         horizontal
         scrollEnabled
+        keyboardShouldPersistTaps="handled"
         testID="workspace-tabs-scroll"
         style={[styles.tabsScroll, styles.tabsScrollOverflow]}
         contentContainerStyle={styles.tabsContent}
@@ -761,6 +769,12 @@ export function TabStrip({
   availableWidth: tabsContainerWidth,
 }: TabStripProps) {
   const isCompact = useIsCompactFormFactor();
+  const revealsWithoutHover = useRevealsWithoutHover();
+  const hasClosableTabs = useMemo(
+    () => tabs.some((item) => getPanelManifest(item.tab.kind).showCloseButton),
+    [tabs],
+  );
+  const reserveCloseButtonSpace = revealsWithoutHover && hasClosableTabs;
   const panelActive = useRetainedPanelActive();
   const newTabKeys = useShortcutKeys("paseo.workspace.tab.menu.open");
   const tabDrag = useWorkspaceTabDrag();
@@ -771,8 +785,9 @@ export function TabStrip({
         focusModeEnabled,
         showPaneSplitActions,
         showPaneMaximizeAction,
+        reserveCloseButtonSpace,
       }),
-    [focusModeEnabled, showPaneMaximizeAction, showPaneSplitActions],
+    [focusModeEnabled, reserveCloseButtonSpace, showPaneMaximizeAction, showPaneSplitActions],
   );
 
   const { layout } = useWorkspaceTabLayout({
