@@ -465,6 +465,19 @@ describe("findExecutable", () => {
       prependPath(first);
       await expect(resolveWindowsExecutableForSpawn(name, {})).resolves.toBeNull();
       await expect(resolveWindowsExecutableForSpawn(`${name}.exe`, {})).resolves.toBeNull();
+
+      // Omitting PATHEXT uses Windows default extension order (.COM;.EXE;.BAT;.CMD)
+      // instead of inheriting the worker's process.env.PATHEXT.
+      for (const workerPathExt of [".CMD;.EXE", ".EXE;.CMD"]) {
+        process.env.PATHEXT = workerPathExt;
+        expectWindowsPathsEqual(
+          await resolveWindowsExecutableForSpawn(name, {
+            Path: `"${first}"`,
+            LOCALAPPDATA: root,
+          }),
+          exePath,
+        );
+      }
     });
   });
 
@@ -478,8 +491,11 @@ describe("findExecutable", () => {
     writeFileSync(cmdPath, "");
     writeFileSync(path.join(quotedDir, "only-shim.exe.cmd"), "");
 
-    const originalPlatform = process.platform;
-    Object.defineProperty(process, "platform", { value: "win32", writable: true });
+    const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", {
+      value: "win32",
+      configurable: true,
+    });
     try {
       await expect(
         resolveWindowsExecutableForSpawn("   ", { Path: quotedDir }),
@@ -498,7 +514,9 @@ describe("findExecutable", () => {
       prependPath(quotedDir);
       await expect(resolveWindowsExecutableForSpawn("tool.exe", {})).resolves.toBeNull();
     } finally {
-      Object.defineProperty(process, "platform", { value: originalPlatform, writable: true });
+      if (originalPlatformDescriptor) {
+        Object.defineProperty(process, "platform", originalPlatformDescriptor);
+      }
     }
   });
 

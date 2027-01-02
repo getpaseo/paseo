@@ -17,6 +17,7 @@ import { windowsExecutableResolution } from "./windows.js";
 export { invalidateExecutableCache, isExecutableLaunchFailure };
 
 const PROBE_TIMEOUT_MS = 2000;
+const DEFAULT_WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD";
 
 async function pathExistsAsync(candidate: string): Promise<boolean> {
   try {
@@ -45,6 +46,20 @@ function extractAbsolutePathDirs(rawPath: string | undefined): string[] {
   return entries.filter(isAbsolute);
 }
 
+function uniqueAbsolutePathDirs(rawPath: string | undefined): string[] {
+  const seenDirs = new Set<string>();
+  const uniqueDirs: string[] = [];
+  for (const dir of extractAbsolutePathDirs(rawPath)) {
+    const normalizedDir = normalizeDirectory(dir);
+    if (seenDirs.has(normalizedDir)) {
+      continue;
+    }
+    seenDirs.add(normalizedDir);
+    uniqueDirs.push(dir);
+  }
+  return uniqueDirs;
+}
+
 async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promise<string[]> {
   const rawPath = readEnvValue(env, "PATH") ?? process.env.PATH;
   const absolutePathDirs = extractAbsolutePathDirs(rawPath);
@@ -60,14 +75,9 @@ async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promis
     // On Windows, `which` prepends process.cwd() and re-splits PATH on every semicolon
     // even inside quotes. Query each deduplicated directory directly so `which` only
     // expands PATHEXT while keeping the original PATH order.
-    const seenDirs = new Set<string>();
     const matches: string[] = [];
-    for (const dir of absolutePathDirs) {
+    for (const dir of uniqueAbsolutePathDirs(rawPath)) {
       const normalizedDir = normalizeDirectory(dir);
-      if (seenDirs.has(normalizedDir)) {
-        continue;
-      }
-      seenDirs.add(normalizedDir);
       const found = await enumerateCandidatesViaLibrary(join(dir, name), filteredEnv);
       matches.push(...found.filter((file) => normalizeDirectory(dirname(file)) === normalizedDir));
     }
@@ -242,13 +252,7 @@ export async function resolveWindowsExecutableForSpawn(
   // that exact file even when PATHEXT omits that extension; letting `which` expand
   // PATHEXT here can reject `tool.exe` and select `tool.exe.cmd` instead.
   if (!hasPathSeparator(name) && /\.(?:exe|cmd|bat|com)$/i.test(name)) {
-    const seenDirs = new Set<string>();
-    for (const dir of extractAbsolutePathDirs(rawPath)) {
-      const normalizedDir = normalizeDirectory(dir);
-      if (seenDirs.has(normalizedDir)) {
-        continue;
-      }
-      seenDirs.add(normalizedDir);
+    for (const dir of uniqueAbsolutePathDirs(rawPath)) {
       const candidate = join(dir, name);
       if (await isLocalExecutable(candidate)) {
         return candidate;
@@ -257,15 +261,18 @@ export async function resolveWindowsExecutableForSpawn(
     return null;
   }
 
+  const rawPathExt = readEnvValue(env, "PATHEXT");
   const rawLocalAppData = readEnvValue(env, "LOCALAPPDATA");
-  const resolvedEnv: ProcessEnvRecord =
-    rawPath === undefined || rawLocalAppData === undefined
-      ? {
-          ...env,
-          ...(rawPath === undefined ? { PATH: "" } : {}),
-          ...(rawLocalAppData === undefined ? { LOCALAPPDATA: "" } : {}),
-        }
-      : env;
+  const resolvedEnv: ProcessEnvRecord = { ...env };
+  if (rawPath === undefined) {
+    resolvedEnv.PATH = "";
+  }
+  if (rawPathExt === undefined) {
+    resolvedEnv.PATHEXT = DEFAULT_WINDOWS_PATHEXT;
+  }
+  if (rawLocalAppData === undefined) {
+    resolvedEnv.LOCALAPPDATA = "";
+  }
 
   return findExecutableUncached(name, {
     env: resolvedEnv,
