@@ -130,6 +130,31 @@ async function withLayoutExample(
   }
 }
 
+const VISIBLE_TAB = "workspace-tab-plugin_workspace_16_workspace-layout_7_visible";
+
+/** A panel that prints whether it is visible, and a command that opens it in the main pane. */
+const VISIBLE_ENTRY = `import type { PluginClientContext, PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { Text } from "react-native";
+
+function VisiblePanel({ visible }: PluginWorkspacePanelProps) {
+  return <Text testID="panel-visible">{visible ? "visible" : "hidden"}</Text>;
+}
+
+export default function contribute(client: PluginClientContext) {
+  client.addWorkspacePanel({ id: "visible", title: "Visible", icon: "Eye", Component: VisiblePanel });
+  client.addCommandCenterItem({
+    id: "open-visible",
+    title: "Open visible panel",
+    icon: "Eye",
+    context: "workspace",
+    onSelect: ({ workspaceLayout }) => {
+      workspaceLayout.open({ panelId: "visible" });
+    },
+  });
+  return () => {};
+}
+`;
+
 const OPEN_ELSEWHERE_ENTRY = `import type { PluginClientContext } from "@getpaseo/plugin/client";
 
 export default function contribute(client: PluginClientContext) {
@@ -1113,6 +1138,53 @@ test("a file a plugin opens in another workspace waits there on a phone", async 
           await expectOneSheetOpen(page);
           await closeSheet(page, "README.md");
           await expectNoSheetOpen(page);
+        });
+      },
+    );
+  } finally {
+    await second.cleanup();
+    await first.cleanup();
+    await example.cleanup();
+  }
+});
+
+test("a panel turns hidden while another tab or workspace is on screen", async ({ page }) => {
+  test.setTimeout(180_000);
+  const example = await copyPluginExample("workspace-layout");
+  await writeFile(path.join(example.directory, "index.client.tsx"), VISIBLE_ENTRY);
+  const seed = (title: string) =>
+    seedMockAgentWorkspace({
+      repoPrefix: "plugin-workspace-layout-",
+      title,
+      repo: { files: REPO_FILES },
+    });
+  const first = await seed("First agent");
+  const second = await seed("Second agent");
+  const panel = page.getByTestId("panel-visible");
+  try {
+    await withInstalledPreparedPlugins(
+      [{ id: "workspace-layout", directory: example.directory }],
+      async () => {
+        await page.setViewportSize(LAYOUT_WIDE);
+        await openAgentRoute(page, first);
+        await approveClientPluginsInUi(page, ["workspace-layout"]);
+        await runCommand(page, "Open visible panel");
+        await expect(panel).toHaveText("visible");
+
+        await test.step("another tab in its pane hides it", async () => {
+          await mainPanes(page).getByTestId(`workspace-tab-agent_${first.agentId}`).click();
+          await expect(panel).toHaveText("hidden");
+          await mainPanes(page).getByTestId(VISIBLE_TAB).click();
+          await expect(panel).toHaveText("visible");
+        });
+
+        await test.step("another workspace on screen hides it; coming back shows it", async () => {
+          await selectWorkspaceInSidebar(page, second.workspaceId);
+          await expect(panel).toHaveText("hidden");
+          await expect(panel).toBeHidden();
+          await selectWorkspaceInSidebar(page, first.workspaceId);
+          await expect(panel).toHaveText("visible");
+          await expect(panel).toBeVisible();
         });
       },
     );

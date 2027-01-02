@@ -12,6 +12,7 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
@@ -74,6 +75,7 @@ function MountedPluginPanel({
   revision: number;
 }) {
   const tab = usePanelTab();
+  const visible = useRetainedPanelActive();
   const workspaceParams = useMemo<PluginPanelTargetParams>(
     () => Object.freeze({ ...parsed.params }),
     [parsed.params],
@@ -93,6 +95,7 @@ function MountedPluginPanel({
       params: workspaceParams,
       revision,
       tab,
+      visible,
       theme,
       host,
       layout,
@@ -111,6 +114,7 @@ function MountedPluginPanel({
     params: agentParams,
     revision,
     tab,
+    visible,
     theme,
     host,
     layout,
