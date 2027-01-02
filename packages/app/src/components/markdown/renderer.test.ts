@@ -24,7 +24,12 @@ import {
 import { darkTheme, lightTheme, type Theme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
 import { resolveHostImageContext } from "./renderer";
-import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
+import {
+  isRecognizedLink,
+  prepareMarkdownSource,
+  PENDING_MARKDOWN_IMAGE,
+  PUNCTUATION_BOUNDARY_RANGES,
+} from "./source";
 import { normalizeMarkdownHtml } from "./html";
 
 it("recognizes complete known commands in inline code", () => {
@@ -700,6 +705,63 @@ describe("bare URL sentence punctuation", () => {
     expect(tree.children?.[0]?.children).toEqual([
       { type: "Link", attributes: { url }, children: [{ type: "Text", content: text }] },
     ]);
+  });
+
+  it("keeps md4c and text link recognition aligned on every punctuation boundary range", async () => {
+    const isBoundary = (codePoint: number) =>
+      PUNCTUATION_BOUNDARY_RANGES.some(([start, end]) => codePoint >= start && codePoint <= end);
+
+    const boundaryCodePoints: number[] = [];
+    const adjacentNonBoundaryCodePoints = new Set<number>();
+    for (const [start, end] of PUNCTUATION_BOUNDARY_RANGES) {
+      for (let cp = start; cp <= end; cp++) {
+        boundaryCodePoints.push(cp);
+      }
+      if (!isBoundary(start - 1)) adjacentNonBoundaryCodePoints.add(start - 1);
+      if (!isBoundary(end + 1)) adjacentNonBoundaryCodePoints.add(end + 1);
+    }
+
+    const extract = async (source: string, runTextRecognition: boolean) => {
+      const prepared = prepareMarkdownSource(source);
+      const parsed = await parseMarkdown(prepared.render(), { latexMath: false });
+      const tree = runTextRecognition
+        ? recognizeTextLinks(
+            parsed,
+            prepared.linkRecognition.text,
+            prepared.linkRecognition.inlineCode,
+          )
+        : parsed;
+      return (tree.children?.[0]?.children ?? []).map((node) =>
+        node.type === "Link" ? String(node.attributes?.url) : String(node.content),
+      );
+    };
+
+    for (const cp of boundaryCodePoints) {
+      const ch = String.fromCodePoint(cp);
+      // After a space, md4c autolinks directly; without a space, recognizeTextLinks owns it.
+      expect(await extract(`见 https://example.com/a${ch}后`, false)).toEqual([
+        "见 ",
+        "https://example.com/a",
+        `${ch}后`,
+      ]);
+      expect(await extract(`见https://example.com/a${ch}后`, true)).toEqual([
+        "见",
+        "https://example.com/a",
+        `${ch}后`,
+      ]);
+    }
+
+    for (const cp of adjacentNonBoundaryCodePoints) {
+      const ch = String.fromCodePoint(cp);
+      expect(await extract(`见 https://example.com/a${ch}后`, false)).toEqual([
+        "见 ",
+        `https://example.com/a${ch}后`,
+      ]);
+      expect(await extract(`见https://example.com/a${ch}后`, true)).toEqual([
+        "见",
+        `https://example.com/a${ch}后`,
+      ]);
+    }
   });
 });
 
