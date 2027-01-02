@@ -143,6 +143,8 @@ export function adaptWebContents(
     reload: () => contents.reload(),
     captureFrame: (signal) => captureViewportFrame(contents, signal),
     decodePng: (png) => nativeImage.createFromBuffer(Buffer.from(png)),
+    createImageFromBitmap: (bitmap, size) =>
+      nativeImage.createFromBitmap(Buffer.from(bitmap), { width: size.width, height: size.height }),
     invalidate: () => contents.invalidate(),
     withFrameProduction: async (capture) => {
       const previous = contents.getBackgroundThrottling();
