@@ -523,16 +523,18 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     const session = await peer.createSession();
     const childDir = await createTempDir("acp-child-cwd-", { cleanup: "manual" });
     cleanups.push(() => removeTempDir(childDir));
+    let terminals = 0;
     /** Runs a real terminal for the session and reports the directory it started in. */
     const startedIn = async (sessionId: string) => {
+      // A file, because terminal output can still arrive after the process has exited.
+      const report = path.join(peer.dir, `started-in-${++terminals}`);
       const { terminalId } = await session.createTerminal({
         sessionId,
         command: process.execPath,
-        args: ["-e", "process.stdout.write(process.cwd())"],
+        args: ["-e", "require('node:fs').writeFileSync(process.argv[1], process.cwd())", report],
       });
       await session.waitForTerminalExit({ sessionId, terminalId });
-      const { output } = await session.terminalOutput({ sessionId, terminalId });
-      return realpath(output);
+      return realpath(await readFile(report, "utf8"));
     };
 
     await session.sessionUpdate({
