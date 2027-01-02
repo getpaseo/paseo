@@ -162,6 +162,7 @@ function distanceFromEnd(input: {
   return Math.max(0, input.contentHeight - input.viewportHeight - input.offsetY);
 }
 const viewportStyle: ViewStyle = { flex: 1 };
+const hiddenListStyle: ViewStyle = { opacity: 0 };
 
 function keyExtractor(item: { id: string }): string {
   return item.id;
@@ -1121,7 +1122,8 @@ function NativeStreamViewport(
         automaticallyAdjustContentInsets={false}
         automaticallyAdjustsScrollIndicatorInsets={false}
         contentInsetAdjustmentBehavior="never"
-        style={[listStyle, { opacity: historyStartVisible ? 1 : 0 }]}
+        style={historyStartVisible ? listStyle : [listStyle, hiddenListStyle]}
+        overScrollMode="never"
         onLayout={handleListLayout}
         onScroll={handleScroll}
         onScrollBeginDrag={handleScrollBeginDrag}

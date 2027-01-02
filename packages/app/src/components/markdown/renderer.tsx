@@ -1,3 +1,4 @@
+import { Platform } from "react-native";
 import {
   Fragment,
   useEffect,
@@ -61,6 +62,7 @@ import {
   createStreamingMarkdownStabilizer,
   PENDING_MARKDOWN_LINK,
   unsplitMarkdown,
+  splitLongCompletedMarkdown,
 } from "./streaming";
 import {
   finalizeImageFreeMarkdownSource,
@@ -236,13 +238,23 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
   );
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
   const registry = useContext(CodeFenceRegistryContext);
-  // A message that never streamed is one document. One that did keeps its fences where they are.
+  // Keep selectable messages in one text view so selection can span blocks.
+  const completed = useMemo(() => {
+    if (props.streaming || Platform.OS !== "android" || props.selectable !== false) return null;
+    const chunks = splitLongCompletedMarkdown(props.text);
+    return {
+      head: chunks.map((text, index) => ({ key: String(index), text, holdsFence: false })),
+      tail: null,
+    };
+  }, [props.streaming, props.text, props.selectable]);
   if (props.streaming) splitRef.current ??= createStreamingMarkdownSplitter();
   const { head, tail } =
     splitRef.current?.(props.text, {
       fenceLanguages: registry.languages(),
       streaming: props.streaming === true,
-    }) ?? unsplitMarkdown(props.text);
+    }) ??
+    completed ??
+    unsplitMarkdown(props.text);
   // Every part has the message's phase, also a closed one whose own text no longer streams.
   const messagePhase = props.streaming ? "streaming" : "complete";
   // The first part stays mounted from the first streamed frame to the completed message, and a part
@@ -551,6 +563,7 @@ function MarkdownPartBody({
                     uniProps={textStyle}
                     flavor="github"
                     selectable={selectable}
+                    textBreakStrategy={Platform.OS === "android" ? "simple" : undefined}
                     md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
                     linkRecognition={linkRecognition}
                     enableTaskListItemToggle={false}
