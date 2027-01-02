@@ -4,6 +4,7 @@ import { resolveTerminalFontFamily } from "../runtime/terminal-font";
 const IOS_LOADED_MONO_FAMILIES: ReadonlySet<string> = new Set(["courier", "courier new", "menlo"]);
 
 const ANDROID_LOADED_MONO_FAMILIES: ReadonlySet<string> = new Set([
+  "jetbrains mono",
   "monospace",
   "sans-serif-monospace",
 ]);
