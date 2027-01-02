@@ -199,6 +199,7 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   /** Whether `text` may still grow, because more arrives or paced text is not all shown. */
   streaming?: boolean;
   agentCommands?: boolean;
+  fileCitations?: boolean;
   /**
    * Which link and image destinations are allowed.
    * - `"host"` (default): host/workspace file links, host images, and web URLs.
@@ -625,6 +626,7 @@ const MarkdownPart = memo(function MarkdownPart({
   messagePhase,
   preStabilized = false,
   agentCommands: _agentCommands,
+  fileCitations,
   destinations = "host",
   forgeShorthand = true,
   softBreaks = "break",
@@ -654,6 +656,7 @@ const MarkdownPart = memo(function MarkdownPart({
     workspaceRoot,
     {
       commandNames: commandHints?.names,
+      fileCitations,
       forgeReferencePattern: activeForgeShorthand?.pattern,
       destinations,
       matcherPatterns: activeMatchers?.patterns,

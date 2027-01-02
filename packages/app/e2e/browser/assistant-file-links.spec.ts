@@ -175,6 +175,30 @@ test.describe("Assistant file links", () => {
     }
   });
 
+  test("opens a Codex file citation with spaces in the directory and filename", async ({
+    page,
+  }, testInfo) => {
+    const report = testInfo.outputPath("研究 材料", "中期 报告.md");
+    await mkdir(path.dirname(report), { recursive: true });
+    await writeFile(report, "# 引用文件已打开\n");
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "codex-citation-",
+      title: "Codex file citation",
+      initialPrompt: "请给我报告链接。",
+      featureValues: {
+        mockAssistantResponse: `已生成：:codex-file-citation{path="${report}" purpose="output"}。`,
+      },
+    });
+    try {
+      await openAgentRoute(page, session);
+      await expect(page.getByTestId("assistant-message")).toContainText("已生成：中期 报告.md。");
+      await openAssistantMarkdownLink(page, "中期 报告.md");
+      await expectPreviewText(page, "引用文件已打开");
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("opens the non-ASCII file named by an assistant markdown link", async ({ page }) => {
     const session = await seedMockAgentWorkspace({
       repoPrefix: "encoded-markdown-link-",

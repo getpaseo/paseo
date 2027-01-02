@@ -86,6 +86,7 @@ export interface MarkdownImageContext {
 
 export interface MarkdownSourceLinks {
   commandNames?: ReadonlySet<string>;
+  fileCitations?: boolean;
   forgeReferencePattern?: string;
   destinations?: MarkdownDestinations;
   /** Pass a stable array; a new one prepares the text again. */
@@ -107,7 +108,13 @@ export function usePreparedMarkdownSource(
   links: MarkdownSourceLinks = {},
   options?: { streaming?: boolean },
 ): PreparedMarkdownSource {
-  const { commandNames, forgeReferencePattern, destinations = "host", matcherPatterns } = links;
+  const {
+    commandNames,
+    fileCitations,
+    forgeReferencePattern,
+    destinations = "host",
+    matcherPatterns,
+  } = links;
   const resolvedWorkspaceRoot = destinations === "https" ? undefined : workspaceRoot;
   const streaming = options?.streaming === true;
   return useMemo(
@@ -115,6 +122,7 @@ export function usePreparedMarkdownSource(
       prepareMarkdownSource(text, resolvedWorkspaceRoot, {
         supportsSvg: isWeb,
         commandNames,
+        fileCitations,
         forgeReferencePattern,
         destinations,
         matcherPatterns,
@@ -125,6 +133,7 @@ export function usePreparedMarkdownSource(
       text,
       resolvedWorkspaceRoot,
       commandNames,
+      fileCitations,
       forgeReferencePattern,
       destinations,
       matcherPatterns,

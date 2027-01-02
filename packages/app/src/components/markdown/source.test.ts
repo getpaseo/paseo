@@ -37,6 +37,14 @@ describe("parser fast path", () => {
     expect(parsesFor(source, "/repo")).toEqual({ parses: 0, rendered: source });
   });
 
+  it("waits for a complete file citation before parsing a streaming reply", () => {
+    const { parsesFor } = createCountingPreparer();
+    const partial = 'See :codex-file-citation{path="/tmp/研究 笔记.md"';
+    const options = { fileCitations: true, cache: false };
+    expect(parsesFor(partial, "/repo", options)).toEqual({ parses: 0, rendered: partial });
+    expect(parsesFor(`${partial} purpose="source"}`, "/repo", options).parses).toBe(1);
+  });
+
   it("parses once when a tag turns out to be code", () => {
     const { parsesFor } = createCountingPreparer();
     const source = "Use `Array<string>` here";
