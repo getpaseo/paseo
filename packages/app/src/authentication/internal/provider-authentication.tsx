@@ -388,11 +388,14 @@ function StepAction({ model, action, disabled, size }: ViewProps & { action: Aut
   }
 }
 function Step({ model, attempt, size, disabled }: ViewProps & { attempt: AuthAttempt }) {
+  const { t } = useTranslation();
   const { actions, needsUpdate } = readAuthStep(attempt);
   return (
     <>
       <Text style={styles.text}>{attempt.step?.message}</Text>
-      {needsUpdate ? <Text style={styles.muted}>Update Paseo to continue this sign-in</Text> : null}
+      {needsUpdate ? (
+        <Text style={styles.muted}>{t("settings.providers.authentication.updateApp")}</Text>
+      ) : null}
       {actions.map((action, index) => (
         <StepAction
           key={actionKey(action, index)}

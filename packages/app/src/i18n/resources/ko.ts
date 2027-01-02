@@ -4333,6 +4333,7 @@ export const ko: TranslationResources = {
         title: "프로바이더 계정",
         offlineAccount: "호스트가 오프라인입니다. 이 계정을 관리하려면 다시 연결하세요.",
         updateHost: "이 프로바이더의 계정을 관리하려면 호스트를 업데이트하세요",
+        updateApp: "이 로그인을 계속하려면 Paseo를 업데이트하세요",
         revokeTitle: "계정 접근 권한을 취소할까요?",
         revokeMessage: "확인하면 원격으로 접근 권한을 취소하고 계정 연결을 해제합니다.",
         revoke: "권한 취소",

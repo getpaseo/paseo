@@ -4403,6 +4403,7 @@ export const fr: TranslationResources = {
         title: "Compte du fournisseur",
         offlineAccount: "Hôte hors ligne. Reconnectez-vous pour gérer ce compte.",
         updateHost: "Mettez à jour l’hôte pour gérer le compte de ce fournisseur",
+        updateApp: "Mettez à jour Paseo pour poursuivre cette connexion",
         revokeTitle: "Révoquer l’accès au compte ?",
         revokeMessage:
           "Après confirmation, l’accès sera révoqué à distance et le compte sera déconnecté.",

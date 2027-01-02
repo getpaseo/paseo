@@ -4257,6 +4257,7 @@ export const zhCN: TranslationResources = {
         title: "提供商账户",
         offlineAccount: "主机已离线。请重新连接以管理此账户。",
         updateHost: "请更新主机以管理此提供商的账户",
+        updateApp: "请更新 Paseo 以继续本次登录",
         revokeTitle: "撤销账户访问权限？",
         revokeMessage: "确认后，将远程撤销访问权限并断开账户连接。",
         revoke: "撤销",

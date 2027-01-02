@@ -4297,6 +4297,7 @@ export const ja: TranslationResources = {
         title: "プロバイダーアカウント",
         offlineAccount: "ホストがオフラインです。このアカウントを管理するには再接続してください。",
         updateHost: "このプロバイダーのアカウントを管理するにはホストを更新してください",
+        updateApp: "このログインを続けるには Paseo を更新してください",
         revokeTitle: "アカウントへのアクセス権を取り消しますか？",
         revokeMessage: "確認後、リモートでアクセス権を取り消してからアカウントの接続を解除します。",
         revoke: "取り消す",

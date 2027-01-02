@@ -4299,6 +4299,7 @@ export const ptBR: TranslationResources = {
         title: "Conta do provedor",
         offlineAccount: "O host está offline. Reconecte-se para gerenciar esta conta.",
         updateHost: "Atualize o host para gerenciar a conta deste provedor",
+        updateApp: "Atualize o Paseo para continuar este login",
         revokeTitle: "Revogar o acesso à conta?",
         revokeMessage:
           "Após a confirmação, o acesso será revogado remotamente e a conta será desconectada.",

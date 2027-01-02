@@ -24,7 +24,12 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
-import { formatCadence, formatNextRun, resolveScheduleTitle } from "@/utils/schedule-format";
+import {
+  formatCadence,
+  formatNextRun,
+  isHeartbeatSchedule,
+  resolveScheduleTitle,
+} from "@/utils/schedule-format";
 import { useTimeAgo } from "@/hooks/use-time-ago";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 
@@ -197,7 +202,7 @@ export function ScheduleRow({
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
 
   const title = resolveScheduleTitle(schedule);
-  const heartbeat = schedule.target.type === "agent";
+  const heartbeat = isHeartbeatSchedule(schedule);
   const badge = stateBadge(t, state);
   const canRun = schedule.target.type === "new-agent" && (state === "active" || state === "paused");
 
@@ -356,7 +361,7 @@ function ScheduleKebabMenu({
   canRun: boolean;
 }): ReactElement {
   const { t } = useTranslation();
-  const heartbeat = schedule.target.type === "agent";
+  const heartbeat = isHeartbeatSchedule(schedule);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger

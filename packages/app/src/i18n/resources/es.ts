@@ -4322,6 +4322,7 @@ export const es: TranslationResources = {
         offlineAccount:
           "El host está sin conexión. Vuelve a conectarte para gestionar esta cuenta.",
         updateHost: "Actualiza el host para gestionar la cuenta de este proveedor",
+        updateApp: "Actualiza Paseo para continuar con este inicio de sesión",
         revokeTitle: "¿Revocar el acceso a la cuenta?",
         revokeMessage:
           "Tras confirmar, se revocará el acceso de forma remota y se desconectará la cuenta.",

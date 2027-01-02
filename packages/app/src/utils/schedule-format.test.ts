@@ -1,4 +1,5 @@
 import { i18n } from "@/i18n/i18next";
+import { ja } from "@/i18n/resources/ja";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -74,6 +75,21 @@ describe("schedule title helpers", () => {
     expect(resolveScheduleTitle(createSchedule({ name: " ", title: " ", prompt: "\n  " }))).toBe(
       "Untitled schedule",
     );
+  });
+
+  it("localizes untitled schedule and heartbeat fallbacks in non-English languages", async () => {
+    const previousLanguage = i18n.language;
+    try {
+      await i18n.changeLanguage("ja");
+      expect(resolveScheduleTitle(createSchedule({ name: " ", title: " ", prompt: "\n  " }))).toBe(
+        ja.schedules.untitled,
+      );
+      expect(
+        resolveScheduleTitle(createSchedule({ targetType: "agent", name: " ", prompt: "\n  " })),
+      ).toBe(ja.schedules.untitledHeartbeat);
+    } finally {
+      await i18n.changeLanguage(previousLanguage);
+    }
   });
 });
 

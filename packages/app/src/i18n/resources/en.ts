@@ -4415,6 +4415,7 @@ export const en = {
         title: "Provider account",
         offlineAccount: "Host offline. Reconnect to manage this account.",
         updateHost: "Update the host to manage this provider's account",
+        updateApp: "Update Paseo to continue this sign-in",
         revokeTitle: "Revoke account access?",
         revokeMessage: "Revokes access remotely and disconnects after confirmation.",
         revoke: "Revoke",

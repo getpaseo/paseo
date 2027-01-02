@@ -54,7 +54,7 @@ export function resolveScheduleTitle(schedule: ScheduleSummary): string {
     .find((line) => line.length > 0);
   return (
     firstPromptLine ||
-    i18n.t(schedule.target.type === "agent" ? "schedules.untitledHeartbeat" : "schedules.untitled")
+    i18n.t(isHeartbeatSchedule(schedule) ? "schedules.untitledHeartbeat" : "schedules.untitled")
   );
 }
 
