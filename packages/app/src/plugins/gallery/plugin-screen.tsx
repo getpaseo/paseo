@@ -20,7 +20,7 @@ export function PluginScreen({ subject }: { subject: PluginPageSubject }) {
   const compact = useIsCompactFormFactor();
   const gallery = usePluginGallery();
   return (
-    <PageLayout keyboardAware width="wide" onBack={backToPlugins} testID="plugin-page">
+    <PageLayout width="wide" onBack={backToPlugins} testID="plugin-page">
       {compact ? null : (
         <View style={styles.top}>
           <SettingsBackLink
