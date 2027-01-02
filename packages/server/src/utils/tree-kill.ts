@@ -112,35 +112,39 @@ async function waitForProcessGroupExit(groupId: number, timeoutMs: number): Prom
   return true;
 }
 
-export function signalProcessTree(child: TreeKillTarget, signal: NodeJS.Signals): Promise<void> {
+export function signalProcessTree(child: TreeKillTarget, signal: NodeJS.Signals): Promise<boolean> {
   if (isProcessExited(child)) {
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
 
   const pid = child.pid;
   if (typeof pid !== "number") {
-    signalDirectChild(child, signal);
-    return Promise.resolve();
+    // Without a pid the child handle is the only way to signal, and the result reports
+    // whether that direct signal was delivered.
+    return Promise.resolve(signalDirectChild(child, signal));
   }
   if (!Number.isInteger(pid) || pid <= 0) {
-    return Promise.resolve();
+    // Non-positive or fractional pids are never signaled, so report that no signal was
+    // delivered.
+    return Promise.resolve(false);
   }
 
   return new Promise((resolve) => {
     treeKill(pid, signal, (error) => {
-      if (error) {
-        signalDirectChild(child, signal);
+      if (!error) {
+        resolve(true);
+        return;
       }
-      resolve();
+      resolve(signalDirectChild(child, signal) || isProcessExited(child));
     });
   });
 }
 
-function signalDirectChild(child: TreeKillTarget, signal: NodeJS.Signals): void {
+function signalDirectChild(child: TreeKillTarget, signal: NodeJS.Signals): boolean {
   try {
-    child.kill(signal);
+    return child.kill(signal);
   } catch {
-    // Ignore cleanup races.
+    return false;
   }
 }
 

@@ -5,7 +5,18 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 
-async function runWorker(worker: string, publicationDelay = 0) {
+async function runWorker(
+  worker: string,
+  publicationDelay = 0,
+  options: {
+    workerReadyTimeoutMs?: number;
+    workerKillExitTimeoutMs?: number;
+    settleMs?: number;
+    controlledReadinessTimeout?: boolean;
+    fireReadinessOnStart?: boolean;
+    fakeChild?: { pid?: number; killResult: boolean };
+  } = {},
+) {
   const home = await mkdtemp(path.join(tmpdir(), "paseo-readiness-"));
   const workerPath = path.join(home, "worker.mjs");
   const runnerPath = path.join(home, "runner.mjs");
@@ -13,13 +24,62 @@ async function runWorker(worker: string, publicationDelay = 0) {
   const readyPath = path.join(home, "ready.jsonl");
   const spawnRecordPath = path.join(home, "spawn-options.jsonl");
   const supervisor = new URL("./supervisor.ts", import.meta.url).href;
+  const readinessHarness = options.controlledReadinessTimeout
+    ? `
+    let activeReadinessCallback = null;
+    const fireReadinessTimeout = () => {
+      const callback = activeReadinessCallback;
+      activeReadinessCallback = null;
+      if (callback) callback();
+    };
+    const scheduleReadinessTimeout = (callback) => {
+      activeReadinessCallback = callback;
+      return () => {
+        if (activeReadinessCallback === callback) activeReadinessCallback = null;
+      };
+    };
+    const attachReadinessTrigger = (child) => {
+      child.on("message", (message) => {
+        if (message && message.type === "test:trigger-readiness-deadline") {
+          fireReadinessTimeout();
+          child.send?.({ type: "test:trigger-ack" }, () => {});
+        }
+      });
+      return child;
+    };
+  `
+    : `
+    const fireReadinessTimeout = () => {};
+    const attachReadinessTrigger = (child) => child;
+  `;
+  const fakeChildHarness = options.fakeChild
+    ? `
+    const createFakeChild = () => {
+      const child = new EventEmitter();
+      child.pid = ${options.fakeChild.pid};
+      child.connected = true;
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.kill = () => ${options.fakeChild.killResult};
+      child.send = (_message, callback) => {
+        if (typeof callback === "function") callback();
+        return true;
+      };
+      return child;
+    };
+  `
+    : "";
   await writeFile(workerPath, worker);
   await writeFile(
     runnerPath,
     `
     import { fork as realFork } from "node:child_process";
+    import { EventEmitter } from "node:events";
     import { appendFileSync } from "node:fs";
     import { appendFile } from "node:fs/promises";
+    import { PassThrough } from "node:stream";
     import { runSupervisor } from ${JSON.stringify(supervisor)};
     const record = (event) => appendFile(${JSON.stringify(eventsPath)}, JSON.stringify(event) + "\\n");
     const recordSpawn = (kind, spawnOptions) =>
@@ -27,13 +87,22 @@ async function runWorker(worker: string, publicationDelay = 0) {
         ${JSON.stringify(spawnRecordPath)},
         JSON.stringify({ kind, stdio: spawnOptions?.stdio, windowsHide: spawnOptions?.windowsHide }) + "\\n",
       );
+    ${readinessHarness}
+    ${fakeChildHarness}
     runSupervisor({
       name: "ReadinessTest", startupMessage: "starting", restartOnCrash: true,
+      ${options.workerReadyTimeoutMs === undefined ? "" : `workerReadyTimeoutMs: ${options.workerReadyTimeoutMs},`}
+      ${options.workerKillExitTimeoutMs === undefined ? "" : `workerKillExitTimeoutMs: ${options.workerKillExitTimeoutMs},`}
+      ${options.controlledReadinessTimeout ? "scheduleReadinessTimeout," : ""}
       resolveWorkerEntry: () => ${JSON.stringify(workerPath)}, workerArgs: [], workerExecArgv: [],
-      fork: (modulePath, args, forkOptions) => {
+      ${
+        options.fakeChild
+          ? "fork: () => attachReadinessTrigger(createFakeChild()),"
+          : `fork: (modulePath, args, forkOptions) => {
         recordSpawn("fork", forkOptions);
-        return realFork(modulePath, args, forkOptions);
-      },
+        return attachReadinessTrigger(realFork(modulePath, args, forkOptions));
+      },`
+      }
       onWorkerReady: async (ready) => {
         await new Promise(resolve => setTimeout(resolve, ${publicationDelay}));
         await appendFile(${JSON.stringify(readyPath)}, JSON.stringify(ready) + "\\n");
@@ -41,6 +110,7 @@ async function runWorker(worker: string, publicationDelay = 0) {
       },
       onWorkerExit: () => record(null),
     });
+    ${options.fireReadinessOnStart ? "fireReadinessTimeout();" : ""}
   `,
   );
   const env = Object.fromEntries(
@@ -62,8 +132,12 @@ async function runWorker(worker: string, publicationDelay = 0) {
     const code = await new Promise<number | null>((resolve, reject) => {
       const timer = setTimeout(() => {
         child.kill("SIGKILL");
+        if (options.settleMs !== undefined) {
+          resolve(null);
+          return;
+        }
         reject(new Error(output));
-      }, 5_000);
+      }, options.settleMs ?? 5_000);
       child.once("error", reject);
       child.once("close", (exitCode) => {
         clearTimeout(timer);
@@ -227,4 +301,89 @@ test("forwards worker-reported ownerEndpoint in paseo:ready without fabricating 
       serverId: "srv_test",
     },
   ]);
+});
+
+test("a worker that stays alive without reporting ready times out and fails the supervisor", async () => {
+  const result = await runWorker(
+    `
+    process.on("message", message => {
+      if (message.type === "paseo:graceful-shutdown") process.exit(0);
+    });
+    process.send({ type: "test:trigger-readiness-deadline" });
+    setInterval(() => {}, 1000);
+  `,
+    0,
+    { workerReadyTimeoutMs: 250, controlledReadinessTimeout: true, settleMs: 3000 },
+  );
+  expect(result.code).toBe(1);
+  expect(result.output).toContain("Worker did not report ready within 250ms (pid ");
+  expect(result.output).toContain("). Killing worker and exiting.");
+  expect(result.output).not.toContain("Restarting worker");
+  expect(result.output).not.toContain("Worker ready");
+});
+
+test("a worker that reports ready before the deadline is not killed by the readiness timeout", async () => {
+  const result = await runWorker(
+    `
+    process.on("message", message => {
+      if (message.type === "paseo:graceful-shutdown") process.exit(0);
+    });
+    process.send({ type: "paseo:ready", listen: "test-endpoint", serverId: "srv_test" });
+    process.send({ type: "test:trigger-readiness-deadline" });
+    process.send({ type: "paseo:shutdown", reason: "stayed_ready" });
+    setInterval(() => {}, 1000);
+  `,
+    0,
+    { workerReadyTimeoutMs: 200, controlledReadinessTimeout: true },
+  );
+  expect(result.code).toBe(0);
+  expect(result.output).not.toContain("Worker did not report ready");
+  expect(result.events).toEqual(["test-endpoint", null]);
+});
+
+test("a requested shutdown before readiness is not reported as a readiness timeout", async () => {
+  const result = await runWorker(
+    `
+    process.on("message", message => {
+      if (message.type === "paseo:graceful-shutdown") {
+        process.send({ type: "test:trigger-readiness-deadline" });
+      }
+      if (message.type === "test:trigger-ack") process.exit(0);
+    });
+    process.send({ type: "paseo:shutdown", reason: "cancelled_start" });
+    setInterval(() => {}, 1000);
+  `,
+    0,
+    { workerReadyTimeoutMs: 200, controlledReadinessTimeout: true },
+  );
+  expect(result.code).toBe(0);
+  expect(result.output).not.toContain("Worker did not report ready");
+  expect(result.events).toEqual([null]);
+});
+
+test("a readiness timeout exits the supervisor even when the worker cannot be killed", async () => {
+  const result = await runWorker(`setInterval(() => {}, 1000);`, 0, {
+    workerReadyTimeoutMs: 250,
+    controlledReadinessTimeout: true,
+    fireReadinessOnStart: true,
+    fakeChild: { killResult: false },
+    settleMs: 3000,
+  });
+  expect(result.code).toBe(1);
+  expect(result.output).toContain("Worker did not report ready within 250ms");
+  expect(result.output).toContain("Failed to kill worker after readiness timeout");
+});
+
+test("a readiness timeout bounds supervisor exit when the killed worker never exits", async () => {
+  const result = await runWorker(`setInterval(() => {}, 1000);`, 0, {
+    workerReadyTimeoutMs: 250,
+    workerKillExitTimeoutMs: 100,
+    controlledReadinessTimeout: true,
+    fireReadinessOnStart: true,
+    fakeChild: { killResult: true },
+    settleMs: 3000,
+  });
+  expect(result.code).toBe(1);
+  expect(result.output).toContain("Worker did not report ready within 250ms");
+  expect(result.output).toContain("Worker did not exit after readiness timeout kill");
 });

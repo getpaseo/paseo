@@ -137,6 +137,24 @@ afterEach(async () => {
   }
 });
 
+describe("signalProcessTree", () => {
+  test("reports failure when the direct kill fails", async () => {
+    // No pid: signalProcessTree signals the child handle directly.
+    const target = { kill: () => false };
+    await expect(signalProcessTree(target, "SIGKILL")).resolves.toBe(false);
+  });
+
+  test("reports success when the direct kill succeeds", async () => {
+    const target = { kill: () => true };
+    await expect(signalProcessTree(target, "SIGKILL")).resolves.toBe(true);
+  });
+
+  test("reports success when the target already exited", async () => {
+    const target = { pid: 0, exitCode: 0, kill: () => false };
+    await expect(signalProcessTree(target, "SIGKILL")).resolves.toBe(true);
+  });
+});
+
 describe("terminateWithTreeKill", () => {
   test.runIf(process.platform === "win32")(
     "kills Windows descendants through taskkill tree cleanup",
