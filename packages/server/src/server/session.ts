@@ -7224,7 +7224,7 @@ export class Session {
         query,
         pathFormat: searchesWorkspace ? "relative" : "absolute",
         pathQueryPolicy: searchesWorkspace ? "slashes" : "rooted",
-        blankQueryBehavior: searchesWorkspace ? "children" : "none",
+        blankQueryBehavior: searchesWorkspace ? "tree" : "none",
         rootAliases: searchesWorkspace ? [] : ["~"],
         traversableHiddenDirectoryNames: searchesWorkspace
           ? WORKSPACE_SEARCH_HIDDEN_DIRECTORIES
