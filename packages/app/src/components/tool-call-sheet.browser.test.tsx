@@ -292,10 +292,8 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
       dismissPromise = triggerDismissAll?.();
     });
     await dismissPromise;
-    act(() => {
-      sheetRecorder.emitDismiss();
-    });
 
+    // Verify dismissal closed both lightbox and sheet BEFORE emitting Gorhom's onDismiss callback.
     await expect
       .poll(
         () =>
@@ -303,6 +301,9 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
           document.querySelector('[data-testid="tool-call-sheet-close"]') === null,
       )
       .toBe(true);
+    act(() => {
+      sheetRecorder.emitDismiss();
+    });
 
     // Return to lone completed call, re-open sheet + lightbox, and deactivate RetainedPanelActivity.
     act(() => {
@@ -329,9 +330,6 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
     act(() => {
       setPanelActive(false);
     });
-    act(() => {
-      sheetRecorder.emitDismiss();
-    });
     await expect
       .poll(
         () =>
@@ -339,6 +337,9 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
           document.querySelector('[data-testid="tool-call-sheet-close"]') === null,
       )
       .toBe(true);
+    act(() => {
+      sheetRecorder.emitDismiss();
+    });
   });
 
   it("preserves projected legacy agent_finished notifications when resolving live sheet data", () => {

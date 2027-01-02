@@ -101,10 +101,11 @@ export function isGeminiReadImageStatusLine(text: string): boolean {
  * `"Read image file: <file>"` status line) when image previews are rendered, while preserving all
  * real text, structured inputs, errors, and `.svg` XML source untouched.
  */
-export function sanitizeDetailForRenderedImages(
-  detail: ToolCallDetail | undefined,
-  hasRenderedImages: boolean,
-): ToolCallDetail | undefined {
+export function sanitizeDetailForRenderedImages(input: {
+  detail: ToolCallDetail | undefined;
+  hasRenderedImages: boolean;
+}): ToolCallDetail | undefined {
+  const { detail, hasRenderedImages } = input;
   if (!hasRenderedImages || !detail) {
     return detail;
   }

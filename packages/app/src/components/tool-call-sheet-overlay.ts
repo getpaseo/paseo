@@ -9,10 +9,11 @@ export const ToolCallSheetNestedOverlayContext =
  * Coordinates a nested modal/lightbox opened inside `ToolCallSheet` so Back, Escape, and
  * `useDismissibleOverlay` dismiss the nested overlay first and return to the sheet.
  */
-export function useToolCallSheetNestedOverlay(open: boolean, close: () => void): void {
+export function useToolCallSheetNestedOverlay(input: { open: boolean; onClose: () => void }): void {
+  const { open, onClose } = input;
   const register = useContext(ToolCallSheetNestedOverlayContext);
-  const closeRef = useRef(close);
-  closeRef.current = close;
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
 
   useEffect(() => {
     if (!register || !open) {

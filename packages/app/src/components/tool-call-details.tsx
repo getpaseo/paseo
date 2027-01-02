@@ -628,7 +628,7 @@ export function ToolCallDetailsContent({
   );
   const hasImages = resolvedImages.length > 0;
   const detailForText = useMemo(
-    () => sanitizeDetailForRenderedImages(detail, hasImages),
+    () => sanitizeDetailForRenderedImages({ detail, hasRenderedImages: hasImages }),
     [detail, hasImages],
   );
   const resolvedMaxHeight = fillAvailableHeight ? undefined : (maxHeight ?? 300);

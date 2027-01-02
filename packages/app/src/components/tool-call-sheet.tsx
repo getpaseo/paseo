@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useCallback, useEffect, useMemo, useRef } from "react";
+import React, { createContext, useContext, useCallback, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { BottomSheetScrollView } from "@gorhom/bottom-sheet";
@@ -183,11 +183,13 @@ export function ToolCallSheetProvider({
     setIsSheetOpen(false);
   }, []);
 
-  useEffect(() => {
+  const [prevPanelActive, setPrevPanelActive] = React.useState(panelActive);
+  if (prevPanelActive !== panelActive) {
+    setPrevPanelActive(panelActive);
     if (!panelActive && isSheetOpen) {
       setIsSheetOpen(false);
     }
-  }, [isSheetOpen, panelActive]);
+  }
 
   const registerNestedOverlay = useCallback<RegisterToolCallSheetNestedOverlay>((close) => {
     nestedOverlaysRef.current.add(close);

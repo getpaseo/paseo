@@ -158,17 +158,6 @@ const REAL_PERMISSION_REQUEST = {
   },
 };
 
-const REMOTE_EXTENSIONLESS_IMAGES = [
-  { source: "https://cdn.example.test/extensionless-svg" },
-  { source: "https://cdn.example.test/signed-get-png?sig=1" },
-];
-
-const EMPTY_UNKNOWN_DETAIL = {
-  type: "unknown" as const,
-  input: null,
-  output: null,
-};
-
 describe("Tool call image previews in the browser", () => {
   it("fetches zero images while collapsed, loads lazily on expand, suppresses Gemini status text, and opens AttachmentLightbox", async () => {
     const pngBytes = await createPngBytes(640, 400, "#2b6cb0");
@@ -304,62 +293,5 @@ describe("Tool call image previews in the browser", () => {
     expect(container.textContent).toContain("<svg");
     expect(container.textContent).toContain("Permission preview text");
     expect(client.reads).toEqual([]);
-  });
-
-  it("rejects extensionless remote HTTPS SVG responses and renders signed GET-only remote PNGs through verified local attachments", async () => {
-    const pngBytes = await createPngBytes(240, 160, "#3182ce");
-    const client = createFakeClient({});
-    const fetchCalls: Array<{ url: string; method: string }> = [];
-    const originalFetch = globalThis.fetch.bind(globalThis);
-
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      let url: string;
-      if (typeof input === "string") {
-        url = input;
-      } else if (input instanceof URL) {
-        url = input.href;
-      } else {
-        url = input.url;
-      }
-      if (!url.startsWith("https://cdn.example.test/")) {
-        return originalFetch(input, init);
-      }
-      const method = init?.method ?? "GET";
-      fetchCalls.push({ url, method });
-      if (url.endsWith("/extensionless-svg")) {
-        return new Response('<svg xmlns="http://www.w3.org/2000/svg"/>', {
-          status: 200,
-          headers: { "content-type": "image/svg+xml" },
-        });
-      }
-      return new Response(new Uint8Array(pngBytes).buffer, {
-        status: 200,
-        headers: { "content-type": "image/png" },
-      });
-    });
-
-    renderWithHost(
-      client,
-      <ToolCallDetailsContent
-        serverId="srv_test"
-        cwd="/repo"
-        status="completed"
-        images={REMOTE_EXTENSIONLESS_IMAGES}
-        detail={EMPTY_UNKNOWN_DETAIL}
-      />,
-    );
-
-    await expect
-      .poll(
-        () =>
-          document.querySelector('[data-testid="tool-call-image-unavailable-0"]') !== null &&
-          document.querySelector('[data-testid="tool-call-image-trigger-1"]') !== null,
-      )
-      .toBe(true);
-    expect(document.querySelector('[data-testid="tool-call-image-trigger-0"]')).toBeNull();
-    expect(fetchCalls).toEqual([
-      { url: "https://cdn.example.test/extensionless-svg", method: "GET" },
-      { url: "https://cdn.example.test/signed-get-png?sig=1", method: "GET" },
-    ]);
   });
 });

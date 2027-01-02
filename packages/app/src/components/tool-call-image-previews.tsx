@@ -115,7 +115,7 @@ export const ToolCallImagePreviews = memo(function ToolCallImagePreviews({
 
   const [lightboxSource, setLightboxSource] = useState<ImageLightboxSource | null>(null);
   const closeLightbox = useCallback(() => setLightboxSource(null), []);
-  useToolCallSheetNestedOverlay(lightboxSource !== null, closeLightbox);
+  useToolCallSheetNestedOverlay({ open: lightboxSource !== null, onClose: closeLightbox });
 
   const multiple = images.length > 1;
   const containerStyle = useMemo(

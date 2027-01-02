@@ -175,49 +175,52 @@ describe("tool-call image helpers", () => {
 
     it("suppresses synthetic text when images render while preserving real text, inputs, and svg", () => {
       expect(
-        sanitizeDetailForRenderedImages(
-          { type: "read", filePath: "shot.png", content: "Read image file: shot.png" },
-          true,
-        ),
+        sanitizeDetailForRenderedImages({
+          detail: { type: "read", filePath: "shot.png", content: "Read image file: shot.png" },
+          hasRenderedImages: true,
+        }),
       ).toEqual({ type: "read", filePath: "shot.png", content: undefined });
 
       expect(
-        sanitizeDetailForRenderedImages(
-          { type: "read", filePath: "shot.png", content: "[image]\n[image]" },
-          true,
-        ),
+        sanitizeDetailForRenderedImages({
+          detail: { type: "read", filePath: "shot.png", content: "[image]\n[image]" },
+          hasRenderedImages: true,
+        }),
       ).toEqual({ type: "read", filePath: "shot.png", content: undefined });
 
       expect(
-        sanitizeDetailForRenderedImages(
-          { type: "read", filePath: "shot.png", content: "Dimensions: 800x600" },
-          true,
-        ),
+        sanitizeDetailForRenderedImages({
+          detail: { type: "read", filePath: "shot.png", content: "Dimensions: 800x600" },
+          hasRenderedImages: true,
+        }),
       ).toEqual({ type: "read", filePath: "shot.png", content: "Dimensions: 800x600" });
 
       expect(
-        sanitizeDetailForRenderedImages(
-          { type: "read", filePath: "icon.svg", content: "<svg><rect/></svg>" },
-          false,
-        ),
+        sanitizeDetailForRenderedImages({
+          detail: { type: "read", filePath: "icon.svg", content: "<svg><rect/></svg>" },
+          hasRenderedImages: false,
+        }),
       ).toEqual({ type: "read", filePath: "icon.svg", content: "<svg><rect/></svg>" });
 
       expect(
-        sanitizeDetailForRenderedImages(
-          { type: "unknown", input: { url: "https://example.com" }, output: "[image]" },
-          true,
-        ),
+        sanitizeDetailForRenderedImages({
+          detail: { type: "unknown", input: { url: "https://example.com" }, output: "[image]" },
+          hasRenderedImages: true,
+        }),
       ).toEqual({ type: "unknown", input: { url: "https://example.com" }, output: null });
 
       expect(
-        sanitizeDetailForRenderedImages(
-          { type: "unknown", input: "[image][image]", output: null },
-          true,
-        ),
+        sanitizeDetailForRenderedImages({
+          detail: { type: "unknown", input: "[image][image]", output: null },
+          hasRenderedImages: true,
+        }),
       ).toEqual({ type: "unknown", input: null, output: null });
 
       expect(
-        sanitizeDetailForRenderedImages({ type: "plain_text", text: "[image]" }, true),
+        sanitizeDetailForRenderedImages({
+          detail: { type: "plain_text", text: "[image]" },
+          hasRenderedImages: true,
+        }),
       ).toEqual({ type: "plain_text", text: "" });
     });
   });
