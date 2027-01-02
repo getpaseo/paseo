@@ -645,10 +645,35 @@ describe("bare URL sentence punctuation", () => {
       "见 https://example.com/a、https://example.com/b。",
       ["见 ", "https://example.com/a", "、", "https://example.com/b", "。"],
     ],
+    ["（见 https://example.com/a）", ["（见 ", "https://example.com/a", "）"]],
+    ["【见 https://example.com/a】", ["【见 ", "https://example.com/a", "】"]],
+    ["「见 https://example.com/a」", ["「见 ", "https://example.com/a", "」"]],
+    ["《见 https://example.com/a》", ["《见 ", "https://example.com/a", "》"]],
+    ["见 https://example.com/a；还有", ["见 ", "https://example.com/a", "；还有"]],
+    ["见 https://example.com/a：说明", ["见 ", "https://example.com/a", "：说明"]],
+    [
+      "见 https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87。",
+      ["见 ", "https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87", "。"],
+    ],
     [
       "见 https://zh.wikipedia.org/wiki/人工智能 ok",
       ["见 ", "https://zh.wikipedia.org/wiki/人工智能", " ok"],
     ],
+    [
+      "见 https://zh.wikipedia.org/wiki/中文。",
+      ["见 ", "https://zh.wikipedia.org/wiki/中文", "。"],
+    ],
+    ["见 https://中文.example.com/路径。", ["见 ", "https://中文.example.com/路径", "。"]],
+    [
+      "见 https://en.wikipedia.org/wiki/Foo_(bar)。",
+      ["见 ", "https://en.wikipedia.org/wiki/Foo_(bar)", "。"],
+    ],
+    [
+      "见 (https://en.wikipedia.org/wiki/Foo_(bar))。",
+      ["见 (", "https://en.wikipedia.org/wiki/Foo_(bar)", ")。"],
+    ],
+    ["见 https://example.com。", ["见 ", "https://example.com", "。"]],
+    ["见 www.example.com/a。", ["见 ", "http://www.example.com/a", "。"]],
   ])("ends a bare URL at CJK and typographic punctuation: %s", async (source, expected) => {
     const prepared = prepareMarkdownSource(source);
     const tree = recognizeTextLinks(
