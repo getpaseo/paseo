@@ -8352,4 +8352,132 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       await registry.shutdown();
     }
   });
+
+  test("releases provisional child routes and skips queued child image writes when session.open fails", async () => {
+    const logger = createTestLogger();
+    const rootGate = Promise.withResolvers<{ path: string }>();
+    const rootStarted = Promise.withResolvers<void>();
+    const materializedPayloads: string[] = [];
+    let failedOpenRequestId = "";
+    let failedOpenRootId = "";
+
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.open") return false;
+        if (input.config.cwd === "/fail") {
+          failedOpenRequestId = input.requestId;
+          failedOpenRootId = input.sessionId;
+          emit({
+            type: "session.opened",
+            requestId: input.requestId,
+            sessionId: input.sessionId,
+            capabilities: CAPABILITIES,
+            restoration: "core",
+            cwd: input.config.cwd,
+          });
+          emit({
+            type: "timeline.item",
+            sessionId: input.sessionId,
+            item: {
+              id: "stalled-open-img",
+              type: "tool_call",
+              callId: "stalled-open-img",
+              name: "capture",
+              detail: { type: "read", filePath: "/fail/root.png" },
+              images: [{ type: "inline", data: "cm9vdEZhaWw=", mimeType: "image/png" }],
+              status: "completed",
+              error: null,
+            },
+          });
+          emit({
+            type: "session.opened",
+            sessionId: "provisional-child",
+            parentSessionId: input.sessionId,
+            capabilities: CAPABILITIES,
+            restoration: "parent",
+            cwd: input.config.cwd,
+          });
+          emit({
+            type: "timeline.item",
+            sessionId: "provisional-child",
+            item: {
+              id: "discarded-child-img",
+              type: "tool_call",
+              callId: "discarded-child-img",
+              name: "capture",
+              detail: { type: "read", filePath: "/fail/child.png" },
+              images: [{ type: "inline", data: "Y2hpbGRGYWls", mimeType: "image/png" }],
+              status: "completed",
+              error: null,
+            },
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async ({ data }) => {
+        materializedPayloads.push(data);
+        if (data === "cm9vdEZhaWw=") {
+          rootStarted.resolve();
+          return await rootGate.promise;
+        }
+        return { path: `/tmp/paseo-attachments/${"2".repeat(64)}.png` };
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      // Keep the runtime alive with an unrelated healthy session.
+      const healthy = await client.createSession({
+        provider: harness.registration.id,
+        cwd: "/healthy",
+      });
+
+      const failingOpen = client.createSession({
+        provider: harness.registration.id,
+        cwd: "/fail",
+      });
+      await rootStarted.promise;
+
+      // Fail the open while the root image write is stalled and the provisional child write is queued.
+      harness.emit({
+        type: "request.failed",
+        requestId: failedOpenRequestId,
+        error: { message: "open aborted" },
+      });
+      await expect(failingOpen).rejects.toThrow("open aborted");
+
+      // Unblock the stalled root write and verify the queued child image write never starts.
+      rootGate.resolve({ path: `/tmp/paseo-attachments/${"1".repeat(64)}.png` });
+      await nextTurn();
+      expect(materializedPayloads).toEqual(["cm9vdEZhaWw="]);
+
+      // A late stray event for the discarded provisional child must not trigger materialization either.
+      harness.emit({
+        type: "timeline.item",
+        sessionId: "provisional-child",
+        item: {
+          id: "late-child-img",
+          type: "tool_call",
+          callId: "late-child-img",
+          name: "capture",
+          detail: { type: "read", filePath: "/fail/late.png" },
+          images: [{ type: "inline", data: "bGF0ZQ==", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      await nextTurn();
+      expect(materializedPayloads).toEqual(["cm9vdEZhaWw="]);
+      expect(failedOpenRootId).not.toBe("");
+
+      await healthy.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
 });

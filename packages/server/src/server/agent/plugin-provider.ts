@@ -276,6 +276,10 @@ class SessionIngressTree {
     return true;
   }
 
+  get memberIds(): IterableIterator<string> {
+    return this.memberCounts.keys();
+  }
+
   get isEmpty(): boolean {
     return this.memberCounts.size === 0;
   }
@@ -631,8 +635,7 @@ class ProviderRuntime {
       return session;
     } catch (error) {
       this.sessionRequests.delete(requestId);
-      this.discardPendingOpenDescendants(session);
-      this.removeSession(input.sessionId, input.sessionId, ingressTree);
+      this.discardFailedOpen(session);
       throw error;
     }
   }
@@ -724,6 +727,22 @@ class ProviderRuntime {
 
   private providerSessionFor(providerSessionId: string): ProviderRuntimeSession | undefined {
     return this.ingressTrees.get(providerSessionId)?.providerSessions.get(providerSessionId);
+  }
+
+  discardFailedOpen(root: ProviderRuntimeSession): void {
+    this.discardPendingOpenDescendants(root);
+    this.sessions.delete(root.id);
+    this.discardIngressTree(root.ingressTree);
+  }
+
+  private discardIngressTree(tree: SessionIngressTree): void {
+    tree.releasePostReady();
+    for (const memberId of tree.memberIds) {
+      if (this.ingressTrees.get(memberId) === tree) {
+        this.ingressTrees.delete(memberId);
+      }
+    }
+    tree.clear();
   }
 
   removeSession(sessionId: string, providerSessionId: string, tree: SessionIngressTree): void {
@@ -1359,7 +1378,7 @@ class ProviderRuntimeSession {
     if (this.openRequest?.requestId === event.requestId) {
       this.openRequest.deferred.reject(providerError(event.error));
       this.openRequest = null;
-      this.runtime.discardPendingOpenDescendants(this);
+      this.runtime.discardFailedOpen(this);
     }
   }
 
