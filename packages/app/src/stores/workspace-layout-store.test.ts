@@ -4491,6 +4491,213 @@ describe("workspace-layout-store actions", () => {
     }
   });
 
+  it("reconcileTabs preserves plugin agent tabs before hydration, for pinned archived agents, and for active agents with hidden chat tabs", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+
+    const pinnedArchivedPluginTabId = store.openTab({
+      workspaceKey,
+      target: {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "details",
+        context: "agent",
+        agentId: "archived-agent",
+      },
+      intent: "reveal",
+    })!;
+    store.openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "archived-agent" },
+      intent: "reveal",
+      pin: true,
+    });
+    const hiddenActivePluginTabId = store.openTab({
+      workspaceKey,
+      target: {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "details",
+        context: "agent",
+        agentId: "hidden-active-agent",
+      },
+      intent: "reveal",
+    })!;
+    store.hideAgent(workspaceKey, "hidden-active-agent");
+    const gonePluginTabId = store.openTab({
+      workspaceKey,
+      target: {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "details",
+        context: "agent",
+        agentId: "gone-agent",
+      },
+      intent: "reveal",
+    })!;
+    const workspacePluginTabId = store.openTab({
+      workspaceKey,
+      target: {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "summary",
+        context: "workspace",
+      },
+      intent: "reveal",
+    })!;
+
+    // Before hydration finishes, none of the saved plugin tabs are pruned.
+    store.reconcileTabs(workspaceKey, {
+      agentsHydrated: false,
+      terminalsHydrated: true,
+      activeAgentIds: [],
+      autoOpenAgentIds: [],
+      standaloneTerminalIds: [],
+      hasActivePendingDraftCreate: false,
+    });
+    expect(
+      contentTabs(workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey)).map(
+        (tab) => tab.tabId,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        pinnedArchivedPluginTabId,
+        hiddenActivePluginTabId,
+        gonePluginTabId,
+        workspacePluginTabId,
+      ]),
+    );
+
+    // Once hydrated, only the unpinned gone agent's plugin tab closes.
+    store.reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: ["hidden-active-agent"],
+      autoOpenAgentIds: [],
+      standaloneTerminalIds: [],
+      hasActivePendingDraftCreate: false,
+    });
+    const afterHydrationIds = contentTabs(
+      workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey),
+    ).map((tab) => tab.tabId);
+    expect(afterHydrationIds).not.toContain(gonePluginTabId);
+    expect(afterHydrationIds).toContain(pinnedArchivedPluginTabId);
+    expect(afterHydrationIds).toContain(hiddenActivePluginTabId);
+    expect(afterHydrationIds).toContain(workspacePluginTabId);
+
+    // Once the archived agent is unpinned (closed), its plugin tab closes too.
+    store.unpinAgent(workspaceKey, "archived-agent");
+    store.reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: ["hidden-active-agent"],
+      autoOpenAgentIds: [],
+      standaloneTerminalIds: [],
+      hasActivePendingDraftCreate: false,
+    });
+    const afterUnpinIds = contentTabs(
+      workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey),
+    ).map((tab) => tab.tabId);
+    expect(afterUnpinIds).not.toContain(pinnedArchivedPluginTabId);
+    expect(afterUnpinIds).toContain(hiddenActivePluginTabId);
+    expect(afterUnpinIds).toContain(workspacePluginTabId);
+  });
+
+  it("reconcileTabs collapses an emptied split pane and moves focus when closing a stale plugin agent tab", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+
+    const survivorTabId = store.openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "survivor-agent" },
+      intent: "reveal",
+    })!;
+    const stalePluginTabId = store.openTab({
+      workspaceKey,
+      target: {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "details",
+        context: "agent",
+        agentId: "archived-agent",
+      },
+      intent: "reveal",
+    })!;
+    const mainPaneId = findPaneContainingTab(
+      workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey].root,
+      survivorTabId,
+    )!.id;
+    store.splitPane(workspaceKey, {
+      targetPaneId: mainPaneId,
+      tabId: stalePluginTabId,
+      position: "right",
+    });
+
+    const layoutBefore = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    expect(findPaneById(layoutBefore.root, layoutBefore.focusedPaneId)?.focusedTabId).toBe(
+      stalePluginTabId,
+    );
+
+    store.reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: ["survivor-agent"],
+      autoOpenAgentIds: ["survivor-agent"],
+      standaloneTerminalIds: [],
+      hasActivePendingDraftCreate: false,
+    });
+
+    const layoutAfter = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    expect(
+      contentTabs(workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey)).map(
+        (tab) => tab.tabId,
+      ),
+    ).toEqual([survivorTabId]);
+    expect(layoutAfter.focusedPaneId).toBe(mainPaneId);
+    expect(findPaneById(layoutAfter.root, mainPaneId)?.focusedTabId).toBe(survivorTabId);
+  });
+
+  it("reconcileTabs focuses the replacement agent when the archived agent and its focused plugin tab are both removed", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+
+    store.openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "old-agent" },
+      intent: "reveal",
+    });
+    store.openTab({
+      workspaceKey,
+      target: {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "details",
+        context: "agent",
+        agentId: "old-agent",
+      },
+      intent: "reveal",
+    });
+
+    store.reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: ["replacement-agent"],
+      autoOpenAgentIds: ["replacement-agent"],
+      standaloneTerminalIds: [],
+      hasActivePendingDraftCreate: false,
+    });
+
+    const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    expect(
+      contentTabs(workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey)).map(
+        (tab) => tab.tabId,
+      ),
+    ).toEqual(["agent_replacement-agent"]);
+    expect(findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId).toBe(
+      "agent_replacement-agent",
+    );
+  });
+
   it("openTab reveal intent reopens hidden subagent tabs and clears hidden intent", () => {
     const workspaceKey = createWorkspaceKey();
     const store = workspaceLayoutStore.getState();

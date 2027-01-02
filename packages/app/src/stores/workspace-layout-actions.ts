@@ -3,7 +3,6 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { WorkspaceTab, WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { MIN_SPLIT_SIZE } from "@/stores/workspace-layout-constants";
 import { panelResourceKey, panelSupportsHost } from "@/panels/panel-manifest";
-import { getWorkspacePanelAttributes } from "@/panels/panel-instance-attributes";
 import { allocateWorkspaceTabId, defaultWorkspaceLayoutIds } from "@/stores/workspace-layout-ids";
 import type { WorkspaceLayoutNodeIdPrefix } from "@/stores/workspace-layout-ids";
 import {
@@ -278,6 +277,8 @@ export interface WorkspaceTabReconcileState {
   pinnedAgentIds?: ReadonlySet<string> | null;
   hiddenAgentIds?: ReadonlySet<string> | null;
   explorerSidebarPaneId: string | null;
+  /** Tabs holding unsaved work that reconciliation must not close automatically. */
+  isTabModified?: (tabId: string) => boolean;
 }
 
 export interface WorkspaceTabSnapshot {
@@ -2504,9 +2505,9 @@ function isTerminalTab(
   return tab.target.kind === "terminal";
 }
 
-function isAgentPluginTab(
-  tab: WorkspaceTab,
-): tab is WorkspaceTab & { target: { kind: "plugin"; context: "agent"; agentId: string } } {
+function isAgentPluginTab(tab: WorkspaceTab): tab is WorkspaceTab & {
+  target: Extract<WorkspaceTabTarget, { kind: "plugin"; context: "agent" }>;
+} {
   return tab.target.kind === "plugin" && tab.target.context === "agent";
 }
 
@@ -2575,26 +2576,34 @@ function buildEntityTabGroups(initialTabs: WorkspaceTab[]): Map<string, EntityTa
 function collapseStaleEntityTabs(input: {
   layout: WorkspaceLayout;
   snapshot: WorkspaceTabSnapshot;
+  activeAgentIds: Set<string>;
   visibleAgentIds: Set<string>;
   knownTerminalIds: Set<string>;
   pendingTerminalIds: Set<string>;
   explorerSidebarPaneId: string | null;
-  workspaceKey: string;
+  isTabModified?: (tabId: string) => boolean;
 }): WorkspaceLayout {
-  const { snapshot, visibleAgentIds, knownTerminalIds, pendingTerminalIds, workspaceKey } = input;
+  const {
+    snapshot,
+    activeAgentIds,
+    visibleAgentIds,
+    knownTerminalIds,
+    pendingTerminalIds,
+    isTabModified,
+  } = input;
   let nextLayout = input.layout;
   for (const tab of collectAllTabs(nextLayout.root)) {
-    // Agent-bound plugin panels follow their agent tab out of the layout. Keep one with
-    // unsaved work so the user can still decide what to discard.
+    const staleAgentTab =
+      isAgentTab(tab) && snapshot.agentsHydrated && !visibleAgentIds.has(tab.target.agentId);
+    // Agent-bound plugin panels close once their agent is no longer active or pinned.
+    // Keep panels holding unsaved work so the user can decide whether to discard it.
     const stalePluginAgentTab =
       snapshot.agentsHydrated &&
       isAgentPluginTab(tab) &&
+      !activeAgentIds.has(tab.target.agentId) &&
       !visibleAgentIds.has(tab.target.agentId) &&
-      !getWorkspacePanelAttributes(workspaceKey, tab.tabId).modified;
-    if (
-      stalePluginAgentTab ||
-      (isAgentTab(tab) && snapshot.agentsHydrated && !visibleAgentIds.has(tab.target.agentId))
-    ) {
+      !isTabModified?.(tab.tabId);
+    if (stalePluginAgentTab || staleAgentTab) {
       nextLayout =
         closeTabInLayout({
           layout: nextLayout,
@@ -2686,7 +2695,6 @@ function addMissingEntityTabs(input: {
 export function reconcileWorkspaceTabs(
   state: WorkspaceTabReconcileState,
   snapshot: WorkspaceTabSnapshot,
-  workspaceKey: string,
 ): WorkspaceTabReconcileState {
   let nextLayout = state.layout;
   const originalFocusedTabId =
@@ -2763,11 +2771,12 @@ export function reconcileWorkspaceTabs(
   nextLayout = collapseStaleEntityTabs({
     layout: nextLayout,
     snapshot,
+    activeAgentIds,
     visibleAgentIds,
     knownTerminalIds,
     pendingTerminalIds,
     explorerSidebarPaneId: state.explorerSidebarPaneId,
-    workspaceKey,
+    isTabModified: state.isTabModified,
   });
 
   nextLayout = addMissingEntityTabs({
