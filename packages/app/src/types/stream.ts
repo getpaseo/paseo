@@ -261,7 +261,7 @@ export function appendSubmittedUserMessage(input: {
     (item) => item.kind === "user_message" && item.clientMessageId === clientMessageId,
   );
   if (alreadyExists) {
-    throw new Error(`Submitted user message already exists: ${clientMessageId}`);
+    return { tail: input.tail, head: input.head };
   }
   const appended: StreamItem[] = input.providerSwitch
     ? [input.providerSwitch, input.message]
