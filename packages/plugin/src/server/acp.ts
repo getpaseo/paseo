@@ -28,6 +28,12 @@ import { createAcpProviderConnection } from "./acp-internal/connection.js";
 
 export { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
 export {
+  selectThoughtLevelOption,
+  type AcpConfigOptionCandidate,
+  type AcpSelectChoiceCandidate,
+  type AcpSelectGroupCandidate,
+} from "./acp-internal/thought-level.js";
+export {
   decodeQuestionCardAnswer,
   encodeQuestionCardOptions,
   isWithdrawnPermissionResponse,

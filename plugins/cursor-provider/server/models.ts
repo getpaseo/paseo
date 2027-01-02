@@ -1,5 +1,5 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { AcpRequest } from "@getpaseo/plugin/server/acp";
+import { selectThoughtLevelOption, type AcpRequest } from "@getpaseo/plugin/server/acp";
 import {
   settingsToOptionState,
   type ProviderCatalog,
@@ -59,27 +59,12 @@ function flattenChoices(option: CursorSelectOption) {
   return option.options.flatMap((entry) => ("group" in entry ? entry.options : [entry]));
 }
 
-function selectThoughtLevelOption(
-  configOptions: readonly CursorConfigOption[],
-): CursorSelectOption | undefined {
-  const matching = configOptions.filter(
-    (entry): entry is CursorSelectOption =>
-      entry.type === "select" && entry.category === "thought_level",
-  );
-  if (matching.length <= 1) return matching[0];
-  // Some models expose both a thinking toggle and an effort selector; show the effort levels.
-  const levels = matching.find((option) =>
-    flattenChoices(option).some((choice) => choice.value !== "true" && choice.value !== "false"),
-  );
-  return levels ?? matching[0];
-}
-
 function deriveThinkingOptions(configOptions: readonly CursorConfigOption[]): {
   thinkingOptions: ProviderThinkingOption[] | undefined;
   defaultThinkingOptionId: string | undefined;
 } {
   const option = selectThoughtLevelOption(configOptions);
-  if (!option) {
+  if (!option || option.type !== "select") {
     return { thinkingOptions: undefined, defaultThinkingOptionId: undefined };
   }
   const thinkingOptions = flattenChoices(option).map((choice) => {
