@@ -116,11 +116,13 @@ function resolvePackageManifest(name: string, anchor: string): string | null {
   }
 }
 
-function readMatchingPackageVersion(
-  packageJsonPath: string,
-  packageName: string,
-  moduleUrl: string,
-): string | null {
+function readServerPackageVersion({
+  packageJsonPath,
+  moduleUrl,
+}: {
+  packageJsonPath: string;
+  moduleUrl: string;
+}): string | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(packageJsonPath, "utf8"));
@@ -131,7 +133,7 @@ function readMatchingPackageVersion(
     return null;
   }
   const { name, version } = parsed as { name?: unknown; version?: unknown };
-  if (name !== packageName) {
+  if (name !== SERVER_PACKAGE_NAME) {
     return null;
   }
   if (typeof version === "string" && version.trim().length > 0) {
@@ -255,7 +257,7 @@ export function serverPackage(
   while (true) {
     const packageJsonPath = path.join(currentDir, "package.json");
     if (existsSync(packageJsonPath)) {
-      const version = readMatchingPackageVersion(packageJsonPath, SERVER_PACKAGE_NAME, moduleUrl);
+      const version = readServerPackageVersion({ packageJsonPath, moduleUrl });
       if (version !== null) {
         return { root: currentDir, version };
       }
