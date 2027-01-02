@@ -547,6 +547,11 @@ describe("submitAgentInput", () => {
       events.push("hold:end");
       return {
         isCurrent: () => true,
+        restore: (restoreComposer: () => void) => {
+          events.push("restore:start");
+          restoreComposer();
+          events.push("restore:end");
+        },
         release,
       };
     });
@@ -601,10 +606,14 @@ describe("submitAgentInput", () => {
 
   it("releases holdDraftForSend when delivery throws and restores the draft", async () => {
     const release = vi.fn();
+    const restore = vi.fn((restoreComposer: () => void) => {
+      restoreComposer();
+    });
     const holdDraftForSend = vi.fn((clearComposer: () => void) => {
       clearComposer();
       return {
         isCurrent: () => true,
+        restore,
         release,
       };
     });
@@ -632,6 +641,7 @@ describe("submitAgentInput", () => {
     ).resolves.toBe("failed");
 
     expect(holdDraftForSend).toHaveBeenCalledTimes(1);
+    expect(restore).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledTimes(1);
     expect(setUserInput).toHaveBeenNthCalledWith(2, "restore me");
     expect(setAttachments).toHaveBeenNthCalledWith(2, [{ id: "img-1" }]);
@@ -642,6 +652,9 @@ describe("submitAgentInput", () => {
       clearComposer();
       return {
         isCurrent: () => true,
+        restore: (restoreComposer: () => void) => {
+          restoreComposer();
+        },
         release: vi.fn(),
       };
     });
@@ -679,6 +692,9 @@ describe("submitAgentInput", () => {
         clearComposer();
         return {
           isCurrent: () => false,
+          restore: (restoreComposer: () => void) => {
+            restoreComposer();
+          },
           release,
         };
       });

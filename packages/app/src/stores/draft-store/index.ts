@@ -49,6 +49,7 @@ import { hasDraftContent } from "@/composer/draft/input-draft-core";
 
 export interface DraftSendHold {
   isCurrent: () => boolean;
+  restore: (restoreComposer: () => void) => void;
   release: () => void;
 }
 
@@ -501,6 +502,7 @@ export const useDraftStore = create<DraftStore>()(
 
       clearDraftInput: ({ draftKey, lifecycle }) => {
         cancelStagedDraftText(draftKey);
+        const hadInFlightHold = inFlightDrafts.has(draftKey);
         set((state) => {
           const existing = state.drafts[draftKey];
           if (!existing) {
@@ -524,6 +526,9 @@ export const useDraftStore = create<DraftStore>()(
           return { drafts: nextDrafts };
         });
 
+        if (hadInFlightHold && lifecycle === "sent") {
+          void flushDraftPersistStorage();
+        }
         scheduleAttachmentGc();
       },
 
@@ -535,7 +540,13 @@ export const useDraftStore = create<DraftStore>()(
           get().flushDraftText(draftKey);
           const submittedRecord = get().drafts[draftKey];
           return {
-            isCurrent: () => get().drafts[draftKey] === submittedRecord,
+            isCurrent: () => {
+              get().flushDraftText(draftKey);
+              return get().drafts[draftKey] === submittedRecord;
+            },
+            restore: (restoreComposer) => {
+              restoreComposer();
+            },
             release: () => {},
           };
         }
@@ -561,11 +572,34 @@ export const useDraftStore = create<DraftStore>()(
 
         entry.phase = "pending";
         entry.submittedRecord = get().drafts[draftKey];
+        // Flush the pre-send checkpoint immediately so newly added images survive eviction
+        // even when Send is tapped inside the 200ms throttle window.
+        void flushDraftPersistStorage();
 
         return {
-          isCurrent: () =>
-            inFlightDrafts.get(draftKey)?.token === token &&
-            isInFlightHoldCurrent(draftKey, entry, get().drafts),
+          isCurrent: () => {
+            get().flushDraftText(draftKey);
+            return (
+              inFlightDrafts.get(draftKey)?.token === token &&
+              isInFlightHoldCurrent(draftKey, entry, get().drafts)
+            );
+          },
+          restore: (restoreComposer) => {
+            if (inFlightDrafts.get(draftKey)?.token !== token) {
+              restoreComposer();
+              return;
+            }
+            // Keep the complete pre-send draft persisted across both text and attachment restores
+            // so a crash between the two writes can never leave a text-only recovery draft.
+            entry.phase = "clearing";
+            try {
+              restoreComposer();
+            } finally {
+              if (inFlightDrafts.get(draftKey)?.token === token) {
+                inFlightDrafts.delete(draftKey);
+              }
+            }
+          },
           release: () => {
             if (inFlightDrafts.get(draftKey)?.token === token) {
               inFlightDrafts.delete(draftKey);

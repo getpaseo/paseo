@@ -1,7 +1,9 @@
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
+import type { DraftSendHold } from "@/stores/draft-store";
 import { i18n } from "@/i18n/i18next";
 import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 
+export type { DraftSendHold };
 export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
 
 function collectManagedAttachmentIds(attachments: readonly unknown[]): string[] {
@@ -36,11 +38,6 @@ function collectManagedAttachmentIds(attachments: readonly unknown[]): string[] 
     }
   }
   return ids;
-}
-
-export interface DraftSendHold {
-  isCurrent: () => boolean;
-  release: () => void;
 }
 
 export interface AgentInputSubmitActionInput<TAttachment> {
@@ -96,6 +93,23 @@ function isSubmittedDraftCurrent<TAttachment>(input: {
   return input.draftHold
     ? input.draftHold.isCurrent()
     : input.getDraftRevision() === input.submittedRevision;
+}
+
+function restoreComposerAfterFailure<TAttachment>(
+  input: Pick<AgentInputSubmitActionInput<TAttachment>, "setUserInput" | "setAttachments">,
+  draftHold: DraftSendHold | undefined,
+  trimmedMessage: string,
+  attachments: TAttachment[],
+): void {
+  const restoreComposer = () => {
+    input.setUserInput(trimmedMessage);
+    input.setAttachments(attachments);
+  };
+  if (draftHold) {
+    draftHold.restore(restoreComposer);
+    return;
+  }
+  restoreComposer();
 }
 
 export async function submitAgentInput<TAttachment>(
@@ -156,8 +170,7 @@ export async function submitAgentInput<TAttachment>(
     } catch (error) {
       input.onSubmitError?.(error);
       if (isCurrentDraft()) {
-        input.setUserInput(trimmedMessage);
-        input.setAttachments(attachments);
+        restoreComposerAfterFailure(input, draftHold, trimmedMessage, attachments);
       }
       if (!(error instanceof SubmitErrorShownByCaller)) {
         input.setSendError(describeSendError(error, input.failedToSendMessage));

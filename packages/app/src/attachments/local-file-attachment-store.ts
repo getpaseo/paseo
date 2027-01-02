@@ -103,6 +103,44 @@ function resolveRootDirectory(
   return directory === "document" ? fileSystem.documentDirectory : fileSystem.cacheDirectory;
 }
 
+function resolveActiveBaseDirectory(
+  fileSystem: AttachmentFileSystem,
+  requested: LocalFileAttachmentBaseDirectory,
+  baseDirectoryName: string,
+): string | null {
+  const preferred = joinBaseDirectory(
+    resolveRootDirectory(fileSystem, requested),
+    baseDirectoryName,
+  );
+  if (preferred) {
+    return preferred;
+  }
+  if (requested === "document") {
+    return joinBaseDirectory(fileSystem.cacheDirectory, baseDirectoryName);
+  }
+  return null;
+}
+
+function collectCandidateUris(input: {
+  id: string;
+  extension: string;
+  storageKey?: string;
+  baseDirectory: string | null;
+  legacyDirectories: readonly string[];
+}): string[] {
+  if (input.storageKey) {
+    return [pathToFileUri(input.storageKey)];
+  }
+  const directories: string[] = [];
+  if (input.baseDirectory) {
+    directories.push(input.baseDirectory);
+  }
+  for (const legacyDirectory of input.legacyDirectories) {
+    directories.push(legacyDirectory);
+  }
+  return directories.map((directory) => appendFileName(directory, `${input.id}${input.extension}`));
+}
+
 export function createLocalFileAttachmentStore(params: {
   storageType: Extract<AttachmentStorageType, "desktop-file" | "native-file">;
   baseDirectoryName: string;
@@ -116,14 +154,11 @@ export function createLocalFileAttachmentStore(params: {
 }): AttachmentStore {
   const { fileSystem } = params;
   const requestedBaseDirectory = params.baseDirectory ?? "cache";
-  const baseDirectory =
-    joinBaseDirectory(
-      resolveRootDirectory(fileSystem, requestedBaseDirectory),
-      params.baseDirectoryName,
-    ) ??
-    (requestedBaseDirectory === "document"
-      ? joinBaseDirectory(fileSystem.cacheDirectory, params.baseDirectoryName)
-      : null);
+  const baseDirectory = resolveActiveBaseDirectory(
+    fileSystem,
+    requestedBaseDirectory,
+    params.baseDirectoryName,
+  );
   const legacyDirectories: string[] = [];
   for (const legacyBase of params.legacyBaseDirectories ?? []) {
     const dir = joinBaseDirectory(
@@ -224,11 +259,13 @@ export function createLocalFileAttachmentStore(params: {
       const mimeType = normalizeMimeType(input.mimeType);
       const fileName = input.fileName ?? null;
       const extension = extensionForAttachment({ fileName, mimeType });
-      const candidateUris = input.storageKey
-        ? [pathToFileUri(input.storageKey)]
-        : [...(baseDirectory ? [baseDirectory] : []), ...legacyDirectories].map((directory) =>
-            appendFileName(directory, `${input.id}${extension}`),
-          );
+      const candidateUris = collectCandidateUris({
+        id: input.id,
+        extension,
+        storageKey: input.storageKey,
+        baseDirectory,
+        legacyDirectories,
+      });
 
       for (const targetUri of candidateUris) {
         const info = await fileSystem.getInfo(targetUri);
