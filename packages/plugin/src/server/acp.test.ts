@@ -3527,6 +3527,141 @@ it("rewrites the session-ready, notification and configure-commit config snapsho
   }
 });
 
+describe("compaction items from a transformer", () => {
+  const compaction: AcpTransformer = {
+    notification(notification) {
+      if (notification.method !== "vendor/compaction") return null;
+      const { status } = notification.params as { status: "loading" | "completed" };
+      return { type: "timeline", item: { type: "compaction", id: "compaction-1", status } };
+    },
+  };
+
+  /** Runs a prompt during which the agent reports `statuses`, then ends it as told. */
+  async function compactDuringPrompt(
+    statuses: ReadonlyArray<"loading" | "completed">,
+    ending: "end_turn" | "cancelled" | "error" | "interrupt",
+  ) {
+    let prompt: AcpRequestMessage | undefined;
+    const harness: ConnectorHarnessOptions = {
+      handleMessage(instance, message) {
+        if (!("method" in message)) return false;
+        if (message.method === "session/cancel" && prompt) {
+          instance.respond(prompt, { stopReason: "cancelled" });
+          return true;
+        }
+        if (message.method !== "session/prompt" || !("id" in message)) return false;
+        prompt = message as AcpRequestMessage;
+        for (const status of statuses) instance.notify("vendor/compaction", { status });
+        if (ending === "error") instance.reject(prompt, "compaction blew up");
+        else if (ending !== "interrupt") instance.respond(prompt, { stopReason: ending });
+        return true;
+      },
+    };
+    const { connection, events } = await openExtensionSession({
+      harness,
+      transformers: [compaction],
+    });
+    await sendPrompt(connection, "first");
+    if (ending === "interrupt") {
+      await waitForEvent(events, isCompaction);
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop",
+        sessionId: "session-1",
+      });
+    }
+    await waitForEvent(events, isTurnEnd);
+    return events;
+  }
+
+  const isCompaction = (event: ProviderEvent) =>
+    event.type === "timeline.item" && event.item.type === "compaction";
+  const isTurnEnd = (event: ProviderEvent) =>
+    event.type === "session.turn" && event.state !== "started";
+  const compactionStatuses = (events: ProviderEvent[]) =>
+    events.flatMap((event) =>
+      event.type === "timeline.item" && event.item.type === "compaction" ? [event.item.status] : [],
+    );
+
+  it.each([
+    ["end_turn", "completed"],
+    ["cancelled", "canceled"],
+    ["error", "failed"],
+    ["interrupt", "canceled"],
+  ] as const)("settles a loading compaction on %s", async (ending, turnState) => {
+    const events = await compactDuringPrompt(["loading"], ending);
+
+    expect(events.find(isTurnEnd)).toMatchObject({ state: turnState });
+    expect(compactionStatuses(events)).toEqual(["loading", "completed"]);
+    expect(events.findLastIndex(isCompaction)).toBeLessThan(events.findIndex(isTurnEnd));
+  });
+
+  it("does not settle a compaction the agent already completed", async () => {
+    const events = await compactDuringPrompt(["loading", "completed"], "end_turn");
+
+    expect(compactionStatuses(events)).toEqual(["loading", "completed"]);
+  });
+
+  it("holds a deferred turn open until the compaction completes, then settles it", async () => {
+    const harness: ConnectorHarnessOptions = {
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        notifySession(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "job",
+          title: "Run background job",
+          status: "in_progress",
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    };
+    const { connection, events, agent } = await openExtensionSession({
+      harness,
+      transformers: [compaction],
+      acpOptions: { deferTurnOnRunningTools: { settleDelayMs: 10, quietLimitMs: 20 } },
+    });
+    await sendPrompt(connection, "run job");
+    await waitForEvent(
+      events,
+      (event) => event.type === "timeline.item" && event.item.type === "tool_call",
+    );
+    // Both settle delays are armed by the updates below, so the test decides when they elapse.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    agent().notify("vendor/compaction", { status: "loading" });
+    notifySession(agent(), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "job",
+      status: "completed",
+    });
+    await waitForEvent(
+      events,
+      (event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "tool_call" &&
+        event.item.status === "completed",
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(events.some(isTurnEnd)).toBe(false);
+
+    agent().notify("vendor/compaction", { status: "completed" });
+    await waitForEvent(
+      events,
+      (event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "compaction" &&
+        event.item.status === "completed",
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    await waitForEvent(events, isTurnEnd);
+    expect(compactionStatuses(events)).toEqual(["loading", "completed"]);
+  });
+});
+
 describe("deferTurnOnRunningTools", () => {
   it("keeps the turn open across end_turn until a running tool completes and the reply settles", async () => {
     const { connector, instances } = connectorHarness({

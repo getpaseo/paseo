@@ -2624,19 +2624,21 @@ class AcpRuntime {
       return;
     }
     if (update.sessionUpdate === "compaction_update") {
-      if (update.status === "completed") this.pendingCompactions.delete(update.compactionId);
-      else this.pendingCompactions.add(update.compactionId);
-      this.emit({
-        type: "timeline.item",
-        sessionId: this.options.boundarySessionId,
-        item: {
-          type: "compaction",
-          id: update.compactionId,
-          status: update.status === "completed" ? "completed" : "loading",
-        },
+      this.publishCompaction({
+        type: "compaction",
+        id: update.compactionId,
+        status: update.status === "completed" ? "completed" : "loading",
       });
-      if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
     }
+  }
+
+  /** Publishes a compaction row, remembering a loading one so the turn's end can settle it. */
+  private publishCompaction(item: Extract<ProviderTimelineItem, { type: "compaction" }>): void {
+    if (item.status === "completed") this.pendingCompactions.delete(item.id);
+    else this.pendingCompactions.add(item.id);
+    this.emit({ type: "timeline.item", sessionId: this.options.boundarySessionId, item });
+    // A pending compaction holds a deferred turn open, so each change re-checks it.
+    if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
   }
 
   private terminalizeTransientItems(
@@ -3120,6 +3122,10 @@ class AcpRuntime {
   }
 
   private emitVendorTimelineItem(item: ProviderTimelineItem): void {
+    if (item.type === "compaction") {
+      this.publishCompaction(item);
+      return;
+    }
     if (item.type === "tool_call") {
       if (item.status === "running") this.vendorToolCalls.set(item.id, item);
       else this.vendorToolCalls.delete(item.id);
