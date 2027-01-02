@@ -22,6 +22,7 @@ import {
   writeTranscript,
 } from "../../../../../plugins/antigravity-provider/server/test/transcript-fixtures.js";
 import { PluginRuntime, spawnPluginChild } from "./runtime.js";
+import { spawnInternalIpcWorker } from "../internal-process/index.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { isPlatform } from "../../test-utils/platform.js";
@@ -55,15 +56,8 @@ function pluginMessages(runtime: PluginRuntime, pluginId: string): string[] {
 }
 
 function spawnObservedPluginProcess(onMessage: (message: unknown) => void) {
-  const loaderUrl = new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href;
-  const setup = `import { register } from "node:module"; register(${JSON.stringify(loaderUrl)});`;
-  const child = fork(new URL("./plugin-process.ts", import.meta.url), [], {
-    execArgv: [
-      "--experimental-strip-types",
-      "--import",
-      `data:text/javascript,${encodeURIComponent(setup)}`,
-    ],
-    serialization: "advanced",
+  const child = spawnInternalIpcWorker({
+    role: "plugin-process",
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   child.on("message", onMessage);

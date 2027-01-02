@@ -76,8 +76,8 @@ import {
 } from "./lifecycle/index.js";
 import { fork } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
+import { spawnInternalIpcWorker } from "../internal-process/index.js";
 import pLimit, { type LimitFunction } from "p-limit";
 import type pino from "pino";
 import {
@@ -448,34 +448,11 @@ export interface PluginPaseoSessionHost {
   ): Promise<PluginNotificationDelivery>;
 }
 
-function resolveWorkerUrl(): URL {
-  return new URL(
-    import.meta.url.endsWith(".ts") ? "./plugin-process.ts" : "./plugin-process.js",
-    import.meta.url,
-  );
-}
-
-function resolveWorkerExecArgv(): string[] {
-  if (!import.meta.url.endsWith(".ts")) return [];
-  const loaderUrl = new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href;
-  const importSource = [
-    'import { register } from "node:module";',
-    'import { pathToFileURL } from "node:url";',
-    `register(${JSON.stringify(loaderUrl)}, pathToFileURL("./"));`,
-  ].join(" ");
-  return [
-    "--experimental-strip-types",
-    "--import",
-    `data:text/javascript,${encodeURIComponent(importSource)}`,
-  ];
-}
-
 export function spawnPluginChild(forkChild: typeof fork = fork): PluginChild {
-  return forkChild(fileURLToPath(resolveWorkerUrl()), [], {
-    execArgv: resolveWorkerExecArgv(),
-    serialization: "advanced",
+  return spawnInternalIpcWorker({
+    role: "plugin-process",
     stdio: ["ignore", "pipe", "pipe", "ipc"],
-    windowsHide: true,
+    forkImpl: forkChild,
   }) as PluginChild;
 }
 

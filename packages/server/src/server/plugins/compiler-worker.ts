@@ -1,4 +1,5 @@
 import type { ZodIssue } from "zod";
+import { shouldAutoStartScriptEntry } from "../internal-process/index.js";
 import { compilePlugin, compileDirectoryPlugin } from "./compiler-build.js";
 import { runPluginBuild } from "./preparation-build.js";
 import type { CompilerTask } from "./compiler.js";
@@ -17,9 +18,15 @@ export type CompilerReply =
 
 // The compiler owner serializes requests. IPC holds the process open between
 // tasks and lets it exit when the daemon retires it or exits.
-process.on("message", (task: CompilerTask) => {
-  void run(task);
-});
+export function startCompilerWorker(): void {
+  process.on("message", (task: CompilerTask) => {
+    void run(task);
+  });
+}
+
+if (shouldAutoStartScriptEntry(import.meta.url)) {
+  startCompilerWorker();
+}
 
 function reply(message: CompilerReply): void {
   if (process.connected) process.send!(message);

@@ -1,3 +1,4 @@
+import type { ForkOptions, fork as nodeFork } from "node:child_process";
 import { fileURLToPath } from "url";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -12,10 +13,10 @@ import { resolvePaseoHome } from "../src/server/paseo-home.js";
 import { flushCompileCacheAfterReady } from "../src/server/compile-cache.js";
 import { daemonLogPath } from "../src/server/daemon-instance.js";
 import { withDefaultThreadpoolSize } from "../src/server/daemon-threadpool.js";
+import { spawnInternalIpcWorker } from "../src/server/internal-process/index.js";
 import { PRIVATE_FILE_MODE } from "../src/server/private-files.js";
 import { loadPersistedConfig } from "../src/server/persisted-config.js";
 import { reapTerminalWorkers } from "../src/terminal/terminal-worker-reaper.js";
-import { sourceLoaderExecArgv } from "../src/server/source-loader.js";
 import { runSupervisor } from "./supervisor.js";
 import { resolveSupervisorLogFile } from "./supervisor-log-config.js";
 
@@ -71,11 +72,7 @@ function resolveDevWorkerEntry(): string {
   return candidate;
 }
 
-function resolveWorkerExecArgv(workerEntry: string, devMode: boolean): string[] {
-  const execArgv = sourceLoaderExecArgv(workerEntry);
-  if (!devMode) {
-    return execArgv;
-  }
+function resolveDevWorkerExecArgv(): string[] {
   const devArgs = [
     "--heapsnapshot-near-heap-limit=3",
     "--max-old-space-size=3072",
@@ -86,13 +83,29 @@ function resolveWorkerExecArgv(workerEntry: string, devMode: boolean): string[] 
   if (inspectArg !== "0" && inspectArg !== "false" && inspectArg !== "off") {
     devArgs.push(inspectArg);
   }
-  return [...devArgs, ...execArgv];
+  return devArgs;
+}
+
+function resolveForkEntryPath(entry: Parameters<typeof nodeFork>[0]): string {
+  if (typeof entry === "string") {
+    return entry;
+  }
+  if (entry instanceof URL) {
+    return fileURLToPath(entry);
+  }
+  return entry.toString();
+}
+
+function isStringArray(
+  value: readonly string[] | ForkOptions | undefined,
+): value is readonly string[] {
+  return Array.isArray(value);
 }
 
 async function main(): Promise<void> {
   const config = parseConfig(process.argv.slice(2));
   const workerEntry = config.devMode ? resolveDevWorkerEntry() : resolveWorkerEntry();
-  const workerExecArgv = resolveWorkerExecArgv(workerEntry, config.devMode);
+  const devExecArgv = config.devMode ? resolveDevWorkerExecArgv() : [];
   const workerEnv = withDefaultThreadpoolSize({ env: process.env });
 
   const paseoHome = resolvePaseoHome(workerEnv);
@@ -133,13 +146,32 @@ async function main(): Promise<void> {
     });
   };
 
+  const forkDaemonWorker: typeof nodeFork = (
+    entry,
+    argsOrOptions?: readonly string[] | ForkOptions,
+    maybeOptions?: ForkOptions,
+  ) => {
+    const args = isStringArray(argsOrOptions) ? argsOrOptions : [];
+    const options = isStringArray(argsOrOptions) ? maybeOptions : argsOrOptions;
+    return spawnInternalIpcWorker({
+      role: "daemon-worker",
+      scriptPath: resolveForkEntryPath(entry),
+      args,
+      extraExecArgv: devExecArgv,
+      env: options?.env,
+      stdio: options?.stdio ?? ["ignore", "pipe", "pipe", "ipc"],
+      detached: options?.detached,
+      windowsHide: options?.windowsHide,
+    });
+  };
+
   const supervisor = runSupervisor({
     name: "DaemonRunner",
     startupMessage: "Starting daemon worker (IPC restart and crash restart enabled)",
     resolveWorkerEntry: () => workerEntry,
     workerArgs: config.workerArgs,
     workerEnv,
-    workerExecArgv,
+    fork: forkDaemonWorker,
     restartOnCrash: true,
     logFile: supervisorLogFile,
     onWorkerReady: async ({ listen, serverId, ownerEndpoint }) => {

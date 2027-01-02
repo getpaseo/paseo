@@ -15,6 +15,7 @@ import { access, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { tsLoaderExecArgv } from "../server/internal-process/index.js";
 import { ensurePrivateDirectory } from "../server/private-files.js";
 import { listTerminalWorkerRecords, terminalWorkerDirectory } from "./terminal-worker-record.js";
 
@@ -49,20 +50,6 @@ export interface TerminalWorkerEntry {
   runtime: string | null;
 }
 
-function sourceExecArgv(): string[] {
-  const loaderUrl = new URL("./terminal-ts-loader.mjs", import.meta.url).href;
-  const importSource = [
-    'import { register } from "node:module";',
-    'import { pathToFileURL } from "node:url";',
-    `register(${JSON.stringify(loaderUrl)}, pathToFileURL("./"));`,
-  ].join(" ");
-  return [
-    "--experimental-strip-types",
-    "--import",
-    `data:text/javascript,${encodeURIComponent(importSource)}`,
-  ];
-}
-
 /**
  * The entry a daemon launches its worker from: the source file in dev, otherwise a copy of the
  * built bundle in this home, prepared on demand.
@@ -72,9 +59,10 @@ export function resolveTerminalWorkerEntry(input: {
   paseoVersion: string;
 }): TerminalWorkerEntry {
   if (import.meta.url.endsWith(".ts")) {
+    const scriptPath = fileURLToPath(new URL("./terminal-worker-process.ts", import.meta.url));
     return {
-      scriptPath: fileURLToPath(new URL("./terminal-worker-process.ts", import.meta.url)),
-      execArgv: sourceExecArgv(),
+      scriptPath,
+      execArgv: tsLoaderExecArgv(scriptPath, "strip-types"),
       runtime: null,
     };
   }

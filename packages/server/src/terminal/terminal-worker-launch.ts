@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { buildSelfNodeCommand } from "../server/paseo-env.js";
+import { buildInternalWorkerCommand } from "../server/internal-process/index.js";
 import { ensurePrivateDirectory } from "../server/private-files.js";
 import {
   readTerminalWorkerRecord,
@@ -34,18 +34,21 @@ export async function launchTerminalWorker(input: {
   const recordId = randomUUID();
   ensurePrivateDirectory(terminalWorkerDirectory(input.paseoHome));
   const entry = input.entry ?? resolveTerminalWorkerEntry(input);
-  const launch = buildSelfNodeCommand([
-    ...entry.execArgv,
-    entry.scriptPath,
-    "--launch",
-    "--record-id",
-    recordId,
-    "--paseo-home",
-    input.paseoHome,
-    "--paseo-version",
-    input.paseoVersion,
-    ...(entry.runtime ? ["--runtime", entry.runtime] : []),
-  ]);
+  const launch = buildInternalWorkerCommand({
+    role: "terminal-worker",
+    scriptPath: entry.scriptPath,
+    execArgv: entry.execArgv,
+    args: [
+      "--launch",
+      "--record-id",
+      recordId,
+      "--paseo-home",
+      input.paseoHome,
+      "--paseo-version",
+      input.paseoVersion,
+      ...(entry.runtime ? ["--runtime", entry.runtime] : []),
+    ],
+  });
   const stdout = await new Promise<string>((resolve, reject) => {
     execFile(
       launch.command,

@@ -220,8 +220,8 @@
                 "statSync",
                 "writeFileSync"
               ],
-              // Node loader thread: TypeScript terminal-worker resolution runs in the loader, outside the daemon event loop.
-              "terminal/terminal-ts-loader.mjs": ["existsSync"],
+              // Node loader thread: TypeScript worker resolution runs in the loader, outside the daemon event loop.
+              "server/internal-process/internal/ts-extension-loader.mjs": ["existsSync"],
               // Terminal child process: POSIX ENOENT pre-check and macOS spawn-helper hardening run inside the terminal worker during synchronous PTY spawn.
               "terminal/pty/internal/node-pty/spawn-command.ts": ["accessSync", "statSync"],
               "terminal/pty/internal/node-pty/spawn-helper.ts": [

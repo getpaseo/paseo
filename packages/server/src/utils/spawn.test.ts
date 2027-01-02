@@ -5,7 +5,8 @@ import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { isLibuvPosixSpawnSupported } from "../process-launcher/index.js";
-import { buildSelfNodeCommand } from "../server/paseo-env.js";
+import { resolveExternalJsRuntimeCommand } from "../server/internal-process/index.js";
+import { createExternalProcessEnv } from "../server/paseo-env.js";
 import { acquireDaemonProcessLauncher, execCommand, spawnProcess } from "./spawn.js";
 
 const printEnvScript = `
@@ -197,10 +198,12 @@ describe("execCommand", () => {
     expect(realpathSpy).not.toHaveBeenCalled();
   });
 
-  test("self node command explicitly enables Electron node mode", async () => {
-    const command = buildSelfNodeCommand(["-e", printEnvScript], {
-      ...process.env,
-      CUSTOM: "from-helper",
+  test("external JS runtime command explicitly preserves Electron node mode under Electron", async () => {
+    const command = resolveExternalJsRuntimeCommand({
+      requestedCommand: "node",
+      args: ["-e", printEnvScript],
+      env: createExternalProcessEnv(process.env, { CUSTOM: "from-helper" }),
+      runtime: { versions: { ...process.versions, electron: "44.0.0" } },
     });
 
     const result = await execCommand(command.command, command.args, {
