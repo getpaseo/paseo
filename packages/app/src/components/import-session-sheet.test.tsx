@@ -1689,8 +1689,35 @@ describe("ImportSessionSheet", () => {
     expect(otherHostFetch).toHaveBeenCalledTimes(1);
   });
 
-  it("removes a session imported from Show all from cached This workspace listings on the same host", async () => {
+  function createCodexImportHarness() {
     const queryClient = new QueryClient();
+    const importedEntry = createProviderSessionEntry({
+      providerId: "codex",
+      providerHandleId: "session-imported",
+      title: "Session to import",
+    });
+    const remainingEntry = createProviderSessionEntry({
+      providerId: "codex",
+      providerHandleId: "session-remaining",
+      title: "Remaining session",
+    });
+    const importAgent = vi.fn(async () => createImportedAgentSnapshot("agent-imported"));
+    const onClose = vi.fn();
+    const openWorkspace = (
+      fetchRecentProviderSessions: DaemonClient["fetchRecentProviderSessions"],
+    ) =>
+      renderSheet(createRecentSessionsClient(fetchRecentProviderSessions, importAgent), {
+        queryClient,
+        workspaceId: "ws-1",
+        onClose,
+        snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
+      });
+    return { queryClient, importedEntry, remainingEntry, onClose, openWorkspace };
+  }
+
+  it("removes a session imported from Show all from cached This workspace listings on the same host", async () => {
+    const { queryClient, importedEntry, remainingEntry, onClose, openWorkspace } =
+      createCodexImportHarness();
     const otherHostFetch = vi.fn(async () => ({
       requestId: "other-host",
       entries: [
@@ -1710,16 +1737,6 @@ describe("ImportSessionSheet", () => {
     await screen.findByText("Other host session");
     otherHost.unmount();
 
-    const importedEntry = createProviderSessionEntry({
-      providerId: "codex",
-      providerHandleId: "session-imported",
-      title: "Session to import",
-    });
-    const remainingEntry = createProviderSessionEntry({
-      providerId: "codex",
-      providerHandleId: "session-remaining",
-      title: "Remaining session",
-    });
     const reopenFetch = Promise.withResolvers<{
       requestId: string;
       entries: ReturnType<typeof createProviderSessionEntry>[];
@@ -1741,18 +1758,8 @@ describe("ImportSessionSheet", () => {
         entries: [importedEntry, remainingEntry],
       };
     });
-    const importAgent = vi.fn(async () => createImportedAgentSnapshot("agent-imported"));
-    const onClose = vi.fn();
 
-    const first = renderSheet(
-      createRecentSessionsClient(fetchRecentProviderSessions, importAgent),
-      {
-        queryClient,
-        workspaceId: "ws-1",
-        onClose,
-        snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
-      },
-    );
+    const first = openWorkspace(fetchRecentProviderSessions);
     await screen.findByText("Session to import");
     await screen.findByText("Remaining session");
 
@@ -1764,14 +1771,7 @@ describe("ImportSessionSheet", () => {
     first.unmount();
 
     // Reopening This workspace must immediately omit the imported row and recheck with the host.
-    const reopened = renderSheet(
-      createRecentSessionsClient(fetchRecentProviderSessions, importAgent),
-      {
-        queryClient,
-        workspaceId: "ws-1",
-        snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
-      },
-    );
+    const reopened = openWorkspace(fetchRecentProviderSessions);
     try {
       await screen.findByText("Remaining session");
       expect(screen.queryByText("Session to import")).toBeNull();
@@ -1798,17 +1798,8 @@ describe("ImportSessionSheet", () => {
   });
 
   it("does not let a pre-import refresh restore an imported session", async () => {
-    const queryClient = new QueryClient();
-    const importedEntry = createProviderSessionEntry({
-      providerId: "codex",
-      providerHandleId: "session-imported",
-      title: "Session to import",
-    });
-    const remainingEntry = createProviderSessionEntry({
-      providerId: "codex",
-      providerHandleId: "session-remaining",
-      title: "Remaining session",
-    });
+    const { queryClient, importedEntry, remainingEntry, onClose, openWorkspace } =
+      createCodexImportHarness();
     const delayedRefresh = Promise.withResolvers<{
       requestId: string;
       entries: ReturnType<typeof createProviderSessionEntry>[];
@@ -1824,18 +1815,8 @@ describe("ImportSessionSheet", () => {
       }
       return { requestId: `read-${call}`, entries: [remainingEntry] };
     });
-    const importAgent = vi.fn(async () => createImportedAgentSnapshot("agent-imported"));
-    const onClose = vi.fn();
 
-    const first = renderSheet(
-      createRecentSessionsClient(fetchRecentProviderSessions, importAgent),
-      {
-        queryClient,
-        workspaceId: "ws-1",
-        onClose,
-        snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
-      },
-    );
+    const first = openWorkspace(fetchRecentProviderSessions);
     try {
       await screen.findByText("Session to import");
       fireEvent.click(screen.getByTestId("import-session-refresh"));
@@ -1852,11 +1833,7 @@ describe("ImportSessionSheet", () => {
       delayedRefresh.resolve({ requestId: "read-2", entries: [importedEntry, remainingEntry] });
     }
 
-    renderSheet(createRecentSessionsClient(fetchRecentProviderSessions, importAgent), {
-      queryClient,
-      workspaceId: "ws-1",
-      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("codex")] },
-    });
+    openWorkspace(fetchRecentProviderSessions);
     await screen.findByText("Remaining session");
     expect(screen.queryByText("Session to import")).toBeNull();
   });
