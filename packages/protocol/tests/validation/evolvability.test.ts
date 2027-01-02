@@ -556,6 +556,69 @@ describe("AgentMode isUnattended wire field", () => {
   });
 });
 
+describe("AgentMode permissionTier wire field", () => {
+  function listModesResponse(modes: unknown[]) {
+    return session({
+      type: "list_provider_modes_response",
+      payload: {
+        provider: "antigravity",
+        modes,
+        error: null,
+        fetchedAt: "2026-12-06T00:00:00.000Z",
+        requestId: "request-1",
+      },
+    });
+  }
+
+  it("preserves optional permissionTier and accepts omitted values from older daemons", () => {
+    const envelope = listModesResponse([
+      { id: "default", label: "Default", permissionTier: "safe" },
+      { id: "auto", label: "Auto", permissionTier: "dangerous", isUnattended: false },
+      { id: "plan", label: "Plan", colorTier: "#ff6b6b", permissionTier: "planning" },
+      { id: "legacy", label: "Legacy", colorTier: "moderate" },
+    ]);
+
+    const zodResult = WSOutboundMessageSchema.safeParse(envelope);
+    const aotResult = validateWSOutboundMessage(envelope);
+
+    expect(zodResult.success).toBe(true);
+    expect(aotResult.success).toBe(true);
+    if (
+      zodResult.success &&
+      zodResult.data.type === "session" &&
+      zodResult.data.message.type === "list_provider_modes_response"
+    ) {
+      expect(zodResult.data.message.payload.modes).toEqual([
+        { id: "default", label: "Default", permissionTier: "safe" },
+        { id: "auto", label: "Auto", permissionTier: "dangerous", isUnattended: false },
+        { id: "plan", label: "Plan", colorTier: "#ff6b6b", permissionTier: "planning" },
+        { id: "legacy", label: "Legacy", colorTier: "moderate" },
+      ]);
+    }
+  });
+
+  it("rejects unknown permissionTier values in Zod and skips unknown variants in AOT", () => {
+    const envelope = listModesResponse([
+      { id: "default", label: "Default", permissionTier: "safe" },
+      { id: "auto", label: "Auto", permissionTier: "unrestricted" },
+    ]);
+
+    expect(WSOutboundMessageSchema.safeParse(envelope).success).toBe(false);
+    const aotResult = validateWSOutboundMessage(envelope);
+    expect(aotResult.success).toBe(true);
+    if (
+      aotResult.success &&
+      aotResult.data.type === "session" &&
+      aotResult.data.message.type === "list_provider_modes_response"
+    ) {
+      expect(aotResult.data.message.payload.modes).toEqual([
+        { id: "default", label: "Default", permissionTier: "safe" },
+      ]);
+      expect(aotResult.skipped).toHaveLength(1);
+    }
+  });
+});
+
 describe("plugin.notification open target evolvability", () => {
   function notificationEnvelope(open: unknown) {
     return session({
