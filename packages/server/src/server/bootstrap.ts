@@ -891,6 +891,7 @@ async function assemblePaseoDaemon({
   scriptHealthMonitor = new ScriptHealthMonitor({
     runtimeStore: scriptRuntimeStore,
     onChange: emitScriptStatus,
+    logger,
   });
   const unsubscribeServiceTunnelStatus = tunnelManager.subscribe((event) => {
     if (event.type !== "exposure.changed") return;
