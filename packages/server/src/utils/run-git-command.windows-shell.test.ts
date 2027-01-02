@@ -24,6 +24,11 @@ afterEach(() => {
   }
 });
 
+// Cold git.exe -> sh.exe -> ssh.exe startup on loaded Windows CI runners can exceed 2s
+// before the transport helper opens the loopback TCP socket.
+const STALLED_FETCH_TIMEOUT_MS = process.platform === "win32" ? 10_000 : 2_000;
+const STALLED_FETCH_TEST_TIMEOUT_MS = process.platform === "win32" ? 30_000 : 15_000;
+
 describe("runGitCommand shell behavior", () => {
   it.each(["http", "ssh"])(
     "closes a stalled %s fetch connection on timeout and admits the next command",
@@ -46,14 +51,14 @@ describe("runGitCommand shell behavior", () => {
         await expect(
           runGitCommand(["fetch", remote, "main"], {
             cwd: repo,
-            timeout: 2000,
+            timeout: STALLED_FETCH_TIMEOUT_MS,
             envOverlay: {
               NO_PROXY: "127.0.0.1",
               no_proxy: "127.0.0.1",
               GIT_SSH_COMMAND: "ssh -F none -o BatchMode=yes",
             },
           }),
-        ).rejects.toThrow("Git command timed out after 2000ms");
+        ).rejects.toThrow(`Git command timed out after ${STALLED_FETCH_TIMEOUT_MS}ms`);
 
         expect(sockets).toHaveLength(1);
         await expect.poll(() => sockets[0]?.destroyed, { timeout: 3000 }).toBe(true);
@@ -66,7 +71,7 @@ describe("runGitCommand shell behavior", () => {
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     },
-    15000,
+    STALLED_FETCH_TEST_TIMEOUT_MS,
   );
 
   it("closes a helper connection before returning truncated output", async () => {
