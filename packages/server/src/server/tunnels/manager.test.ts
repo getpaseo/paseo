@@ -325,4 +325,232 @@ describe("TunnelManager", () => {
     expect(ipv6.target.host).toBe("::1");
     await manager.close("exp-v6");
   });
+
+  it("returns empty arrays when no providers or exposures are registered", async () => {
+    const manager = new TunnelManager();
+    await expect(manager.listProviders()).resolves.toEqual([]);
+    expect(manager.listExposures()).toEqual([]);
+  });
+
+  it("sorts providers by localeCompare order and preserves optional metadata and signal forwarding", async () => {
+    const manager = new TunnelManager();
+    const controller = new AbortController();
+    const seenSignals: Array<AbortSignal | undefined> = [];
+
+    const specs = [
+      { id: "zeta", pluginId: "p-z", description: "Zeta provider", docsUrl: "https://zeta.test" },
+      { id: "Alpha", pluginId: "p-A" },
+      { id: "alpha", pluginId: "p-a", description: "Lowercase alpha" },
+      { id: "beta-10", pluginId: "p-b10" },
+      { id: "beta-2", pluginId: "p-b2", docsUrl: "https://beta2.test" },
+      { id: "éclair", pluginId: "p-e1" },
+      { id: "eclair", pluginId: "p-e0" },
+    ];
+
+    for (const spec of specs) {
+      const { provider } = createFakeProvider({
+        id: spec.id,
+        pluginId: spec.pluginId,
+        label: `Label ${spec.id}`,
+        status: async () => ({ status: "available", detail: spec.id }),
+      });
+      manager.registerProvider({
+        ...provider,
+        ...(spec.description !== undefined ? { description: spec.description } : {}),
+        ...(spec.docsUrl !== undefined ? { docsUrl: spec.docsUrl } : {}),
+        status: async (options) => {
+          seenSignals.push(options?.signal);
+          return { status: "available", detail: spec.id };
+        },
+      });
+    }
+
+    const actual = await manager.listProviders({ signal: controller.signal });
+    const expectedIds = specs.map((spec) => spec.id).sort((a, b) => a.localeCompare(b));
+
+    expect(actual.map((item) => item.id)).toEqual(expectedIds);
+    expect(seenSignals).toHaveLength(specs.length);
+    for (const signal of seenSignals) {
+      expect(signal).toBe(controller.signal);
+    }
+
+    const byId = new Map(actual.map((item) => [item.id, item]));
+    expect(byId.get("zeta")).toMatchObject({
+      description: "Zeta provider",
+      docsUrl: "https://zeta.test",
+    });
+    expect("description" in byId.get("Alpha")!).toBe(false);
+    expect("docsUrl" in byId.get("Alpha")!).toBe(false);
+    expect(byId.get("alpha")?.description).toBe("Lowercase alpha");
+    expect(byId.get("beta-2")?.docsUrl).toBe("https://beta2.test");
+  });
+
+  it("sorts exposures by createdAt with deterministic localeCompare id tie-breaking", async () => {
+    const entries = [
+      { id: "exp-z", createdAt: "2026-06-01T10:00:02.000Z" },
+      { id: "exp-b", createdAt: "2026-06-01T10:00:01.000Z" },
+      { id: "exp-A", createdAt: "2026-06-01T10:00:01.000Z" },
+      { id: "exp-a", createdAt: "2026-06-01T10:00:01.000Z" },
+      { id: "exp-first", createdAt: "2026-06-01T10:00:00.000Z" },
+      { id: "exp-éclair", createdAt: "2026-06-01T10:00:01.000Z" },
+      { id: "exp-eclair", createdAt: "2026-06-01T10:00:02.000Z" },
+    ];
+    let currentTime = entries[0]!.createdAt;
+    const manager = new TunnelManager({
+      now: () => new Date(currentTime),
+    });
+    manager.registerProvider(
+      createFakeProvider({
+        id: "demo",
+        pluginId: "demo-plugin",
+        onOpen: () => ({ close: async () => undefined }),
+      }).provider,
+    );
+
+    for (let i = 0; i < entries.length; i += 1) {
+      currentTime = entries[i]!.createdAt;
+      await manager.expose({
+        id: entries[i]!.id,
+        providerId: "demo",
+        host: "127.0.0.1",
+        port: 4000 + i,
+        waitForReady: false,
+      });
+    }
+
+    const listed = manager.listExposures();
+    const expected = [...listed].sort(
+      (left, right) =>
+        left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
+    );
+
+    expect(listed).toEqual(expected);
+    expect(listed[0]?.id).toBe("exp-first");
+
+    // Verify exact order of the 4 tied exposures at 10:00:01.000Z
+    const tiedAtOneSecond = listed
+      .filter((item) => item.createdAt === "2026-06-01T10:00:01.000Z")
+      .map((item) => item.id);
+    expect(tiedAtOneSecond).toEqual(
+      ["exp-b", "exp-A", "exp-a", "exp-éclair"].sort((a, b) => a.localeCompare(b)),
+    );
+
+    await manager.closeAll();
+  });
+
+  it("isolates returned exposures from caller mutations via cloning", async () => {
+    const manager = new TunnelManager({
+      now: () => new Date("2026-06-01T12:00:00.000Z"),
+    });
+    manager.registerProvider(createFakeProvider({ id: "demo", pluginId: "demo-plugin" }).provider);
+
+    await manager.expose({
+      id: "exp-iso",
+      providerId: "demo",
+      host: "127.0.0.1",
+      port: 8080,
+      label: "Original Label",
+      slug: "orig",
+    });
+
+    const firstList = manager.listExposures();
+    expect(firstList).toHaveLength(1);
+    const mutated = firstList[0]!;
+    mutated.state = "error";
+    mutated.error = "tampered";
+    mutated.target.host = "0.0.0.0";
+    mutated.target.port = 9999;
+    mutated.target.label = "Tampered Label";
+
+    const secondList = manager.listExposures();
+    expect(secondList[0]).not.toBe(mutated);
+    expect(secondList[0]?.target).not.toBe(mutated.target);
+    expect(secondList[0]).toMatchObject({
+      id: "exp-iso",
+      state: "ready",
+      error: null,
+      target: {
+        host: "127.0.0.1",
+        port: 8080,
+        label: "Original Label",
+        slug: "orig",
+      },
+    });
+
+    const single = manager.getExposure("exp-iso");
+    expect(single).toEqual(secondList[0]);
+    expect(single).not.toBe(secondList[0]);
+    expect(single?.target).not.toBe(secondList[0]?.target);
+
+    await manager.closeAll();
+  });
+
+  it("keeps cached provider and exposure order consistent across mutations and status transitions", async () => {
+    let currentTime = "2026-06-01T10:00:01.000Z";
+    const manager = new TunnelManager({
+      now: () => new Date(currentTime),
+    });
+
+    const pB = createFakeProvider({ id: "prov-b", pluginId: "plug-1" });
+    const pA = createFakeProvider({ id: "prov-a", pluginId: "plug-2" });
+    const pC = createFakeProvider({ id: "prov-c", pluginId: "plug-1" });
+
+    manager.registerProvider(pB.provider);
+    expect((await manager.listProviders()).map((p) => p.id)).toEqual(["prov-b"]);
+
+    manager.registerProvider(pA.provider);
+    expect((await manager.listProviders()).map((p) => p.id)).toEqual(["prov-a", "prov-b"]);
+
+    await manager.syncPluginProviders("plug-1", [pC.provider]);
+    expect((await manager.listProviders()).map((p) => p.id)).toEqual(["prov-a", "prov-c"]);
+
+    // Prime exposures cache, then add an earlier exposure and verify re-ordering
+    await manager.expose({
+      id: "tun_002",
+      providerId: "prov-a",
+      host: "127.0.0.1",
+      port: 3001,
+      waitForReady: false,
+    });
+    expect(manager.listExposures().map((e) => e.id)).toEqual(["tun_002"]);
+
+    currentTime = "2026-06-01T10:00:00.000Z";
+    const readyExposure = await manager.expose({
+      id: "tun-001",
+      providerId: "prov-c",
+      host: "127.0.0.1",
+      port: 3002,
+      waitForReady: true,
+    });
+    expect(readyExposure.state).toBe("ready");
+    expect(manager.listExposures().map((e) => [e.id, e.state])).toEqual([
+      ["tun-001", "ready"],
+      ["tun_002", "ready"],
+    ]);
+
+    // Same-timestamp underscore vs hyphen vs digit tie-breaking must match localeCompare
+    currentTime = "2026-06-01T10:00:00.000Z";
+    for (const id of ["tun_a", "tun-a", "tun0", "tun_0", "tunA"]) {
+      await manager.expose({
+        id,
+        providerId: "prov-a",
+        host: "127.0.0.1",
+        port: 3010,
+        waitForReady: false,
+      });
+    }
+    const listed = manager.listExposures();
+    const expected = [...listed].sort(
+      (left, right) =>
+        left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
+    );
+    expect(listed).toEqual(expected);
+
+    await manager.close("tun-001");
+    expect(manager.listExposures().some((e) => e.id === "tun-001")).toBe(false);
+
+    await manager.unregisterProvider("prov-a");
+    expect((await manager.listProviders()).map((p) => p.id)).toEqual(["prov-c"]);
+    expect(manager.listExposures()).toEqual([]);
+  });
 });

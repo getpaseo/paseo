@@ -64,7 +64,8 @@ interface TunnelStreamState {
   recvWindowBytes: number;
   uncreditedRecvBytes: number;
   pendingDrainBytes: number;
-  pendingOutboundChunks: Uint8Array[];
+  pendingOutboundChunks: Array<Uint8Array | undefined>;
+  pendingOutboundHead: number;
   pendingOutboundBytes: number;
   remoteEnded: boolean;
   remoteHalfCloseSent: boolean;
@@ -394,6 +395,7 @@ export class TunnelSession {
       uncreditedRecvBytes: 0,
       pendingDrainBytes: 0,
       pendingOutboundChunks: [],
+      pendingOutboundHead: 0,
       pendingOutboundBytes: 0,
       remoteEnded: false,
       remoteHalfCloseSent: false,
@@ -600,8 +602,9 @@ export class TunnelSession {
   private flushStreamOutbound(stream: TunnelStreamState): void {
     if (this.closed || stream.state !== "open") return;
 
+    const chunks = stream.pendingOutboundChunks;
     while (
-      stream.pendingOutboundChunks.length > 0 &&
+      stream.pendingOutboundHead < chunks.length &&
       stream.sendWindowBytes > 0 &&
       this.connectionSendWindowBytes > 0
     ) {
@@ -610,14 +613,16 @@ export class TunnelSession {
         stream.sendWindowBytes,
         this.connectionSendWindowBytes,
       );
-      const head = stream.pendingOutboundChunks[0]!;
+      const headIndex = stream.pendingOutboundHead;
+      const head = chunks[headIndex]!;
       let slice: Uint8Array;
       if (head.byteLength <= budget) {
         slice = head;
-        stream.pendingOutboundChunks.shift();
+        chunks[headIndex] = undefined;
+        stream.pendingOutboundHead = headIndex + 1;
       } else {
         slice = head.subarray(0, budget);
-        stream.pendingOutboundChunks[0] = head.subarray(budget);
+        chunks[headIndex] = head.subarray(budget);
       }
       stream.pendingOutboundBytes -= slice.byteLength;
       stream.sendWindowBytes -= slice.byteLength;
@@ -626,6 +631,18 @@ export class TunnelSession {
       if (!this.sendFrame({ type: "data", streamId: stream.streamId, data: slice })) {
         return;
       }
+    }
+
+    if (stream.pendingOutboundHead === chunks.length) {
+      chunks.length = 0;
+      stream.pendingOutboundHead = 0;
+    } else if (
+      stream.pendingOutboundHead >= 64 &&
+      stream.pendingOutboundHead * 2 >= chunks.length
+    ) {
+      chunks.copyWithin(0, stream.pendingOutboundHead);
+      chunks.length -= stream.pendingOutboundHead;
+      stream.pendingOutboundHead = 0;
     }
 
     if (stream.pendingOutboundBytes > 0) {
@@ -809,6 +826,7 @@ export class TunnelSession {
     stream.state = "closed";
     this.streams.delete(stream.streamId);
     stream.pendingOutboundChunks.length = 0;
+    stream.pendingOutboundHead = 0;
     stream.pendingOutboundBytes = 0;
 
     // Never leak connection-level receive credit when a stream closes with un-drained bytes.

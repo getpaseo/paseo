@@ -55,13 +55,28 @@ function toWireHealth(health: ScriptHealthState | null): WorkspaceScriptPayload[
   return health;
 }
 
+const SCRIPT_NAME_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+
+function compareScriptPayloads(
+  left: WorkspaceScriptPayload,
+  right: WorkspaceScriptPayload,
+): number {
+  const leftName = left.scriptName;
+  const rightName = right.scriptName;
+  if (leftName === rightName) {
+    return 0;
+  }
+  return SCRIPT_NAME_COLLATOR.compare(leftName, rightName);
+}
+
 function sortPayloads(payloads: WorkspaceScriptPayload[]): WorkspaceScriptPayload[] {
-  return payloads.sort((left, right) =>
-    left.scriptName.localeCompare(right.scriptName, undefined, {
-      numeric: true,
-      sensitivity: "base",
-    }),
-  );
+  if (payloads.length <= 1) {
+    return payloads;
+  }
+  return payloads.sort(compareScriptPayloads);
 }
 
 type RuntimeEntry = ReturnType<WorkspaceScriptRuntimeStore["listForWorkspace"]>[number];
@@ -72,6 +87,14 @@ interface BuildPayloadContext {
   resolveHealth?: (scriptName: string) => ScriptHealthState | null;
 }
 
+const EMPTY_TUNNEL_PROJECTION: {
+  tunnel: NonNullable<WorkspaceScriptPayload["tunnel"]> | null;
+  activeReadyTunnelUrl: string | null;
+} = {
+  tunnel: null,
+  activeReadyTunnelUrl: null,
+};
+
 function projectServiceTunnel(
   ctx: BuildPayloadContext,
   scriptName: string,
@@ -79,11 +102,15 @@ function projectServiceTunnel(
   tunnel: NonNullable<WorkspaceScriptPayload["tunnel"]> | null;
   activeReadyTunnelUrl: string | null;
 } {
-  const exposure =
-    ctx.tunnelManager?.getExposure(buildServiceTunnelExposureId(ctx.workspaceId, scriptName)) ??
-    null;
+  const tunnelManager = ctx.tunnelManager;
+  if (!tunnelManager) {
+    return EMPTY_TUNNEL_PROJECTION;
+  }
+  const exposure = tunnelManager.getExposure(
+    buildServiceTunnelExposureId(ctx.workspaceId, scriptName),
+  );
   if (!exposure) {
-    return { tunnel: null, activeReadyTunnelUrl: null };
+    return EMPTY_TUNNEL_PROJECTION;
   }
   return {
     tunnel: toWorkspaceScriptTunnel(exposure),
@@ -127,7 +154,7 @@ function buildConfiguredScriptPayload(
   const port = isRunning ? (runtimeEntry?.port ?? configuredPort) : configuredPort;
   const { tunnel, activeReadyTunnelUrl } = isRunning
     ? projectServiceTunnel(ctx, scriptName)
-    : { tunnel: null, activeReadyTunnelUrl: null };
+    : EMPTY_TUNNEL_PROJECTION;
 
   return {
     scriptName,
@@ -155,7 +182,7 @@ function buildOrphanRuntimePayload(
   const port = isService ? (runtimeEntry.port ?? null) : null;
   const { tunnel, activeReadyTunnelUrl } = isService
     ? projectServiceTunnel(ctx, runtimeEntry.scriptName)
-    : { tunnel: null, activeReadyTunnelUrl: null };
+    : EMPTY_TUNNEL_PROJECTION;
 
   return {
     scriptName: runtimeEntry.scriptName,
@@ -182,29 +209,30 @@ export function buildWorkspaceScriptPayloads(
 ): WorkspaceScriptPayload[] {
   const workspaceId = options.workspaceId;
   const scriptConfigs = getScriptConfigs(options.paseoConfig);
-  const runtimeEntries = new Map(
-    options.runtimeStore
-      .listForWorkspace(workspaceId)
-      .map((entry) => [entry.scriptName, entry] as const),
-  );
-  const ctx: BuildPayloadContext = {
-    workspaceId,
-    tunnelManager: options.tunnelManager,
-    resolveHealth: options.resolveHealth,
-  };
+  const workspaceRuntimeList = options.runtimeStore.listForWorkspace(workspaceId);
+  let runtimeEntries: Map<string, RuntimeEntry> | null = null;
+  if (workspaceRuntimeList.length > 0) {
+    runtimeEntries = new Map();
+    for (let i = 0; i < workspaceRuntimeList.length; i += 1) {
+      const entry = workspaceRuntimeList[i]!;
+      runtimeEntries.set(entry.scriptName, entry);
+    }
+  }
 
   const payloads: WorkspaceScriptPayload[] = [];
 
-  for (const [scriptName, config] of scriptConfigs.entries()) {
-    const runtimeEntry = runtimeEntries.get(scriptName) ?? null;
-    payloads.push(buildConfiguredScriptPayload(scriptName, config, runtimeEntry, ctx));
-  }
+  scriptConfigs.forEach((config, scriptName) => {
+    const runtimeEntry = runtimeEntries?.get(scriptName) ?? null;
+    payloads.push(buildConfiguredScriptPayload(scriptName, config, runtimeEntry, options));
+  });
 
-  for (const runtimeEntry of runtimeEntries.values()) {
-    if (scriptConfigs.has(runtimeEntry.scriptName) || runtimeEntry.lifecycle !== "running") {
-      continue;
+  if (runtimeEntries !== null) {
+    for (const runtimeEntry of runtimeEntries.values()) {
+      if (scriptConfigs.has(runtimeEntry.scriptName) || runtimeEntry.lifecycle !== "running") {
+        continue;
+      }
+      payloads.push(buildOrphanRuntimePayload(runtimeEntry, options));
     }
-    payloads.push(buildOrphanRuntimePayload(runtimeEntry, ctx));
   }
 
   return sortPayloads(payloads);
@@ -247,9 +275,14 @@ export function createScriptStatusEmitter({
         return;
       }
 
-      const scriptHealthByName = scripts
-        ? new Map(scripts.map((script) => [script.scriptName, script.health] as const))
-        : null;
+      let scriptHealthByName: Map<string, ScriptHealthState> | null = null;
+      if (scripts) {
+        scriptHealthByName = new Map();
+        for (let i = 0; i < scripts.length; i += 1) {
+          const script = scripts[i]!;
+          scriptHealthByName.set(script.scriptName, script.health);
+        }
+      }
 
       const projected = buildWorkspaceScriptPayloads({
         workspaceId,

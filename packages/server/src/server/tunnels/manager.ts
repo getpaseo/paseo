@@ -89,6 +89,95 @@ function cloneExposure(exposure: TunnelExposure): TunnelExposure {
   };
 }
 
+const localeCollator = new Intl.Collator();
+const compareCollated = localeCollator.compare;
+const resolvedLocaleCollation = localeCollator.resolvedOptions();
+const canUseSimpleAsciiSort =
+  (resolvedLocaleCollation.locale === "en" ||
+    resolvedLocaleCollation.locale.startsWith("en-") ||
+    resolvedLocaleCollation.locale === "und") &&
+  resolvedLocaleCollation.usage === "sort" &&
+  resolvedLocaleCollation.sensitivity === "variant" &&
+  !resolvedLocaleCollation.ignorePunctuation &&
+  !resolvedLocaleCollation.numeric &&
+  resolvedLocaleCollation.collation === "default";
+
+const NON_SIMPLE_ASCII = /[^-./0-9a-z]/;
+
+function isStandardIsoTimestamp(value: string): boolean {
+  if (value.length !== 24) return false;
+  const first = value.charCodeAt(0);
+  return first >= 48 && first <= 57;
+}
+
+function compareCodeUnitStrings(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+function compareLocaleStrings(left: string, right: string): number {
+  return left === right ? 0 : compareCollated(left, right);
+}
+
+function compareProvidersById(
+  left: RegisteredTunnelProvider,
+  right: RegisteredTunnelProvider,
+): number {
+  return compareLocaleStrings(left.id, right.id);
+}
+
+function compareProvidersByIdSimpleAscii(
+  left: RegisteredTunnelProvider,
+  right: RegisteredTunnelProvider,
+): number {
+  return compareCodeUnitStrings(left.id, right.id);
+}
+
+function compareActiveExposures(left: ActiveExposure, right: ActiveExposure): number {
+  return (
+    compareLocaleStrings(left.snapshot.createdAt, right.snapshot.createdAt) ||
+    compareLocaleStrings(left.snapshot.id, right.snapshot.id)
+  );
+}
+
+function compareActiveExposuresIsoAndLocaleId(left: ActiveExposure, right: ActiveExposure): number {
+  return (
+    compareCodeUnitStrings(left.snapshot.createdAt, right.snapshot.createdAt) ||
+    compareLocaleStrings(left.snapshot.id, right.snapshot.id)
+  );
+}
+
+function compareActiveExposuresSimpleAscii(left: ActiveExposure, right: ActiveExposure): number {
+  return (
+    compareCodeUnitStrings(left.snapshot.createdAt, right.snapshot.createdAt) ||
+    compareCodeUnitStrings(left.snapshot.id, right.snapshot.id)
+  );
+}
+
+async function probeProvider(
+  provider: RegisteredTunnelProvider,
+  signal: AbortSignal | undefined,
+): Promise<TunnelProviderInfo> {
+  let availability: TunnelProviderStatus;
+  try {
+    availability = await provider.status({ signal });
+  } catch (error) {
+    availability = {
+      status: "unavailable",
+      reason: describeError(error),
+    };
+  }
+  const info: TunnelProviderInfo = {
+    id: provider.id,
+    pluginId: provider.pluginId,
+    label: provider.label,
+    availability,
+  };
+  if (provider.description !== undefined) info.description = provider.description;
+  if (provider.docsUrl !== undefined) info.docsUrl = provider.docsUrl;
+  return info;
+}
+
 const HOSTNAME_PATTERN =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.?$/i;
 
@@ -120,6 +209,8 @@ function describeError(error: unknown): string {
 export class TunnelManager {
   private readonly providers = new Map<string, RegisteredTunnelProvider>();
   private readonly exposures = new Map<string, ActiveExposure>();
+  private sortedProviders: RegisteredTunnelProvider[] | null = null;
+  private sortedExposures: ActiveExposure[] | null = null;
   private readonly listeners = new Set<(event: TunnelManagerEvent) => void>();
   private readonly logger: pino.Logger | null;
   private readonly now: () => Date;
@@ -145,11 +236,13 @@ export class TunnelManager {
       throw new TunnelError("provider_duplicate", `Tunnel provider "${id}" is already registered`);
     }
     this.providers.set(id, { ...provider, id });
+    this.sortedProviders = null;
     this.emit({ type: "providers.changed" });
   }
 
   async unregisterProvider(providerId: string): Promise<void> {
     if (!this.providers.delete(providerId)) return;
+    this.sortedProviders = null;
     const affected = [...this.exposures.values()]
       .filter((entry) => entry.snapshot.providerId === providerId)
       .map((entry) => entry.snapshot.id);
@@ -165,6 +258,7 @@ export class TunnelManager {
     for (const id of owned) {
       this.providers.delete(id);
     }
+    this.sortedProviders = null;
     const ownedSet = new Set(owned);
     const affected = [...this.exposures.values()]
       .filter((entry) => ownedSet.has(entry.snapshot.providerId))
@@ -197,6 +291,7 @@ export class TunnelManager {
       }
       this.providers.set(next.id, next);
     }
+    this.sortedProviders = null;
     if (removedIds.length > 0) {
       const removedSet = new Set(removedIds);
       const affected = [...this.exposures.values()]
@@ -208,40 +303,80 @@ export class TunnelManager {
   }
 
   async listProviders(options?: { signal?: AbortSignal }): Promise<TunnelProviderInfo[]> {
-    const registered = [...this.providers.values()].sort((left, right) =>
-      left.id.localeCompare(right.id),
-    );
-    return Promise.all(
-      registered.map(async (provider): Promise<TunnelProviderInfo> => {
-        let availability: TunnelProviderStatus;
-        try {
-          availability = await provider.status({ signal: options?.signal });
-        } catch (error) {
-          availability = {
-            status: "unavailable",
-            reason: describeError(error),
-          };
-        }
-        const info: TunnelProviderInfo = {
-          id: provider.id,
-          pluginId: provider.pluginId,
-          label: provider.label,
-          availability,
-        };
-        if (provider.description !== undefined) info.description = provider.description;
-        if (provider.docsUrl !== undefined) info.docsUrl = provider.docsUrl;
-        return info;
-      }),
-    );
+    const registered = this.getSortedProviders();
+    const size = registered.length;
+    if (size === 0) return [];
+    const signal = options?.signal;
+    const tasks: Promise<TunnelProviderInfo>[] = [];
+    for (let i = 0; i < size; i += 1) {
+      tasks.push(probeProvider(registered[i]!, signal));
+    }
+    return Promise.all(tasks);
   }
 
   listExposures(): TunnelExposure[] {
-    return [...this.exposures.values()]
-      .map((entry) => cloneExposure(entry.snapshot))
-      .sort(
-        (left, right) =>
-          left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
-      );
+    const ordered = this.getSortedExposures();
+    const size = ordered.length;
+    if (size === 0) return [];
+    const exposures: TunnelExposure[] = [];
+    for (let i = 0; i < size; i += 1) {
+      exposures.push(cloneExposure(ordered[i]!.snapshot));
+    }
+    return exposures;
+  }
+
+  private getSortedProviders(): RegisteredTunnelProvider[] {
+    if (this.sortedProviders !== null) return this.sortedProviders;
+    const size = this.providers.size;
+    if (size === 0) {
+      this.sortedProviders = [];
+      return this.sortedProviders;
+    }
+    const registered: RegisteredTunnelProvider[] = [];
+    let allSimpleAscii = canUseSimpleAsciiSort;
+    for (const provider of this.providers.values()) {
+      registered.push(provider);
+      if (allSimpleAscii && NON_SIMPLE_ASCII.test(provider.id)) {
+        allSimpleAscii = false;
+      }
+    }
+    if (size > 1) {
+      registered.sort(allSimpleAscii ? compareProvidersByIdSimpleAscii : compareProvidersById);
+    }
+    this.sortedProviders = registered;
+    return registered;
+  }
+
+  private getSortedExposures(): ActiveExposure[] {
+    if (this.sortedExposures !== null) return this.sortedExposures;
+    const size = this.exposures.size;
+    if (size === 0) {
+      this.sortedExposures = [];
+      return this.sortedExposures;
+    }
+    const entries: ActiveExposure[] = [];
+    let allStandardIso = canUseSimpleAsciiSort;
+    let allSimpleAsciiId = canUseSimpleAsciiSort;
+    for (const entry of this.exposures.values()) {
+      entries.push(entry);
+      if (allStandardIso && !isStandardIsoTimestamp(entry.snapshot.createdAt)) {
+        allStandardIso = false;
+      }
+      if (allSimpleAsciiId && NON_SIMPLE_ASCII.test(entry.snapshot.id)) {
+        allSimpleAsciiId = false;
+      }
+    }
+    if (size > 1) {
+      if (allStandardIso && allSimpleAsciiId) {
+        entries.sort(compareActiveExposuresSimpleAscii);
+      } else if (allStandardIso) {
+        entries.sort(compareActiveExposuresIsoAndLocaleId);
+      } else {
+        entries.sort(compareActiveExposures);
+      }
+    }
+    this.sortedExposures = entries;
+    return entries;
   }
 
   getExposure(exposureId: string): TunnelExposure | null {
@@ -326,6 +461,7 @@ export class TunnelManager {
     };
 
     this.exposures.set(id, entry);
+    this.sortedExposures = null;
     this.emit({ type: "exposure.changed", exposure: cloneExposure(entry.snapshot) });
 
     try {
@@ -493,6 +629,7 @@ export class TunnelManager {
     if (entry.closed) return;
     entry.closed = true;
     this.exposures.delete(entry.snapshot.id);
+    this.sortedExposures = null;
     // Only a close the host requested ends cleanly. Any other end, including a provider exiting
     // without an error, means the tunnel the host asked for is gone, so subscribers see a failure.
     const failed = !entry.closeRequested;
