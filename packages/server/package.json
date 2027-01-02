@@ -49,6 +49,11 @@
       "source": "./src/server/daemon-files.ts",
       "default": "./dist/server/server/daemon-files.js"
     },
+    "./network": {
+      "types": "./dist/server/server/network/index.d.ts",
+      "source": "./src/server/network/index.ts",
+      "default": "./dist/server/server/network/index.js"
+    },
     "./configuration": {
       "types": "./dist/server/server/config.d.ts",
       "source": "./src/server/config.ts",
