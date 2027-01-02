@@ -63,6 +63,7 @@ import { setTabVisibility } from "../support/helpers/workspace-ui";
 const VOICE_MODE = "Enable Voice mode";
 const SEND = "Send message";
 const SHORTCUT_MOD = process.platform === "darwin" ? "Meta" : "Control";
+const CYCLE_EFFORT = process.platform === "darwin" ? "Meta+Alt+Slash" : "Control+Shift+Slash";
 const APP_SETTINGS_KEY = "@paseo:app-settings";
 const isAgentRunning = (snapshot: { status: string }) => snapshot.status === "running";
 
@@ -97,7 +98,7 @@ async function expectModelPickerClosesFromSearch(page: Page) {
 
 async function cycleComposerEffort(page: Page) {
   await composerLocator(page).focus();
-  await page.keyboard.press(`${SHORTCUT_MOD}+Shift+Slash`);
+  await page.keyboard.press(CYCLE_EFFORT);
 }
 
 async function expectShortcutHint(
