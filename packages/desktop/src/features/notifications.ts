@@ -1,6 +1,6 @@
 import path from "node:path";
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { app, BrowserWindow, Notification, ipcMain, nativeImage } from "electron";
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
 
@@ -70,17 +70,32 @@ export async function ensureNotificationCenterRegistration(): Promise<void> {
 
   // The first notification registers the app in System Settings. Even a silent
   // probe can display a banner, so claim the attempt once per desktop profile.
-  const marker = path.join(app.getPath("userData"), "notification-registration-attempted");
+  const userDataPath = app.getPath("userData");
+  await mkdir(userDataPath, { recursive: true });
+
+  const marker = path.join(userDataPath, "notification-registration-attempted");
   try {
     await writeFile(marker, "", { flag: "wx" });
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EEXIST") return;
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+      return;
+    }
     throw error;
   }
 
   const probe = new Notification({ title: app.name, silent: true });
-  probe.on("show", () => probe.close());
-  setTimeout(() => probe.close(), 2_000);
+  const fallbackClose = setTimeout(() => {
+    probe.close();
+  }, 2_000);
+  const clearFallbackClose = () => {
+    clearTimeout(fallbackClose);
+  };
+  probe.once("show", () => {
+    clearFallbackClose();
+    probe.close();
+  });
+  probe.once("close", clearFallbackClose);
+  probe.once("failed", clearFallbackClose);
   probe.show();
 }
 
