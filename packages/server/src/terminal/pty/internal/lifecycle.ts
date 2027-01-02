@@ -21,9 +21,12 @@ export interface PtyCloseBudget {
 }
 
 export interface Pty {
-  /** Positive OS pid once the program runs, or null before start. Never 0. */
+  /** Positive OS pid once the program runs, or null before start (or if startup monitoring timed out). Never 0. */
   readonly pid: number | null;
-  /** Resolves when the program runs with a positive pid or has exited. */
+  /**
+   * Resolves when startup settles: the program is running with a positive pid, has exited,
+   * or backend startup monitoring reached its bounded cutoff (leaving `pid` as `null`).
+   */
   readonly started: Promise<void>;
   /** Accepted before start; ignored after exit. */
   write(data: string): void;

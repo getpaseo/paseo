@@ -173,6 +173,32 @@ describe("node-pty backend invariants", () => {
     expect(pty.pid).toBe(9876);
   });
 
+  it("settles started with pid=null when Windows startup polling reaches its bounded cutoff", async () => {
+    const fake = createFakeNodePtyModule(0);
+    const backend = createNodePtyBackend({
+      platform: "win32",
+      nodePty: fake.module,
+      ensureSpawnHelper: () => {},
+      windowsStartPollMs: 5,
+      windowsStartMaxPollMs: 25,
+    });
+
+    const pty = backend.spawn({
+      command: "C:\\tools\\node.exe",
+      args: [],
+      cwd: "C:\\temp",
+      env: {},
+      cols: 80,
+      rows: 24,
+      onOutput: () => {},
+      onExit: () => {},
+    });
+
+    expect(pty.pid).toBeNull();
+    await pty.started;
+    expect(pty.pid).toBeNull();
+  });
+
   it("runs Windows tree-kill before console close, and POSIX single-pid SIGKILL without tree-kill", async () => {
     const winFake = createFakeNodePtyModule(1111);
     const winOrder: string[] = [];
@@ -351,6 +377,29 @@ describe.runIf(isPlatform("linux", "darwin"))("assertPosixCommandExecutable", ()
     expect(() =>
       assertPosixCommandExecutable(" node ", dir, { PATH: process.env.PATH ?? "" }),
     ).toThrow(/ENOENT/);
+  });
+
+  it("throws ENOENT synchronously from spawn() on POSIX when the executable is missing", () => {
+    const dir = createManagedTempDir("pty-posix-spawn-enoent-");
+    const backend = createNodePtyBackend();
+    let caught: unknown = null;
+    try {
+      backend.spawn({
+        command: "paseo-missing-tool-direct-spawn",
+        args: [],
+        cwd: dir,
+        env: { PATH: "/paseo-empty" },
+        cols: 80,
+        rows: 24,
+        onOutput: () => {},
+        onExit: () => {},
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as NodeJS.ErrnoException).code).toBe("ENOENT");
   });
 
   it("resolves relative paths and relative PATH entries against the terminal cwd", () => {

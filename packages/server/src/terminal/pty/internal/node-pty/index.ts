@@ -158,7 +158,7 @@ export function createNodePtyBackend(options: CreateNodePtyBackendOptions = {}):
           settleStarted();
           events.exit({
             exitCode: event.exitCode ?? null,
-            signal: event.signal && event.signal > 0 ? event.signal : null,
+            signal: event.signal ?? null,
           });
         });
 
@@ -168,11 +168,7 @@ export function createNodePtyBackend(options: CreateNodePtyBackendOptions = {}):
           forceFirst: windows,
           write: (data) => ptyProcess.write(data),
           resize: (cols, rows) => {
-            try {
-              ptyProcess.resize(cols, rows);
-            } catch {
-              // Program ended between check and resize; exit event is on the way.
-            }
+            ptyProcess.resize(cols, rows);
           },
           hangUp: () => {
             ptyProcess.kill();

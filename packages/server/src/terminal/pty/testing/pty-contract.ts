@@ -161,7 +161,18 @@ export function describePtyContract(
       const session = spawnProgram(harness, harness.programs.manyLines(4_000));
       await session.exited;
 
-      expect(stripAnsi(session.text)).toContain("LAST");
+      const stripped = stripAnsi(session.text);
+      const lastIndex = stripped.lastIndexOf("LAST");
+      const finalLineIndex = stripped.lastIndexOf("line-3999");
+      expect(finalLineIndex).toBeGreaterThanOrEqual(0);
+      expect(lastIndex).toBeGreaterThan(finalLineIndex);
+      if (harness.exactUtf8Bytes) {
+        const firstLineIndex = stripped.indexOf("line-0");
+        const midLineIndex = stripped.indexOf("line-1999");
+        expect(firstLineIndex).toBeGreaterThanOrEqual(0);
+        expect(midLineIndex).toBeGreaterThan(firstLineIndex);
+        expect(finalLineIndex).toBeGreaterThan(midLineIndex);
+      }
       expect(session.exits).toHaveLength(1);
       expect(session.afterExitChunks).toBe(0);
     }, 20_000);
@@ -233,12 +244,14 @@ export function describePtyContract(
         const second = session.pty.close(DEFAULT_CLOSE_BUDGET);
         session.pty.hangUp();
         await Promise.all([first, second]);
-        await new Promise((resolve) => setTimeout(resolve, 150));
 
-        expect(session.exits).toHaveLength(1);
+        // Assert the program is already gone as soon as close() resolves (before any settle wait).
         if (program.isAlive) {
           expect(await program.isAlive()).toBe(false);
         }
+        await new Promise((resolve) => setTimeout(resolve, 150));
+
+        expect(session.exits).toHaveLength(1);
       } finally {
         await session.pty.close(DEFAULT_CLOSE_BUDGET);
         await program.cleanup?.();
@@ -275,7 +288,11 @@ export function describePtyContract(
       await session.exited;
 
       expect(session.text).not.toContain("\ufffd");
-      expect(stripAnsi(session.text)).toContain("END");
+      const stripped = stripAnsi(session.text);
+      const firstChunkIndex = stripped.indexOf(chunk);
+      const endIndex = stripped.lastIndexOf("END");
+      expect(firstChunkIndex).toBeGreaterThanOrEqual(0);
+      expect(endIndex).toBeGreaterThan(firstChunkIndex);
       if (harness.exactUtf8Bytes) {
         expect(session.text).toBe(chunk.repeat(repeat) + "END");
       }
@@ -309,24 +326,32 @@ export function describePtyContract(
       expect(stripAnsi(session.text)).toContain(JSON.stringify(argv));
     }, 20_000);
 
-    it("12. rejects a missing program synchronously or reports a single non-zero exit", async () => {
+    it("12. rejects a missing program with a launch error or a single numeric non-zero exit", async () => {
       const harness = createHarness();
       const program = harness.programs.missing();
-      let threw = false;
+      let thrownError: unknown = null;
       let exits: PtyExit[] = [];
       try {
         const session = spawnProgram(harness, program);
         await session.exited;
         exits = session.exits;
-      } catch {
-        threw = true;
+      } catch (error) {
+        thrownError = error;
       }
 
-      if (!threw) {
-        expect(exits).toHaveLength(1);
-        expect(exits[0].exitCode).not.toBe(0);
+      if (thrownError !== null) {
+        expect(thrownError).toBeInstanceOf(Error);
+        const err = thrownError as NodeJS.ErrnoException;
+        const isExpectedLaunchError =
+          err.code === "ENOENT" || /file not found|enoent|cannot find/i.test(err.message);
+        expect(
+          isExpectedLaunchError,
+          `Unexpected non-launch error: ${err.name}: ${err.message}`,
+        ).toBe(true);
       } else {
-        expect(threw).toBe(true);
+        expect(exits).toHaveLength(1);
+        expect(typeof exits[0].exitCode).toBe("number");
+        expect(exits[0].exitCode).not.toBe(0);
       }
     }, 20_000);
   });

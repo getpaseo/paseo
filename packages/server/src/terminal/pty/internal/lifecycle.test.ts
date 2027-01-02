@@ -194,6 +194,10 @@ describe("PTY lifecycle state machine", () => {
   });
 
   it("never forces pid 0 on slow Windows start and joins an in-flight late tree kill before close resolves", async () => {
+    let signalForceEntered!: () => void;
+    const forceEntered = new Promise<void>((resolve) => {
+      signalForceEntered = resolve;
+    });
     let releaseForce!: () => void;
     const forcePending = new Promise<void>((resolve) => {
       releaseForce = resolve;
@@ -202,6 +206,7 @@ describe("PTY lifecycle state machine", () => {
       initialPid: 0,
       forceFirst: true,
       async onForce() {
+        signalForceEntered();
         await forcePending;
       },
     });
@@ -233,8 +238,9 @@ describe("PTY lifecycle state machine", () => {
     // Late start appears and deferred console close emits exit while force is still running.
     driver.resolveStart(5555);
     driver.emitExit({ exitCode: 0, signal: null });
-    await Promise.resolve();
-    await Promise.resolve();
+    await forceEntered;
+    // Yield across a macrotask turn so an unjoined close would have resolved.
+    await new Promise((resolve) => setTimeout(resolve, 25));
 
     expect(driver.forcedPids).toEqual([5555]);
     expect(closeResolved).toBe(false);

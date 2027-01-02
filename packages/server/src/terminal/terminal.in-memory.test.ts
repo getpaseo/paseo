@@ -1,7 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryPtyBackend } from "./pty/testing/in-memory-pty.js";
 import { createTerminalManager } from "./terminal-manager.js";
 import { createTerminal, TerminalCommandNotFoundError } from "./terminal.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("terminal session with in-memory PTY backend", () => {
   it("handles slow start: pid starts null, then resolves once the program starts", async () => {
@@ -45,7 +49,8 @@ describe("terminal session with in-memory PTY backend", () => {
     await session.killAndWait();
   });
 
-  it("handles close before start without forcing pid 0 and force-kills once late pid arrives", async () => {
+  it("forwards close before start through the session without forcing pid 0 and joins late force-kill", async () => {
+    vi.useFakeTimers();
     const backend = createInMemoryPtyBackend({
       autoStart: false,
       keepsOwnScreen: true,
@@ -59,70 +64,53 @@ describe("terminal session with in-memory PTY backend", () => {
       command: "shell",
     });
 
-    await expect.poll(() => backend.spawns.length, { timeout: 5_000 }).toBe(1);
+    // Advance past createTerminal's 5 s startup budget + 50 ms shell init delay so createTerminal
+    // returns while the PTY is still starting with pid === null.
+    await vi.advanceTimersByTimeAsync(5_100);
+    const session = await sessionPromise;
     const handle = backend.lastSpawn();
-    // Simulate a slow start by letting createTerminal's wait budget finish or starting via close:
-    // Start a separate slow handle directly via manager after letting first start.
-    handle.start(6001);
-    const first = await sessionPromise;
-    await first.killAndWait();
+    expect(session.pid).toBeNull();
+    expect(session.isClosing).toBe(false);
 
-    // Now test close before start with a handle whose pid arrives during close.
-    const slowBackend = createInMemoryPtyBackend({
-      autoStart: false,
-      keepsOwnScreen: true,
-      forceFirst: true,
-      exitOnHangUp: false,
+    let signalForceEntered!: () => void;
+    const forceEntered = new Promise<void>((resolve) => {
+      signalForceEntered = resolve;
     });
-    let lateRelease!: () => void;
-    const forceDone = new Promise<void>((resolve) => {
-      lateRelease = resolve;
+    let releaseForce!: () => void;
+    const forcePending = new Promise<void>((resolve) => {
+      releaseForce = resolve;
     });
-    slowBackend.spawn({
-      command: "probe",
-      args: [],
-      cwd: "/workspace",
-      env: {},
-      cols: 80,
-      rows: 24,
-      onOutput: () => {},
-      onExit: () => {},
-    });
-    const slowHandle = slowBackend.lastSpawn();
-    expect(slowHandle.pid).toBeNull();
-    slowHandle.onForce(async () => {
-      await forceDone;
-      slowHandle.emitExit({ exitCode: 0, signal: 9 });
+    handle.onForce(async () => {
+      signalForceEntered();
+      await forcePending;
     });
 
-    const directPty = slowBackend.spawn({
-      command: "slow-cmd",
-      args: [],
-      cwd: "/workspace",
-      env: {},
-      cols: 80,
-      rows: 24,
-      onOutput: () => {},
-      onExit: () => {},
-    });
-    const secondHandle = slowBackend.lastSpawn();
-    secondHandle.onForce(async () => {
-      await forceDone;
-      secondHandle.emitExit({ exitCode: 0, signal: 9 });
-    });
+    let closeResolved = false;
+    const closeA = (async () => {
+      await session.killAndWait({ gracefulTimeoutMs: 2_000, forceTimeoutMs: 500 });
+      closeResolved = true;
+    })();
+    const closeB = session.killAndWait({ gracefulTimeoutMs: 2_000, forceTimeoutMs: 500 });
+    session.kill();
 
-    const closeA = directPty.close({ gracefulTimeoutMs: 2_000, forceTimeoutMs: 500 });
-    const closeB = directPty.close({ gracefulTimeoutMs: 2_000, forceTimeoutMs: 500 });
-    directPty.hangUp();
-    expect(secondHandle.forcePids).toEqual([]);
-    expect(secondHandle.hangUpCount).toBe(1);
+    expect(session.isClosing).toBe(true);
+    expect(handle.forcePids).toEqual([]);
+    expect(handle.hangUpCount).toBe(1);
 
-    secondHandle.start(7777);
-    lateRelease();
+    // Late start appears and deferred console close emits exit while force is still pending.
+    handle.start(7777);
+    handle.emitExit({ exitCode: 0, signal: null });
+    await forceEntered;
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(handle.forcePids).toEqual([7777]);
+    expect(closeResolved).toBe(false);
+
+    releaseForce();
     await Promise.all([closeA, closeB]);
-    expect(secondHandle.forcePids).toEqual([7777]);
-    expect(secondHandle.hangUpCount).toBe(1);
-    expect(secondHandle.isAlive).toBe(false);
+    expect(closeResolved).toBe(true);
+    expect(handle.hangUpCount).toBe(1);
+    expect(handle.isAlive).toBe(false);
   });
 
   it("ignores resize throws racing exit while updating the emulator dimensions", async () => {

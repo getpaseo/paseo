@@ -91,7 +91,10 @@ export interface LocalTerminalSession extends TerminalSession {
   readonly pid: number | null;
   /** True once kill() or killAndWait() has been requested, or the session has exited. */
   readonly isClosing: boolean;
-  /** Resolves once the terminal's program has started with a positive pid or exited. */
+  /**
+   * Resolves once startup settles: the terminal's program has started with a positive pid,
+   * exited, or startup monitoring reached its bounded cutoff (leaving `pid` as `null`).
+   */
   readonly started: Promise<void>;
   serializeReplay(options?: TerminalReplayOptions): {
     metadata: TerminalReplayMetadata;
@@ -484,7 +487,7 @@ export async function createTerminal(
   let exitEmitted = false;
   let processExited = false;
   let closeRequested = false;
-  const processExitWaiters = new Set<() => void>();
+  let disposeFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let exitInfo: TerminalExitInfo | null = null;
   // Recent output is retained as whole chunks plus a running char length so we
   // avoid reallocating a ~16KB string on every pty chunk. We keep enough whole
@@ -615,6 +618,10 @@ export async function createTerminal(
       return;
     }
     disposed = true;
+    if (disposeFallbackTimer) {
+      clearTimeout(disposeFallbackTimer);
+      disposeFallbackTimer = null;
+    }
     activityTracker.clear();
     pendingInput = "";
     recentOutputChunks.length = 0;
@@ -673,14 +680,6 @@ export async function createTerminal(
   function handlePtyExit(event: PtyExit): void {
     killed = true;
     processExited = true;
-    for (const waiter of Array.from(processExitWaiters)) {
-      try {
-        waiter();
-      } catch {
-        // no-op
-      }
-    }
-    processExitWaiters.clear();
     emitExit(
       buildExitInfo({
         exitCode: event.exitCode,
@@ -943,30 +942,6 @@ export async function createTerminal(
     return exitInfo;
   }
 
-  function waitForProcessExit(timeoutMs: number): Promise<boolean> {
-    if (processExited) {
-      return Promise.resolve(true);
-    }
-    return new Promise((resolve) => {
-      let pendingResolve: ((value: boolean) => void) | null = resolve;
-      const settle = (value: boolean) => {
-        if (!pendingResolve) return;
-        const fn = pendingResolve;
-        pendingResolve = null;
-        fn(value);
-      };
-      const waiter = (): void => {
-        clearTimeout(timer);
-        settle(true);
-      };
-      const timer = setTimeout(() => {
-        processExitWaiters.delete(waiter);
-        settle(false);
-      }, timeoutMs);
-      processExitWaiters.add(waiter);
-    });
-  }
-
   function kill(): void {
     closeRequested = true;
     if (!killed) {
@@ -978,7 +953,12 @@ export async function createTerminal(
       disposeResources();
       return;
     }
-    void waitForProcessExit(1000).finally(disposeResources);
+    if (!disposed && !disposeFallbackTimer) {
+      disposeFallbackTimer = setTimeout(() => {
+        disposeFallbackTimer = null;
+        disposeResources();
+      }, 1000);
+    }
   }
 
   async function killAndWait(killOptions?: {
