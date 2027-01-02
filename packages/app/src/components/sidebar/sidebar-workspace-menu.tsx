@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { GestureResponderEvent, PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import FolderInput from "lucide-react-native/icons/folder-input";
-import { MOVE_AGENT_PAGE, useSidebarMoveAgent } from "@/screens/workspace/sidebar-move-agent";
+import { useSidebarMoveAgent } from "@/screens/workspace/sidebar-move-agent";
 import Archive from "lucide-react-native/icons/archive";
 import CheckSquare from "lucide-react-native/icons/square-check-big";
 import Circle from "lucide-react-native/icons/circle";
@@ -160,7 +160,7 @@ interface SidebarWorkspaceMenuItemsProps extends Omit<
   "onArchive" | "open" | "onOpenChange"
 > {
   onArchive?: () => void;
-  moveAgent?: ReturnType<typeof useSidebarMoveAgent>;
+  onMoveAgent?: () => void;
 }
 
 type MenuSurface = "context" | "dropdown";
@@ -182,7 +182,7 @@ function WorkspaceMenuItem({
 
 function SidebarWorkspaceMenuItems({
   surface,
-  moveAgent,
+  onMoveAgent,
   workspaceKey,
   serverId,
   workspaceId,
@@ -243,17 +243,12 @@ function SidebarWorkspaceMenuItems({
           {t("sidebar.workspace.actions.rename")}
         </WorkspaceMenuItem>
       ) : null}
-      {moveAgent?.page ? (
-        <DropdownMenuSubTrigger id={MOVE_AGENT_PAGE} leading={moveLeadingIcon}>
-          {t("workspace.tabs.menu.moveAgent")}
-        </DropdownMenuSubTrigger>
-      ) : null}
-      {moveAgent?.onSelect ? (
+      {onMoveAgent ? (
         <WorkspaceMenuItem
           surface={surface}
           testID={`sidebar-workspace-menu-move-agent-${workspaceKey}`}
           leading={moveLeadingIcon}
-          onSelect={moveAgent.onSelect}
+          onSelect={onMoveAgent}
         >
           {t("workspace.tabs.menu.moveAgent")}
         </WorkspaceMenuItem>
@@ -358,12 +353,8 @@ export function SidebarWorkspaceMenu({
       serverId && workspaceId ? { serverId, workspaceId, labels: workspaceLabels ?? [] } : null,
     [serverId, workspaceId, workspaceLabels],
   );
-  const labels = useWorkspaceLabelMenuPages(workspaceTarget);
-  const moveAgent = useSidebarMoveAgent(workspaceTarget?.serverId, workspaceTarget?.workspaceId);
-  const pages = useMemo(
-    () => (moveAgent?.page ? [...labels, moveAgent.page] : labels),
-    [labels, moveAgent],
-  );
+  const pages = useWorkspaceLabelMenuPages(workspaceTarget);
+  const onMoveAgent = useSidebarMoveAgent(workspaceTarget?.serverId, workspaceTarget?.workspaceId);
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger
@@ -383,7 +374,7 @@ export function SidebarWorkspaceMenu({
       >
         <SidebarWorkspaceMenuItems
           surface="dropdown"
-          moveAgent={moveAgent}
+          onMoveAgent={onMoveAgent}
           workspaceKey={workspaceKey}
           serverId={serverId}
           workspaceId={workspaceId}
@@ -552,12 +543,8 @@ function SidebarWorkspaceContextMenuContent({
     }),
     [workspace],
   );
-  const labels = useWorkspaceLabelMenuPages(workspaceTarget);
-  const moveAgent = useSidebarMoveAgent(workspaceTarget?.serverId, workspaceTarget?.workspaceId);
-  const pages = useMemo(
-    () => (moveAgent?.page ? [...labels, moveAgent.page] : labels),
-    [labels, moveAgent],
-  );
+  const pages = useWorkspaceLabelMenuPages(workspaceTarget);
+  const onMoveAgent = useSidebarMoveAgent(workspaceTarget?.serverId, workspaceTarget?.workspaceId);
   return (
     <ContextMenuContent
       align="start"
@@ -568,7 +555,7 @@ function SidebarWorkspaceContextMenuContent({
       <SidebarWorkspaceMenuItems
         {...items}
         surface="context"
-        moveAgent={moveAgent}
+        onMoveAgent={onMoveAgent}
         workspaceKey={workspaceKey}
         serverId={workspace.serverId}
         workspaceId={workspace.workspaceId}

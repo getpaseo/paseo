@@ -909,6 +909,8 @@ export const en = {
           "Continue this conversation in the selected workspace. Files stay where they are.",
         moveWaiting: "Waiting for the current reply to finish…",
         moveBusy: "Finish pending work and try again.",
+        moveSource: "Conversation",
+        moveDestination: "Move to",
         moveEmpty: "No other workspaces on this host.",
         reloadAgent: "Reload agent",
         reloadAgentTooltip: "Reload agent to update skills, MCPs or login status.",

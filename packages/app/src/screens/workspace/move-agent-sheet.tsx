@@ -10,16 +10,27 @@ import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { useToast } from "@/contexts/toast-context";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useTimeAgo } from "@/hooks/use-time-ago";
+import { selectWorkspaceBucket } from "@/stores/session-agent-index";
+import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
+import { findPaneById } from "@/stores/workspace-layout-actions";
+import {
+  selectFocusedPaneId,
+  selectPaneTabs,
+  useWorkspaceLayoutStore,
+} from "@/stores/workspace-layout-store";
+import { shortenPath } from "@/utils/shorten-path";
 import { settingsStyles } from "@/styles/settings";
 import type { WorkspaceRef } from "@/workspace/ref";
+import { compactPathTail, listMovableAgents, pickDefaultAgentId } from "./move-agent-candidates";
 
 export function MoveAgentSheet({
-  agentId,
+  agentId: fixedAgentId,
   workspace: { serverId, workspaceId: sourceWorkspaceId },
   onClose,
 }: {
-  agentId: string;
+  /** Set when opened from a tab. Without it, the sheet offers the workspace's conversations. */
+  agentId?: string;
   workspace: WorkspaceRef;
   onClose: () => void;
 }) {
@@ -27,6 +38,23 @@ export function MoveAgentSheet({
   const toast = useToast();
   const { t } = useTranslation();
   const workspaces = useSessionStore((state) => state.sessions[serverId]?.workspaces);
+  const agentIndex = useSessionStore((state) => state.sessions[serverId]?.agentIndex);
+  const agents = useSessionStore((state) => state.sessions[serverId]?.agents);
+  const candidates = useMemo(() => {
+    if (fixedAgentId) {
+      const agent = agents?.get(fixedAgentId);
+      return agent ? [agent] : [];
+    }
+    return listMovableAgents(
+      agentIndex && selectWorkspaceBucket(agentIndex, sourceWorkspaceId)?.values(),
+    );
+  }, [fixedAgentId, agents, agentIndex, sourceWorkspaceId]);
+  // Chosen once, so live activity cannot move the selection under the user.
+  const [agentId, setAgentId] = useState(
+    () =>
+      fixedAgentId ??
+      pickDefaultAgentId(candidates, focusedAgentId(`${serverId}:${sourceWorkspaceId}`)),
+  );
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<string>();
   const [phase, setPhase] = useState<"select" | "waiting" | "moving">("select");
@@ -53,7 +81,7 @@ export function MoveAgentSheet({
     onClose();
   });
   const move = useStableEvent(async () => {
-    if (!destination || phase !== "select") return;
+    if (!agentId || !destination || phase !== "select") return;
     if (!client) {
       setError(t("workspace.terminal.hostDisconnected"));
       return;
@@ -85,6 +113,10 @@ export function MoveAgentSheet({
       setPhase("select");
     }
   });
+  const selectAgent = useStableEvent((id: string) => {
+    setAgentId(id);
+    setError(undefined);
+  });
   const select = useStableEvent((id: string) => {
     setSelected(id);
     setError(undefined);
@@ -109,14 +141,14 @@ export function MoveAgentSheet({
         <Button
           style={styles.button}
           variant="default"
-          disabled={!destination || phase !== "select"}
+          disabled={!agentId || !destination || phase !== "select"}
           onPress={move}
           testID="move-agent-confirm"
         >
           {phase === "moving" ? t("common.states.loading") : t("workspace.tabs.menu.moveConfirm")}
         </Button>
       ),
-    [t, phase, close, move, destination],
+    [t, phase, close, move, agentId, destination],
   );
   return (
     <AdaptiveModalSheet
@@ -137,6 +169,23 @@ export function MoveAgentSheet({
           {error}
         </Text>
       ) : null}
+      <Text style={styles.section}>{t("workspace.tabs.menu.moveSource")}</Text>
+      <View style={styles.sources}>
+        <View style={settingsStyles.card} accessibilityRole="radiogroup">
+          {candidates.map((agent, i) => (
+            <AgentRow
+              key={agent.id}
+              agent={agent}
+              first={i === 0}
+              checked={agent.id === agentId}
+              selectable={candidates.length > 1}
+              disabled={phase !== "select"}
+              select={selectAgent}
+            />
+          ))}
+        </View>
+      </View>
+      <Text style={styles.section}>{t("workspace.tabs.menu.moveDestination")}</Text>
       {matches.length === 0 ? (
         <Text style={styles.name}>
           {destinations.length ? t("common.empty.noResults") : t("workspace.tabs.menu.moveEmpty")}
@@ -159,6 +208,48 @@ export function MoveAgentSheet({
   );
 }
 
+function focusedAgentId(workspaceKey: string): string | null {
+  const state = useWorkspaceLayoutStore.getState();
+  const paneId = selectFocusedPaneId(state, workspaceKey);
+  const layout = state.layoutByWorkspace[workspaceKey];
+  if (!paneId || !layout) return null;
+  const tabId = findPaneById(layout.root, paneId)?.focusedTabId;
+  const target = selectPaneTabs(state, workspaceKey, paneId).find((t) => t.tabId === tabId)?.target;
+  return target?.kind === "agent" ? target.agentId : null;
+}
+
+function AgentRow({
+  agent,
+  first,
+  checked,
+  selectable,
+  disabled,
+  select,
+}: {
+  agent: Agent;
+  first: boolean;
+  checked: boolean;
+  selectable: boolean;
+  disabled: boolean;
+  select: (id: string) => void;
+}) {
+  const { t } = useTranslation();
+  const lastActive = useTimeAgo(agent.lastActivityAt);
+  return (
+    <ChoiceRow
+      id={agent.id}
+      label={agent.title || t("workspace.tabs.fallback.agent")}
+      detail={lastActive}
+      first={first}
+      checked={checked}
+      selectable={selectable}
+      disabled={disabled}
+      select={select}
+      testID={`move-agent-source-${agent.id}`}
+    />
+  );
+}
+
 function WorkspaceRow({
   workspace: w,
   first,
@@ -172,32 +263,79 @@ function WorkspaceRow({
   disabled: boolean;
   select: (id: string) => void;
 }) {
-  const state = useMemo(() => ({ checked }), [checked]);
-  const press = useStableEvent(() => select(w.id));
-  const rowStyle = useMemo(() => [styles.row, first ? null : settingsStyles.rowBorder], [first]);
   const label = [w.projectCustomName || w.projectDisplayName, w.title || w.name]
     .filter((s, j, all) => s && all.indexOf(s) === j)
     .join(" / ");
+  return (
+    <ChoiceRow
+      id={w.id}
+      label={label}
+      detail={compactPathTail(shortenPath(w.workspaceDirectory))}
+      first={first}
+      checked={checked}
+      selectable
+      disabled={disabled}
+      select={select}
+      testID={`move-agent-destination-${w.id}`}
+    />
+  );
+}
+
+function ChoiceRow({
+  id,
+  label,
+  detail,
+  first,
+  checked,
+  selectable,
+  disabled,
+  select,
+  testID,
+}: {
+  id: string;
+  label: string;
+  detail: string;
+  first: boolean;
+  checked: boolean;
+  /** A lone choice is shown without a radio: there is nothing to pick. */
+  selectable: boolean;
+  disabled: boolean;
+  select: (id: string) => void;
+  testID: string;
+}) {
+  const state = useMemo(() => ({ checked }), [checked]);
+  const press = useStableEvent(() => select(id));
+  const rowStyle = useMemo(() => [styles.row, first ? null : settingsStyles.rowBorder], [first]);
+  const text = (
+    <View style={styles.detail}>
+      <Text style={styles.name} numberOfLines={1}>
+        {label}
+      </Text>
+      <Text style={styles.path} numberOfLines={1}>
+        {detail}
+      </Text>
+    </View>
+  );
+  if (!selectable) {
+    return (
+      <View style={rowStyle} testID={testID}>
+        {text}
+      </View>
+    );
+  }
   return (
     <PressHighlight
       style={rowStyle}
       accessibilityRole="radio"
       accessibilityState={state}
       aria-checked={checked}
-      accessibilityLabel={label}
+      accessibilityLabel={`${label}, ${detail}`}
       disabled={disabled}
       onPress={press}
-      testID={`move-agent-destination-${w.id}`}
+      testID={testID}
     >
       <View style={styles.radio}>{checked ? <View style={styles.dot} /> : null}</View>
-      <View style={styles.detail}>
-        <Text style={styles.name} numberOfLines={1}>
-          {label}
-        </Text>
-        <Text style={styles.path} numberOfLines={1} ellipsizeMode="middle">
-          {w.workspaceDirectory}
-        </Text>
-      </View>
+      {text}
     </PressHighlight>
   );
 }
@@ -222,6 +360,12 @@ const styles = StyleSheet.create((theme) => ({
   detail: { flex: 1 },
   name: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   path: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  section: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    marginBottom: theme.spacing[2],
+  },
+  sources: { marginBottom: theme.spacing[4] },
   hint: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,

@@ -917,6 +917,8 @@ export const ar: TranslationResources = {
         moveHint: "تابع المحادثة في مساحة العمل المحددة. تبقى الملفات في مكانها.",
         moveWaiting: "بانتظار اكتمال الرد الحالي…",
         moveBusy: "أكمل العمل المعلّق وحاول مجددًا.",
+        moveSource: "المحادثة",
+        moveDestination: "النقل إلى",
         moveEmpty: "لا توجد مساحات عمل أخرى على هذا المضيف.",
         reloadAgent: "إعادة تحميل الوكيل",
         reloadAgentTooltip: "قم بإعادة تحميل الوكيل لتحديث المهارات أو MCPs أو حالة تسجيل الدخول.",

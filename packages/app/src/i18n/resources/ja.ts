@@ -912,6 +912,8 @@ export const ja: TranslationResources = {
         moveHint: "選択したワークスペースで会話を続けます。ファイルは移動しません。",
         moveWaiting: "現在の応答が終わるのを待っています…",
         moveBusy: "処理が完了してからもう一度お試しください。",
+        moveSource: "会話",
+        moveDestination: "移動先",
         moveEmpty: "このホストに他のワークスペースはありません。",
         reloadAgent: "エージェントを再読み込み",
         reloadAgentTooltip:

@@ -912,6 +912,8 @@ export const ptBR: TranslationResources = {
           "Continue a conversa no espaço de trabalho selecionado. Os arquivos permanecem onde estão.",
         moveWaiting: "Aguardando a conclusão da resposta…",
         moveBusy: "Conclua as tarefas pendentes e tente novamente.",
+        moveSource: "Conversa",
+        moveDestination: "Mover para",
         moveEmpty: "Não há outros espaços de trabalho neste host.",
         reloadAgent: "Recarregar agente",
         reloadAgentTooltip: "Recarregue o agente para atualizar skills, MCPs ou status de login.",
