@@ -90,6 +90,55 @@ function defaultContextWindow(metadata: z.infer<typeof metadataSchema>): number 
   return contextWindow ?? totalContextTokens ?? contextWindows?.[0];
 }
 
+function formatContextWindowLabel(windowTokens: number): string {
+  if (windowTokens >= 1_000_000) {
+    return windowTokens % 1_000_000 === 0
+      ? `${windowTokens / 1_000_000}M`
+      : `${Math.round(windowTokens / 100_000) / 10}M`;
+  }
+  if (windowTokens % 1_000 === 0) return `${windowTokens / 1_000}k`;
+  return `${windowTokens}`;
+}
+
+function contextWindowVariantId(baseId: string, windowTokens: number): string {
+  return `${baseId}[${formatContextWindowLabel(windowTokens).toLowerCase()}]`;
+}
+
+function largerContextWindows(
+  metadata: z.infer<typeof metadataSchema>,
+): { defaultWindow: number; larger: number[] } | null {
+  const defaultWindow = defaultContextWindow(metadata);
+  if (!defaultWindow) return null;
+  const larger = [...new Set(metadata.contextWindows ?? [])]
+    .filter((size) => size > defaultWindow)
+    .sort((left, right) => left - right);
+  return larger.length > 0 ? { defaultWindow, larger } : null;
+}
+
+function toWindowVariant(base: ProviderModel, windowTokens: number): ProviderModel {
+  const windowLabel = formatContextWindowLabel(windowTokens);
+  const variant: ProviderModel = {
+    id: contextWindowVariantId(base.id, windowTokens),
+    label: `${base.label} ${windowLabel}`,
+    description: `${base.label} with ${windowLabel} context window`,
+    contextWindowMaxTokens: windowTokens,
+  };
+  if (base.thinkingOptions !== undefined) variant.thinkingOptions = base.thinkingOptions;
+  if (base.defaultThinkingOptionId !== undefined) {
+    variant.defaultThinkingOptionId = base.defaultThinkingOptionId;
+  }
+  return variant;
+}
+
+export interface GrokModelSelection {
+  /** The wire model ID Grok expects in `session/set_model`. */
+  baseModelId: string;
+  /** The `contextWindow` value Grok expects in `_meta.contextWindow`. */
+  contextWindow: number;
+  /** The model ID exposed in Paseo's picker. */
+  modelId: string;
+}
+
 /** Adds the reasoning efforts and context window a Grok model's `_meta` describes. */
 export function decorateGrokModel(model: ProviderModel): ProviderModel {
   const parsed = metadataSchema.safeParse(model.metadata ?? {});
@@ -98,6 +147,67 @@ export function decorateGrokModel(model: ProviderModel): ProviderModel {
   const decorated = withThinking(model, parsed.data);
   if (!contextWindowMaxTokens) return decorated;
   return { ...decorated, contextWindowMaxTokens };
+}
+
+/** Expands a Grok model into its default entry plus synthetic entries for larger context windows. */
+export function expandGrokModel(model: ProviderModel): ProviderModel[] {
+  const base = decorateGrokModel(model);
+  const parsed = metadataSchema.safeParse(model.metadata ?? {});
+  if (!parsed.success) return [base];
+  const windows = largerContextWindows(parsed.data);
+  if (!windows) return [base];
+  return [base, ...windows.larger.map((windowTokens) => toWindowVariant(base, windowTokens))];
+}
+
+/** Resolves a model selection to its wire model and context window when the model offers multiple windows. */
+export function resolveGrokModelSelection(
+  modelId: string,
+  models: readonly ProviderModel[],
+): GrokModelSelection | null {
+  for (const model of models) {
+    const parsed = metadataSchema.safeParse(model.metadata ?? {});
+    if (!parsed.success) continue;
+    const windows = largerContextWindows(parsed.data);
+    if (!windows) continue;
+    if (model.id === modelId) {
+      return { baseModelId: model.id, contextWindow: windows.defaultWindow, modelId: model.id };
+    }
+    for (const windowTokens of windows.larger) {
+      const variantId = contextWindowVariantId(model.id, windowTokens);
+      if (variantId === modelId) {
+        return { baseModelId: model.id, contextWindow: windowTokens, modelId: variantId };
+      }
+    }
+  }
+  return null;
+}
+
+/** Maps a base model ID and active context window back to its synthetic picker entry, when one matches. */
+export function projectGrokModelId(
+  baseModelId: string | undefined,
+  activeContextWindow: number | undefined,
+  models: readonly ProviderModel[],
+): string | undefined {
+  if (!baseModelId || !activeContextWindow) return baseModelId;
+  const model = models.find((entry) => entry.id === baseModelId);
+  if (!model) return baseModelId;
+  const parsed = metadataSchema.safeParse(model.metadata ?? {});
+  if (!parsed.success) return baseModelId;
+  const windows = largerContextWindows(parsed.data);
+  if (!windows || !windows.larger.includes(activeContextWindow)) return baseModelId;
+  return contextWindowVariantId(baseModelId, activeContextWindow);
+}
+
+/** Resolves the context window size for either a base model ID or a synthetic window variant ID. */
+export function resolveGrokContextWindow(
+  modelId: string,
+  models: readonly ProviderModel[],
+): number | undefined {
+  const variant = resolveGrokModelSelection(modelId, models);
+  if (variant) return variant.contextWindow;
+  const model = models.find((entry) => entry.id === modelId);
+  if (!model) return undefined;
+  return decorateGrokModel(model).contextWindowMaxTokens;
 }
 
 /** The models in a Grok model list, or null when `payload` is not one. */

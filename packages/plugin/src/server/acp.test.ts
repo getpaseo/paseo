@@ -3421,7 +3421,9 @@ it("sends extension requests from discovery and configure and preserves JSON-RPC
           });
           return { ...catalog, defaultModel: "vendor-model" };
         },
-        async configure(change, { request }) {
+        async configure(change, { request, sessionId, nativeSessionId }) {
+          expect(nativeSessionId).toBe("connector-session");
+          expect(sessionId).not.toBe(nativeSessionId);
           await expect(request("_example/select", { model: change.value })).rejects.toMatchObject({
             code: -32603,
             message: "Vendor rejected the selection",

@@ -244,6 +244,8 @@ export interface AcpSteerContext extends AcpContext {
 }
 
 export interface AcpConfigureContext extends AcpContext {
+  /** The agent's own id for this session, which its extension requests expect. */
+  readonly nativeSessionId: string;
   config: AcpConfigAccess;
   request: AcpRequest;
   catalog(): ProviderCatalog;

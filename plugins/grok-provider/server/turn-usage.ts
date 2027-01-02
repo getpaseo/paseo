@@ -77,14 +77,26 @@ interface ActiveContextWindow {
   tokens: number;
 }
 
+interface PendingModelSelection {
+  previousStateModel: string | undefined;
+  modelId: string;
+}
+
 interface SessionModelState {
   modelId: string | undefined;
   contextWindows: Map<string, number>;
   activeContextWindow?: ActiveContextWindow;
+  contextWindowRevision: number;
+  pendingModel?: PendingModelSelection;
   turnCached?: TurnCachedTokens;
   compactionCount: number;
   /** The compaction Grok has started and not yet finished. */
   activeCompactionId?: string;
+}
+
+export interface GrokModelSelectionHandle {
+  commit(): void;
+  rollback(): void;
 }
 
 export interface GrokTurnUsage {
@@ -93,6 +105,14 @@ export interface GrokTurnUsage {
     modelId: string | undefined,
     models: readonly ProviderModel[],
   ): void;
+  resolveModelId(sessionId: string, stateModel: string | undefined): string | undefined;
+  activeContextWindow(sessionId: string, modelId: string | undefined): number | undefined;
+  beginModelSelection(
+    sessionId: string,
+    modelId: string,
+    contextWindow: number,
+  ): GrokModelSelectionHandle;
+  clearPendingModel(sessionId: string): void;
   forgetSession(sessionId: string): void;
   clear(): void;
   notification(
@@ -208,7 +228,12 @@ export function createGrokTurnUsage(
   function sessionState(sessionId: string): SessionModelState {
     let session = sessions.get(sessionId);
     if (!session) {
-      session = { modelId: undefined, contextWindows: new Map(), compactionCount: 0 };
+      session = {
+        modelId: undefined,
+        contextWindows: new Map(),
+        contextWindowRevision: 0,
+        compactionCount: 0,
+      };
       sessions.set(sessionId, session);
     }
     return session;
@@ -224,6 +249,7 @@ export function createGrokTurnUsage(
     const session = sessionState(sessionId);
     // Grok can report the model being switched to before Paseo records the new config.
     const modelId = reported.modelId ?? session.modelId;
+    session.contextWindowRevision += 1;
     session.activeContextWindow = { modelId, tokens: reported.tokens };
   }
 
@@ -239,6 +265,58 @@ export function createGrokTurnUsage(
       session.modelId = modelId;
       session.contextWindows = contextWindows;
       session.activeContextWindow = carryContextWindow(session.activeContextWindow, modelId);
+    },
+
+    resolveModelId(sessionId, stateModel) {
+      const session = sessions.get(sessionId);
+      const pending = session?.pendingModel;
+      if (!session || !pending) return stateModel;
+      if (stateModel === pending.modelId) {
+        session.pendingModel = undefined;
+        return stateModel;
+      }
+      if (pending.previousStateModel !== undefined && stateModel !== pending.previousStateModel) {
+        session.pendingModel = undefined;
+        return stateModel;
+      }
+      if (pending.previousStateModel === undefined) {
+        pending.previousStateModel = stateModel;
+      }
+      return pending.modelId;
+    },
+
+    activeContextWindow(sessionId, modelId) {
+      const active = sessions.get(sessionId)?.activeContextWindow;
+      if (!active || active.modelId !== modelId) return undefined;
+      return active.tokens;
+    },
+
+    beginModelSelection(sessionId, modelId, contextWindow) {
+      const session = sessionState(sessionId);
+      const previousActiveWindow = session.activeContextWindow;
+      const previousPendingModel = session.pendingModel;
+      const revision = session.contextWindowRevision;
+      session.pendingModel = { previousStateModel: session.modelId, modelId };
+      return {
+        commit() {
+          if (sessions.get(sessionId) !== session) return;
+          if (session.contextWindowRevision === revision) {
+            session.activeContextWindow = { modelId, tokens: contextWindow };
+          }
+        },
+        rollback() {
+          if (sessions.get(sessionId) !== session) return;
+          session.pendingModel = previousPendingModel;
+          if (session.contextWindowRevision === revision) {
+            session.activeContextWindow = previousActiveWindow;
+          }
+        },
+      };
+    },
+
+    clearPendingModel(sessionId) {
+      const session = sessions.get(sessionId);
+      if (session) session.pendingModel = undefined;
     },
 
     forgetSession(sessionId) {

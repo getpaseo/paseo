@@ -17,7 +17,13 @@ import { selectGrokAuthMethod } from "./auth.js";
 import { grokEnv } from "./cli.js";
 import { mapGrokError } from "./errors.js";
 import { createGrokInstallation } from "./installation.js";
-import { decorateGrokModel, readGrokModelList } from "./models.js";
+import {
+  expandGrokModel,
+  projectGrokModelId,
+  readGrokModelList,
+  resolveGrokContextWindow,
+  resolveGrokModelSelection,
+} from "./models.js";
 import { approveGrokPlan, grokPlanTimeline } from "./plan.js";
 import { askGrokQuestions } from "./questions.js";
 import { checkGrokStatus } from "./status.js";
@@ -89,21 +95,32 @@ const extensionResultSchema = z.object({ result: z.json() });
 /** One connection's view of Grok. It keeps the model `_meta` that config options leave out. */
 function createGrokTransformer() {
   const metadata = new Map<string, ProviderModel["metadata"]>();
+  const sessionModels = new Map<string, readonly ProviderModel[]>();
   function remember(models: readonly ProviderModel[]): void {
     for (const model of models) {
       if (model.metadata !== undefined) metadata.set(model.id, model.metadata);
     }
   }
-  function decorate(model: ProviderModel): ProviderModel {
-    const known = model.metadata ?? metadata.get(model.id);
-    return decorateGrokModel({ ...model, metadata: known });
+  function withKnownMetadata(models: readonly ProviderModel[]): ProviderModel[] {
+    return models.map((model) => ({
+      ...model,
+      metadata: model.metadata ?? metadata.get(model.id),
+    }));
+  }
+  function sessionBaseModels(
+    sessionId: string,
+    fallback: readonly ProviderModel[],
+  ): ProviderModel[] {
+    return withKnownMetadata(sessionModels.get(sessionId) ?? fallback);
   }
   function contextWindowFor(modelId: string | undefined): number | undefined {
     if (!modelId) return undefined;
-    const known = metadata.get(modelId);
-    if (!known) return undefined;
-    return decorateGrokModel({ id: modelId, label: modelId, metadata: known })
-      .contextWindowMaxTokens;
+    const knownModels = [...metadata.entries()].map(([id, modelMeta]) => ({
+      id,
+      label: id,
+      metadata: modelMeta,
+    }));
+    return resolveGrokContextWindow(modelId, knownModels);
   }
   const turnUsage = createGrokTurnUsage(contextWindowFor);
 
@@ -118,8 +135,34 @@ function createGrokTransformer() {
       if (listed?.length) remember(listed);
       for (const model of listed ?? []) model.isDefault = model.id === catalog.defaultModel;
       const available = listed?.length ? listed : catalog.models;
-      const models = available.map(decorate);
+      const models = withKnownMetadata(available).flatMap(expandGrokModel);
       return { ...catalog, models };
+    },
+    async configure(change, context) {
+      if (change.target !== "model" || !change.value) return "pass";
+      const models = sessionBaseModels(context.sessionId, context.catalog().models);
+      const target = resolveGrokModelSelection(change.value, models);
+      if (!target) {
+        turnUsage.clearPendingModel(context.sessionId);
+        return "pass";
+      }
+      const selection = turnUsage.beginModelSelection(
+        context.sessionId,
+        target.baseModelId,
+        target.contextWindow,
+      );
+      try {
+        await context.request("session/set_model", {
+          sessionId: context.nativeSessionId,
+          modelId: target.baseModelId,
+          _meta: { contextWindow: target.contextWindow },
+        });
+      } catch (error) {
+        selection.rollback();
+        throw error;
+      }
+      selection.commit();
+      return "handled";
     },
     async request({ method, params }, context) {
       const answer = extensionRequests.get(method);
@@ -135,10 +178,15 @@ function createGrokTransformer() {
       return turnUsage.notification(notification, context);
     },
     config: (state, context) => {
-      const models = state.models.map(decorate);
+      const rawModels = withKnownMetadata(state.models);
+      sessionModels.set(context.sessionId, rawModels);
+      const models = rawModels.flatMap(expandGrokModel);
+      const baseModelId = turnUsage.resolveModelId(context.sessionId, state.model);
       // Keep session model metadata local so sibling sessions sharing a model ID never collide.
-      turnUsage.recordSessionConfig(context.sessionId, state.model, models);
-      return { ...state, models };
+      turnUsage.recordSessionConfig(context.sessionId, baseModelId, models);
+      const activeWindow = turnUsage.activeContextWindow(context.sessionId, baseModelId);
+      const model = projectGrokModelId(baseModelId, activeWindow, rawModels);
+      return { ...state, model, models };
     },
     command: (command) => {
       const kind = builtInCommands.has(command.name) ? "command" : "skill";
@@ -153,8 +201,14 @@ function createGrokTransformer() {
 
   return {
     transformer,
-    forgetSession: turnUsage.forgetSession,
-    clear: turnUsage.clear,
+    forgetSession(sessionId: string) {
+      sessionModels.delete(sessionId);
+      turnUsage.forgetSession(sessionId);
+    },
+    clear() {
+      sessionModels.clear();
+      turnUsage.clear();
+    },
   };
 }
 
