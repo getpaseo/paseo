@@ -84,7 +84,6 @@ function createRuntime(options?: {
     activateKeepAwake: vi.fn().mockResolvedValue(undefined),
     deactivateKeepAwake,
     loadThinkingCue: loadPreloadedCue,
-    subscribeDictationStart: () => () => {},
   });
 
   return { runtime, engine, deactivateKeepAwake };
@@ -110,7 +109,6 @@ async function startSpokenReply() {
     });
     return 0.1;
   });
-  const dictationListeners = new Set<() => void>();
   const runtime = createVoiceRuntime({
     engine: {
       initialize: async () => {},
@@ -128,10 +126,6 @@ async function startSpokenReply() {
     activateKeepAwake: async () => {},
     deactivateKeepAwake: async () => {},
     loadThinkingCue: loadPreloadedCue,
-    subscribeDictationStart: (onStart) => {
-      dictationListeners.add(onStart);
-      return () => dictationListeners.delete(onStart);
-    },
   });
   runtime.registerSession({
     serverId: "server-1",
@@ -153,7 +147,6 @@ async function startSpokenReply() {
     runtime,
     log,
     playPluginSound: () => output.play(PLUGIN_SOUND),
-    dictationListenerCount: () => dictationListeners.size,
     async speak(sentence: string) {
       runtime.handleAudioOutput(
         "server-1",
@@ -165,10 +158,8 @@ async function startSpokenReply() {
       endSound();
       await settle();
     },
-    async startDictation() {
-      for (const onStart of dictationListeners) {
-        onStart();
-      }
+    async stopReply() {
+      runtime.stopSpokenReply();
       await settle();
     },
   };
@@ -737,13 +728,13 @@ describe("voice runtime", () => {
     expect(adapter.setVoiceMode).toHaveBeenCalledWith(true, "agent-1");
   });
 
-  describe("when dictation starts", () => {
+  describe("stopping a spoken reply", () => {
     it("cuts the spoken reply and confirms the rest of it unplayed, so the agent is not left waiting", async () => {
       const voice = await startSpokenReply();
       await voice.speak("one");
       await voice.speak("two");
 
-      await voice.startDictation();
+      await voice.stopReply();
       await voice.speak("three");
 
       expect(voice.log).toEqual([
@@ -761,7 +752,7 @@ describe("voice runtime", () => {
       await voice.speak("one");
       await voice.endSound();
 
-      await voice.startDictation();
+      await voice.stopReply();
       await vi.advanceTimersByTimeAsync(THINKING_TONE_MIN_SILENCE_MS * 2);
       await voice.speak("two");
 
@@ -771,7 +762,7 @@ describe("voice runtime", () => {
     it("speaks the next turn's reply", async () => {
       const voice = await startSpokenReply();
       await voice.speak("one");
-      await voice.startDictation();
+      await voice.stopReply();
       voice.runtime.onTurnEvent("server-1", "agent-1", "turn_completed");
       expect(voice.runtime.getSnapshot().phase).toBe("listening");
 
@@ -792,21 +783,12 @@ describe("voice runtime", () => {
       const voice = await startSpokenReply();
       const pluginSound = voice.playPluginSound();
 
-      await voice.startDictation();
+      await voice.stopReply();
       await voice.endSound();
       await expect(pluginSound).resolves.toBe(0.1);
       await voice.speak("one");
 
       expect(voice.log).toEqual(["play plugin sound", "play sentence"]);
-    });
-
-    it("stops listening for dictation once destroyed", async () => {
-      const voice = await startSpokenReply();
-      expect(voice.dictationListenerCount()).toBe(1);
-
-      await voice.runtime.destroy();
-
-      expect(voice.dictationListenerCount()).toBe(0);
     });
   });
 

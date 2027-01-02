@@ -64,7 +64,6 @@ export interface VoiceRuntimeDeps {
   activateKeepAwake(tag: string): Promise<void>;
   deactivateKeepAwake(tag: string): Promise<void>;
   loadThinkingCue(): Promise<ThinkingCue>;
-  subscribeDictationStart(onStart: () => void): () => void;
 }
 
 interface RuntimeSessionState {
@@ -177,6 +176,8 @@ export interface VoiceRuntime {
   handleAudioOutput(serverId: string, payload: AudioOutputPayload): void;
   startVoice(serverId: string, agentId: string): Promise<void>;
   stopVoice(): Promise<void>;
+  /** Silences the rest of the reply being spoken. The next turn is spoken as usual. */
+  stopSpokenReply(): void;
   destroy(): Promise<void>;
   toggleMute(): void;
   isVoiceModeForAgent(serverId: string, agentId: string): boolean;
@@ -411,11 +412,6 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
   function isReplyStopped(): boolean {
     return state.spokenReply?.signal.aborted ?? false;
-  }
-
-  function stopSpokenReply(): void {
-    state.spokenReply?.abort();
-    reconcileCue();
   }
 
   function beginTurn(): void {
@@ -871,8 +867,12 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       }
     },
 
+    stopSpokenReply() {
+      state.spokenReply?.abort();
+      reconcileCue();
+    },
+
     async destroy() {
-      unsubscribeDictationStart();
       await this.stopVoice().catch(() => undefined);
       await deps.engine.destroy();
       listeners.clear();
@@ -1000,8 +1000,6 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       stopCue();
     },
   };
-
-  const unsubscribeDictationStart = deps.subscribeDictationStart(stopSpokenReply);
 
   return api;
 }

@@ -146,7 +146,6 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
         await deactivateKeepAwake(tag);
       },
       loadThinkingCue,
-      subscribeDictationStart: (onStart) => subscribeDictationStart(dictationStore, onStart),
     });
 
     engineRef.current = engine;
@@ -157,6 +156,8 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
   const runtime = runtimeRef.current!;
 
   useEffect(() => pluginAudioOutput.attach(engine), [engine]);
+
+  useEffect(() => subscribeDictationStart(dictationStore, runtime.stopSpokenReply), [runtime]);
 
   useEffect(() => {
     return () => {
