@@ -1,5 +1,13 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,18 +37,36 @@ import type { ForgeService } from "../services/forge-service.js";
 
 let probeDirectory: string;
 let probePath: string;
+let largeRegistryProbePath: string;
 beforeAll(async () => {
   probeDirectory = mkdtempSync(path.join(tmpdir(), "reconciliation-probe-"));
   probePath = path.join(probeDirectory, "reconciliation.mjs");
-  await build({
-    entryPoints: [
-      fileURLToPath(new URL("./test-fixtures/reconciliation-responsiveness.ts", import.meta.url)),
-    ],
-    outfile: probePath,
-    bundle: true,
-    platform: "node",
-    format: "esm",
-  });
+  largeRegistryProbePath = path.join(probeDirectory, "reconciliation-large-registry.mjs");
+  await Promise.all([
+    build({
+      entryPoints: [
+        fileURLToPath(new URL("./test-fixtures/reconciliation-responsiveness.ts", import.meta.url)),
+      ],
+      outfile: probePath,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+    }),
+    build({
+      entryPoints: [
+        fileURLToPath(
+          new URL(
+            "./test-fixtures/reconciliation-large-registry-responsiveness.ts",
+            import.meta.url,
+          ),
+        ),
+      ],
+      outfile: largeRegistryProbePath,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+    }),
+  ]);
 });
 afterAll(() => rmSync(probeDirectory, { recursive: true, force: true }));
 
@@ -2498,5 +2524,160 @@ describe("WorkspaceReconciliationService", () => {
       reason: "directory_missing",
     });
     expect(workspaces.get(record.workspaceId)?.archivedAt).toEqual(expect.any(String));
+  });
+
+  test("keeps the event loop responsive during periodic reconciliation on a large registry", async () => {
+    const rootPath = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-large-registry-")));
+    tempDirs.push(rootPath);
+    const { stdout, stderr } = await promisify(execFile)(
+      process.execPath,
+      ["--expose-gc", largeRegistryProbePath, rootPath],
+      { timeout: 25_000 },
+    );
+    process.stderr.write(stderr);
+    const {
+      blockingMs,
+      filesystemRequests,
+      yields,
+      backfilledTailProjectKey,
+      archivedMissingWorkspace,
+    } = JSON.parse(stdout) as {
+      blockingMs: number;
+      filesystemRequests: number;
+      yields: number;
+      backfilledTailProjectKey: boolean;
+      archivedMissingWorkspace: boolean;
+    };
+    expect(blockingMs).toBeLessThan(500);
+    expect(backfilledTailProjectKey).toBe(true);
+    expect(archivedMissingWorkspace).toBe(true);
+    expect(filesystemRequests).toBeGreaterThan(0);
+    expect(yields).toBeGreaterThan(0);
+  }, 30000);
+
+  test("indexes watchers and checkouts by equivalent path spellings across case variants, trailing separators, and symlinks", async () => {
+    const tempRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-equiv-spellings-")));
+    tempDirs.push(tempRoot);
+    const realDir = path.join(tempRoot, "RealRepo");
+    const symlinkDir = path.join(tempRoot, "LinkRepo");
+    mkdirSync(realDir, { recursive: true });
+    symlinkSync(realDir, symlinkDir, process.platform === "win32" ? "junction" : "dir");
+
+    const { projects, projectRegistry, workspaceRegistry } = createTestRegistries();
+    const trailingSlashRoot = `${realDir}${path.sep}`;
+    const winCanonical = "C:\\Projects\\EquivRepo";
+    const winVariant = "c:/projects/equivrepo/";
+    const posixUpper = "/virtual/paseo/CaseRepo";
+    const posixLower = "/virtual/paseo/caserepo";
+
+    for (const [projectId, rootPath] of [
+      ["p-real", realDir],
+      ["p-trailing", trailingSlashRoot],
+      ["p-symlink", symlinkDir],
+      ["p-win-a", winCanonical],
+      ["p-win-b", winVariant],
+      ["p-posix-upper", posixUpper],
+      ["p-posix-lower", posixLower],
+    ] as const) {
+      projects.set(
+        projectId,
+        createPersistedProjectRecord({
+          projectId,
+          rootPath,
+          kind: "non_git",
+          displayName: projectId,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        }),
+      );
+    }
+
+    const watched: Array<{ rootPath: string; closed: boolean }> = [];
+    const git = new TestCheckouts();
+    const realCheckout = createCheckout(realDir, {
+      isGit: true,
+      currentBranch: "main",
+      worktreeRoot: realDir,
+    });
+    git.set(realDir, realCheckout);
+    git.set(trailingSlashRoot, realCheckout);
+    const winCheckout = createCheckout(winCanonical, {
+      isGit: true,
+      currentBranch: "main",
+      worktreeRoot: winCanonical,
+    });
+    git.set(winCanonical, winCheckout);
+    git.set(winVariant, winCheckout);
+
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger: createTestLogger(),
+      workspaceGitService: git,
+      inspectDirectory: async () => "directory",
+      watchProjectRoot: (rootPath) => {
+        const entry = { rootPath, closed: false };
+        watched.push(entry);
+        return {
+          close: () => {
+            entry.closed = true;
+          },
+        };
+      },
+      clock: {
+        setTimeout: (cb, ms) => setTimeout(() => void cb(), ms),
+        clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+        setInterval: () => ({}),
+        clearInterval: () => {},
+      },
+    });
+
+    try {
+      await service.start();
+      // Trailing-separator and Windows case/separator variants share one watcher;
+      // symlink spelling and POSIX case variants remain distinct watchers.
+      expect(watched.filter((entry) => !entry.closed).map((entry) => entry.rootPath)).toEqual([
+        realDir,
+        symlinkDir,
+        winCanonical,
+        posixUpper,
+        posixLower,
+      ]);
+
+      // Archiving one spelling keeps the shared watcher alive until all equivalent spellings archive.
+      const winA = projects.get("p-win-a");
+      if (winA) projects.set("p-win-a", { ...winA, archivedAt: timestamp });
+      await service.reconcileNow();
+      expect(watched.filter((entry) => !entry.closed).map((entry) => entry.rootPath)).toContain(
+        winCanonical,
+      );
+
+      // Symlink and real target both resolve to the same canonical local project key.
+      expect(projects.get("p-real")?.projectKey).toBe(canonicalLocalProjectKey(realDir));
+      expect(projects.get("p-symlink")?.projectKey).toBe(canonicalLocalProjectKey(realDir));
+
+      // Trailing-separator and Windows case/separator variants each deduplicate to one checkout read.
+      git.reads.length = 0;
+      if (winA) projects.set("p-win-a", { ...winA, archivedAt: null });
+      await service.reconcileGitMetadata();
+      expect(git.reads.filter((cwd) => cwd === realDir || cwd === trailingSlashRoot)).toEqual([
+        realDir,
+      ]);
+      expect(git.reads.filter((cwd) => cwd === winCanonical || cwd === winVariant)).toEqual([
+        winCanonical,
+      ]);
+
+      // Archiving both Windows spellings closes the shared watcher.
+      const currentWinA = projects.get("p-win-a");
+      const currentWinB = projects.get("p-win-b");
+      if (currentWinA) projects.set("p-win-a", { ...currentWinA, archivedAt: timestamp });
+      if (currentWinB) projects.set("p-win-b", { ...currentWinB, archivedAt: timestamp });
+      await service.reconcileNow();
+      expect(watched.filter((entry) => !entry.closed).map((entry) => entry.rootPath)).not.toContain(
+        winCanonical,
+      );
+    } finally {
+      await service.dispose();
+    }
   });
 });

@@ -13,7 +13,7 @@ import type {
   PersistedWorkspaceRecord,
 } from "./workspace-registry.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
-import { areEquivalentPaths, createPathContainmentMatcher } from "../utils/path.js";
+import { createPathContainmentMatcher, pathComparisonKey } from "../utils/path.js";
 import { resolveManagedWorkspaceScopeAsync } from "../utils/managed-workspace.js";
 import {
   deriveProjectKind,
@@ -125,11 +125,6 @@ interface ProjectReconciliationInput {
   changes: ReconciliationChange[];
 }
 
-interface CachedCheckoutRead {
-  cwd: string;
-  checkout: Promise<ProjectCheckoutLitePayload>;
-}
-
 interface ResolvedPath {
   path: string;
   missing: boolean;
@@ -182,7 +177,7 @@ export class WorkspaceReconciliationService {
   private readonly clock: ReconciliationClock;
   private readonly rescanIntervalMs: number;
   private readonly debounceMs: number;
-  private readonly watchers: Array<{ rootPath: string; watcher: ProjectRootWatcher }> = [];
+  private readonly watchers = new Map<string, ProjectRootWatcher>();
   private unsubscribeRegistry: (() => void) | null = null;
   private unsubscribeWorkspaceRegistry: (() => void) | null = null;
   private rootWatchSync: Promise<void> | null = null;
@@ -274,8 +269,8 @@ export class WorkspaceReconciliationService {
     this.unsubscribeWorkspaceRegistry = null;
     if (this.rescanTimer) this.clock.clearInterval(this.rescanTimer);
     if (this.debounceTimer) this.clock.clearTimeout(this.debounceTimer);
-    for (const { watcher } of this.watchers) watcher.close();
-    this.watchers.length = 0;
+    for (const watcher of this.watchers.values()) watcher.close();
+    this.watchers.clear();
     await this.activePass;
   }
 
@@ -488,26 +483,26 @@ export class WorkspaceReconciliationService {
     changes: ReconciliationChange[],
     isAffectedDirectory: (cwd: string) => boolean = () => true,
   ): Promise<void> {
-    const checkoutReads: CachedCheckoutRead[] = [];
+    const checkoutReads = new Map<string, Promise<ProjectCheckoutLitePayload>>();
     const checkoutReadLimit = pLimit(CHECKOUT_READ_CONCURRENCY);
     const readSession = new CheckoutReadSession();
     const readCheckout = (cwd: string): Promise<ProjectCheckoutLitePayload> => {
-      const existing = checkoutReads.find((read) => areEquivalentPaths(read.cwd, cwd));
-      if (existing) return existing.checkout;
+      const key = pathComparisonKey(cwd);
+      const existing = checkoutReads.get(key);
+      if (existing) return existing;
       const checkout = checkoutReadLimit(() => this.readCheckout(cwd, readSession));
-      checkoutReads.push({ cwd, checkout });
+      checkoutReads.set(key, checkout);
       return checkout;
     };
-    const roots: Array<{ rootPath: string; projects: PersistedProjectRecord[] }> = [];
+    const roots = new Map<string, { rootPath: string; projects: PersistedProjectRecord[] }>();
     for (const project of projectsToReconcile) {
-      const root = roots.find((candidate) =>
-        areEquivalentPaths(candidate.rootPath, project.rootPath),
-      );
+      const key = pathComparisonKey(project.rootPath);
+      const root = roots.get(key);
       if (root) root.projects.push(project);
-      else roots.push({ rootPath: project.rootPath, projects: [project] });
+      else roots.set(key, { rootPath: project.rootPath, projects: [project] });
     }
     await Promise.all(
-      roots.map(async ({ rootPath, projects }) => {
+      [...roots.values()].map(async ({ rootPath, projects }) => {
         try {
           const rootGit = isAffectedDirectory(rootPath) ? await readCheckout(rootPath) : null;
           await settleAll(
@@ -705,26 +700,24 @@ export class WorkspaceReconciliationService {
         .map((workspace) => workspace.cwd),
     ];
 
-    for (let index = this.watchers.length - 1; index >= 0; index -= 1) {
-      const target = this.watchers[index]!;
-      const stillActive = rootPaths.some((rootPath) =>
-        areEquivalentPaths(rootPath, target.rootPath),
-      );
-      if (stillActive) continue;
-      target.watcher.close();
-      this.watchers.splice(index, 1);
+    const activeRoots = new Map<string, string>();
+    for (const rootPath of rootPaths) {
+      const key = pathComparisonKey(rootPath);
+      if (!activeRoots.has(key)) activeRoots.set(key, rootPath);
     }
 
-    for (const rootPath of rootPaths) {
-      const alreadyWatching = this.watchers.some((target) =>
-        areEquivalentPaths(target.rootPath, rootPath),
-      );
-      if (alreadyWatching) continue;
-      this.watchRoot(rootPath);
+    for (const [key, watcher] of this.watchers) {
+      if (activeRoots.has(key)) continue;
+      watcher.close();
+      this.watchers.delete(key);
+    }
+
+    for (const [key, rootPath] of activeRoots) {
+      if (!this.watchers.has(key)) this.watchRoot(rootPath, key);
     }
   }
 
-  private watchRoot(rootPath: string): void {
+  private watchRoot(rootPath: string, key: string): void {
     try {
       let watcher: ProjectRootWatcher;
       watcher = this.watchProjectRoot(
@@ -738,12 +731,11 @@ export class WorkspaceReconciliationService {
         },
         (error) => {
           watcher.close();
-          const index = this.watchers.findIndex((target) => target.watcher === watcher);
-          if (index >= 0) this.watchers.splice(index, 1);
+          if (this.watchers.get(key) === watcher) this.watchers.delete(key);
           this.logger.warn({ err: error, rootPath }, "Root watch failed");
         },
       );
-      this.watchers.push({ rootPath, watcher });
+      this.watchers.set(key, watcher);
     } catch (error) {
       // The periodic reconciliation is the convergence path for roots that
       // are temporarily missing or unwatchable.
