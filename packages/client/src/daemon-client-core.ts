@@ -2050,6 +2050,30 @@ export function supportsUsageReports(features: ServerInfoStatusPayload["features
   return features?.usageSources === true || features?.providerUsageList === true;
 }
 
+export class ToolFreeAgentUnsupportedError extends Error {
+  readonly code = "TOOL_FREE_AGENTS_UNSUPPORTED";
+  readonly version: string | null;
+
+  constructor(message: string, version: string | null) {
+    super(message);
+    this.name = "ToolFreeAgentUnsupportedError";
+    this.version = version;
+  }
+}
+
+/**
+ * The host created the agent but did not report it as tool-free. Send it nothing; the caller
+ * owns archiving it.
+ */
+export class ToolFreeAgentUnverifiedError extends Error {
+  readonly code = "TOOL_FREE_AGENT_UNVERIFIED";
+
+  constructor(readonly agentId: string) {
+    super(`Agent ${agentId} was created without confirmed tool-free mode; do not prompt it`);
+    this.name = "ToolFreeAgentUnverifiedError";
+  }
+}
+
 /** A usage list selects one agent's accounts or some report IDs, not both. */
 export function assertOneUsageSelector(
   options: { agentId?: string; reportIds?: string[] } | undefined,
@@ -4510,6 +4534,35 @@ export class DaemonClientCore {
     }
   }
 
+  /** Whether the host runs tool-free agents (`toolPolicy.toolFree`). Check per provider too. */
+  supportsToolFreeAgents(): boolean {
+    return this.lastServerInfoMessage?.features?.toolFreeAgents === true;
+  }
+
+  /**
+   * A host without `toolFreeAgents` strips or rejects the policy, so the request is never sent to
+   * one. Content that must not meet a tool goes out only after the agent is proven tool-free, so a
+   * tool-free create carries no prompt of its own.
+   */
+  private requireToolFreeCreation(options: CreateAgentRequestOptions): void {
+    if (!this.supportsToolFreeAgents()) {
+      throw new ToolFreeAgentUnsupportedError(
+        "Update the host to run tool-free agents.",
+        this.lastServerInfoMessage?.version ?? null,
+      );
+    }
+    if (
+      options.initialPrompt !== undefined ||
+      (options.images?.length ?? 0) > 0 ||
+      (options.attachments?.length ?? 0) > 0 ||
+      options.outputSchema !== undefined
+    ) {
+      throw new Error(
+        "A tool-free agent takes its prompt after creation: create it, check `agent.toolFree`, then send the prompt.",
+      );
+    }
+  }
+
   async createAgent(options: CreateAgentRequestOptions): Promise<AgentSnapshotPayload> {
     if (options.git !== undefined || options.worktreeName !== undefined) {
       throw new Error(
@@ -4520,6 +4573,8 @@ export class DaemonClientCore {
     if (options.metadata !== undefined) this.requireEntityMetadata();
     const config = resolveAgentConfig(options);
     this.requireToolPolicyEvaluation(config.toolPolicy);
+    const toolFree = config.toolPolicy?.toolFree === true;
+    if (toolFree) this.requireToolFreeCreation(options);
     const result = await this.creations.createAgent({
       ...options,
       config: this.carriesLegacyOptions(config)
@@ -4527,6 +4582,9 @@ export class DaemonClientCore {
         : config,
     });
     if (result.error || !result.agent) throw new Error(result.error ?? "Agent creation failed");
+    if (toolFree && result.agent.toolFree !== true) {
+      throw new ToolFreeAgentUnverifiedError(result.agent.id);
+    }
     return result.agent;
   }
 
@@ -7164,6 +7222,7 @@ export class DaemonClientCore {
       ? resolveAgentConfig(input.agent, firstAgentCwdSource(input.source))
       : undefined;
     this.requireToolPolicyEvaluation(agentConfig?.toolPolicy);
+    rejectToolFreeWorkspaceAgent(agentConfig);
     if (agentConfig && this.carriesLegacyOptions(agentConfig)) {
       agentConfig = await this.routeLegacyCreateConfig(agentConfig);
     }
@@ -11153,6 +11212,15 @@ export class DaemonClientCore {
     };
 
     return { promise, cancel };
+  }
+}
+
+// A workspace create carries its agent's prompt, which a tool-free agent takes only once verified.
+function rejectToolFreeWorkspaceAgent(config: AgentSessionConfig | undefined): void {
+  if (config?.toolPolicy?.toolFree === true) {
+    throw new Error(
+      "Create the workspace first, then create the tool-free agent with createAgent({ workspaceId }).",
+    );
   }
 }
 

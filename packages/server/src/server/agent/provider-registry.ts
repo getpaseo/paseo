@@ -1,3 +1,4 @@
+import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { Logger } from "pino";
 import { normalizeAgentModelCatalog, type ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
@@ -11,6 +12,7 @@ import type {
   AgentProvider,
   AgentRuntimeInfo,
   AgentSession,
+  AgentSessionConfig,
   AgentStreamEvent,
   FetchCatalogOptions,
   ProviderCatalog,
@@ -66,6 +68,7 @@ import {
 } from "./option-controls.js";
 import { mergeProviderOptions } from "./provider-options.js";
 import { formatProviderDiagnostic } from "./providers/diagnostic-utils.js";
+import { ToolFreeAgentError, assertToolFreeRequest } from "./tool-free.js";
 import {
   AGENT_PROVIDER_DEFINITIONS,
   BUILTIN_PROVIDER_IDS,
@@ -128,6 +131,12 @@ export interface ProviderDefinition extends AgentProviderDefinition {
    * the ambient environment. Clients and usage discovery launch from the same answer.
    */
   launchRuntimeSettings: () => Promise<ProviderRuntimeSettings | undefined>;
+  /** True when this provider, as configured, enforces tool-free agents (`toolPolicy.toolFree`). */
+  supportsToolFree: boolean;
+  applyToolPolicy: (
+    config: AgentSessionConfig,
+    toolPolicy: ToolPolicy | undefined,
+  ) => AgentSessionConfig;
   createClient: (logger: Logger) => AgentClient;
   resolveCreateConfig: (input: ResolveAgentCreateConfigInput) => ResolveAgentCreateConfigResult;
   isCreateConfigUnattended: (input: AgentCreateConfigUnattendedInput) => boolean;
@@ -219,14 +228,38 @@ interface ResolvedProvider {
   contract: ProviderContract;
 }
 
+interface ToolFreeLaunchInput {
+  provider: string;
+  runtimeSettings: ProviderRuntimeSettings | undefined;
+  providerOptions: ProviderOptions | undefined;
+}
+
 interface ProviderContract {
   /** Sessions spawn their harness behind an `agent.open.before` wrap. */
   supportsLaunchWrap?: boolean;
+  /**
+   * Present only for adapters that enforce tool-free agents before any tool can run. Throws when
+   * the provider's launch configuration or the agent's effective options would defeat that.
+   */
+  assertToolFreeLaunchable?: (input: ToolFreeLaunchInput) => void;
+  /** Why a provider that otherwise could cannot run tool-free agents, for the refusal. */
+  toolFreeUnsupportedReason?: string;
 }
 
 // Every built-in provider that starts a local harness honors a wrap; the mock providers start none.
+// Tool-free support is opt-in per adapter, and no built-in adapter opts in today. Claude's
+// adapter proves an empty tool surface and an empty hook listing before each prompt (see
+// providers/claude/tool-free.ts), but Claude Code applies managed policy changes, hooks included,
+// while a session runs and ignores a hook's attempt to block them, so the check cannot keep a
+// managed hook from seeing a prompt it already passed. Codex, OpenCode, ACP, Pi, OMP and plugin
+// providers have no such check at all.
 const PROVIDER_CONTRACTS: Record<string, ProviderContract> = {
-  claude: { supportsLaunchWrap: true },
+  claude: {
+    supportsLaunchWrap: true,
+    toolFreeUnsupportedReason:
+      "Claude Code applies managed policy changes, including hooks, during a session and does not let them be blocked, so Paseo cannot keep a prompt away from managed hooks",
+  },
+
   codex: { supportsLaunchWrap: true },
   copilot: { supportsLaunchWrap: true },
   opencode: { supportsLaunchWrap: true },
@@ -862,6 +895,13 @@ function createRegistryEntry(
     supportsLaunchWrap: resolved.contract.supportsLaunchWrap === true,
     launchRuntimeSettings: async () =>
       launchSettings(resolved, await resolved.instancePort?.resolveRuntime()),
+    supportsToolFree: isToolFreeLaunchable(provider, resolved),
+    applyToolPolicy: (config, toolPolicy) => {
+      if (toolPolicy?.toolFree) {
+        return applyToolFreePolicy(provider, resolved, { ...config, toolPolicy });
+      }
+      return { ...config, toolPolicy };
+    },
     createClient: (providerLogger: Logger) =>
       createResolvedProviderClient(providerLogger, provider, resolved),
     resolveCreateConfig: modelClient.resolveCreateConfig ?? resolveDefaultAgentCreateConfig,
@@ -875,6 +915,45 @@ function createRegistryEntry(
       context?: ProviderRefreshContext,
     ) => applyCatalogConfig((await fetchRawCatalog(options, client, context)).catalog),
   };
+}
+
+function isToolFreeLaunchable(provider: AgentProvider, resolved: ResolvedProvider): boolean {
+  const assertLaunchable = resolved.contract.assertToolFreeLaunchable;
+  if (!assertLaunchable) return false;
+  try {
+    assertLaunchable({
+      provider,
+      runtimeSettings: resolved.runtimeSettings,
+      providerOptions: resolved.providerOptions,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function applyToolFreePolicy(
+  provider: AgentProvider,
+  resolved: ResolvedProvider,
+  config: AgentSessionConfig,
+): AgentSessionConfig {
+  const assertLaunchable = resolved.contract.assertToolFreeLaunchable;
+  if (!assertLaunchable) {
+    const reason = resolved.contract.toolFreeUnsupportedReason;
+    throw new ToolFreeAgentError(
+      "provider_unsupported",
+      `Provider '${provider}' cannot run tool-free agents${reason ? `: ${reason}` : ""}`,
+      provider,
+    );
+  }
+  assertToolFreeRequest(config);
+  // The options the session will launch with are the config.json defaults plus the agent's own.
+  assertLaunchable({
+    provider,
+    runtimeSettings: resolved.runtimeSettings,
+    providerOptions: mergeProviderOptions(resolved.providerOptions, config.providerOptions),
+  });
+  return { ...config, toolPolicy: { preapproved: [], toolFree: true } };
 }
 
 function createResolvedProviderClient(
@@ -1083,7 +1162,10 @@ function resolveRegisteredProvider(input: {
     }),
     createBaseClient: (logger, settings) =>
       definition.createClient(logger, settings, instanceIdentity),
-    contract: { supportsLaunchWrap: definition.supportsLaunchWrap },
+    contract: {
+      ...PROVIDER_CONTRACTS[definition.id],
+      supportsLaunchWrap: definition.supportsLaunchWrap,
+    },
   };
 }
 

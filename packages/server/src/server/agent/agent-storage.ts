@@ -56,6 +56,9 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
         ),
         unmatched: z.enum(["ask", "deny"]).optional(),
         denyMessage: z.string().optional(),
+        // Strict like the rest of toolPolicy: a daemon that predates the field skips the record
+        // rather than reopening a tool-free agent with tools.
+        toolFree: z.literal(true).optional(),
       })
       .strict()
       .nullable()

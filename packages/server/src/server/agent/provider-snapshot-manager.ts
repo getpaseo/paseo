@@ -1688,6 +1688,7 @@ export class ProviderSnapshotManager {
           authentication: definition.authentication,
           defaultModeId: definition.defaultModeId ?? null,
           ...(definition.supportsLaunchWrap ? { launchWrap: true } : {}),
+          ...(definition.supportsToolFree ? { supportsToolFree: true } : {}),
         }),
       });
     }

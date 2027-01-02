@@ -238,6 +238,11 @@ import {
 } from "./agent/prompt-attachments.js";
 import type { StructuredGenerationDaemonConfig } from "./agent/structured-generation-providers.js";
 import {
+  assertNotToolFree,
+  assertToolFreeCreateCarriesNoContent,
+  isToolFreeConfig,
+} from "./agent/tool-free.js";
+import {
   getAgentStreamEventTurnId,
   type AgentPersistenceHandle,
   type AgentPermissionResponse,
@@ -5939,6 +5944,7 @@ export class Session {
     observer?: (snapshot: CreationSnapshot) => void,
   ): Promise<CreationSnapshot> {
     const { requestId, type: _type, subscribe: _subscribe, idempotencyKey, ...intent } = request;
+    this.validateToolFreeCreation(request);
     return this.creationService.create(
       {
         kind: "agent",
@@ -6028,6 +6034,7 @@ export class Session {
         throw new Error(PROJECTLESS_CLIENT_REQUIRED_ERROR);
       }
       const agentInput = request.agent;
+      assertNotToolFree({ config: agentInput?.config, surface: "Creating a workspace" });
       const preResolvedAgentPrompt = agentInput
         ? await resolveAgentPrompt({
             paseoHome: this.paseoHome,
@@ -6215,6 +6222,10 @@ export class Session {
       );
   }
 
+  private validateToolFreeCreation(msg: CreateAgentRequestMessage | AgentCreateRequest): void {
+    assertToolFreeCreateCarriesNoContent(msg);
+    if (isToolFreeConfig(msg.config)) this.agentManager.assertToolFreeSupported(msg.config);
+  }
   private async createSessionAgent(
     msg: CreateAgentRequestMessage,
     agentId?: string,
@@ -6244,6 +6255,7 @@ export class Session {
     let createdDirectoryWorkspaceId: string | null = null;
     let createdAgentId: string | null = null;
     try {
+      this.validateToolFreeCreation(msg);
       const requestedCwd = resolve(config.cwd);
       const needsRequestedDirectory = Boolean(worktree) || (!msg.workspaceId && !msg.callerAgentId);
       if (needsRequestedDirectory && !(await this.filesystem.isDirectory(requestedCwd))) {

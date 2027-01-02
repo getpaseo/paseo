@@ -1,5 +1,6 @@
 import { isSameOrDescendantPath } from "../path-utils.js";
 import { compareUtf8Binary } from "../pagination/sortable-pager.js";
+import { isToolFreeConfig, type ToolPolicyCarrier } from "./tool-free.js";
 import type {
   AgentListItemPayload,
   AgentSnapshotPayload,
@@ -243,6 +244,7 @@ export function toAgentPayload(
     archivedAt: options?.archivedAt ?? null,
     ...visibilityFlags(agent),
     ...projectSessionMetrics(agent.sessionMetrics),
+    ...toolFreeFlag(agent.config),
   };
 
   const usageScopeKey = projectUsageScopeKey(agent);
@@ -296,6 +298,13 @@ function visibilityFlags(agent: {
     ...(agent.internal ? { internal: true } : {}),
     ...(agent.background ? { background: true } : {}),
   };
+}
+
+/** The wire carries `toolFree` only on tool-free agents, so older payloads keep their shape. */
+function toolFreeFlag(
+  config: ToolPolicyCarrier | null | undefined,
+): Pick<AgentSnapshotPayload, "toolFree"> {
+  return isToolFreeConfig(config) ? { toolFree: true } : {};
 }
 
 function buildStoredOptionControls(
@@ -492,6 +501,7 @@ function buildStoredAgentPayload(
     title: record.title ?? null,
     archivedAt: record.archivedAt ?? null,
     ...visibilityFlags(record),
+    ...toolFreeFlag(record.config),
     labels: normalizeLabels(record.labels),
     metadata: record.metadata,
     ...(typeof record.lastError === "string" ? { lastError: record.lastError } : {}),
