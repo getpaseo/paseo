@@ -589,34 +589,24 @@ describe("discoverClaudeModels", () => {
   it("attaches a bounded child stderr tail to the thrown error when discovery fails", async () => {
     const tempDir = await createTempDir("paseo-fake-claude-stderr-");
     const fakeClaude = path.join(tempDir, "fake-claude.mjs");
+    const tail = "\nfatal discovery startup failure";
+    const rawSuffix = `${tail}  \n`;
     await fs.writeFile(
       fakeClaude,
       [
-        `const noisyPrefix = "LEADING_NOISE " + "x".repeat(${MAX_CLAUDE_STDERR_CHARS});`,
-        "process.stderr.write(`${noisyPrefix}\\nfatal discovery startup failure  \\n`, () => process.exit(1));",
+        `const payload = "LEADING_NOISE " + "x".repeat(${MAX_CLAUDE_STDERR_CHARS}) + ${JSON.stringify(rawSuffix)};`,
+        "process.stderr.write(payload, () => process.exit(1));",
       ].join("\n"),
     );
 
-    let caught: unknown;
-    try {
-      await discoverClaudeModels({
-        resolveBinary: async () => fakeClaude,
-        env: process.env,
-      });
-    } catch (error) {
-      caught = error;
-    }
+    const caught = await discoverClaudeModels({
+      resolveBinary: async () => fakeClaude,
+      env: process.env,
+    }).catch((error: unknown) => error);
 
     expect(caught).toBeInstanceOf(Error);
-    const stderr =
-      typeof caught === "object" && caught !== null && "stderr" in caught
-        ? caught.stderr
-        : undefined;
-    if (typeof stderr !== "string") {
-      throw new Error("Expected discovery failure error to attach stderr");
-    }
-    expect(stderr.length).toBeLessThanOrEqual(MAX_CLAUDE_STDERR_CHARS);
-    expect(stderr).not.toContain("LEADING_NOISE");
-    expect(stderr.endsWith("fatal discovery startup failure")).toBe(true);
+    expect(caught).toMatchObject({
+      stderr: `${"x".repeat(MAX_CLAUDE_STDERR_CHARS - rawSuffix.length)}${tail}`,
+    });
   });
 });
