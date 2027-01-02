@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -439,6 +439,40 @@ describe("desktop-settings", () => {
 
     expect(persisted.settings.tray).toEqual({ enabled: true });
     expect(persisted.settings.releaseChannel).toBe("nightly");
+  });
+
+  it("quarantines a corrupt settings file and recovers with defaults", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+    const corruptBody = "{ not valid json";
+    await writeFile(settingsFilePath(userDataPath), corruptBody);
+    const store = createDesktopSettingsStore({ userDataPath });
+
+    const settings = await store.get();
+    expect(settings).toEqual(DEFAULT_DESKTOP_SETTINGS);
+
+    const files = await readdir(userDataPath);
+    const quarantine = files.find((file) => file.startsWith("desktop-settings.json.corrupt-"));
+    expect(quarantine).toBeDefined();
+    await expect(readFile(path.join(userDataPath, quarantine!), "utf8")).resolves.toBe(corruptBody);
+    expect(files).toContain("desktop-settings.json");
+
+    const patched = await store.patch({ updates: { mode: "off" } });
+    expect(patched.updates.mode).toBe("off");
+    const reloaded = await createDesktopSettingsStore({ userDataPath }).get();
+    expect(reloaded.updates.mode).toBe("off");
+    expect(reloaded.releaseChannel).toBe("stable");
+  });
+
+  it("keeps non-ENOENT I/O errors fail-closed without quarantining or overwriting", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+    // Making desktop-settings.json a directory forces an EISDIR read failure.
+    await mkdir(settingsFilePath(userDataPath));
+    const store = createDesktopSettingsStore({ userDataPath });
+
+    await expect(store.get()).rejects.toThrow();
+    expect(await readdir(userDataPath)).toEqual(["desktop-settings.json"]);
   });
 
   it("replaces an unusable modelled value on the write path", async () => {

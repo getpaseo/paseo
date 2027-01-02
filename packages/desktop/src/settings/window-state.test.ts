@@ -1,7 +1,34 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+let onBeforeAsyncRename: (() => void) | null = null;
+let onAfterAsyncWriteFile: (() => Promise<void>) | null = null;
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      const result = await actual.writeFile(...args);
+      if (onAfterAsyncWriteFile) {
+        const hook = onAfterAsyncWriteFile;
+        onAfterAsyncWriteFile = null;
+        await hook();
+      }
+      return result;
+    },
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      if (onBeforeAsyncRename) {
+        const hook = onBeforeAsyncRename;
+        onBeforeAsyncRename = null;
+        hook();
+      }
+      return await actual.rename(...args);
+    },
+  };
+});
 
 import {
   MIN_WINDOW_HEIGHT,
@@ -26,6 +53,8 @@ describe("window-state store", () => {
   const directories = new Set<string>();
 
   afterEach(async () => {
+    onBeforeAsyncRename = null;
+    onAfterAsyncWriteFile = null;
     await Promise.all(
       [...directories].map(async (directory) => {
         await rm(directory, { recursive: true, force: true });
@@ -85,6 +114,46 @@ describe("window-state store", () => {
       state: WindowState;
     };
     expect(persisted.state).toEqual({ x: 5, y: 6, width: 900, height: 650, isMaximized: false });
+    expect(await readdir(userDataPath)).toEqual(["window-state.json"]);
+  });
+
+  it("does not let an in-flight async save overwrite a synchronous final write during rename", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+    const store = createWindowStateStore({ userDataPath });
+
+    const stale: WindowState = { x: 1, y: 1, width: 800, height: 600, isMaximized: false };
+    const finalState: WindowState = { x: 9, y: 9, width: 1024, height: 768, isMaximized: true };
+    let finalized = false;
+    const triggerFinalSave = () => {
+      if (!finalized) {
+        finalized = true;
+        store.saveSync(finalState);
+      }
+    };
+
+    onBeforeAsyncRename = triggerFinalSave;
+    await store.save(stale);
+    triggerFinalSave();
+
+    expect(await store.load()).toEqual(finalState);
+    expect(await readdir(userDataPath)).toEqual(["window-state.json"]);
+  });
+
+  it("discards an async save and cleans its temp file when saveSync lands during writeFile", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+    const store = createWindowStateStore({ userDataPath });
+
+    const stale: WindowState = { x: 1, y: 1, width: 800, height: 600, isMaximized: false };
+    const finalState: WindowState = { x: 9, y: 9, width: 1024, height: 768, isMaximized: true };
+    onAfterAsyncWriteFile = async () => {
+      store.saveSync(finalState);
+    };
+
+    await store.save(stale);
+
+    expect(await store.load()).toEqual(finalState);
     expect(await readdir(userDataPath)).toEqual(["window-state.json"]);
   });
 

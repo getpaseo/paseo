@@ -88,6 +88,8 @@ interface HostProxyEntry {
   boundPartitions: Map<string, { partition: string; session: BrowserProxySessionLike }>;
   bindPromises: Map<string, Promise<boolean>>;
   mux: TunnelMuxClient | null;
+  /** Incremented on every target change so an in-flight dial can detect it went stale. */
+  targetGeneration: number;
   connectPromise: Promise<TunnelMuxClient> | null;
   routePromise: Promise<number> | null;
   activeSockets: Set<Socket>;
@@ -283,6 +285,13 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     return await entry.routePromise;
   }
 
+  function invalidateTunnel(entry: HostProxyEntry): void {
+    entry.targetGeneration += 1;
+    entry.connectPromise = null;
+    entry.mux?.close();
+    entry.mux = null;
+  }
+
   async function ensureTunnelConnected(entry: HostProxyEntry): Promise<TunnelMuxClient> {
     if (entry.disposed) {
       throw new Error("Host browser proxy was disposed");
@@ -300,42 +309,84 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
         : "connecting";
     setEntryStatus(entry, nextStatus, null);
 
-    const connectTask = (async () => {
-      const ticket = await deps.requestTicket(entry.serverId);
-      if (entry.disposed) {
-        throw new Error("Host browser proxy was disposed");
-      }
-      const wire = await openTunnelWire({
-        target: entry.target,
-        ticket,
-      });
-      if (entry.disposed) {
-        wire.close();
-        throw new Error("Host browser proxy was disposed");
-      }
-
-      const mux = new TunnelMuxClient(wire);
-      entry.mux = mux;
-      mux.onClose(() => {
-        if (entry.mux === mux) {
-          entry.mux = null;
-          if (!entry.disposed && hasBoundSession(entry)) {
-            setEntryStatus(entry, "reconnecting", null);
-          }
+    let connectTask!: Promise<TunnelMuxClient>;
+    let currentGeneration = entry.targetGeneration;
+    const runConnect = async (): Promise<TunnelMuxClient> => {
+      let firstIteration = true;
+      for (;;) {
+        if (entry.disposed) {
+          throw new Error("Host browser proxy was disposed");
         }
-      });
+        if (!firstIteration) {
+          if (entry.mux && !entry.mux.isClosed()) {
+            return entry.mux;
+          }
+          if (entry.connectPromise && entry.connectPromise !== connectTask) {
+            return await entry.connectPromise;
+          }
+          entry.connectPromise = connectTask;
+        }
+        firstIteration = false;
 
-      if (hasBoundSession(entry)) {
-        setEntryStatus(entry, "ready", null);
+        const generation = entry.targetGeneration;
+        currentGeneration = generation;
+        const dialTarget = entry.target;
+
+        let wire: TunnelWireConnection;
+        try {
+          const ticket = await deps.requestTicket(entry.serverId);
+          if (entry.disposed) {
+            throw new Error("Host browser proxy was disposed");
+          }
+          if (entry.targetGeneration !== generation) {
+            continue;
+          }
+          wire = await openTunnelWire({
+            target: dialTarget,
+            ticket,
+          });
+        } catch (error) {
+          if (!entry.disposed && entry.targetGeneration !== generation) {
+            continue;
+          }
+          throw error;
+        }
+
+        if (entry.disposed) {
+          wire.close();
+          throw new Error("Host browser proxy was disposed");
+        }
+        if (entry.targetGeneration !== generation || !targetsEqual(entry.target, dialTarget)) {
+          // The target changed while dialing: this tunnel points at the old
+          // host, so close it and redial toward the current target.
+          wire.close();
+          continue;
+        }
+
+        const mux = new TunnelMuxClient(wire);
+        entry.mux = mux;
+        mux.onClose(() => {
+          if (entry.mux === mux) {
+            entry.mux = null;
+            if (!entry.disposed && hasBoundSession(entry)) {
+              setEntryStatus(entry, "reconnecting", null);
+            }
+          }
+        });
+
+        if (hasBoundSession(entry)) {
+          setEntryStatus(entry, "ready", null);
+        }
+        return mux;
       }
-      return mux;
-    })();
+    };
 
+    connectTask = runConnect();
     entry.connectPromise = connectTask;
     try {
       return await connectTask;
     } catch (error) {
-      if (!entry.disposed) {
+      if (!entry.disposed && entry.targetGeneration === currentGeneration) {
         setEntryStatus(entry, "error", formatError(error));
       }
       throw error;
@@ -431,10 +482,9 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     if (existing && !existing.disposed) {
       if (!targetsEqual(existing.target, target)) {
         existing.target = target;
-        // Close existing tunnel so the next connect uses the updated target
-        // while keeping the fixed local SOCKS5 port intact!
-        existing.mux?.close();
-        existing.mux = null;
+        // Close existing or in-flight tunnel so the next connect uses the updated
+        // target while keeping the fixed local SOCKS5 port intact!
+        invalidateTunnel(existing);
       }
       return existing;
     }
@@ -449,6 +499,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
       boundPartitions: new Map(),
       bindPromises: new Map(),
       mux: null,
+      targetGeneration: 0,
       connectPromise: null,
       routePromise: null,
       activeSockets: new Set(),
@@ -468,9 +519,8 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     const partition = getBrowserPartition({ kind: "host", serverId }, profileSlug);
 
     const entry = getOrCreateEntry(serverId, input.target);
-    if (input.forceReconnect && entry.mux) {
-      entry.mux.close();
-      entry.mux = null;
+    if (input.forceReconnect) {
+      invalidateTunnel(entry);
     }
 
     try {
@@ -483,7 +533,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
       }
       const bound = await bindSession(entry, profileSlug, partition, socksPort, releaseGeneration);
       if (bound) {
-        setEntryStatus(entry, "ready", null);
+        setEntryStatus(entry, entry.mux && !entry.mux.isClosed() ? "ready" : "reconnecting", null);
       }
     } catch (error) {
       if (!entry.disposed) {
@@ -498,8 +548,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     if (!entry || entry.disposed) return;
     if (!targetsEqual(entry.target, input.target)) {
       entry.target = input.target;
-      entry.mux?.close();
-      entry.mux = null;
+      invalidateTunnel(entry);
       if (hasBoundSession(entry)) {
         setEntryStatus(entry, "reconnecting", null);
       }
@@ -562,8 +611,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     entry.boundPartitions.clear();
     entry.bindPromises.clear();
 
-    entry.mux?.close();
-    entry.mux = null;
+    invalidateTunnel(entry);
 
     for (const socket of entry.activeSockets) {
       socket.destroy();
