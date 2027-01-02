@@ -3625,7 +3625,7 @@ it.runIf(isPlatform("win32"))(
     const baseEntry = resolveTerminalWorkerEntry({
       paseoHome,
       paseoVersion: "0.0.0-test",
-      packages: () => [resolveNodePtyRuntimePackage()],
+      resolvePackages: () => [resolveNodePtyRuntimePackage()],
     });
     const launched = await launchTerminalWorker({
       paseoHome,
@@ -3690,7 +3690,7 @@ it.runIf(isPlatform("win32"))(
     const baseEntry = resolveTerminalWorkerEntry({
       paseoHome,
       paseoVersion: "0.0.0-test",
-      packages: () => [resolveNodePtyRuntimePackage()],
+      resolvePackages: () => [resolveNodePtyRuntimePackage()],
     });
     const launched = await launchTerminalWorker({
       paseoHome,

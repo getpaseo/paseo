@@ -63,7 +63,7 @@ export interface TerminalWorkerEntry {
 export function resolveTerminalWorkerEntry(input: {
   paseoHome: string;
   paseoVersion: string;
-  packages: readonly WorkerRuntimePackage[] | (() => readonly WorkerRuntimePackage[]);
+  resolvePackages: () => readonly WorkerRuntimePackage[];
 }): TerminalWorkerEntry {
   if (import.meta.url.endsWith(".ts")) {
     const scriptPath = fileURLToPath(new URL("./terminal-worker-process.ts", import.meta.url));
@@ -79,12 +79,11 @@ export function resolveTerminalWorkerEntry(input: {
       `The terminal worker bundle is missing from ${bundleDirectory}; rebuild @getpaseo/server (npm run build).`,
     );
   }
-  const packages = typeof input.packages === "function" ? input.packages() : input.packages;
   return prepareTerminalWorkerRuntime({
     paseoHome: input.paseoHome,
     paseoVersion: input.paseoVersion,
     bundleDirectory,
-    packages,
+    packages: input.resolvePackages(),
   });
 }
 

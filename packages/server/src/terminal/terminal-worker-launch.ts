@@ -9,11 +9,7 @@ import {
   terminalWorkerRecordPath,
   type TerminalWorkerRecord,
 } from "./terminal-worker-record.js";
-import {
-  resolveTerminalWorkerEntry,
-  type TerminalWorkerEntry,
-  type WorkerRuntimePackage,
-} from "./terminal-worker-runtime.js";
+import { resolveTerminalWorkerEntry, type TerminalWorkerEntry } from "./terminal-worker-runtime.js";
 
 const LAUNCH_TIMEOUT_MS = 20_000;
 
@@ -35,8 +31,6 @@ export async function launchTerminalWorker(input: {
   timeoutMs?: number;
   /** Defaults to the copy of this installation's bundle (source in dev). */
   entry?: TerminalWorkerEntry;
-  /** Runtime packages to stage alongside the bundle when `entry` is omitted. Defaults to `node-pty`. */
-  packages?: readonly WorkerRuntimePackage[] | (() => readonly WorkerRuntimePackage[]);
 }): Promise<{ record: TerminalWorkerRecord; recordPath: string }> {
   const recordId = randomUUID();
   ensurePrivateDirectory(terminalWorkerDirectory(input.paseoHome));
@@ -45,7 +39,7 @@ export async function launchTerminalWorker(input: {
     resolveTerminalWorkerEntry({
       paseoHome: input.paseoHome,
       paseoVersion: input.paseoVersion,
-      packages: input.packages ?? (() => [resolveNodePtyRuntimePackage()]),
+      resolvePackages: () => [resolveNodePtyRuntimePackage()],
     });
   const launch = buildInternalWorkerCommand({
     role: "terminal-worker",

@@ -3,6 +3,27 @@ import path from "node:path";
 import { resolveNodePtyRuntimePackage } from "../pty/runtime-package/index.js";
 import type { WorkerRuntimePackage } from "../terminal-worker-runtime.js";
 
+// A built bundle directory shaped like dist/server/terminal-worker/.
+export function makeTerminalWorkerBundle({
+  makeDir,
+  bundleSource = "export {};\n",
+  ghosttyVtWasm = "vt wasm",
+}: {
+  /** Creates a temporary directory the caller cleans up. */
+  makeDir: (prefix: string) => string;
+  bundleSource?: string;
+  ghosttyVtWasm?: string;
+}): string {
+  const bundleDirectory = makeDir("tw-bundle-");
+  writeFileSync(path.join(bundleDirectory, "terminal-worker.mjs"), bundleSource);
+  mkdirSync(path.join(bundleDirectory, "shell-integration", "zsh"), { recursive: true });
+  writeFileSync(path.join(bundleDirectory, "shell-integration", "zsh", ".zshenv"), "# zsh\n");
+  mkdirSync(path.join(bundleDirectory, "wasm"));
+  writeFileSync(path.join(bundleDirectory, "wasm", "ghostty-vt.wasm"), ghosttyVtWasm);
+  writeFileSync(path.join(bundleDirectory, "wasm", "ghostty-callbacks.wasm"), "callbacks wasm");
+  return bundleDirectory;
+}
+
 // A built bundle directory and a node-pty package shaped like the real ones.
 export function makeTerminalWorkerSources({
   makeDir,
@@ -20,13 +41,7 @@ export function makeTerminalWorkerSources({
   nodePtyDirectory: string;
   packages: WorkerRuntimePackage[];
 } {
-  const bundleDirectory = makeDir("tw-bundle-");
-  writeFileSync(path.join(bundleDirectory, "terminal-worker.mjs"), bundleSource);
-  mkdirSync(path.join(bundleDirectory, "shell-integration", "zsh"), { recursive: true });
-  writeFileSync(path.join(bundleDirectory, "shell-integration", "zsh", ".zshenv"), "# zsh\n");
-  mkdirSync(path.join(bundleDirectory, "wasm"));
-  writeFileSync(path.join(bundleDirectory, "wasm", "ghostty-vt.wasm"), ghosttyVtWasm);
-  writeFileSync(path.join(bundleDirectory, "wasm", "ghostty-callbacks.wasm"), "callbacks wasm");
+  const bundleDirectory = makeTerminalWorkerBundle({ makeDir, bundleSource, ghosttyVtWasm });
   const nodePtyDirectory = makeDir("tw-node-pty-");
   writeFileSync(path.join(nodePtyDirectory, "package.json"), nodePtyPackageJson);
   mkdirSync(path.join(nodePtyDirectory, "lib"));

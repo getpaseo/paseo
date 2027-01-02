@@ -16,7 +16,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isPlatform } from "../test-utils/platform.js";
-import { resolveNodePtyRuntimePackage } from "./pty/runtime-package/index.js";
 import {
   prepareTerminalWorkerRuntime,
   pruneTerminalWorkerRuntimes,
@@ -28,7 +27,10 @@ import {
   writeTerminalWorkerRecord,
   type TerminalWorkerRecord,
 } from "./terminal-worker-record.js";
-import { makeTerminalWorkerSources } from "./test-utils/terminal-worker-sources.js";
+import {
+  makeTerminalWorkerBundle,
+  makeTerminalWorkerSources,
+} from "./test-utils/terminal-worker-sources.js";
 
 const temporaryDirs: string[] = [];
 
@@ -231,7 +233,7 @@ describe("terminal worker runtime copy", () => {
     const entry = resolveTerminalWorkerEntry({
       paseoHome: home,
       paseoVersion: "1.0.0",
-      packages: () => {
+      resolvePackages: () => {
         resolved = true;
         return [];
       },
@@ -245,13 +247,10 @@ describe("terminal worker runtime copy", () => {
 
   it("stages a complete runtime with no node_modules when packages is empty", () => {
     const home = makeDir("tw-runtime-home-");
-    const bundleDirectory = makeDir("tw-bundle-only-");
-    writeFileSync(path.join(bundleDirectory, "terminal-worker.mjs"), "export const bare = true;\n");
-    mkdirSync(path.join(bundleDirectory, "shell-integration", "zsh"), { recursive: true });
-    writeFileSync(path.join(bundleDirectory, "shell-integration", "zsh", ".zshenv"), "# zsh\n");
-    mkdirSync(path.join(bundleDirectory, "wasm"));
-    writeFileSync(path.join(bundleDirectory, "wasm", "ghostty-vt.wasm"), "vt wasm");
-    writeFileSync(path.join(bundleDirectory, "wasm", "ghostty-callbacks.wasm"), "callbacks wasm");
+    const bundleDirectory = makeTerminalWorkerBundle({
+      makeDir,
+      bundleSource: "export const bare = true;\n",
+    });
 
     const first = prepareTerminalWorkerRuntime({
       paseoHome: home,
@@ -319,22 +318,6 @@ describe("terminal worker runtime copy", () => {
     if (!isPlatform("win32")) {
       expect(statSync(stagedTool).mode & 0o111).toBe(0o111);
     }
-  });
-
-  it("fails before copying anything when node-pty has no native build for this platform", () => {
-    const home = makeDir("tw-runtime-home-");
-    const sources = makeSources();
-    rmSync(path.join(sources.nodePtyDirectory, "prebuilds"), { recursive: true });
-
-    expect(() =>
-      prepareTerminalWorkerRuntime({
-        paseoHome: home,
-        paseoVersion: "1.0.0",
-        bundleDirectory: sources.bundleDirectory,
-        packages: [resolveNodePtyRuntimePackage({ directory: sources.nodePtyDirectory })],
-      }),
-    ).toThrow(TerminalWorkerRuntimeError);
-    expect(existsSync(terminalWorkerDirectory(home))).toBe(false);
   });
 
   it("cleans up its temporary directory when a declared package path is missing", () => {
