@@ -69,6 +69,46 @@ pub trait TextMeasurer {
     fn x_for_byte_index(&self, text: &str, byte_offset: usize) -> f32;
 }
 
+/// Fast line-wrapping & character-advance backend used on the GPUI path so plain-text
+/// lines wrap in O(N) with zero full-line shaping calls while inline pills still receive
+/// exact shaped placement.
+pub trait LineWrapBackend {
+    /// Returns soft-wrap byte boundaries relative to `line` for a hard line with no pills,
+    /// matching GPUI's `LineWrapper::wrap_line` (`IndentAdjustment::NoIndent`).
+    fn wrap_plain_line(&mut self, line: &str, max_width: f32) -> Vec<usize>;
+    /// Sums cached per-character advances for `text` without full-line shaping.
+    fn measure_chars_width(&mut self, text: &str) -> f32;
+    /// Exact shaped advance width used right before an inline pill and for pill labels.
+    fn measure_exact_advance(&self, text: &str) -> f32;
+}
+
+/// Returns the half-open slice of uniform-height lines intersecting `[mask_top, mask_bottom]`.
+pub fn visible_line_range(
+    line_count: usize,
+    line_height: f32,
+    origin_y: f32,
+    mask_top: f32,
+    mask_bottom: f32,
+) -> Range<usize> {
+    let has_lines = line_count > 0;
+    let has_valid_line_height = line_height.is_finite() && line_height > 0.0;
+    let has_valid_mask = origin_y.is_finite()
+        && mask_top.is_finite()
+        && mask_bottom.is_finite()
+        && mask_bottom > mask_top;
+    if !has_lines || !has_valid_line_height || !has_valid_mask {
+        return 0..0;
+    }
+    let rel_top = mask_top - origin_y;
+    let rel_bottom = mask_bottom - origin_y;
+    if rel_bottom <= 0.0 {
+        return 0..0;
+    }
+    let first = (rel_top.max(0.0) / line_height).floor() as usize;
+    let last = (rel_bottom / line_height).ceil() as usize;
+    first.min(line_count)..last.min(line_count)
+}
+
 /// One positioned run on a wrapped visual line.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LaidOutRun {
@@ -122,7 +162,7 @@ pub struct LaidOutPrompt {
     pub source: Arc<str>,
     pub tokens: Vec<ResolvedToken>,
     pub content_hash: u64,
-    pub lines: Vec<LaidOutLine>,
+    pub lines: Arc<[LaidOutLine]>,
     pub width: f32,
     pub height: f32,
     /// Highlight spans already expanded to full pill boundaries.
@@ -146,6 +186,7 @@ pub fn prompt_content_hash(source: &str, tokens: &[ResolvedToken]) -> u64 {
         tok.encoded_id.hash(&mut hasher);
         tok.label.hash(&mut hasher);
         tok.text.hash(&mut hasher);
+        tok.title.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -262,7 +303,22 @@ pub fn pill_match_highlight(doc: &LaidOutPrompt, token_index: usize) -> RunHighl
     }
 }
 
-/// Lays out `source` and `tokens` into exact `line_height` rows with inline pill wrapping.
+enum LayoutEngine<'a> {
+    Measurer(&'a dyn TextMeasurer),
+    Wrapper(&'a mut dyn LineWrapBackend),
+}
+
+impl LayoutEngine<'_> {
+    fn measure_exact(&self, text: &str) -> f32 {
+        match self {
+            Self::Measurer(m) => m.measure_advance(text),
+            Self::Wrapper(w) => w.measure_exact_advance(text),
+        }
+    }
+}
+
+/// Lays out `source` and `tokens` into exact `line_height` rows with inline pill wrapping
+/// using a generic [`TextMeasurer`].
 pub fn layout_prompt_text(
     source: &str,
     tokens: &[ResolvedToken],
@@ -271,13 +327,39 @@ pub fn layout_prompt_text(
     max_width: Option<f32>,
     measurer: &dyn TextMeasurer,
 ) -> LaidOutPrompt {
+    let mut engine = LayoutEngine::Measurer(measurer);
+    layout_prompt_text_inner(source, tokens, highlights, line_height, max_width, &mut engine)
+}
+
+/// Lays out `source` and `tokens` in O(N) using a [`LineWrapBackend`] (GPUI's
+/// `LineWrapper` + cached char widths) with exact shaped refinement right before pills.
+pub fn layout_prompt_text_with_wrapper(
+    source: &str,
+    tokens: &[ResolvedToken],
+    highlights: Vec<HighlightSpan>,
+    line_height: f32,
+    max_width: Option<f32>,
+    wrapper: &mut dyn LineWrapBackend,
+) -> LaidOutPrompt {
+    let mut engine = LayoutEngine::Wrapper(wrapper);
+    layout_prompt_text_inner(source, tokens, highlights, line_height, max_width, &mut engine)
+}
+
+fn layout_prompt_text_inner(
+    source: &str,
+    tokens: &[ResolvedToken],
+    highlights: Vec<HighlightSpan>,
+    line_height: f32,
+    max_width: Option<f32>,
+    engine: &mut LayoutEngine<'_>,
+) -> LaidOutPrompt {
     let lh = line_height.max(1.0);
     if source.is_empty() {
         return LaidOutPrompt {
             source: Arc::from(source),
             tokens: tokens.to_vec(),
             content_hash: prompt_content_hash(source, tokens),
-            lines: Vec::new(),
+            lines: Arc::from([]),
             width: 0.0,
             height: 0.0,
             highlights,
@@ -294,6 +376,9 @@ pub fn layout_prompt_text(
     let mut current_runs: Vec<LaidOutRun> = Vec::new();
     let mut cursor_x = 0.0f32;
     let mut line_start_offset = 0usize;
+    // Tracks unrefined char-sum line ends before exact shaping narrows a pre-pill run,
+    // so `LaidOutPrompt.width` stays wide enough to reproduce the same line breaks.
+    let mut min_wrap_width = 0.0f32;
 
     for segment in build_segments(source, tokens) {
         match segment {
@@ -303,7 +388,7 @@ pub fn layout_prompt_text(
                     range,
                     wrap_width,
                     lh,
-                    measurer,
+                    engine,
                     &mut lines,
                     &mut current_runs,
                     &mut cursor_x,
@@ -311,13 +396,27 @@ pub fn layout_prompt_text(
                 );
             }
             PromptSegment::Pill { token_index, range } => {
+                // Refine the immediately preceding text run with one exact shaped advance
+                // so inline pills stay sub-pixel flush with adjacent kerning pairs.
+                if let Some(LaidOutRun::Text {
+                    range: prev_range,
+                    x: prev_x,
+                    width: prev_w,
+                }) = current_runs.last_mut()
+                {
+                    let unrefined_end = *prev_x + *prev_w;
+                    let exact_w = engine.measure_exact(&source[prev_range.clone()]);
+                    *prev_w = exact_w;
+                    cursor_x = *prev_x + exact_w;
+                    min_wrap_width = min_wrap_width.max(unrefined_end);
+                }
                 let tok = &tokens[token_index];
                 let icon_w = if tok.kind == PillKind::File {
                     PILL_ICON_SIZE + PILL_GAP
                 } else {
                     0.0
                 };
-                let label_w = measurer.measure_advance(&tok.label);
+                let label_w = engine.measure_exact(&tok.label);
                 let pill_w = (PILL_PADDING_X * 2.0 + icon_w + label_w).min(max_pill_w);
                 if let Some(mw) = wrap_width {
                     if !current_runs.is_empty() && cursor_x + pill_w > mw {
@@ -352,18 +451,26 @@ pub fn layout_prompt_text(
         lh,
     );
 
-    let max_line_w = lines.iter().map(|line| line.width).fold(0.0f32, f32::max);
+    let max_line_w = lines
+        .iter()
+        .map(|line| line.width)
+        .fold(min_wrap_width, f32::max);
     let width = match wrap_width {
         Some(mw) => max_line_w.min(mw),
         None => max_line_w,
     };
     let height = lines.len() as f32 * lh;
 
+    let mut tokens_vec = tokens.to_vec();
+    tokens_vec.shrink_to_fit();
+    for line in &mut lines {
+        line.runs.shrink_to_fit();
+    }
     LaidOutPrompt {
         source: Arc::from(source),
-        tokens: tokens.to_vec(),
+        tokens: tokens_vec,
         content_hash: prompt_content_hash(source, tokens),
-        lines,
+        lines: Arc::from(lines),
         width,
         height,
         highlights,
@@ -376,7 +483,7 @@ fn layout_text_segment(
     range: Range<usize>,
     wrap_width: Option<f32>,
     line_height: f32,
-    measurer: &dyn TextMeasurer,
+    engine: &mut LayoutEngine<'_>,
     lines: &mut Vec<LaidOutLine>,
     current_runs: &mut Vec<LaidOutRun>,
     cursor_x: &mut f32,
@@ -390,17 +497,34 @@ fn layout_text_segment(
             None => (range.end, false),
         };
         if part_end > part_start {
-            layout_inline_text(
-                source,
-                part_start..part_end,
-                wrap_width,
-                line_height,
-                measurer,
-                lines,
-                current_runs,
-                cursor_x,
-                line_start_offset,
-            );
+            match engine {
+                LayoutEngine::Measurer(measurer) => {
+                    layout_inline_text(
+                        source,
+                        part_start..part_end,
+                        wrap_width,
+                        line_height,
+                        *measurer,
+                        lines,
+                        current_runs,
+                        cursor_x,
+                        line_start_offset,
+                    );
+                }
+                LayoutEngine::Wrapper(wrapper) => {
+                    layout_hard_line_with_wrapper(
+                        source,
+                        part_start..part_end,
+                        wrap_width,
+                        line_height,
+                        *wrapper,
+                        lines,
+                        current_runs,
+                        cursor_x,
+                        line_start_offset,
+                    );
+                }
+            }
         }
         if has_newline {
             let next_start = part_end + 1;
@@ -419,6 +543,162 @@ fn layout_text_segment(
     }
 }
 
+/// Returns `(end_byte_offset, is_whitespace)` for the next contiguous whitespace or
+/// non-whitespace chunk starting at `pos` inside non-empty `slice[pos..]`.
+fn next_text_chunk(slice: &str, pos: usize) -> (usize, bool) {
+    let first = slice[pos..].chars().next().expect("non-empty slice");
+    let is_space = first.is_whitespace();
+    let mut end = pos + first.len_utf8();
+    while end < slice.len() {
+        let ch = slice[end..].chars().next().expect("valid boundary");
+        if ch.is_whitespace() != is_space {
+            break;
+        }
+        end += ch.len_utf8();
+    }
+    (end, is_space)
+}
+
+/// Outcome of scanning whitespace/word chunks across a slice against `max_width`.
+enum FitStop {
+    /// Every chunk fit on the current line and was appended to `current_runs`.
+    End,
+    /// A non-space chunk could not fit inline; any preceding chunks were flushed and
+    /// the current line was finished when non-empty. Caller handles `chunk_range` and
+    /// any remaining bytes.
+    Wrap {
+        chunk_range: Range<usize>,
+        chunk_w: f32,
+    },
+}
+
+/// Shared word/whitespace fitting rules used by both the GPUI post-pill continuation path
+/// and the generic `TextMeasurer` fallback: trailing spaces stay on the current line, and
+/// non-space chunks wrap when they exceed `max_width`.
+#[allow(clippy::too_many_arguments)]
+fn fit_chunks_until_wrap(
+    source: &str,
+    range: Range<usize>,
+    max_width: f32,
+    line_height: f32,
+    measure_chunk: &mut dyn FnMut(&str) -> f32,
+    lines: &mut Vec<LaidOutLine>,
+    current_runs: &mut Vec<LaidOutRun>,
+    cursor_x: &mut f32,
+    line_start_offset: &mut usize,
+) -> FitStop {
+    let slice = &source[range.clone()];
+    let mut pos = 0usize;
+    let mut batch_w = 0.0f32;
+    while pos < slice.len() {
+        let (end, is_space) = next_text_chunk(slice, pos);
+        let chunk_w = measure_chunk(&slice[pos..end]);
+        if !is_space {
+            let wrap_at = range.start + pos;
+            let chunk_range = wrap_at..(range.start + end);
+            let has_content = !current_runs.is_empty() || wrap_at > range.start;
+            if has_content && *cursor_x + batch_w + chunk_w > max_width {
+                if wrap_at > range.start {
+                    push_text_run(current_runs, cursor_x, range.start..wrap_at, batch_w);
+                }
+                finish_line(
+                    lines,
+                    current_runs,
+                    cursor_x,
+                    line_start_offset,
+                    wrap_at,
+                    line_height,
+                );
+                return FitStop::Wrap {
+                    chunk_range,
+                    chunk_w,
+                };
+            }
+            if !has_content && chunk_w > max_width {
+                return FitStop::Wrap {
+                    chunk_range,
+                    chunk_w,
+                };
+            }
+        }
+        batch_w += chunk_w;
+        pos = end;
+    }
+    if range.start < range.end {
+        push_text_run(current_runs, cursor_x, range, batch_w);
+    }
+    FitStop::End
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_hard_line_with_wrapper(
+    source: &str,
+    range: Range<usize>,
+    wrap_width: Option<f32>,
+    line_height: f32,
+    wrapper: &mut dyn LineWrapBackend,
+    lines: &mut Vec<LaidOutLine>,
+    current_runs: &mut Vec<LaidOutRun>,
+    cursor_x: &mut f32,
+    line_start_offset: &mut usize,
+) {
+    let Some(mw) = wrap_width else {
+        let width = wrapper.measure_chars_width(&source[range.clone()]);
+        push_text_run(current_runs, cursor_x, range, width);
+        return;
+    };
+
+    let rem_start = if !current_runs.is_empty() {
+        // Continuing a line after an inline pill: reuse the shared chunk/fit rules until
+        // the first wrap, then hand the entire remainder to `wrap_plain_line` in O(N).
+        match fit_chunks_until_wrap(
+            source,
+            range.clone(),
+            mw,
+            line_height,
+            &mut |chunk| wrapper.measure_chars_width(chunk),
+            lines,
+            current_runs,
+            cursor_x,
+            line_start_offset,
+        ) {
+            FitStop::End => return,
+            FitStop::Wrap { chunk_range, .. } => chunk_range.start,
+        }
+    } else {
+        range.start
+    };
+
+    if rem_start >= range.end {
+        return;
+    }
+    let line = &source[rem_start..range.end];
+    let boundaries = wrapper.wrap_plain_line(line, mw);
+    let mut prev = 0usize;
+    for boundary in boundaries {
+        if boundary <= prev || boundary >= line.len() || !line.is_char_boundary(boundary) {
+            continue;
+        }
+        let slice_range = (rem_start + prev)..(rem_start + boundary);
+        let slice_w = wrapper.measure_chars_width(&source[slice_range.clone()]);
+        push_text_run(current_runs, cursor_x, slice_range, slice_w);
+        finish_line(
+            lines,
+            current_runs,
+            cursor_x,
+            line_start_offset,
+            rem_start + boundary,
+            line_height,
+        );
+        prev = boundary;
+    }
+    if prev < line.len() {
+        let tail_range = (rem_start + prev)..range.end;
+        let tail_w = wrapper.measure_chars_width(&source[tail_range.clone()]);
+        push_text_run(current_runs, cursor_x, tail_range, tail_w);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_inline_text(
     source: &str,
@@ -431,57 +711,49 @@ fn layout_inline_text(
     cursor_x: &mut f32,
     line_start_offset: &mut usize,
 ) {
-    let slice = &source[range.clone()];
-    let mut pos = 0usize;
-    while pos < slice.len() {
-        let first = slice[pos..].chars().next().expect("non-empty slice");
-        let is_space = first.is_whitespace();
-        let mut end = pos + first.len_utf8();
-        while end < slice.len() {
-            let ch = slice[end..].chars().next().expect("valid boundary");
-            if ch.is_whitespace() != is_space {
-                break;
-            }
-            end += ch.len_utf8();
-        }
-        let chunk_range = (range.start + pos)..(range.start + end);
-        let chunk_text = &source[chunk_range.clone()];
-        let chunk_w = measurer.measure_advance(chunk_text);
+    let Some(mw) = wrap_width else {
+        let width = measurer.measure_advance(&source[range.clone()]);
+        push_text_run(current_runs, cursor_x, range, width);
+        return;
+    };
 
-        if is_space {
-            // Keep trailing spaces on the current line instead of starting a wrapped line with spaces.
-            push_text_run(source, current_runs, cursor_x, chunk_range, chunk_w, measurer);
-        } else if let Some(mw) = wrap_width {
-            if !current_runs.is_empty() && *cursor_x + chunk_w > mw {
-                finish_line(
-                    lines,
-                    current_runs,
-                    cursor_x,
-                    line_start_offset,
-                    chunk_range.start,
-                    line_height,
-                );
+    let mut start = range.start;
+    while start < range.end {
+        match fit_chunks_until_wrap(
+            source,
+            start..range.end,
+            mw,
+            line_height,
+            &mut |chunk| measurer.measure_advance(chunk),
+            lines,
+            current_runs,
+            cursor_x,
+            line_start_offset,
+        ) {
+            FitStop::End => break,
+            FitStop::Wrap {
+                chunk_range,
+                chunk_w,
+            } => {
+                if chunk_w > mw {
+                    // Single word exceeds container width: hard-wrap at char boundaries.
+                    layout_oversized_word(
+                        source,
+                        chunk_range.clone(),
+                        mw,
+                        line_height,
+                        measurer,
+                        lines,
+                        current_runs,
+                        cursor_x,
+                        line_start_offset,
+                    );
+                } else {
+                    push_text_run(current_runs, cursor_x, chunk_range.clone(), chunk_w);
+                }
+                start = chunk_range.end;
             }
-            if chunk_w > mw {
-                // Single word exceeds container width: hard-wrap at char boundaries.
-                layout_oversized_word(
-                    source,
-                    chunk_range,
-                    mw,
-                    line_height,
-                    measurer,
-                    lines,
-                    current_runs,
-                    cursor_x,
-                    line_start_offset,
-                );
-            } else {
-                push_text_run(source, current_runs, cursor_x, chunk_range, chunk_w, measurer);
-            }
-        } else {
-            push_text_run(source, current_runs, cursor_x, chunk_range, chunk_w, measurer);
         }
-        pos = end;
     }
 }
 
@@ -497,25 +769,76 @@ fn layout_oversized_word(
     cursor_x: &mut f32,
     line_start_offset: &mut usize,
 ) {
+    let char_ends: Vec<usize> = source[range.clone()]
+        .char_indices()
+        .map(|(rel, ch)| range.start + rel + ch.len_utf8())
+        .collect();
+    let mut idx = 0usize;
     let mut seg_start = range.start;
-    while seg_start < range.end {
-        let mut seg_end = seg_start;
-        for (rel, ch) in source[seg_start..range.end].char_indices() {
-            let next_end = seg_start + rel + ch.len_utf8();
-            let candidate_w = measurer.measure_advance(&source[seg_start..next_end]);
-            if seg_end > seg_start && *cursor_x + candidate_w > max_width {
-                break;
+    while idx < char_ends.len() {
+        let avail = (max_width - *cursor_x).max(0.0);
+        let rem = char_ends.len() - idx;
+        let first_w = measurer.measure_advance(&source[seg_start..char_ends[idx]]);
+        let (seg_end, seg_w) = if first_w > avail || rem == 1 {
+            // Always consume at least one character to guarantee forward progress.
+            let end = char_ends[idx];
+            idx += 1;
+            (end, first_w)
+        } else {
+            // Galloping + binary search: O(log k) <= O(log W) calls per visual line.
+            let mut lo = 0usize;
+            let mut lo_w = first_w;
+            let mut step = 1usize;
+            let mut hi = 0usize;
+            let mut hi_overflows = false;
+            loop {
+                let next = lo + step;
+                if next >= rem {
+                    let last = rem - 1;
+                    if last == lo {
+                        break;
+                    }
+                    let last_w =
+                        measurer.measure_advance(&source[seg_start..char_ends[idx + last]]);
+                    if last_w <= avail {
+                        lo = last;
+                        lo_w = last_w;
+                    } else {
+                        hi = last;
+                        hi_overflows = true;
+                    }
+                    break;
+                }
+                let w = measurer.measure_advance(&source[seg_start..char_ends[idx + next]]);
+                if w <= avail {
+                    lo = next;
+                    lo_w = w;
+                    step *= 2;
+                } else {
+                    hi = next;
+                    hi_overflows = true;
+                    break;
+                }
             }
-            seg_end = next_end;
-            if candidate_w > max_width {
-                break;
+            if hi_overflows {
+                while lo + 1 < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    let w = measurer.measure_advance(&source[seg_start..char_ends[idx + mid]]);
+                    if w <= avail {
+                        lo = mid;
+                        lo_w = w;
+                    } else {
+                        hi = mid;
+                    }
+                }
             }
-        }
-        let seg_range = seg_start..seg_end;
-        let seg_w = measurer.measure_advance(&source[seg_range.clone()]);
-        push_text_run(source, current_runs, cursor_x, seg_range, seg_w, measurer);
+            let end = char_ends[idx + lo];
+            idx += lo + 1;
+            (end, lo_w)
+        };
+        push_text_run(current_runs, cursor_x, seg_start..seg_end, seg_w);
         seg_start = seg_end;
-        if seg_start < range.end {
+        if idx < char_ends.len() {
             finish_line(
                 lines,
                 current_runs,
@@ -529,12 +852,10 @@ fn layout_oversized_word(
 }
 
 fn push_text_run(
-    source: &str,
     current_runs: &mut Vec<LaidOutRun>,
     cursor_x: &mut f32,
     range: Range<usize>,
     chunk_w: f32,
-    measurer: &dyn TextMeasurer,
 ) {
     if range.is_empty() {
         return;
@@ -547,9 +868,8 @@ fn push_text_run(
     {
         if prev_range.end == range.start {
             prev_range.end = range.end;
-            let merged_w = measurer.measure_advance(&source[prev_range.clone()]);
-            *prev_w = merged_w;
-            *cursor_x = *prev_x + merged_w;
+            *prev_w += chunk_w;
+            *cursor_x = *prev_x + *prev_w;
             return;
         }
     }
