@@ -449,12 +449,13 @@ async function searchTree(
 ): Promise<RankedEntry[]> {
   if (!(input.maxEntriesScanned > 0)) return [];
   const visited = new Set<string>([start.resolvedPath]);
+  // A nested suffix can start in any directory. Wide sibling folders should not
+  // exhaust the search budget before we reach that directory.
+  const countDirectoriesOnly =
+    input.matchMode === "suffix" && Boolean(input.plan.parentPart) && !resolvesTypedPath(input);
   const budget: WalkBudget = {
     scanned: 0,
-    // A nested suffix can start in any directory. Wide sibling folders should not
-    // exhaust the search budget before we reach that directory.
-    countDirectoriesOnly:
-      input.matchMode === "suffix" && Boolean(input.plan.parentPart) && !resolvesTypedPath(input),
+    countDirectoriesOnly,
   };
   const entries = walkChildren({ parent: start, depth: 1, input, visited, budget });
   const ranked = input.found;
@@ -472,13 +473,21 @@ async function searchTree(
         (scored.matchTier === 4 && scored.fuzzyScore <= maxConfidentFuzzyScore);
       insertRankedEntry(ranked, scored, input.limit);
     }
+    const reachedBlankQueryLimit = !input.plan.normalizedQuery && ranked.length >= input.limit;
+    const exhaustedScanBudget = budget.scanned >= input.maxEntriesScanned;
+    const hasEnoughConfidentMatches =
+      threshold !== undefined &&
+      threshold > 0 &&
+      budget.scanned >= threshold &&
+      foundConfidentMatch;
     if (
       input.signal.aborted ||
-      (!input.plan.normalizedQuery && ranked.length >= input.limit) ||
-      budget.scanned >= input.maxEntriesScanned ||
-      (threshold && budget.scanned >= threshold && foundConfidentMatch)
-    )
+      reachedBlankQueryLimit ||
+      exhaustedScanBudget ||
+      hasEnoughConfidentMatches
+    ) {
       break;
+    }
   }
   return ranked;
 }

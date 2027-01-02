@@ -395,16 +395,21 @@ describe("searchDirectoryEntries", () => {
     for (const name of dirNames) {
       mkdirSync(path.join(wideRoot, name), { recursive: true });
     }
+    const childFiles: FilesystemEntry[] = Array.from({ length: 10 }, (_, index) => ({
+      name: `file-${index}.ts`,
+      kind: "file",
+    }));
+    const listings = new Map<string, FilesystemEntry[]>([
+      [wideRoot, dirNames.map((name) => ({ name, kind: "directory" }))],
+      ...dirNames.map((name): [string, FilesystemEntry[]] => [
+        path.join(wideRoot, name),
+        childFiles,
+      ]),
+    ]);
     const reads: string[] = [];
     const readDirectory: ReadDirectory = async (directory) => {
       reads.push(directory);
-      if (directory === wideRoot) {
-        return dirNames.map((name) => ({ name, kind: "directory" as const }));
-      }
-      return Array.from({ length: 10 }, (_, index) => ({
-        name: `file-${index}.ts`,
-        kind: "file" as const,
-      }));
+      return listings.get(directory) ?? [];
     };
 
     const entries = await searchDirectoryEntries({
