@@ -6077,6 +6077,7 @@ test("keeps non-root plugin ACP permission alive across parent turn end and canc
     notify(method: string, params?: unknown): void;
     request(method: string, params?: unknown): Promise<unknown>;
     respond(request: { id: string | number }, result: unknown): void;
+    close(): void;
   } | null = null;
   const registration = runAcpProvider({
     id: "child-perm-plugin",
@@ -6127,6 +6128,7 @@ test("keeps non-root plugin ACP permission alive across parent turn end and canc
             send({ jsonrpc: "2.0", id, method, params });
           }),
         respond: (request, result) => send({ jsonrpc: "2.0", id: request.id, result }),
+        close: () => controller.close(),
       };
       return {
         readable,
@@ -6186,6 +6188,20 @@ test("keeps non-root plugin ACP permission alive across parent turn end and canc
       outcome: { outcome: "selected", optionId: "allow-once" },
     });
     expect(manager.getPendingPermissions(agent.id)).toEqual([]);
+
+    // Unexpected transport disconnect clears a pending child permission in AgentManager too.
+    void agentPeer!.request("session/request_permission", {
+      sessionId: "child-acp",
+      toolCall: { toolCallId: "child-disconnect", title: "Child disconnect", status: "pending" },
+      options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+    });
+    await expect
+      .poll(() => manager.getPendingPermissions(agent.id).length, { timeout: 10_000 })
+      .toBe(1);
+    agentPeer!.close();
+    await expect
+      .poll(() => manager.getPendingPermissions(agent.id), { timeout: 10_000 })
+      .toEqual([]);
   } finally {
     await plugins.shutdown();
     await manager.flush();

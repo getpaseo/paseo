@@ -1829,10 +1829,10 @@ class AcpRuntime {
   }
 
   private dropForeignToolPermission(params: unknown): void {
-    if (!this.belongsToOtherSession(params)) return;
-    if (typeof params !== "object" || params === null) return;
-    const { sessionId, update } = params as { sessionId?: unknown; update?: unknown };
-    if (typeof sessionId !== "string" || typeof update !== "object" || update === null) return;
+    const sessionId = namedSessionId(params);
+    if (!sessionId || !this.nativeSessionId || sessionId === this.nativeSessionId) return;
+    const { update } = params as { update?: unknown };
+    if (typeof update !== "object" || update === null) return;
     const { sessionUpdate, toolCallId, status } = update as {
       sessionUpdate?: unknown;
       toolCallId?: unknown;
