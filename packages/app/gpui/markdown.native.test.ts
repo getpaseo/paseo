@@ -76,7 +76,19 @@ function pixelBounds(img: Raw, pred: PixelPredicate) {
   return scanPixels(img, pred).bounds;
 }
 
-function isNearColor(img: Raw, x: number, y: number, target: Rgb, tolerance: number): boolean {
+function isNearColor({
+  img,
+  x,
+  y,
+  target,
+  tolerance,
+}: {
+  img: Raw;
+  x: number;
+  y: number;
+  target: Rgb;
+  tolerance: number;
+}): boolean {
   const i = (y * img.width + x) * img.channels;
   return (
     Math.abs(img.data[i]! - target.r) <= tolerance &&
@@ -89,20 +101,24 @@ function isNearColor(img: Raw, x: number, y: number, target: Rgb, tolerance: num
  * Collects interior pixels matching `target` (excluding glyph and chip edges via
  * a 4-neighbor check) and clusters them into vertical rows separated by >4 px.
  */
-function findChipInteriorRows(
-  img: Raw,
-  target: Rgb,
-  tolerance: number,
-): Array<Array<{ x: number; y: number }>> {
+function findChipInteriorRows({
+  img,
+  target,
+  tolerance,
+}: {
+  img: Raw;
+  target: Rgb;
+  tolerance: number;
+}): Array<Array<{ x: number; y: number }>> {
   const rows: Array<Array<{ x: number; y: number }>> = [];
   for (let y = 1; y < img.height - 1; y++) {
     for (let x = 1; x < img.width - 1; x++) {
       if (
-        !isNearColor(img, x, y, target, tolerance) ||
-        !isNearColor(img, x - 1, y, target, tolerance) ||
-        !isNearColor(img, x + 1, y, target, tolerance) ||
-        !isNearColor(img, x, y - 1, target, tolerance) ||
-        !isNearColor(img, x, y + 1, target, tolerance)
+        !isNearColor({ img, x, y, target, tolerance }) ||
+        !isNearColor({ img, x: x - 1, y, target, tolerance }) ||
+        !isNearColor({ img, x: x + 1, y, target, tolerance }) ||
+        !isNearColor({ img, x, y: y - 1, target, tolerance }) ||
+        !isNearColor({ img, x, y: y + 1, target, tolerance })
       ) {
         continue;
       }
@@ -117,28 +133,39 @@ function findChipInteriorRows(
   return rows;
 }
 
-function blendedChipRatio(
-  img: Raw,
-  points: ReadonlyArray<{ x: number; y: number }>,
-  target: Rgb,
-  tolerance: number,
-): number {
+function blendedChipRatio({
+  img,
+  points,
+  target,
+  tolerance,
+}: {
+  img: Raw;
+  points: ReadonlyArray<{ x: number; y: number }>;
+  target: Rgb;
+  tolerance: number;
+}): number {
   let blended = 0;
   for (const pt of points) {
-    if (isNearColor(img, pt.x, pt.y, target, tolerance)) {
+    if (isNearColor({ img, x: pt.x, y: pt.y, target, tolerance })) {
       blended++;
     }
   }
   return blended / points.length;
 }
 
-async function dragAndWaitForChange(
-  tag: number,
-  before: Raw,
-  start: { x: number; y: number },
-  end: { x: number; y: number },
-  minChangedPixels: number,
-): Promise<void> {
+async function dragAndWaitForChange({
+  tag,
+  before,
+  start,
+  end,
+  minChangedPixels,
+}: {
+  tag: number;
+  before: Raw;
+  start: { x: number; y: number };
+  end: { x: number; y: number };
+  minChangedPixels: number;
+}): Promise<void> {
   await driver.request("mouseDown", start);
   try {
     await driver.request("mouseMove", end);
@@ -502,7 +529,13 @@ test.skipIf(!endpoint || !markdownFixture)(
 
     // Drag from the start of the heading to below the table's first column, outside the text.
     // The highlight follows the very first move, while the button is still held.
-    await dragAndWaitForChange(view.tag, before, at(2, 6), at(8, height + 40), 2000);
+    await dragAndWaitForChange({
+      tag: view.tag,
+      before,
+      start: at(2, 6),
+      end: at(8, height + 40),
+      minChangedPixels: 2000,
+    });
 
     const after = await captureRaw(view.tag);
     writeFileSync(path.join(directory, "02-after-drag.png"), after.bytes);
@@ -611,7 +644,7 @@ test.skipIf(!endpoint || !markdownFixture)(
     // Translucent selection rgba(255, 255, 255, 0.2) blended over #272a29 -> #525554.
     const selectedChipBg: Rgb = { r: 0x52, g: 0x55, b: 0x54 };
 
-    const rowClusters = findChipInteriorRows(before, chipBg, 6);
+    const rowClusters = findChipInteriorRows({ img: before, target: chipBg, tolerance: 6 });
     expect(
       rowClusters.length,
       "expected 5 inline-code chip rows (paragraph, heading, blockquote, link, table cell)",
@@ -622,13 +655,13 @@ test.skipIf(!endpoint || !markdownFixture)(
     ).toEqual([true, true, true, true, true]);
 
     // Drag across all 5 blocks starting on prose ("before ") before the link.
-    await dragAndWaitForChange(
-      view.tag,
+    await dragAndWaitForChange({
+      tag: view.tag,
       before,
-      { x: left + 2, y: top + 6 },
-      { x: left + width - 4, y: top + height - 4 },
-      2000,
-    );
+      start: { x: left + 2, y: top + 6 },
+      end: { x: left + width - 4, y: top + height - 4 },
+      minChangedPixels: 2000,
+    });
 
     const after = await captureRaw(view.tag);
     writeFileSync(path.join(directory, "07-inline-code-after.png"), after.bytes);
@@ -637,7 +670,12 @@ test.skipIf(!endpoint || !markdownFixture)(
     const surfaceNames = ["paragraph", "heading", "blockquote", "inline-code link", "table cell"];
     const ratios = rowClusters.map((cluster, idx) => ({
       surface: surfaceNames[idx]!,
-      ratio: blendedChipRatio(after, cluster, selectedChipBg, 10),
+      ratio: blendedChipRatio({
+        img: after,
+        points: cluster,
+        target: selectedChipBg,
+        tolerance: 10,
+      }),
     }));
     expect(
       ratios.filter(({ ratio }) => ratio < 0.9),
