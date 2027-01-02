@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import type { CSSProperties } from "react";
 import { I18nextProvider } from "react-i18next";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import type { DictationAudioInputDevice } from "@/audio";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
@@ -255,8 +255,8 @@ describe("DictationOverlay", () => {
         disconnectedPreferredDevice: null,
         switching: false,
         pendingDeviceId: null,
-        onOpen: vi.fn(),
-        onSelectDevice: vi.fn(),
+        onOpen: () => {},
+        onSelectDevice: () => {},
       };
       const view = renderOverlay("recording", false, frameStyle, chooser);
       const measure = () => ({
@@ -272,10 +272,14 @@ describe("DictationOverlay", () => {
       const insertButton = view.getByRole("button", { name: "Insert transcription" });
       const chooserRect = rect(chooserButton);
       const insertRect = rect(insertButton);
+      const sendRect = rect(view.getByRole("button", { name: "Insert transcription and send" }));
 
-      // Option B button sits 8px right of Cancel, 44px wide, and never overlaps timer/center.
-      expect(chooserRect.left - baseline.cancel.right).toBeCloseTo(8, 0);
-      expect(chooserRect.right - chooserRect.left).toBeCloseTo(44, 0);
+      expect(chooserRect.left - baseline.cancel.right).toBeCloseTo(8, 1);
+      expect(chooserRect.right - chooserRect.left).toBeCloseTo(36, 1);
+      // The buttons sit the same distance from every edge of the bar.
+      expect(baseline.cancel.left - baseline.bar.left).toBeCloseTo(19.5, 1);
+      expect(baseline.bar.right - sendRect.right).toBeCloseTo(19.5, 1);
+      expect(baseline.cancel.top - baseline.bar.top).toBeCloseTo(19.5, 1);
       expect(baseline.timer.left).toBeGreaterThan(chooserRect.right);
       expect(insertRect.left).toBeGreaterThan(baseline.timer.right);
 
@@ -293,8 +297,7 @@ describe("DictationOverlay", () => {
   );
 
   it("opens chooser menu, lists devices, shows connecting spinner, and shows disconnected saved headset with In use on phone mic", () => {
-    const onOpen = vi.fn();
-    const onSelectDevice = vi.fn();
+    const chosen: Array<string | null> = [];
     const chooser: DictationInputChooserProps = {
       devices: [PHONE_MIC, PIXEL_BUDS, WIRED_HEADSET, USB_MIC],
       activeDevice: PHONE_MIC,
@@ -302,22 +305,22 @@ describe("DictationOverlay", () => {
       disconnectedPreferredDevice: null,
       switching: false,
       pendingDeviceId: null,
-      onOpen,
-      onSelectDevice,
+      onOpen: () => pressed.push("open chooser"),
+      onSelectDevice: (deviceId) => chosen.push(deviceId),
     };
 
     const view = renderOverlay("recording", false, WIDE_FRAME, chooser);
     const trigger = view.getByRole("button", { name: "Select microphone (Phone microphone)" });
     fireEvent.click(trigger);
 
-    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(pressed).toEqual(["open chooser"]);
     expect(view.getByText("System default")).toBeTruthy();
     expect(view.getByText("Pixel Buds Pro 2")).toBeTruthy();
     expect(view.getByText("Wired headset")).toBeTruthy();
     expect(view.getByText("Shure MV7")).toBeTruthy();
 
     fireEvent.click(view.getByTestId(`dictation-input-option-${PIXEL_BUDS.id}`));
-    expect(onSelectDevice).toHaveBeenCalledWith(PIXEL_BUDS.id);
+    expect(chosen).toEqual([PIXEL_BUDS.id]);
 
     // Connecting state shows spinner inside the chooser button.
     view.change("recording", false, {
@@ -342,5 +345,29 @@ describe("DictationOverlay", () => {
     expect(view.getByText("In use")).toBeTruthy();
     expect(view.getByText("Disconnected")).toBeTruthy();
     expect(view.getByText("Pixel Buds Pro 2")).toBeTruthy();
+  });
+
+  it("names a USB microphone without a product name in the app's language", async () => {
+    onTestFinished(async () => {
+      await i18n.changeLanguage("en");
+    });
+    await i18n.changeLanguage("fr");
+    const unnamedUsb = { ...USB_MIC, id: "android:usb", name: "" };
+    const view = renderOverlay("recording", false, WIDE_FRAME, {
+      devices: [PHONE_MIC, unnamedUsb],
+      activeDevice: unnamedUsb,
+      preferredDeviceId: unnamedUsb.id,
+      disconnectedPreferredDevice: null,
+      switching: false,
+      pendingDeviceId: null,
+      onOpen: () => {},
+      onSelectDevice: () => {},
+    });
+
+    fireEvent.click(view.getByRole("button", { name: /Microphone USB/ }));
+
+    expect(view.getByTestId("dictation-input-option-android:usb").textContent).toContain(
+      "Microphone USB",
+    );
   });
 });

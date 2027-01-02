@@ -335,7 +335,7 @@ function DictationActions({
           </DictationButton>
         ) : null}
         {status.kind === "uploading" ? (
-          <DictationSpinner size="regular" />
+          <DictationSpinner />
         ) : (
           <DictationButton
             tone="solid"
@@ -388,15 +388,18 @@ const onAccentColorMapping = (theme: Theme) => ({
 });
 const onAccentIconMapping = (theme: Theme) => ({
   color: theme.colors.accentForeground,
-  size: theme.iconSize.lg,
+  size: theme.iconSize.md,
 });
 const accentIconMapping = (theme: Theme) => ({
   color: theme.colors.accent,
-  size: theme.iconSize.lg,
+  size: theme.iconSize.md,
 });
 const mutedIconMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
+
+/** As far from the sides of the bar as from its top and bottom. */
+const BAR_INSET = (FOOTER_HEIGHT - DICTATION_BUTTON_SIZE) / 2;
 
 const styles = StyleSheet.create((theme) => ({
   container: {
@@ -405,17 +408,17 @@ const styles = StyleSheet.create((theme) => ({
     width: "100%",
     height: FOOTER_HEIGHT,
     borderRadius: theme.borderRadius["2xl"],
-    paddingHorizontal: theme.spacing[4],
+    paddingHorizontal: BAR_INSET,
     backgroundColor: theme.colors.accent,
   },
-  // Mirrors `actions` (96pt) when input selection is supported so meter and timer stay centered
+  // Mirrors `actions` when input selection is supported so meter and timer stay centered
   // across every state without shifting when the chooser hides during upload or retry.
   leading: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "flex-start",
     gap: theme.spacing[2],
-    width: DICTATION_BUTTON_SIZE.regular * 2 + theme.spacing[2],
+    width: DICTATION_BUTTON_SIZE * 2 + theme.spacing[2],
   },
   center: {
     flex: 1,
@@ -429,6 +432,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     justifyContent: "flex-end",
     gap: theme.spacing[2],
-    width: DICTATION_BUTTON_SIZE.regular * 2 + theme.spacing[2],
+    width: DICTATION_BUTTON_SIZE * 2 + theme.spacing[2],
   },
 }));
