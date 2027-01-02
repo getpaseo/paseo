@@ -1674,6 +1674,42 @@ fn shared_lru_cache_reuses_layout_from_measure_to_prepaint_and_layers_highlights
     );
 }
 
+fn measure_and_fetch_cached(
+    source: &str,
+    tokens_json: &str,
+    tokens: &[crate::core::ResolvedToken],
+    style: &PromptTextStyle,
+    default_font: &str,
+    offered_w: f32,
+) -> (
+    react_native_gpui::host_component::MeasuredSize,
+    Arc<crate::text_core::LaidOutPrompt>,
+) {
+    let hash = crate::text_core::prompt_content_hash(source, tokens);
+    let mut prop_map = serde_json::Map::new();
+    prop_map.insert("source".to_string(), serde_json::json!(source));
+    prop_map.insert("tokensJson".to_string(), serde_json::json!(tokens_json));
+    prop_map.insert("fontFamily".to_string(), serde_json::json!(style.font_family));
+    prop_map.insert("fontSize".to_string(), serde_json::json!(style.font_size));
+    prop_map.insert("lineHeight".to_string(), serde_json::json!(style.line_height));
+    let props = PaseoPromptTextViewProps::from_json(&prop_map);
+    let constraint = react_native_gpui::host_component::MeasureConstraint {
+        min_width: 0.0,
+        min_height: 0.0,
+        max_width: offered_w,
+        max_height: f32::INFINITY,
+    };
+    let measured = <PromptTextView as PaseoPromptTextViewSpec>::measure(&props, &constraint)
+        .expect("PromptTextView::measure must return MeasuredSize");
+    let key = PromptLayoutKey::new(hash, Some(offered_w), style, default_font);
+    let cached = shared_layout_cache()
+        .lock()
+        .unwrap()
+        .get_verified(&key, source, tokens)
+        .expect("PromptTextView::measure must populate shared LRU cache");
+    (measured, cached)
+}
+
 #[gpui::test]
 fn measure_ceil_and_pill_shrink_wrap_reuse_cached_layout_at_1x_and_2x(
     cx: &mut TestAppContext,
@@ -1685,36 +1721,15 @@ fn measure_ceil_and_pill_shrink_wrap_reuse_cached_layout_at_1x_and_2x(
         ..Default::default()
     };
     let default_font = effective_default_font_family();
+    let offered_w = 772.0;
 
     // 1. Plain-text prompt under a wide offered width: Yoga shrinks to measured width rounded
     // to physical pixels (no forceCeil on NodeType::Default). Because `measure()` ceils to
     // integer DIPs, both 1x and 2x pixel-grid rounding preserve `width >= laid.width`, reuse
     // the exact cached Arc, and add zero extra wrap lines.
     let plain = "shrink-wrap-1x-2x alpha beta gamma delta epsilon zeta";
-    let plain_hash = crate::text_core::prompt_content_hash(plain, &[]);
-    let offered_w = 772.0;
-    let mut plain_map = serde_json::Map::new();
-    plain_map.insert("source".to_string(), serde_json::json!(plain));
-    plain_map.insert("tokensJson".to_string(), serde_json::json!("[]"));
-    plain_map.insert("fontFamily".to_string(), serde_json::json!(style.font_family));
-    plain_map.insert("fontSize".to_string(), serde_json::json!(style.font_size));
-    plain_map.insert("lineHeight".to_string(), serde_json::json!(style.line_height));
-    let plain_props = PaseoPromptTextViewProps::from_json(&plain_map);
-    let constraint = react_native_gpui::host_component::MeasureConstraint {
-        min_width: 0.0,
-        min_height: 0.0,
-        max_width: offered_w,
-        max_height: f32::INFINITY,
-    };
-    let plain_measured =
-        <PromptTextView as PaseoPromptTextViewSpec>::measure(&plain_props, &constraint)
-            .expect("measure plain prompt");
-    let plain_key = PromptLayoutKey::new(plain_hash, Some(offered_w), &style, &default_font);
-    let plain_arc = shared_layout_cache()
-        .lock()
-        .unwrap()
-        .get_verified(&plain_key, plain, &[])
-        .expect("cached plain prompt");
+    let (plain_measured, plain_arc) =
+        measure_and_fetch_cached(plain, "[]", &[], &style, &default_font, offered_w);
     assert_eq!(plain_measured.width, plain_arc.width.ceil().min(offered_w));
     assert!(plain_measured.width >= plain_arc.width);
 
@@ -1752,33 +1767,21 @@ fn measure_ceil_and_pill_shrink_wrap_reuse_cached_layout_at_1x_and_2x(
 
     // 2. Pill prompt wrapped under offered=772px where measured width < 772px and >= MAX_PILL_WIDTH
     // must also reuse the exact cached Arc in prepaint (no duplicate layout / double cache entry).
-    let pill_prompt = format!(
-        "/delegate shrink-wrap-pill {}",
-        "longword ".repeat(20)
-    );
+    let pill_prompt = format!("/delegate shrink-wrap-pill {}", "longword ".repeat(20));
     let pill_json = tokens_json_for(
         &pill_prompt,
         &[("delegate", "command", "/delegate", "/delegate", None)],
     );
     let pill_tokens = resolve_tokens_json(&pill_prompt, &pill_json);
-    let pill_hash = crate::text_core::prompt_content_hash(&pill_prompt, &pill_tokens);
-    let mut pill_map = serde_json::Map::new();
-    pill_map.insert("source".to_string(), serde_json::json!(pill_prompt));
-    pill_map.insert("tokensJson".to_string(), serde_json::json!(pill_json));
-    pill_map.insert("fontFamily".to_string(), serde_json::json!(style.font_family));
-    pill_map.insert("fontSize".to_string(), serde_json::json!(style.font_size));
-    pill_map.insert("lineHeight".to_string(), serde_json::json!(style.line_height));
-    let pill_props = PaseoPromptTextViewProps::from_json(&pill_map);
-    let pill_measured =
-        <PromptTextView as PaseoPromptTextViewSpec>::measure(&pill_props, &constraint)
-            .expect("measure pill prompt");
+    let (pill_measured, pill_arc) = measure_and_fetch_cached(
+        &pill_prompt,
+        &pill_json,
+        &pill_tokens,
+        &style,
+        &default_font,
+        offered_w,
+    );
     assert!(pill_measured.width >= MAX_PILL_WIDTH && pill_measured.width < offered_w);
-    let pill_key = PromptLayoutKey::new(pill_hash, Some(offered_w), &style, &default_font);
-    let pill_arc = shared_layout_cache()
-        .lock()
-        .unwrap()
-        .get_verified(&pill_key, &pill_prompt, &pill_tokens)
-        .expect("cached pill prompt");
 
     let pill_reg = Arc::new(PromptTextRegistry::default());
     let pill_reg_w = pill_reg.clone();

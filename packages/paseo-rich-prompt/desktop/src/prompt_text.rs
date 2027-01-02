@@ -124,6 +124,21 @@ impl PromptLayoutKey {
         }
     }
 
+    fn matches_inputs(
+        &self,
+        content_hash: u64,
+        wrap_width: Option<f32>,
+        style: &PromptTextStyle,
+        default_font: &str,
+    ) -> bool {
+        self.content_hash == content_hash
+            && self.width_bits == wrap_width.unwrap_or(0.0).to_bits()
+            && self.font_family == style.font_family
+            && self.default_font == default_font
+            && self.font_size_bits == style.effective_font_size().to_bits()
+            && self.line_height_bits == style.effective_line_height().to_bits()
+    }
+
     fn matches_typography(&self, other: &Self) -> bool {
         self.content_hash == other.content_hash
             && self.font_family == other.font_family
@@ -192,11 +207,11 @@ impl SharedPromptLayoutCache {
                     }
                     let offered = entry.key.wrap_width().unwrap_or(f32::INFINITY);
                     // `min_wrap_width` in `text_core` guarantees every unrefined pre-pill line end
-                    // and final line width is `<= entry.doc.width`. Guarding `MAX_PILL_WIDTH` keeps
-                    // `clamp_pill_max_width(req) == clamp_pill_max_width(offered)` bit-identical.
-                    (tokens.is_empty() || req >= crate::core::MAX_PILL_WIDTH)
-                        && entry.doc.width <= req
-                        && req <= offered
+                    // and final line width is `<= entry.doc.width`. Compare effective pill caps via
+                    // `clamp_pill_max_width` so `LaidOutRun::Pill.max_width` stays identical.
+                    let same_pill_cap = tokens.is_empty()
+                        || clamp_pill_max_width(req) == clamp_pill_max_width(offered);
+                    same_pill_cap && entry.doc.width <= req && req <= offered
                 })
             })?;
         let entry = self.entries.remove(pos)?;
@@ -1194,13 +1209,9 @@ fn copy_selection(selection: &SelectionState, tag: i32, doc: &LaidOutPrompt, cx:
 }
 
 pub(crate) struct CachedLayout {
+    key: PromptLayoutKey,
     source: Arc<str>,
     tokens: Arc<Vec<ResolvedToken>>,
-    width_bits: u32,
-    font_family: String,
-    default_font: String,
-    font_size_bits: u32,
-    line_height_bits: u32,
     highlights_json: Arc<str>,
     active_index: i32,
     doc: Arc<LaidOutPrompt>,
@@ -1272,21 +1283,18 @@ impl Element for PromptTextElement {
         let lh = self.style.effective_line_height();
         let default_font = effective_default_font_family();
         let wrap_width = normalize_wrap_width(Some(f32::from(bounds.size.width)));
-        let width_bits = wrap_width.unwrap_or(0.0).to_bits();
-        let font_size_bits = self.style.effective_font_size().to_bits();
-        let line_height_bits = lh.to_bits();
         let doc = {
             let cached = self.layout_cache.borrow();
             match cached.as_ref() {
-                // O(1) steady-state frame hit via Arc pointer identity + scalar checks;
-                // avoids SipHash and full-source memcmp on every repaint.
+                // O(1) steady-state frame hit via `PromptLayoutKey::matches_inputs` + Arc pointer
+                // identity; avoids String clones, SipHash, and full-source memcmp every repaint.
                 Some(entry)
-                    if entry.width_bits == width_bits
-                        && entry.font_size_bits == font_size_bits
-                        && entry.line_height_bits == line_height_bits
-                        && entry.font_family == self.style.font_family
-                        && entry.default_font == default_font
-                        && entry.active_index == self.active_index
+                    if entry.key.matches_inputs(
+                        self.content_hash,
+                        wrap_width,
+                        &self.style,
+                        &default_font,
+                    ) && entry.active_index == self.active_index
                         && Arc::ptr_eq(&entry.source, &self.source)
                         && Arc::ptr_eq(&entry.tokens, &self.tokens)
                         && (Arc::ptr_eq(&entry.highlights_json, &self.highlights_json)
@@ -1308,14 +1316,11 @@ impl Element for PromptTextElement {
                 wrap_width,
             );
             let laid = attach_highlights(&base, &self.highlights_json, self.active_index);
+            let key = PromptLayoutKey::new(self.content_hash, wrap_width, &self.style, &default_font);
             self.layout_cache.replace(Some(CachedLayout {
+                key,
                 source: self.source.clone(),
                 tokens: self.tokens.clone(),
-                width_bits,
-                font_family: self.style.font_family.clone(),
-                default_font,
-                font_size_bits,
-                line_height_bits,
                 highlights_json: self.highlights_json.clone(),
                 active_index: self.active_index,
                 doc: laid.clone(),
