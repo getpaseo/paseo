@@ -8104,6 +8104,7 @@ export class Session {
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
         providerSnapshotManager: this.providerSnapshotManager,
+        isDirectory: (path) => this.filesystem.isDirectory(path),
         allowsCwd: this.authorization.hasScope()
           ? (cwd) => this.scopeResolver.allowsRawPath(cwd)
           : undefined,
