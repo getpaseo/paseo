@@ -93,7 +93,8 @@ export function useSettings<Schema extends ZodType>(
     },
   };
   if (query.isPending) return { ...actions, status: "loading" };
-  if (query.isError) return { ...actions, status: "error", error: message(query.error) };
+  // A failed refetch keeps the last values, so a dropped connection cannot unmount an open form.
+  if (query.data === undefined) return { ...actions, status: "error", error: message(query.error) };
   if (query.data.status === "invalid") return { ...actions, ...query.data };
   const parsed = definition.schema.safeParse(query.data.values);
   if (!parsed.success)
