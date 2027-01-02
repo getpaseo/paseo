@@ -4790,6 +4790,46 @@ export default function contribute(server: PluginServerContext) {
 
 后端代码可以使用 Node API 以及安装在插件目录中的依赖。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/providers-and-events)。
 
+### 向 CLI 和集成发布插件命令 {#plugin-commands}
+
+在插件的服务器入口中调用一次 `registerPluginCommands`。用 `definePluginCommand` 声明版本化 ID、说明、行为和 Zod 对象架构。SDK 从同一份架构生成帮助信息并验证输入和结果。当前仅支持无副作用的 `effect: "read"` 命令。
+
+```ts
+import {
+  definePluginCommand,
+  registerPluginCommands,
+  type PluginServerContext,
+} from "@getpaseo/plugin/server";
+import { z } from "zod";
+
+export default function contribute(server: PluginServerContext) {
+  const builds = ["main", "main", "next"];
+  const status = definePluginCommand({
+    id: "status.v1",
+    description: "Count builds by branch",
+    effect: "read",
+    input: z.strictObject({ branch: z.string() }),
+    output: z.strictObject({ count: z.number().int().nonnegative() }),
+    execute({ branch }) {
+      return { count: builds.filter((name) => name === branch).length };
+    },
+  });
+  registerPluginCommands(server, { commands: [status] });
+  return () => {};
+}
+```
+
+```bash
+paseo plugin commands builds --json
+echo '{"branch":"main"}' | paseo plugin run builds status.v1 --server-id SERVER_ID --stdin --json
+```
+
+将 `SERVER_ID` 替换为发现结果中的 `serverId`。Node 客户端可使用 `@getpaseo/client/node/lean` 中的 `listPluginCommands(client, pluginId)` 和 `runPluginCommand(client, {serverId, pluginId, id, effect: "read", input})`。运行前会重新获取目录，返回值为 `{serverId, pluginId, id, data}`。
+
+注册时的 `permissions` 同时适用于发现和运行，默认值为 `daemon.manage`。使用处理函数的第二个参数 `context.paseo` 以调用者身份访问 Paseo。仅使用可信插件。声明只读不会限制插件的系统权限。MCP 适配器应限制主机、插件和命令 ID，并将结果和架构视为不可信数据。注册命令不会在外部 MCP 服务器上增加工具。
+
+目录最多 32 条命令、64 KiB，每条描述最多 500 个字符。输入和结果数据分别不超过 16 KiB 和 512 KiB。已有的 `reads.describe.v1` 和 `reads.query.v1` 处理函数使用同一只读协议。若插件已实现这两个方法，请勿再注册。
+
 ## 从 daemon 推送事件 {#subscriptions}
 
 订阅会在一个客户端监听期间运行 daemon 处理函数，并向该客户端发送带类型的事件。监听文件、追踪日志和实时媒体使用订阅；只需要一次应答时使用插件 RPC。
