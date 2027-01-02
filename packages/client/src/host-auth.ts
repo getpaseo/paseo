@@ -12,21 +12,24 @@ import {
 export interface HostAuth {
   /** This daemon's own signing key. */
   signingKey: DeviceKeypair;
-  /** The signing key the listener must hold. Without it, any listener that proves a key passes. */
-  listenerSigningKeyB64?: string;
+  /**
+   * Every signing key known for the listener. It must match them all, so none can hold two that
+   * differ. Without one, any listener that proves a key passes.
+   */
+  listenerSigningKeysB64?: readonly string[];
   /** Pairs with the listener. Sent only after the listener has proved its key. */
   pairing?: { token: string; serverId: string; label?: string };
 }
 
 /** What a client signs in with from the moment the listener has admitted it. */
 export function afterAdmission(hostAuth: HostAuth, listener: ProvedListener): HostAuth {
-  return { signingKey: hostAuth.signingKey, listenerSigningKeyB64: listener.signingKeyB64 };
+  return { signingKey: hostAuth.signingKey, listenerSigningKeysB64: [listener.signingKeyB64] };
 }
 
 /** What the dialer already knows about the listener, and holds its challenge against. */
 export interface ExpectedListener {
   serverId: string | null;
-  signingKeyB64: string | undefined;
+  signingKeysB64: readonly string[];
   /** Every X25519 key known for the listener: the one in the link, and the encrypted channel's. */
   x25519KeysB64: readonly (string | null | undefined)[];
 }
@@ -69,7 +72,7 @@ export function verifyListener(input: {
   if (expected.serverId && challenge.serverId !== expected.serverId) {
     throw new DaemonConnectionError("Daemon serverId mismatch", "DAEMON_IDENTITY_MISMATCH");
   }
-  if (expected.signingKeyB64 && proof.publicKeyB64 !== expected.signingKeyB64) {
+  if (expected.signingKeysB64.some((key) => key !== proof.publicKeyB64)) {
     throw hostKeyChanged();
   }
   const listener: ProvedListener = {
@@ -79,7 +82,8 @@ export function verifyListener(input: {
     dialerNonce: input.dialerNonce,
     listenerNonce: challenge.nonce,
   };
-  if (!holdsSigningKey(listener, input.dialerSigningKeyB64, proof.signatureB64)) {
+  const { dialerSigningKeyB64 } = input;
+  if (!holdsSigningKey({ listener, dialerSigningKeyB64, signatureB64: proof.signatureB64 })) {
     throw hostAuthUnsupported();
   }
   if (expected.x25519KeysB64.some((key) => key && key !== listener.x25519KeyB64)) {
@@ -90,7 +94,11 @@ export function verifyListener(input: {
 
 /** The `hello.proof` that signs this daemon in to a listener `verifyListener` accepted. */
 export function createHostProof(hostAuth: HostAuth, listener: ProvedListener): WSHelloProofMessage {
-  const transcript = transcriptFor("dialer", listener, hostAuth.signingKey.publicKeyB64);
+  const transcript = transcriptFor({
+    role: "dialer",
+    listener,
+    dialerSigningKeyB64: hostAuth.signingKey.publicKeyB64,
+  });
   return {
     type: "hello.proof",
     alg: "ed25519",
@@ -108,18 +116,19 @@ function hostKeyChanged(): DaemonConnectionError {
   );
 }
 
-function holdsSigningKey(
-  listener: ProvedListener,
-  dialerSigningKeyB64: string,
-  signatureB64: string,
-): boolean {
+function holdsSigningKey(input: {
+  listener: ProvedListener;
+  dialerSigningKeyB64: string;
+  signatureB64: string;
+}): boolean {
+  const { listener, dialerSigningKeyB64, signatureB64 } = input;
   const publicKey = decodeBase64ToExactBytes(listener.signingKeyB64, PUBLIC_KEY_BYTES);
   const signature = decodeBase64ToExactBytes(signatureB64, SIGNATURE_BYTES);
   if (!publicKey || !signature) return false;
   try {
     return ed25519.verify(
       signature,
-      transcriptFor("listener", listener, dialerSigningKeyB64),
+      transcriptFor({ role: "listener", listener, dialerSigningKeyB64 }),
       publicKey,
       { zip215: false },
     );
@@ -129,11 +138,12 @@ function holdsSigningKey(
   }
 }
 
-function transcriptFor(
-  role: "listener" | "dialer",
-  listener: ProvedListener,
-  dialerSigningKeyB64: string,
-): Uint8Array {
+function transcriptFor(input: {
+  role: "listener" | "dialer";
+  listener: ProvedListener;
+  dialerSigningKeyB64: string;
+}): Uint8Array {
+  const { role, listener, dialerSigningKeyB64 } = input;
   return buildHostAuthTranscript({
     role,
     serverId: listener.serverId,

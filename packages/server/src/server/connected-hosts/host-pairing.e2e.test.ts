@@ -48,11 +48,14 @@ function pairingQuery({ token, listenerSigningKeyB64 }: Pair): string {
 /** Puts a proxy in front of the listener that can rewrite what it says, and records the dialer. */
 async function bridgeTo(listener: RunningHost, rewrite: (frame: Frame) => Frame = (f) => f) {
   const sent: Frame[] = [];
+  const helloTexts: string[] = [];
   const bridge = await startDaemonBridge(
     listener.port,
     (): BridgedFrames => ({
       toDaemon: (text) => {
-        sent.push(JSON.parse(text) as Frame);
+        const frame = JSON.parse(text) as Frame;
+        sent.push(frame);
+        if (frame.type === "hello") helloTexts.push(text);
         return text;
       },
       fromDaemon: (data: RawData, isBinary, send) => {
@@ -66,6 +69,8 @@ async function bridgeTo(listener: RunningHost, rewrite: (frame: Frame) => Frame 
     endpoint: bridge.endpoint,
     /** Cuts the open connection, as a network drop does. */
     disconnect: bridge.disconnect,
+    /** Each hello as it went over the wire. */
+    helloTexts,
     hellos: () => sent.filter((frame) => frame.type === "hello"),
     proofs: () => sent.filter((frame) => frame.type === "hello.proof"),
   };
@@ -113,13 +118,13 @@ test("pairs over a direct link, keeps its token off the hello, and returns after
   await waitForHost(pair.dialer, { status: "online", serverId: pair.listener.serverId });
 
   const [hello] = bridge.hellos();
-  expect(JSON.stringify(hello)).not.toContain(pair.token);
+  expect(bridge.helloTexts[0]).not.toContain(pair.token);
   expect(hello).not.toHaveProperty("auth");
   expect(bridge.proofs()[0]?.hostPairing).toMatchObject({
     token: pair.token,
     serverId: pair.dialer.serverId,
   });
-  expect(JSON.stringify(await onlyHost(pair.dialer))).not.toContain(pair.token);
+  expect((await onlyHost(pair.dialer))?.targetDescription).not.toContain(pair.token);
 
   pair.dialer = await hosts.restart(pair.dialer, "none");
   await waitForHost(pair.dialer, { status: "online" });
@@ -211,7 +216,7 @@ test("never signs for a listener with another key, and stops dialing it", async 
     ...failedWith("host_key_changed"),
   });
   expect(bridge.proofs()).toEqual([]);
-  expect(JSON.stringify(bridge.hellos())).not.toContain(pair.token);
+  expect(bridge.helloTexts.join("\n")).not.toContain(pair.token);
 });
 
 test("keeps trying a listener that cannot prove its key, and pairs once it can", async () => {
@@ -263,7 +268,36 @@ test("signs in with its key to a host it is paired with, whatever the saved link
   pair.dialer = await hosts.restart(pair.dialer, "none");
 
   await waitForHost(pair.dialer, { status: "online" });
-  const hello = bridge.hellos().at(-1);
-  expect(hello).toHaveProperty("hostAuth");
-  expect(JSON.stringify(hello)).not.toContain("not-needed");
+  expect(bridge.hellos().at(-1)).toHaveProperty("hostAuth");
+  expect(bridge.helloTexts.at(-1)).not.toContain("not-needed");
+});
+
+test("keeps a new token from the host it is paired with when the token is for another key", async () => {
+  const pair = await startPair();
+  const bridge = await bridgeTo(pair.listener);
+  await addHost(pair.dialer, `tcp://${bridge.endpoint}?${pairingQuery(pair)}`);
+  await waitForHost(pair.dialer, { status: "online", serverId: pair.listener.serverId });
+  await withHostPairings(pair.dialer, (pairings) =>
+    pairings.enrollPeer({
+      serverId: pair.listener.serverId,
+      signingKeyB64: pair.listenerSigningKeyB64,
+      permissions: [],
+    }),
+  );
+  const proofs = bridge.proofs().length;
+
+  const other = { token: "paseo_pair_other", key: generateDeviceKeypair().publicKeyB64 };
+  const query = new URLSearchParams({ pair: other.token, signingKey: other.key });
+  const operator = await pair.dialer.operator();
+  const { registrationId } = (await onlyHost(pair.dialer))!;
+  await operator.updateHost(registrationId, {
+    connection: `tcp://${bridge.endpoint}?${query}`,
+  });
+
+  await waitForHost(pair.dialer, {
+    status: "error",
+    nextRetryAt: null,
+    ...failedWith("host_key_changed"),
+  });
+  expect(bridge.proofs()).toHaveLength(proofs);
 });

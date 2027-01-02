@@ -19,14 +19,14 @@ describe("how a link signs in as a host", () => {
   it("carries the link's token with this daemon's own identity", () => {
     expect(hostAuthOf(`?pair=token&${pin}`, dialer)).toEqual({
       signingKey: dialer.signingKey,
-      listenerSigningKeyB64: listenerKey,
+      listenerSigningKeysB64: [listenerKey],
       pairing: { token: "token", serverId: "srv_dialer", label: "Laptop" },
     });
   });
 
   it("accepts a token without a key to expect", () => {
     expect(hostAuthOf("?pair=token", dialer)).toMatchObject({
-      listenerSigningKeyB64: undefined,
+      listenerSigningKeysB64: [],
       pairing: { token: "token" },
     });
   });
@@ -36,9 +36,18 @@ describe("how a link signs in as a host", () => {
     for (const query of ["", "?password=unused", `?${pin}`]) {
       expect(hostAuthOf(query, paired)).toEqual({
         signingKey: dialer.signingKey,
-        listenerSigningKeyB64: pairedKey,
+        listenerSigningKeysB64: [pairedKey],
       });
     }
+  });
+
+  it("expects the paired key and the one in the link when the link has a token", () => {
+    const paired = { ...dialer, pairedSigningKeyB64: pairedKey };
+    expect(hostAuthOf(`?pair=token&${pin}`, paired)?.listenerSigningKeysB64).toEqual([
+      pairedKey,
+      listenerKey,
+    ]);
+    expect(hostAuthOf("?pair=token", paired)?.listenerSigningKeysB64).toEqual([pairedKey]);
   });
 
   it("is not used for a plain link to a host that is not paired", () => {

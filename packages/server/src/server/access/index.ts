@@ -347,7 +347,12 @@ export class AccessService {
     this.hostPairings = new HostPairings({
       signingKey: options.hostSigningKey,
       serverId: options.serverId,
-      store: new HostPairingStore(options.database, this.store, now, this.randomBytes),
+      store: new HostPairingStore({
+        database: options.database,
+        accounts: this.store,
+        now,
+        randomBytes: this.randomBytes,
+      }),
       onPaired: (accountId) => {
         this.emit({ kind: "account_created", accountId });
         this.emit({ kind: "accounts_changed" });
@@ -1457,7 +1462,8 @@ export class AccessService {
     caller: AccessCallerContext,
     credentialId: string,
   ): { credentialId: string; revoked: boolean } {
-    const credentialAccountId = this.store.getCredentialAccountId(credentialId);
+    const credential = this.store.getCredential(credentialId);
+    const credentialAccountId = credential?.accountId ?? null;
     if (managesAccess(caller)) {
       if (credentialAccountId !== null) {
         this.requireOwnerToTouchOwner(caller, credentialAccountId);
@@ -1470,7 +1476,11 @@ export class AccessService {
         permissions: ["access.manage"],
       });
     }
-    const { revoked, revokedHostAccountId } = this.store.revokeCredential(credentialId);
+    // A host has no other way in, so without its key its account and pairing go too.
+    const host = credential && this.hostPairings.bySigningKey(credential.publicKeyB64);
+    const revoked = host
+      ? this.store.revokeAccount(host.accountId)
+      : this.store.revokeCredential(credentialId);
     if (revoked) {
       this.emit({
         kind: "credential_revoked",
@@ -1480,8 +1490,8 @@ export class AccessService {
       });
       this.emit({ kind: "accounts_changed" });
     }
-    if (revokedHostAccountId) {
-      void this.finishAccountRevocation(revokedHostAccountId, callerIdentityOf(caller));
+    if (host && revoked) {
+      void this.finishAccountRevocation(host.accountId, callerIdentityOf(caller));
     }
     return { credentialId, revoked };
   }

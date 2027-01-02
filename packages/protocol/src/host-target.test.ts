@@ -179,23 +179,26 @@ describe("host pairing links", () => {
   const offer = { v: 2, serverId: "srv_host", daemonPublicKeyB64: "pk_test", relay };
   const offerUrl = (payload: object) =>
     `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+  const pairingFields = new Set(["pair", "signingKeyB64"]);
+  /** Where a link leads and how it is shown, without the pairing it carries. */
+  const destinationOf = (link: string): unknown =>
+    JSON.parse(JSON.stringify(parseHostTarget(link)), (key, value) =>
+      pairingFields.has(key) ? undefined : value,
+    );
 
   test.each([
-    `tcp://example.com:6767?ssl=true&${pinned}`,
-    `ws://example.com:6767/ws?${pinned}`,
-    `wss://example.com/custom?${pinned}`,
-    `ssh://deploy@build-box?daemonPort=7777&${pinned}`,
-    `relay://relay.paseo.sh:443/srv_host?key=pk_test&ssl=true&${pinned}`,
-    offerUrl({ ...offer, pair, signingKeyB64 }),
-  ])("%s yields the token and the key pin, and shows neither", (connection) => {
-    const target = parseHostTarget(connection);
-    expect(target).toMatchObject({ pair, signingKeyB64 });
-    expect(target.description).not.toContain(pair);
-    expect(target.description).not.toContain("signingKey");
-    if (target.kind === "socket") {
-      expect(target.url).not.toContain(pair);
-      expect(target.url).not.toContain("signingKey");
-    }
+    [`tcp://example.com:6767?ssl=true&${pinned}`, "tcp://example.com:6767?ssl=true"],
+    [`ws://example.com:6767/ws?${pinned}`, "ws://example.com:6767/ws"],
+    [`wss://example.com/custom?${pinned}`, "wss://example.com/custom"],
+    [`ssh://deploy@build-box?daemonPort=7777&${pinned}`, "ssh://deploy@build-box?daemonPort=7777"],
+    [
+      `relay://relay.paseo.sh:443/srv_host?key=pk_test&ssl=true&${pinned}`,
+      "relay://relay.paseo.sh:443/srv_host?key=pk_test&ssl=true",
+    ],
+    [offerUrl({ ...offer, pair, signingKeyB64 }), offerUrl(offer)],
+  ])("%s yields the token and the key pin, and leads where %s does", (link, plainLink) => {
+    expect(parseHostTarget(link)).toMatchObject({ pair, signingKeyB64 });
+    expect(destinationOf(link)).toEqual(destinationOf(plainLink));
   });
 
   test.each(["tcp://example.com:6767", "ws://example.com/ws", "ssh://build-box"])(
@@ -246,20 +249,11 @@ describe("host pairing links", () => {
     offerUrl({ ...offer, pair }),
     offerUrl({ ...offer, minimumSecurityMode: "protected", pair, signingKeyB64 }),
   ])("%s keeps its destination once paired, pinned and without the token", (link) => {
-    const { pair: _spent, ...before } = parseHostTarget(link);
     const kept = pinPairedHostLink(link, signingKeyB64);
     expect(kept).not.toContain(pair);
-    const after = parseHostTarget(kept);
-    expect(after).toMatchObject({ kind: before.kind, signingKeyB64 });
-    expect(after).not.toHaveProperty("pair");
-    expect(after.description).toBe(before.description);
-    expect(after.password).toBe(before.password);
-    if (before.kind === "socket" && after.kind === "socket") {
-      expect(after.url).toBe(before.url);
-      expect(after.offer?.daemonPublicKeyB64).toBe(before.offer?.daemonPublicKeyB64);
-      expect(after.offer?.minimumSecurityMode).toBe(before.offer?.minimumSecurityMode);
-    }
-    if (before.kind === "ssh" && after.kind === "ssh") expect(after.ssh).toEqual(before.ssh);
+    expect(parseHostTarget(kept)).toMatchObject({ signingKeyB64 });
+    expect(parseHostTarget(kept)).not.toHaveProperty("pair");
+    expect(destinationOf(kept)).toEqual(destinationOf(link));
   });
 
   test.each(["example.com:6767", "unix:///tmp/paseo.sock", "tcp://example.com:6767?password=x"])(

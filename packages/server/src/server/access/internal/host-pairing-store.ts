@@ -6,7 +6,6 @@ import {
   InviteRollbackError,
   hasExpired,
   parsePermissionsJson,
-  requireIssuerMayGrant,
   type AccessStore,
 } from "./store.js";
 
@@ -62,6 +61,7 @@ interface PairingRow {
 }
 
 interface TokenRow {
+  seq: number;
   id: string;
   name: string | null;
   local_permissions_json: string | null;
@@ -78,7 +78,7 @@ const SELECT_PAIRINGS =
   "SELECT id, peer_server_id, peer_signing_key_b64, account_id, label, paired_by_token_id, created_at FROM host_pairings";
 
 const SELECT_TOKENS =
-  "SELECT id, name, local_permissions_json, reusable, uses_count, expires_at, created_by_account_id, created_at, consumed_at, revoked_at FROM host_pairing_tokens";
+  "SELECT seq, id, name, local_permissions_json, reusable, uses_count, expires_at, created_by_account_id, created_at, consumed_at, revoked_at FROM host_pairing_tokens";
 
 const HOST_CLIENT_TYPE = "host";
 
@@ -94,7 +94,7 @@ function toPairing(row: PairingRow): HostPairing {
   };
 }
 
-function toToken(row: TokenRow): HostPairingToken {
+function toToken(row: Omit<TokenRow, "seq">): HostPairingToken {
   return {
     id: row.id,
     name: row.name,
@@ -125,13 +125,27 @@ function requireUsableToken(row: TokenRow, nowMs: number): void {
   }
 }
 
+export interface HostPairingStoreOptions {
+  database: DaemonDatabase;
+  /** Keeps the account and key of each paired host. */
+  accounts: AccessStore;
+  now: () => Date;
+  randomBytes: (size: number) => Buffer;
+}
+
 export class HostPairingStore {
-  constructor(
-    private readonly database: DaemonDatabase,
-    private readonly accounts: AccessStore,
-    private readonly now: () => Date,
-    private readonly randomBytes: (size: number) => Buffer,
-  ) {}
+  private readonly database: DaemonDatabase;
+  private readonly accounts: AccessStore;
+  private readonly now: () => Date;
+  private readonly randomBytes: (size: number) => Buffer;
+
+  constructor({ database, accounts, now, randomBytes }: HostPairingStoreOptions) {
+    this.database = database;
+    this.accounts = accounts;
+    this.now = now;
+    this.randomBytes = randomBytes;
+    accounts.onAccountRevokedInTx((sql, revoked) => this.forgetAccountInTx(sql, revoked));
+  }
 
   byServerId(serverId: string): HostPairing | null {
     return this.findPairing("peer_server_id", serverId);
@@ -139,6 +153,10 @@ export class HostPairingStore {
 
   byAccount(accountId: string): HostPairing | null {
     return this.findPairing("account_id", accountId);
+  }
+
+  bySigningKey(signingKeyB64: string): HostPairing | null {
+    return this.findPairing("peer_signing_key_b64", signingKeyB64);
   }
 
   private findPairing(
@@ -155,6 +173,27 @@ export class HostPairingStore {
     return this.database.write(
       (sql) => this.findPaired(peer) ?? this.insertPairingInTx(sql, { ...peer, tokenId: null }),
     );
+  }
+
+  /** An account takes its pairing with it, and the tokens it issued. */
+  private forgetAccountInTx(
+    sql: WriteSql,
+    { accountId, nowIso }: { accountId: string; nowIso: string },
+  ): void {
+    sql.run(
+      "UPDATE host_pairing_tokens SET revoked_at = ? WHERE created_by_account_id = ? AND revoked_at IS NULL",
+      nowIso,
+      accountId,
+    );
+    const pairing = this.byAccount(accountId);
+    if (!pairing) return;
+    sql.run(
+      "INSERT INTO host_removals (peer_signing_key_b64, last_token_seq) " +
+        "SELECT ?, COALESCE(MAX(seq), 0) FROM host_pairing_tokens WHERE true " +
+        "ON CONFLICT (peer_signing_key_b64) DO UPDATE SET last_token_seq = excluded.last_token_seq",
+      pairing.signingKeyB64,
+    );
+    sql.run("DELETE FROM host_pairings WHERE id = ?", pairing.id);
   }
 
   /** The pairing goes with its account. Returns the account, or `null` when nothing was paired. */
@@ -176,7 +215,7 @@ export class HostPairingStore {
   }): { pairingToken: HostPairingToken; token: string } {
     const now = this.now();
     const token = `paseo_pair_${this.randomBytes(24).toString("base64url")}`;
-    const row: TokenRow = {
+    const row: Omit<TokenRow, "seq"> = {
       id: `pair_${this.randomBytes(8).toString("hex")}`,
       name: input.name,
       local_permissions_json:
@@ -212,7 +251,7 @@ export class HostPairingStore {
     return this.database
       .read((sql) =>
         sql.all<TokenRow>(
-          `${SELECT_TOKENS} WHERE consumed_at IS NULL AND revoked_at IS NULL ORDER BY rowid`,
+          `${SELECT_TOKENS} WHERE consumed_at IS NULL AND revoked_at IS NULL ORDER BY seq`,
         ),
       )
       .filter((row) => row.expires_at === null || !hasExpired(row.expires_at, nowMs))
@@ -232,11 +271,10 @@ export class HostPairingStore {
   }
 
   redeemToken(input: HostPeer & { token: string }): HostTokenRedemption {
-    const { token, ...peer } = input;
     try {
       return this.database.write((sql) => ({
         kind: "paired",
-        ...this.redeemTokenInTx(sql, peer, sha256Hex(token)),
+        ...this.redeemTokenInTx(sql, input),
       }));
     } catch (error) {
       if (error instanceof InviteRollbackError) {
@@ -249,14 +287,13 @@ export class HostPairingStore {
     }
   }
 
-  private redeemTokenInTx(sql: WriteSql, peer: HostPeer, tokenHash: string): HostEnrollment {
-    const row = sql.get<TokenRow>(`${SELECT_TOKENS} WHERE token_hash = ?`, tokenHash);
+  private redeemTokenInTx(
+    sql: WriteSql,
+    { token, ...peer }: HostPeer & { token: string },
+  ): HostEnrollment {
+    const row = sql.get<TokenRow>(`${SELECT_TOKENS} WHERE token_hash = ?`, sha256Hex(token));
     if (!row) {
-      const isInvitation = sql.get(
-        "SELECT id FROM pairing_invitations WHERE token_hash = ?",
-        tokenHash,
-      );
-      throw isInvitation
+      throw this.accounts.isInvitationToken(token)
         ? new InviteRollbackError("wrong_invite_kind", "This invite is for a person, not a host")
         : new InviteRollbackError("invalid_invite", "Pairing token is invalid");
     }
@@ -265,11 +302,12 @@ export class HostPairingStore {
     if (paired) return paired;
 
     // A removed host redials with the token it was paired by. That must not let it back in, and it
-    // must hear that it was removed, not that its token is spent.
+    // must hear that it was removed, not that its token is spent. Times cannot tell which came
+    // first, as a clock can move back.
     const removed = sql.get(
-      "SELECT id FROM device_credentials WHERE public_key_b64 = ? AND revoked_at > ?",
+      "SELECT 1 FROM host_removals WHERE peer_signing_key_b64 = ? AND last_token_seq >= ?",
       peer.signingKeyB64,
-      row.created_at,
+      row.seq,
     );
     if (removed) {
       throw new InviteRollbackError(
@@ -282,7 +320,7 @@ export class HostPairingStore {
     if (permissions === null) {
       throw new InviteRollbackError("auth_required", "Nobody has chosen this host's access yet");
     }
-    requireIssuerMayGrant(sql, row.created_by_account_id, permissions);
+    this.accounts.requireIssuerMayGrant(row.created_by_account_id, permissions);
     const enrollment = this.insertPairingInTx(sql, {
       ...peer,
       permissions,
@@ -298,9 +336,7 @@ export class HostPairingStore {
 
   /** The same host under the same key. Either one without the other belongs to another host. */
   private findPaired(peer: HostPeer): HostEnrollment | null {
-    const pairing =
-      this.byServerId(peer.serverId) ??
-      this.findPairing("peer_signing_key_b64", peer.signingKeyB64);
+    const pairing = this.byServerId(peer.serverId) ?? this.bySigningKey(peer.signingKeyB64);
     if (!pairing) return null;
     if (pairing.serverId !== peer.serverId || pairing.signingKeyB64 !== peer.signingKeyB64) {
       throw new AccessError(
@@ -316,33 +352,21 @@ export class HostPairingStore {
     peer: HostPeer & { permissions: readonly DaemonPermission[]; tokenId: string | null },
   ): HostEnrollment {
     const label = peer.label?.trim() || peer.serverId;
-    const nowIso = this.now().toISOString();
     // A revoked account stays in the table, so a host that comes back gets a new one.
-    const account = this.accounts.insertAccountInTx(sql, {
-      service: true,
+    const accountId = this.accounts.createServiceAccount({
       label,
       permissions: [...new Set(peer.permissions)],
-      metadata: {},
-      nowIso,
-    });
-    this.accounts.upsertDeviceCredentialInTx(sql, {
-      accountId: account.id,
-      alg: "ed25519",
       publicKeyB64: peer.signingKeyB64,
-      label,
       clientType: HOST_CLIENT_TYPE,
-      nowIso,
-      allowReassignAccount: false,
-      expiry: "clear",
     });
     const row: PairingRow = {
       id: `hpair_${this.randomBytes(8).toString("hex")}`,
       peer_server_id: peer.serverId,
       peer_signing_key_b64: peer.signingKeyB64,
-      account_id: account.id,
+      account_id: accountId,
       label,
       paired_by_token_id: peer.tokenId,
-      created_at: nowIso,
+      created_at: this.now().toISOString(),
     };
     sql.run(
       "INSERT INTO host_pairings (id, peer_server_id, peer_signing_key_b64, account_id, label, paired_by_token_id, created_at) " +

@@ -9920,7 +9920,7 @@ export class DaemonClientCore {
         challenge,
         expected: {
           serverId: this.resolvePinnedServerId(),
-          signingKeyB64: hostAuth.listenerSigningKeyB64,
+          signingKeysB64: hostAuth.listenerSigningKeysB64 ?? [],
           x25519KeysB64: [this.resolvePinnedDaemonPublicKeyB64(), this.transport?.peerPublicKeyB64],
         },
         dialerNonce: handshake.nonce,

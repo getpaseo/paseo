@@ -65,7 +65,11 @@ describe("a host signing in on an open host", () => {
     const { key } = await pairHost(host);
     const hostAuth = { serverId: "srv_dialer" };
     const proofs: Record<string, unknown>[] = [];
-    await host.admissionOutcome("direct", { key, hostAuth, onProof: (p) => proofs.push(p) });
+    const original = { key, hostAuth, onProof: (p: Record<string, unknown>) => proofs.push(p) };
+    expect(await host.admissionOutcome("direct", original)).toBe(
+      "srv_dialer permissions() + device credential",
+    );
+    expect(proofs).toHaveLength(1);
 
     expect(
       await host.admissionOutcome("direct", { key, hostAuth, recordedProof: proofs[0] }),

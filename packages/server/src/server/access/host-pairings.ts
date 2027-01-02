@@ -45,6 +45,10 @@ export class HostPairings {
     return this.options.store.byAccount(accountId);
   }
 
+  bySigningKey(signingKeyB64: string): HostPairing | null {
+    return this.options.store.bySigningKey(signingKeyB64);
+  }
+
   /** Pairs with a host whose key is known already. The same host and key again changes nothing. */
   enrollPeer(peer: HostPeer & { permissions: readonly DaemonPermission[] }): HostPairing {
     if (this.isSelf(peer)) {

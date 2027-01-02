@@ -287,25 +287,6 @@ function toPolicy(row: PolicyRow): AccessPolicy {
   };
 }
 
-/** An invitation carries its issuer's authority, so it dies when the issuer loses it. */
-export function requireIssuerMayGrant(
-  sql: ReadSql,
-  issuerId: string,
-  granted: readonly DaemonPermission[],
-): void {
-  const issuer = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, issuerId);
-  const held = issuer && issuer.revoked_at === null ? resolveAccountPermissions(issuer) : [];
-  if (
-    !held.includes("access.manage") ||
-    !granted.every((permission) => held.includes(permission))
-  ) {
-    throw new InviteRollbackError(
-      "invalid_invite",
-      "Invite issuer is no longer authorized to grant this access",
-    );
-  }
-}
-
 export class InviteRollbackError extends Error {
   constructor(
     readonly reason: KnownHelloRejectedReason,
@@ -349,7 +330,15 @@ function checkInvitationEligibility<Row extends { consumed_at: string | null; ex
   return { ok: true, row };
 }
 
+/** Keeps what another store records about an account in step with the account's revocation. */
+type AccountRevocationCleanup = (
+  sql: WriteSql,
+  revoked: { accountId: string; nowIso: string },
+) => void;
+
 export class AccessStore {
+  private readonly revocationCleanups: AccountRevocationCleanup[] = [];
+
   constructor(
     private readonly database: DaemonDatabase,
     private readonly now: () => Date,
@@ -697,24 +686,24 @@ export class AccessStore {
         accountId,
         accountId,
       );
-      sql.run(
-        "UPDATE host_pairing_tokens SET revoked_at = ? WHERE created_by_account_id = ? AND revoked_at IS NULL",
-        nowIso,
-        accountId,
-      );
-      sql.run("DELETE FROM host_pairings WHERE account_id = ?", accountId);
+      for (const cleanUp of this.revocationCleanups) cleanUp(sql, { accountId, nowIso });
       return true;
     });
   }
 
-  getCredentialAccountId(credentialId: string): string | null {
-    return this.database.read(
-      (sql) =>
-        sql.get<{ account_id: string }>(
-          "SELECT account_id FROM device_credentials WHERE id = ?",
-          credentialId,
-        )?.account_id ?? null,
+  /** Runs in the transaction that revokes an account, for records kept about it elsewhere. */
+  onAccountRevokedInTx(cleanUp: AccountRevocationCleanup): void {
+    this.revocationCleanups.push(cleanUp);
+  }
+
+  getCredential(credentialId: string): { accountId: string; publicKeyB64: string } | null {
+    const row = this.database.read((sql) =>
+      sql.get<{ account_id: string; public_key_b64: string }>(
+        "SELECT account_id, public_key_b64 FROM device_credentials WHERE id = ?",
+        credentialId,
+      ),
     );
+    return row ? { accountId: row.account_id, publicKeyB64: row.public_key_b64 } : null;
   }
 
   getAccountIdByPublicKey(publicKeyB64: string): string | null {
@@ -727,8 +716,7 @@ export class AccessStore {
     );
   }
 
-  /** A host has no other way in, so without its credential its account and pairing go too. */
-  revokeCredential(credentialId: string): { revoked: boolean; revokedHostAccountId?: string } {
+  revokeCredential(credentialId: string): boolean {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
       const result = sql.run(
@@ -736,14 +724,64 @@ export class AccessStore {
         nowIso,
         credentialId,
       );
-      if (result.changes === 0) return { revoked: false };
-      const host = sql.get<{ account_id: string }>(
-        "SELECT p.account_id FROM host_pairings p JOIN device_credentials c " +
-          "ON c.account_id = p.account_id AND c.public_key_b64 = p.peer_signing_key_b64 WHERE c.id = ?",
-        credentialId,
+      return result.changes > 0;
+    });
+  }
+
+  /** An invitation carries its issuer's authority, so it dies when the issuer loses it. */
+  requireIssuerMayGrant(issuerId: string, granted: readonly DaemonPermission[]): void {
+    const issuer = this.database.read((sql) =>
+      sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, issuerId),
+    );
+    const held = issuer && issuer.revoked_at === null ? resolveAccountPermissions(issuer) : [];
+    if (
+      !held.includes("access.manage") ||
+      !granted.every((permission) => held.includes(permission))
+    ) {
+      throw new InviteRollbackError(
+        "invalid_invite",
+        "Invite issuer is no longer authorized to grant this access",
       );
-      if (host) this.revokeAccount(host.account_id);
-      return { revoked: true, revokedHostAccountId: host?.account_id };
+    }
+  }
+
+  /** Whether the token is a person's invitation, used or not. */
+  isInvitationToken(token: string): boolean {
+    return this.database.read(
+      (sql) =>
+        sql.get("SELECT id FROM pairing_invitations WHERE token_hash = ?", sha256Hex(token)) !==
+        undefined,
+    );
+  }
+
+  /** Creates a service account that one key signs in to. Returns its ID. */
+  createServiceAccount(input: {
+    label: string;
+    permissions: readonly DaemonPermission[];
+    publicKeyB64: string;
+    clientType: string;
+  }): string {
+    const { label, permissions, publicKeyB64, clientType } = input;
+    const nowIso = this.now().toISOString();
+    return this.database.write((sql) => {
+      const account = this.insertAccountInTx(sql, {
+        service: true,
+        label,
+        permissions,
+        metadata: {},
+        nowIso,
+      });
+      this.upsertDeviceCredentialInTx(sql, {
+        accountId: account.id,
+        alg: "ed25519",
+        publicKeyB64,
+        label,
+        clientType,
+        nowIso,
+        allowReassignAccount: false,
+        expiry: "clear",
+      });
+      return account.id;
     });
   }
 
@@ -942,7 +980,7 @@ export class AccessStore {
     });
   }
 
-  insertAccountInTx(
+  private insertAccountInTx(
     sql: WriteSql,
     input: {
       service: boolean;
@@ -1137,8 +1175,7 @@ export class AccessStore {
           if (accountRow.revoked_at !== null) {
             throw new InviteRollbackError("account_revoked", "Target account has been revoked");
           }
-          requireIssuerMayGrant(
-            sql,
+          this.requireIssuerMayGrant(
             invitation.created_by_account_id,
             resolveAccountPermissions(accountRow),
           );
@@ -1148,7 +1185,7 @@ export class AccessStore {
           if (permissions.length === 0) {
             throw new InviteRollbackError("invalid_invite", "Invite has no valid permissions");
           }
-          requireIssuerMayGrant(sql, invitation.created_by_account_id, permissions);
+          this.requireIssuerMayGrant(invitation.created_by_account_id, permissions);
           accountRow = this.insertAccountInTx(sql, {
             service: false,
             label,
@@ -1204,7 +1241,7 @@ export class AccessStore {
       .map(toInvitationSummary);
   }
 
-  upsertDeviceCredentialInTx(
+  private upsertDeviceCredentialInTx(
     sql: WriteSql,
     input: {
       accountId: string;

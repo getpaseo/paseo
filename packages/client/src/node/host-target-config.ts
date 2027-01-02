@@ -58,12 +58,15 @@ export function resolveHostClientConfig(
 
 /** How a link is signed in to as a host, or `undefined` when it is not one between two hosts. */
 function resolveHostAuth(link: HostPairingLink, dialer?: DialingHost): HostAuth | undefined {
-  const listenerSigningKeyB64 = dialer?.pairedSigningKeyB64 ?? link.signingKeyB64;
-  if (!link.pair && !listenerSigningKeyB64) return undefined;
+  const paired = dialer?.pairedSigningKeyB64;
+  // A token is meant for the key its link names. Without one, a paired host's key outlives the link.
+  const keys = link.pair ? [paired, link.signingKeyB64] : [paired ?? link.signingKeyB64];
+  const listenerSigningKeysB64 = keys.filter((key) => key !== undefined);
+  if (!link.pair && listenerSigningKeysB64.length === 0) return undefined;
   if (!dialer) throw new Error("This link pairs two hosts. A client cannot sign in with it.");
   return {
     signingKey: dialer.signingKey,
-    listenerSigningKeyB64,
+    listenerSigningKeysB64,
     ...(link.pair
       ? {
           pairing: {

@@ -89,8 +89,10 @@ CREATE TABLE host_pairings (
 
 -- local_permissions_json: NULL waits for someone to choose, and '[]' grants nothing.
 -- expires_at: NULL never expires.
+-- seq: the order tokens were issued in.
 CREATE TABLE host_pairing_tokens (
-  id TEXT PRIMARY KEY,
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
   token_hash TEXT NOT NULL UNIQUE,
   name TEXT,
   local_permissions_json TEXT,
@@ -101,6 +103,12 @@ CREATE TABLE host_pairing_tokens (
   created_at TEXT NOT NULL,
   consumed_at TEXT,
   revoked_at TEXT
+);
+
+-- A removed host cannot use the tokens issued up to then.
+CREATE TABLE host_removals (
+  peer_signing_key_b64 TEXT PRIMARY KEY,
+  last_token_seq INTEGER NOT NULL
 );
 `;
 

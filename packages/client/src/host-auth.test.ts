@@ -46,6 +46,7 @@ function createListener(
   const x25519KeyB64 = randomKeyB64();
   const dials: { headers?: Record<string, string>; protocols?: string[] }[] = [];
   const sent: Frame[] = [];
+  const sentTexts: string[] = [];
 
   const serverInfo = {
     type: "session",
@@ -129,6 +130,7 @@ function createListener(
       },
       close,
       send(data) {
+        sentTexts.push(String(data));
         const frame = JSON.parse(String(data)) as Frame;
         sent.push(frame);
         if (frame.type === "hello.proof") {
@@ -159,6 +161,8 @@ function createListener(
     },
     transportFactory,
     dials,
+    /** Every frame as it went over the wire. */
+    sentTexts,
     hellos: () => sent.filter((frame) => frame.type === "hello"),
     proofs: () => sent.filter((frame) => frame.type === "hello.proof"),
   };
@@ -181,7 +185,7 @@ describe("host link sign-in", () => {
       reconnect: { enabled: true, baseDelayMs: 60_000, maxDelayMs: 60_000 },
       hostAuth: {
         signingKey: generateDeviceKeypair(),
-        listenerSigningKeyB64: listener.signingKey.publicKeyB64,
+        listenerSigningKeysB64: [listener.signingKey.publicKeyB64],
       },
       ...config,
     });
@@ -203,7 +207,7 @@ describe("host link sign-in", () => {
     const { connected } = dial(listener, {
       hostAuth: {
         signingKey,
-        listenerSigningKeyB64: listener.signingKey.publicKeyB64,
+        listenerSigningKeysB64: [listener.signingKey.publicKeyB64],
         pairing: { token: "paseo_pair_secret", serverId: "srv_dialer", label: "Laptop" },
       },
     });
@@ -212,7 +216,7 @@ describe("host link sign-in", () => {
     const [hello] = listener.hellos();
     const [proof] = listener.proofs();
     expect(hello?.device).toMatchObject({ alg: "ed25519", publicKeyB64: signingKey.publicKeyB64 });
-    expect(JSON.stringify(hello)).not.toContain("paseo_pair_secret");
+    expect(listener.sentTexts[0]).not.toContain("paseo_pair_secret");
     expect(proof?.hostPairing).toEqual({
       token: "paseo_pair_secret",
       serverId: "srv_dialer",
@@ -329,7 +333,7 @@ describe("host link sign-in", () => {
     const { disconnected } = dial(listener, {
       hostAuth: {
         signingKey: generateDeviceKeypair(),
-        listenerSigningKeyB64: generateDeviceKeypair().publicKeyB64,
+        listenerSigningKeysB64: [generateDeviceKeypair().publicKeyB64],
       },
     });
     const state = await disconnected;

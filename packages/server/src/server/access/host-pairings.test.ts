@@ -2,7 +2,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { generateDeviceKeypair, type DeviceKeypair } from "@getpaseo/client/node";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { buildHostAuthTranscript } from "@getpaseo/protocol/device-auth-transcript";
-import type { WSHelloMessage } from "@getpaseo/protocol/messages";
+import type { AccessAccountEntry, WSHelloMessage } from "@getpaseo/protocol/messages";
 import pino from "pino";
 import { afterEach, describe, expect, test } from "vitest";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
@@ -257,28 +257,30 @@ describe("removing a host", () => {
     });
   });
 
-  test.each(["account", "credential"] as const)(
-    "happens too when its %s is revoked",
-    async (revoked) => {
-      const host = await createHost();
-      const dialer = createDialer();
-      const { accountId } = host.pairings.enrollPeer({
-        serverId: dialer.serverId,
-        signingKeyB64: dialer.key.publicKeyB64,
-        permissions: [],
-      });
-      const entry = host.access.listAccounts(OWNER).accounts.find(({ id }) => id === accountId);
+  test.each<[string, (host: Host, account: AccessAccountEntry) => unknown]>([
+    ["account", ({ access }, account) => access.revokeAccount(OWNER, account.id)],
+    [
+      "credential",
+      ({ access }, account) => access.revokeCredential(OWNER, account.credentials![0]!.id),
+    ],
+  ])("happens too when its %s is revoked", async (_name, revoke) => {
+    const host = await createHost();
+    const dialer = createDialer();
+    const { accountId } = host.pairings.enrollPeer({
+      serverId: dialer.serverId,
+      signingKeyB64: dialer.key.publicKeyB64,
+      permissions: [],
+    });
+    const entry = host.access.listAccounts(OWNER).accounts.find(({ id }) => id === accountId);
 
-      if (revoked === "account") await host.access.revokeAccount(OWNER, accountId);
-      else host.access.revokeCredential(OWNER, entry!.credentials![0]!.id);
+    await revoke(host, entry!);
 
-      expect(host.pairings.byServerId(dialer.serverId)).toBeNull();
-      expect(host.events).toContainEqual(
-        expect.objectContaining({ kind: "account_revoked", accountId }),
-      );
-      expect(host.access.listAccounts(OWNER).accounts.map(({ id }) => id)).toEqual(["owner"]);
-    },
-  );
+    expect(host.pairings.byServerId(dialer.serverId)).toBeNull();
+    expect(host.events).toContainEqual(
+      expect.objectContaining({ kind: "account_revoked", accountId }),
+    );
+    expect(host.access.listAccounts(OWNER).accounts.map(({ id }) => id)).toEqual(["owner"]);
+  });
 });
 
 describe("a paired host's account", () => {
@@ -403,20 +405,24 @@ describe("pairing tokens", () => {
     ]);
   });
 
-  test("do not let a removed host back in, and a later token does", async () => {
+  test.each([
+    ["in the same instant", 0],
+    ["after the clock moved back", -60_000],
+    ["later", 1000],
+  ])("do not let a host removed %s back in, and the next token does", async (_when, ms) => {
     const host = await createHost();
     const dialer = createDialer();
-    const { token } = createToken(host, { reusable: true });
+    const { token } = createToken(host, { reusable: true, expiresInMs: null });
     redeem(host, dialer, token);
-    host.passTime();
+    host.passTime(ms);
     await host.pairings.remove(dialer.serverId);
 
     expect(redeem(host, dialer, token)).toMatchObject({
       kind: "rejected",
       reason: "credential_revoked",
     });
-
-    host.passTime();
+    expect(redeem(host, createDialer("srv_other"), token).kind).toBe("paired");
+    host.passTime(ms);
     expect(redeem(host, dialer, createToken(host).token).kind).toBe("paired");
   });
 
