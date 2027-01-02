@@ -64,6 +64,13 @@ export type AcpConnector = () => AcpStream | Promise<AcpStream>;
 export interface AcpClientCapabilitiesOptions {
   /** Extension capabilities sent as `clientCapabilities._meta` on `initialize`. */
   meta?: Readonly<Record<string, JsonValue>>;
+  /**
+   * Controls whether Paseo advertises ACP v1 `clientCapabilities.subagents: {}` on live sessions.
+   * Omit for the default (advertise when the host negotiates `session.subsession.lifecycle` and no
+   * transformer registers `createSessionObserver`), set `true` to opt in alongside an observer, or
+   * set `false` to opt out.
+   */
+  subagents?: boolean;
 }
 
 export interface AcpAuthMethod {
