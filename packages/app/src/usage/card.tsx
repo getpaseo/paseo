@@ -246,9 +246,13 @@ function UsageCardBody({
 
       {footer || showsFreshness ? (
         <View style={styles.footerRow}>
-          <Text style={styles.footer} numberOfLines={1}>
-            {footer}
-          </Text>
+          {footer ? (
+            <Text style={styles.footer} numberOfLines={1}>
+              {footer}
+            </Text>
+          ) : (
+            <View style={styles.footerSpacer} />
+          )}
           {showsFreshness ? (
             <UsageFreshness
               successfulAt={successfulAt}
@@ -567,6 +571,9 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  footerSpacer: {
+    flex: 1,
   },
   freshness: {
     flexShrink: 0,
