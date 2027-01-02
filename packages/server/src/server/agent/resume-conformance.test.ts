@@ -915,6 +915,77 @@ describe("Provider disk round-trip resume conformance", () => {
     });
   });
 
+  test("Pi: custom model id missing from the catalog survives an authoritative resume from the stored record", async () => {
+    const catalogModel: PiModel = {
+      provider: "openrouter",
+      id: "default-model",
+      name: "Default",
+      api: "openai",
+      baseUrl: "https://example.invalid",
+      reasoning: true,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128_000,
+      maxTokens: 8_192,
+    };
+    const customModel: PiModel = {
+      ...catalogModel,
+      id: "claude-sonnet-5-5",
+      name: "Sonnet custom",
+    };
+    const customModelId = "openrouter/claude-sonnet-5-5";
+    const pi = new FakePi();
+    let resumedSession: FakePiSession | undefined;
+    pi.setSessionSetup((session, input) => {
+      session.models = [catalogModel];
+      session.setModelResult = catalogModel;
+      session.state = {
+        ...session.state,
+        model: input.model === customModelId ? customModel : catalogModel,
+      };
+      if (input.session) {
+        resumedSession = session;
+      }
+    });
+
+    await withTempStorage(
+      "resume-conformance-pi-custom-",
+      async ({ root, storage, reopenStorage, logger }) => {
+        const client = withAvailableClient(new PiRpcAgentClient({ logger, runtime: pi }));
+        const agentId = "00000000-0000-4000-8000-000000001302";
+        const manager = new AgentManager({
+          clients: { pi: client },
+          registry: storage,
+          logger,
+        });
+
+        await manager.createAgent({ provider: "pi", cwd: root, model: customModelId }, agentId, {
+          workspaceId: "ws-1",
+        });
+        expect((await storage.get(agentId))?.persistence?.metadata).toMatchObject({
+          customModel: true,
+          customModelId,
+        });
+        await manager.closeAgent(agentId);
+        await manager.flush();
+        await storage.flush();
+
+        const reloadedManager = new AgentManager({
+          clients: { pi: client },
+          registry: reopenStorage(),
+          logger,
+        });
+        const resumed = await reloadedManager.loadAgentFromRecord(agentId);
+        const resumeLaunch = findResumedLaunch(pi.recordedLaunches);
+        expect(resumeLaunch.model).toBe(customModelId);
+        expect(resumeLaunch.argv).toEqual(expect.arrayContaining(["--model", customModelId]));
+        expect(resumedSession?.setModelRequests).toEqual([]);
+        expect(resumed.runtimeInfo?.model).toBe(customModelId);
+        await reloadedManager.closeAgent(agentId);
+      },
+    );
+  });
+
   test("OMP: set -> close -> clear -> reload storage -> resume resets model to default, --thinking to default, modeId, and fast_mode off", async () => {
     const omp = new FakeOmp();
     const defaultModel = { provider: "openrouter", id: "default-model" };
