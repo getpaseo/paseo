@@ -13,6 +13,10 @@ Perpetual animations (loader, status ring, tool-call shimmer) run for entire age
 - **Web (`loop.web.ts`):** use the Web Animations API (`element.animate`), not CSS `@keyframes` (React's root `animationiteration` listener wakes the main thread every cycle). Offset the step-grid origin by 2.5 µs so boundaries never round onto whole-microsecond frame stamps.
 - **Native (`clock.ts`):** use RN `Animated` with `useNativeDriver: true` in 10-minute linear spans, never a decay (equal-millisecond frames end decays and freeze all indicators). Android replays timings at 60 fps regardless of 120 Hz display, which 30 fps stepping hides. Never apply Unistyles dynamic styles to these `Animated.View`s; see [unistyles.md](unistyles.md#reanimated-animatedview--dynamic-styles-crashes).
 
+## Waiting Mark
+
+A workspace or agent with no turn running and `waitingOn > 0` shows the waiting mark instead of the ring. `waitingOn` is one number per agent: counted background work, running provider subagents, and the subscribed agents with reachable active work. The agent manager computes it (agent subscriptions own the last part, see [agent-lifecycle.md](agent-lifecycle.md)); the workspace descriptor carries the sum and the sidebar reads it from there, never from agent lists.
+
 ## Measuring
 
 - Web budgets: run `e2e/browser/running-indicators.spec.ts` (set `PASEO_RUNNING_INDICATORS_FRAMES=1` to save reference frames).
