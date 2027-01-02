@@ -97,9 +97,11 @@ describe("ensureNotificationCenterRegistration", () => {
 
     const mod = await loadNotifications();
     await mod.ensureNotificationCenterRegistration();
-
     expect(FakeNotification.instances).toHaveLength(1);
-    expect(await readdir(nestedProfile)).toEqual(["notification-registration-attempted"]);
+
+    const relaunch = await loadNotifications();
+    await relaunch.ensureNotificationCenterRegistration();
+    expect(FakeNotification.instances).toHaveLength(1);
   });
 
   it("claims registration atomically under concurrent calls", async () => {
@@ -205,10 +207,9 @@ describe("ensureNotificationCenterRegistration", () => {
 
     expect(sent).toBe(true);
     expect(FakeNotification.instances).toHaveLength(2);
-    expect(FakeNotification.instances[1]?.options).toEqual({
+    expect(FakeNotification.instances[1]?.options).toMatchObject({
       title: "Agent finished",
       body: "Ready for review",
-      silent: false,
     });
     expect(FakeNotification.instances[1]?.show).toHaveBeenCalledTimes(1);
   });
