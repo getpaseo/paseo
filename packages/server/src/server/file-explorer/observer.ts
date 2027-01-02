@@ -47,6 +47,8 @@ interface ObservedFile {
   watcherToken: symbol | null;
   debounce: ReturnType<typeof setTimeout> | null;
   fallback: ReturnType<typeof setInterval> | null;
+  inFlightRestat: Promise<void> | null;
+  restatPending: boolean;
 }
 
 async function readDirectoryIdentity(
@@ -117,6 +119,8 @@ export class FileObserver {
         watcherToken: null,
         debounce: null,
         fallback: null,
+        inFlightRestat: null,
+        restatPending: false,
       };
       this.observed.set(target, created);
       this.startWatching(target, directory, created);
@@ -159,6 +163,7 @@ export class FileObserver {
   dispose(): void {
     for (const observed of this.observed.values()) {
       this.stopWatching(observed);
+      observed.listeners.clear();
     }
     this.observed.clear();
   }
@@ -192,7 +197,7 @@ export class FileObserver {
             this.scheduleRestat(target, observed);
           }
           if (filename === null || filename === observed.directoryName) {
-            void this.handleDirectoryRenameCandidate({ target, observed });
+            void this.handleDirectoryRenameCandidate({ target, observed }).catch(() => undefined);
           }
         },
         () => this.handleWatcherError(target, observed, token),
@@ -249,9 +254,10 @@ export class FileObserver {
     // existing directory is retried at the fallback cadence instead of staying
     // on polling forever.
     observed.fallback = this.dependencies.setInterval(
-      () => this.restate(target, observed),
+      () => this.restate(target, observed).catch(() => undefined),
       FALLBACK_POLL_MS,
     );
+    observed.fallback.unref?.();
   }
 
   private closeWatcher(observed: ObservedFile): void {
@@ -267,14 +273,43 @@ export class FileObserver {
     }
     observed.debounce = this.dependencies.setTimeout(() => {
       observed.debounce = null;
-      return this.restate(target, observed);
+      return this.restate(target, observed).catch(() => undefined);
     }, 50);
+    observed.debounce.unref?.();
   }
 
-  private async restate(target: string, observed: ObservedFile): Promise<void> {
-    if (this.observed.get(target) !== observed) return;
+  private restate(target: string, observed: ObservedFile): Promise<void> {
+    if (this.observed.get(target) !== observed) return Promise.resolve();
+    if (observed.inFlightRestat) {
+      observed.restatPending = true;
+      return observed.inFlightRestat;
+    }
+    const run = this.drainRestat(target, observed);
+    observed.inFlightRestat = run;
+    return run;
+  }
+
+  private async drainRestat(target: string, observed: ObservedFile): Promise<void> {
+    try {
+      for (;;) {
+        observed.restatPending = false;
+        if (this.observed.get(target) !== observed) return;
+        await this.restateOnce(target, observed);
+        if (!observed.restatPending || this.observed.get(target) !== observed) return;
+      }
+    } finally {
+      observed.inFlightRestat = null;
+    }
+  }
+
+  private async restateOnce(target: string, observed: ObservedFile): Promise<void> {
     if (observed.fallback !== null && observed.watcher === null) {
-      const nextIdentity = await this.readIdentity(observed.directory);
+      let nextIdentity: Exclude<DirectoryIdentity, { status: "unknown" }>;
+      try {
+        nextIdentity = await this.readIdentity(observed.directory);
+      } catch {
+        return;
+      }
       if (this.observed.get(target) !== observed) return;
       if (observed.fallback !== null && observed.watcher === null) {
         observed.directoryIdentity = nextIdentity;
@@ -285,9 +320,16 @@ export class FileObserver {
         }
       }
     }
-    const version = await this.getFileVersion({ cwd: observed.cwd, path: observed.path });
+    let version: FileVersion;
+    try {
+      version = await this.getFileVersion({ cwd: observed.cwd, path: observed.path });
+    } catch {
+      return;
+    }
+    if (this.observed.get(target) !== observed) return;
     const nextFingerprint = fingerprint(version);
     for (const [listener, subscription] of observed.listeners) {
+      if (this.observed.get(target) !== observed) return;
       if (nextFingerprint === subscription.fingerprint) continue;
       subscription.fingerprint = nextFingerprint;
       listener({ ...version, cwd: subscription.cwd, path: subscription.path });
@@ -300,6 +342,7 @@ export class FileObserver {
     if (observed.fallback) this.dependencies.clearInterval(observed.fallback);
     observed.debounce = null;
     observed.fallback = null;
+    observed.restatPending = false;
   }
 
   private getFileVersion(input: { cwd: string; path: string }): Promise<FileVersion> {

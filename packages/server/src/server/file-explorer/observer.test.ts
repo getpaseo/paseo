@@ -86,6 +86,12 @@ class ObservationControls implements FileObserverDependencies {
     await timeout?.();
   }
 
+  firePendingChangeUnawaited(): void {
+    const timeout = this.timeout;
+    this.timeout = null;
+    void timeout?.();
+  }
+
   emitWatcherError(index = this.watcherRecords.length - 1): void {
     const record = this.watcherRecords[index];
     if (!record) throw new Error(`No watcher at index ${index}`);
@@ -96,6 +102,12 @@ class ObservationControls implements FileObserverDependencies {
     const interval = this.interval;
     if (!interval) throw new Error("No active interval");
     await interval();
+  }
+
+  fireIntervalUnawaited(): void {
+    const interval = this.interval;
+    if (!interval) throw new Error("No active interval");
+    void interval();
   }
 
   private latestWatcher(): WatcherRecord | undefined {
@@ -466,4 +478,209 @@ describe("FileObserver", () => {
       }
     },
   );
+
+  test("handles getFileVersion rejections from debounce and fallback timers without unhandled rejections", async () => {
+    const root = await workspace();
+    const controls = new ObservationControls();
+    const observer = new FileObserver(controls);
+    const updates: FileVersion[] = [];
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+
+    const subscription = await observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
+      updates.push(version),
+    );
+
+    try {
+      const debounceRejected = Promise.withResolvers<void>();
+      controls.getFileVersion = async () => {
+        debounceRejected.resolve();
+        throw new Error("debounce stat failed");
+      };
+      controls.signalFileChange("file.txt");
+      controls.firePendingChangeUnawaited();
+      await debounceRejected.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      controls.emitWatcherError();
+      const intervalRejected = Promise.withResolvers<void>();
+      controls.getFileVersion = async () => {
+        intervalRejected.resolve();
+        throw new Error("interval stat failed");
+      };
+      controls.fireIntervalUnawaited();
+      await intervalRejected.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(unhandledRejections).toEqual([]);
+
+      // Subsequent updates still publish cleanly after transient stat rejections.
+      controls.getFileVersion = undefined;
+      await writeFile(path.join(root, "file.txt"), "recovered", "utf8");
+      await controls.fileChanged("file.txt");
+      expect(updates).toHaveLength(1);
+      expect(updates[0]).toMatchObject({ status: "ready", size: 9 });
+    } finally {
+      process.off("unhandledRejection", onUnhandledRejection);
+      subscription.unsubscribe();
+      observer.dispose();
+    }
+  });
+
+  test("unrefs debounce timeout and fallback interval handles", async () => {
+    const root = await workspace();
+    const controls = new ObservationControls();
+    const timeouts: ReturnType<typeof setTimeout>[] = [];
+    const intervals: ReturnType<typeof setInterval>[] = [];
+    const observer = new FileObserver({
+      watchDirectory: (directory, onChange, onError) =>
+        controls.watchDirectory(directory, onChange, onError),
+      setTimeout: (callback, delayMs) => {
+        const handle = setTimeout(callback, delayMs);
+        timeouts.push(handle);
+        return handle;
+      },
+      clearTimeout: (handle) => clearTimeout(handle),
+      setInterval: (callback, delayMs) => {
+        const handle = setInterval(callback, delayMs);
+        intervals.push(handle);
+        return handle;
+      },
+      clearInterval: (handle) => clearInterval(handle),
+    });
+
+    const subscription = await observer.subscribe({ cwd: root, path: "file.txt" }, () => undefined);
+    try {
+      controls.signalFileChange("file.txt");
+      expect(timeouts).toHaveLength(1);
+      expect(timeouts[0]?.hasRef()).toBe(false);
+
+      controls.emitWatcherError();
+      expect(intervals).toHaveLength(1);
+      expect(intervals[0]?.hasRef()).toBe(false);
+    } finally {
+      subscription.unsubscribe();
+      observer.dispose();
+    }
+  });
+
+  test("does not emit stale notifications when disposed or unsubscribed while getFileVersion is in flight", async () => {
+    const root = await workspace();
+    const controls = new ObservationControls();
+    const versionGate = createOneShotReadGate();
+    controls.getFileVersion = async (input) => {
+      const version = await getExplorerFileVersion({
+        root: input.cwd,
+        relativePath: input.path,
+      });
+      await versionGate.holdIfArmed();
+      return version;
+    };
+    const observer = new FileObserver(controls);
+    const disposedUpdates: FileVersion[] = [];
+    await observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
+      disposedUpdates.push(version),
+    );
+
+    versionGate.arm();
+    await writeFile(path.join(root, "file.txt"), "edited-before-dispose", "utf8");
+    const pendingDisposedRestat = controls.fileChanged("file.txt");
+    await versionGate.reached;
+
+    observer.dispose();
+    const resubscribedUpdates: FileVersion[] = [];
+    const resubscribed = await observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
+      resubscribedUpdates.push(version),
+    );
+    versionGate.release();
+    await pendingDisposedRestat;
+
+    expect(disposedUpdates).toEqual([]);
+    expect(resubscribedUpdates).toEqual([]);
+
+    // Also verify unsubscribing while a restat is in flight cancels any pending follow-up pass.
+    const unsubscribeGate = createOneShotReadGate();
+    let restatCalls = 0;
+    controls.getFileVersion = async (input) => {
+      restatCalls += 1;
+      const version = await getExplorerFileVersion({
+        root: input.cwd,
+        relativePath: input.path,
+      });
+      await unsubscribeGate.holdIfArmed();
+      return version;
+    };
+    unsubscribeGate.arm();
+    await writeFile(path.join(root, "file.txt"), "edited-before-unsubscribe", "utf8");
+    const pendingUnsubRestat = controls.fileChanged("file.txt");
+    await unsubscribeGate.reached;
+
+    controls.signalFileChange("file.txt");
+    const overlappingRestat = controls.flushPendingChange();
+    resubscribed.unsubscribe();
+    unsubscribeGate.release();
+    await Promise.all([pendingUnsubRestat, overlappingRestat]);
+
+    expect(resubscribedUpdates).toEqual([]);
+    expect(restatCalls).toBe(1);
+  });
+
+  test("serializes overlapping restate calls and re-checks mid-stat edits without dropping changes", async () => {
+    const root = await workspace();
+    await writeFile(path.join(root, "file.txt"), "v1", "utf8");
+    const controls = new ObservationControls();
+    const firstRestatGate = createOneShotReadGate();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let restatCalls = 0;
+    let tracking = false;
+    controls.getFileVersion = async (input) => {
+      if (tracking) {
+        restatCalls += 1;
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+      }
+      try {
+        const version = await getExplorerFileVersion({
+          root: input.cwd,
+          relativePath: input.path,
+        });
+        await firstRestatGate.holdIfArmed();
+        return version;
+      } finally {
+        if (tracking) {
+          inFlight -= 1;
+        }
+      }
+    };
+    const observer = new FileObserver(controls);
+    const updates: FileVersion[] = [];
+    const subscription = await observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
+      updates.push(version),
+    );
+
+    tracking = true;
+    firstRestatGate.arm();
+    await writeFile(path.join(root, "file.txt"), "v222", "utf8");
+    const firstRestat = controls.fileChanged("file.txt");
+    await firstRestatGate.reached;
+
+    // A second edit arrives while the first getFileVersion() is still suspended.
+    await writeFile(path.join(root, "file.txt"), "v333333", "utf8");
+    const secondRestat = controls.fileChanged("file.txt");
+    const thirdRestat = controls.fileChanged("file.txt");
+
+    firstRestatGate.release();
+    await Promise.all([firstRestat, secondRestat, thirdRestat]);
+
+    expect(maxInFlight).toBe(1);
+    expect(restatCalls).toBe(2);
+    expect(
+      updates.map((version) => (version.status === "ready" ? version.size : version.status)),
+    ).toEqual([4, 7]);
+    subscription.unsubscribe();
+  });
 });
