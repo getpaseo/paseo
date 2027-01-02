@@ -650,6 +650,17 @@ export interface SubscribeOptions {
 
 type ProviderSubagentStreamEvent = Extract<AgentStreamEvent, { type: "provider_subagent" }>;
 
+/** The child history to bring into a timeline that initialization did not already fill. */
+function replayedSubagentEvents(
+  session: AgentSession,
+  timeline: "created" | "kept" | "imported",
+  providerImport: ProviderImportRegistration | undefined,
+): readonly ProviderSubagentStreamEvent[] {
+  if (providerImport) return providerImport.subagents;
+  if (timeline !== "kept") return [];
+  return session.replayedSubagents?.() ?? [];
+}
+
 interface ProviderHistory {
   entries: TimelineEntry[];
   subagents: ProviderSubagentStreamEvent[];
@@ -683,6 +694,7 @@ interface ImportAgentSessionInput {
 
 interface ProviderImportRegistration {
   history: readonly TimelineEntry[];
+  subagents: readonly ProviderSubagentStreamEvent[];
   assertWorkspaceActive: ImportAgentSessionInput["assertWorkspaceActive"];
 }
 
@@ -3520,6 +3532,7 @@ export class AgentManager {
         workspaceId: input.workspaceId,
         providerImport: {
           history: importedEntries,
+          subagents: imported.providerSubagentEvents ?? [],
           assertWorkspaceActive: input.assertWorkspaceActive,
         },
         sessionMetrics: imported.sessionMetrics,
@@ -3528,12 +3541,6 @@ export class AgentManager {
         publishWhenReady: true,
       });
       this.syncAgentMcpTokenAfterLaunch(resolvedAgentId, providerLaunchConfig);
-      for (const update of await this.providerSubagents.applyBatch(
-        agent.id,
-        imported.providerSubagentEvents ?? [],
-      )) {
-        this.publishProviderSubagent(update);
-      }
       return agent;
     } finally {
       if (!handedToRegistration) {
@@ -4221,7 +4228,8 @@ export class AgentManager {
 
       // Preserve existing labels and timeline during reload.
       handedToRegistration = true;
-      const registered = this.registerSession(session, storedConfig, agentId, {
+      // Awaited here so a failed registration reports the closed agent below.
+      const snapshot = await this.registerSession(session, storedConfig, agentId, {
         launchedOptions,
         labels: existing.labels,
         metadata: existing.metadata,
@@ -4238,15 +4246,13 @@ export class AgentManager {
         lastSettledTurnId: existing.lastSettledTurnId ?? null,
         attention: preservedAttention,
         restoring: true,
-      }).then((snapshot) => {
-        this.syncAgentMcpTokenAfterLaunch(agentId, providerLaunchConfig);
-        return snapshot;
       });
+      this.syncAgentMcpTokenAfterLaunch(agentId, providerLaunchConfig);
       return settleRewind
-        ? registered.then((snapshot) => this.settleRewindAfterResume(snapshot))
-        : registered.then((agent) => ({ agent, rewind: "none" as const }));
+        ? this.settleRewindAfterResume(snapshot)
+        : { agent: snapshot, rewind: "none" as const };
     } catch (error) {
-      if (closedExisting) {
+      if (closedExisting && !this.agents.has(agentId)) {
         this.emitClosedAgent(closedExisting);
       } else if (this.agents.get(agentId) === existing) {
         existing.lifecycle = "error";
@@ -8158,6 +8164,14 @@ export class AgentManager {
             : options,
       });
 
+      // Children a session replayed are history too, so they are stored before the agent is
+      // published: a failure leaves it unregistered, and no live event can get there first.
+      const replayedChildren = await this.providerSubagents.applyHistory(
+        resolvedAgentId,
+        replayedSubagentEvents(session, timelineInit.kind, options.providerImport),
+        { settleRunning: true },
+      );
+
       // Archive enumerates live agents before marking the workspace archived.
       // Check after history replay, immediately before the agent becomes visible.
       if (options.providerImport) {
@@ -8196,6 +8210,9 @@ export class AgentManager {
       await this.persistSnapshot(managed);
       this.assertAgentRegistrationActive(managed);
       this.emitState(managed, { persist: "changes" });
+      for (const update of replayedChildren) {
+        this.publishProviderSubagent(update);
+      }
       this.subscribeToSession(managed);
       for (const request of heldRequests) {
         const { provider } = request;
