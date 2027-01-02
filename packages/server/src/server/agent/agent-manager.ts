@@ -3620,13 +3620,15 @@ export class AgentManager {
     agentId: string,
     live: ActiveManagedAgent | null,
     input: Pick<SwitchAgentProviderInput, "interruptRunning" | "clearPendingPermissions"> = {},
+    allowPendingPermissions = false,
   ): void {
     if (!live) return;
     const running = this.hasInFlightRun(agentId);
     if (running && !input.interruptRunning) {
       throw new AgentTurnBusyError(`Cannot switch provider while agent ${agentId} is running`);
     }
-    const interruptClearsPermissions = running && input.clearPendingPermissions === true;
+    const interruptClearsPermissions =
+      allowPendingPermissions || (running && input.clearPendingPermissions === true);
     if (live.pendingPermissions.size > 0 && !interruptClearsPermissions) {
       throw new Error(
         `Cannot switch provider while agent ${agentId} has pending permission requests`,
@@ -3642,7 +3644,7 @@ export class AgentManager {
     agentId: string,
     input: SwitchAgentProviderInput,
     storedRecord: StoredAgentRecord | null,
-  ): Promise<AgentClient> {
+  ): Promise<{ targetClient: AgentClient; allowPendingPermissions: boolean }> {
     if (storedRecord?.archivedAt) {
       throw new Error(`Agent is archived: ${agentId}`);
     }
@@ -3659,28 +3661,27 @@ export class AgentManager {
     const targetClient = await this.requireAvailableClient({ provider: input.toProvider });
     // A turn or a permission request can arrive while the target is checked.
     this.assertSourceAgentCanSwitch(agentId, live, input);
-    if (this.hasInFlightRun(agentId)) {
+    const wasRunning = this.hasInFlightRun(agentId);
+    if (wasRunning) {
       await this.cancelAgentRunBefore(agentId, "switch");
     }
-    if (
-      input.clearPendingPermissions &&
-      live &&
-      this.resolvePendingPermissionsForAgent(live, live.provider, undefined, "Interrupted")
-    ) {
-      this.touchUpdatedAt(live);
-      this.emitState(live);
-    }
-    return targetClient;
+    // Keep non-turn/child permissions live until the source session actually closes so a failed
+    // target createSession leaves them visible and answerable.
+    return {
+      targetClient,
+      allowPendingPermissions: wasRunning && input.clearPendingPermissions === true,
+    };
   }
 
   private async ensureSourceAgentReadyForSwitch(
     agentId: string,
     scope: TimelineScope,
     storedRecord: StoredAgentRecord | null,
+    allowPendingPermissions = false,
   ): Promise<ActiveManagedAgent | null> {
     const existingLive = this.agents.get(agentId) ?? null;
     if (existingLive) {
-      this.assertSourceAgentCanSwitch(agentId, existingLive);
+      this.assertSourceAgentCanSwitch(agentId, existingLive, {}, allowPendingPermissions);
       await this.settleOpenRewind(existingLive, { judge: false });
       return existingLive;
     }
@@ -3845,8 +3846,17 @@ export class AgentManager {
 
     const scope: TimelineScope = { agentId };
     const storedRecord = this.registry ? await this.registry.get(agentId) : null;
-    const targetClient = await this.admitProviderSwitch(agentId, input, storedRecord);
-    const existingLive = await this.ensureSourceAgentReadyForSwitch(agentId, scope, storedRecord);
+    const { targetClient, allowPendingPermissions } = await this.admitProviderSwitch(
+      agentId,
+      input,
+      storedRecord,
+    );
+    const existingLive = await this.ensureSourceAgentReadyForSwitch(
+      agentId,
+      scope,
+      storedRecord,
+      allowPendingPermissions,
+    );
     const source = await this.extractSwitchSourceContext(agentId, existingLive, storedRecord);
     const targetConfig = buildSwitchTargetSessionConfig(input, source);
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
@@ -3903,7 +3913,7 @@ export class AgentManager {
 
       // Re-verify idle right before committing/closing the source session, then immediately
       // reserve exclusive switch admission without yielding so no turn or rewind can sneak in.
-      this.assertSourceAgentCanSwitch(agentId, existingLive);
+      this.assertSourceAgentCanSwitch(agentId, existingLive, {}, allowPendingPermissions);
       this.providerSwitchReservations.add(agentId);
       reserved = true;
 
