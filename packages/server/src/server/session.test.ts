@@ -9803,3 +9803,148 @@ describe("session snapshot lastSettledTurnId round-trip", () => {
     }
   });
 });
+
+describe("handleWaitForFinish long timeouts", () => {
+  test("chains timeouts past the 32-bit timer limit and cancels chained timers on early finish", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const record = createStoredAgentRecord({
+      id: "agent-long-server-wait",
+      cwd: "/tmp/wait-repo",
+      workspaceId: "ws-wait",
+      provider: "codex",
+      title: "Long Wait Agent",
+    });
+
+    let resolveEvent:
+      | ((result: { status: "idle"; permission: false; lastMessage: string | null }) => void)
+      | null = null;
+    const { messages, session } = createStoredAgentSessionFixture({
+      records: [record],
+      workspaceId: "ws-wait",
+      projectId: "proj-wait",
+      agentManager: {
+        getAgent: (agentId: string) =>
+          agentId === record.id
+            ? {
+                id: record.id,
+                provider: "codex" as const,
+                cwd: record.cwd,
+                workspaceId: record.workspaceId,
+                session: null,
+                capabilities: {
+                  supportsStreaming: true,
+                  supportsSessionPersistence: true,
+                  supportsDynamicModes: false,
+                  supportsMcpServers: false,
+                  supportsReasoningStream: false,
+                  supportsToolInvocations: false,
+                },
+                config: {
+                  provider: "codex" as const,
+                  cwd: record.cwd,
+                  title: record.title ?? undefined,
+                },
+                lifecycle: "running" as const,
+                createdAt: new Date(record.createdAt),
+                updatedAt: new Date(record.updatedAt),
+                availableModes: [],
+                currentModeId: null,
+                pendingPermissions: new Map(),
+                persistence: record.persistence,
+                lastUserMessageAt: null,
+                labels: {},
+                attention: { requiresAttention: false },
+                internal: false,
+              }
+            : undefined,
+        waitForProviderSwitchUnlessAborted: async () => {},
+        waitForAgentEvent: (_agentId: string, opts?: { signal?: AbortSignal }) =>
+          new Promise((resolve, reject) => {
+            resolveEvent = resolve;
+            const onAbort = () => {
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            };
+            if (opts?.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            opts?.signal?.addEventListener("abort", onAbort, { once: true });
+          }),
+      },
+    });
+
+    try {
+      session.updateClientCapabilities({ all_providers: true });
+      const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+      const maxTimerDelayMs = 2_147_483_647;
+
+      // 1. Waits the full 30 days across multiple timer hops before timing out.
+      const timeoutRequest = session.handleMessage({
+        type: "wait_for_finish_request",
+        requestId: "req-timeout-30d",
+        agentId: record.id,
+        timeoutMs: thirtyDaysMs,
+      });
+
+      await vi.advanceTimersByTimeAsync(maxTimerDelayMs);
+      expect(messages.filter((m) => m.type === "wait_for_finish_response")).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(thirtyDaysMs - maxTimerDelayMs - 1);
+      expect(messages.filter((m) => m.type === "wait_for_finish_response")).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await timeoutRequest;
+      const timeoutResponse = findByType(messages, "wait_for_finish_response");
+      expect(timeoutResponse.payload).toMatchObject({
+        requestId: "req-timeout-30d",
+        status: "timeout",
+      });
+      expect(vi.getTimerCount()).toBe(0);
+
+      // 2. Completing mid-chain cancels the pending next hop cleanly.
+      messages.length = 0;
+      resolveEvent = null;
+      const finishRequest = session.handleMessage({
+        type: "wait_for_finish_request",
+        requestId: "req-finish-mid-chain",
+        agentId: record.id,
+        timeoutMs: thirtyDaysMs,
+      });
+
+      await vi.advanceTimersByTimeAsync(maxTimerDelayMs);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(resolveEvent).not.toBeNull();
+      resolveEvent!({ status: "idle", permission: false, lastMessage: "done" });
+      await finishRequest;
+
+      const finishResponse = findByType(messages, "wait_for_finish_response");
+      expect(finishResponse.payload).toMatchObject({
+        requestId: "req-finish-mid-chain",
+        status: "idle",
+        lastMessage: "done",
+      });
+      expect(vi.getTimerCount()).toBe(0);
+
+      // 3. Session cleanup (client disconnect) mid-chain cancels the pending chained timer.
+      messages.length = 0;
+      const abortedRequest = session.handleMessage({
+        type: "wait_for_finish_request",
+        requestId: "req-abort-mid-chain",
+        agentId: record.id,
+        timeoutMs: thirtyDaysMs,
+      });
+
+      await vi.advanceTimersByTimeAsync(maxTimerDelayMs);
+      expect(vi.getTimerCount()).toBe(1);
+      await session.cleanup();
+      await abortedRequest;
+      expect(messages.filter((m) => m.type === "wait_for_finish_response")).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await session.cleanup();
+    }
+  });
+});

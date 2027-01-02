@@ -10123,7 +10123,7 @@ test("closeItems scales timeout proportionally and preserves failedAgents", asyn
   }
 });
 
-test("waitForFinish keeps waiting when the timeout is longer than a timer can hold", async () => {
+test("waitForFinish chains timeouts past the 32-bit timer limit and cleans up on finish or close", async () => {
   useHeartbeatClock();
   try {
     const mock = createMockTransport();
@@ -10132,6 +10132,154 @@ test("waitForFinish keeps waiting when the timeout is longer than a timer can ho
       clientId: "clsk_unit_test",
       logger: createMockLogger(),
       reconnect: { enabled: false },
+      livenessHeartbeat: false,
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+
+    const connectPromise = client.connect();
+    mock.triggerOpen();
+    await connectPromise;
+    expect(vi.getTimerCount()).toBe(0);
+
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+    const graceMs = 5_000;
+    const maxTimerDelayMs = 2_147_483_647;
+
+    // 1. Multi-hop timeout fires at exact timeout + grace, preserving full wire timeoutMs.
+    const timedOutWait = client.waitForFinish("agent-long-wait", thirtyDaysMs);
+    const timedOutSettled = vi.fn();
+    void timedOutWait.then(timedOutSettled, timedOutSettled);
+
+    const request = parseSentFrame(mock.sent[0]);
+    expect(request.timeoutMs).toBe(thirtyDaysMs);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Cross the first 32-bit timer hop; still pending.
+    await vi.advanceTimersByTimeAsync(maxTimerDelayMs);
+    expect(timedOutSettled).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+
+    // 1ms before full 30d + 5s grace; still pending.
+    await vi.advanceTimersByTimeAsync(thirtyDaysMs + graceMs - maxTimerDelayMs - 1);
+    expect(timedOutSettled).not.toHaveBeenCalled();
+
+    // Final millisecond triggers client timeout with zero dangling timers.
+    const rejection = expect(timedOutWait).rejects.toThrow(
+      `No response to wait_for_finish_request after ${thirtyDaysMs + graceMs}ms`,
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await rejection;
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 2. Exact 2^31 - 1 boundary (where timeout + grace crosses 2^31 - 1).
+    const boundaryWait = client.waitForFinish("agent-boundary", maxTimerDelayMs);
+    const boundarySettled = vi.fn();
+    void boundaryWait.then(boundarySettled, boundarySettled);
+    const boundaryRequest = parseSentFrame(mock.sent[1]);
+    expect(boundaryRequest.timeoutMs).toBe(maxTimerDelayMs);
+    await vi.advanceTimersByTimeAsync(maxTimerDelayMs + graceMs - 1);
+    expect(boundarySettled).not.toHaveBeenCalled();
+    const boundaryRejection = expect(boundaryWait).rejects.toThrow(
+      `No response to wait_for_finish_request after ${maxTimerDelayMs + graceMs}ms`,
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await boundaryRejection;
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 3. Finishing mid-chain clears the active chained timer cleanly.
+    const earlyFinishWait = client.waitForFinish("agent-early-finish", thirtyDaysMs);
+    const earlyRequest = parseSentFrame(mock.sent[2]);
+    await vi.advanceTimersByTimeAsync(maxTimerDelayMs);
+    expect(vi.getTimerCount()).toBe(1);
+
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "wait_for_finish_response",
+        payload: {
+          requestId: earlyRequest.requestId,
+          status: "idle",
+          final: null,
+          error: null,
+          lastMessage: null,
+        },
+      }),
+    );
+    await expect(earlyFinishWait).resolves.toMatchObject({ status: "idle" });
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 4. Disconnecting mid-chain rejects cleanly and leaves zero dangling timers.
+    const closedWait = client.waitForFinish("agent-close-mid-chain", thirtyDaysMs);
+    await vi.advanceTimersByTimeAsync(maxTimerDelayMs);
+    expect(vi.getTimerCount()).toBe(1);
+    const closeRejection = expect(closedWait).rejects.toThrow();
+    mock.triggerClose();
+    await closeRejection;
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("waitForFinish with non-positive, NaN, or Infinity timeout omits timeoutMs and schedules no timer", async () => {
+  useHeartbeatClock();
+  try {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      livenessHeartbeat: false,
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+
+    const connectPromise = client.connect();
+    mock.triggerOpen();
+    await connectPromise;
+
+    for (const [index, timeout] of [-1, Number.NaN, Number.POSITIVE_INFINITY].entries()) {
+      const waitPromise = client.waitForFinish(`agent-no-deadline-${index}`, timeout);
+      const settled = vi.fn();
+      void waitPromise.then(settled, settled);
+
+      const request = parseSentFrame(mock.sent[index]);
+      expect(request).not.toHaveProperty("timeoutMs");
+      expect(vi.getTimerCount()).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(30 * 24 * 60 * 60 * 1000);
+      expect(settled).not.toHaveBeenCalled();
+
+      mock.triggerMessage(
+        wrapSessionMessage({
+          type: "wait_for_finish_response",
+          payload: {
+            requestId: request.requestId,
+            status: "idle",
+            final: null,
+            error: null,
+            lastMessage: null,
+          },
+        }),
+      );
+      await expect(waitPromise).resolves.toMatchObject({ status: "idle" });
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("waitForAgentUpsert chains timeouts past the 32-bit timer limit and cleans up on match", async () => {
+  useHeartbeatClock();
+  try {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      livenessHeartbeat: false,
       transportFactory: () => mock.transport,
     });
     clients.push(client);
@@ -10141,28 +10289,78 @@ test("waitForFinish keeps waiting when the timeout is longer than a timer can ho
     await connectPromise;
 
     const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
-    const waitPromise = client.waitForFinish("agent-long-wait", thirtyDaysMs);
+    const waitPromise = client.waitForAgentUpsert(
+      "agent-long-predicate",
+      (snapshot) => snapshot.status === "idle",
+      thirtyDaysMs,
+    );
     const settled = vi.fn();
     void waitPromise.then(settled, settled);
 
-    const request = parseSentFrame(mock.sent[0]);
-    expect(request.timeoutMs).toBeLessThanOrEqual(2_147_483_647);
-    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
-    expect(settled).not.toHaveBeenCalled();
+    const makeSnapshot = (status: "running" | "idle") => ({
+      id: "agent-long-predicate",
+      provider: "codex" as const,
+      cwd: "/repo",
+      model: null,
+      thinkingOptionId: null,
+      effectiveThinkingOptionId: null,
+      createdAt: "2026-04-30T00:00:00.000Z",
+      updatedAt: "2026-04-30T00:00:00.000Z",
+      lastUserMessageAt: null,
+      status,
+      capabilities: {
+        supportsStreaming: false,
+        supportsSessionPersistence: false,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+      },
+      currentModeId: null,
+      availableModes: [],
+      pendingPermissions: [],
+      persistence: null,
+      title: null,
+      labels: {},
+      requiresAttention: false,
+    });
 
+    // Respond to initial fetchAgent with a running snapshot so waitForAgentUpsert enters the timer path.
+    const initialFetch = parseSentFrame(mock.sent[0]);
     mock.triggerMessage(
       wrapSessionMessage({
-        type: "wait_for_finish_response",
+        type: "fetch_agent_response",
         payload: {
-          requestId: request.requestId,
-          status: "idle",
-          final: null,
+          requestId: initialFetch.requestId,
+          agent: makeSnapshot("running"),
+          project: null,
           error: null,
-          lastMessage: null,
         },
       }),
     );
-    await expect(waitPromise).resolves.toMatchObject({ status: "idle" });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(settled).not.toHaveBeenCalled();
+
+    // Emit matching agent_update and confirm resolution + zero dangling timers.
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "agent_update",
+        payload: {
+          kind: "upsert",
+          agent: makeSnapshot("idle"),
+        },
+      }),
+    );
+    await expect(waitPromise).resolves.toMatchObject({
+      id: "agent-long-predicate",
+      status: "idle",
+    });
+
+    // Reject any in-flight poll waiter cleanly on close and confirm no dangling timers.
+    const closePromise = client.close();
+    await closePromise;
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
     vi.useRealTimers();
   }

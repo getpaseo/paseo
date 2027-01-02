@@ -153,6 +153,7 @@ import {
 import { toWireDaemonConfig, type DaemonConfigStore } from "./daemon-config-store.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
+import { scheduleLongTimeout } from "@getpaseo/protocol/long-timeout";
 import { workspaceStatusForClient } from "./workspace-waiting-status-compat.js";
 import { workspaceProjectlessForClient } from "./workspace-projectless-compat.js";
 import {
@@ -11308,9 +11309,9 @@ export class Session {
 
     const agentId = resolved.agentId;
     const abortController = new AbortController();
-    const hasTimeout = typeof timeoutMs === "number" && timeoutMs > 0;
-    const timeoutHandle = hasTimeout
-      ? setTimeout(() => {
+    const hasTimeout = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0;
+    const cancelTimeout = hasTimeout
+      ? scheduleLongTimeout(() => {
           abortController.abort("timeout");
         }, timeoutMs)
       : null;
@@ -11408,9 +11409,7 @@ export class Session {
         payload: { requestId, status: "timeout", final, error: null, lastMessage: null },
       });
     } finally {
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
+      cancelTimeout?.();
     }
   }
 
