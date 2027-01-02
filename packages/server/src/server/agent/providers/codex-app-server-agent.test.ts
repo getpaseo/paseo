@@ -9626,13 +9626,32 @@ process.stdin.on("data", (chunk) => {
       await session.connect();
 
       const providerSubagentIds = new Set<string>();
+      const childTimelineItems: unknown[] = [];
       for await (const event of session.streamHistory()) {
         if (event.type === "provider_subagent" && event.event.type === "upsert") {
           providerSubagentIds.add(event.event.id);
         }
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.id === "child-thread"
+        ) {
+          childTimelineItems.push(event.event.item);
+        }
       }
 
       expect(providerSubagentIds).toEqual(new Set(["child-thread"]));
+      expect(childTimelineItems).toContainEqual(
+        expect.objectContaining({
+          type: "tool_call",
+          callId: "parent-interacted",
+          detail: expect.objectContaining({
+            type: "sub_agent",
+            subAgentType: "Interacted with parent",
+            description: "",
+          }),
+        }),
+      );
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -9648,9 +9667,17 @@ process.stdin.on("data", (chunk) => {
       async () => appServer.child,
     );
     const providerSubagentIds = new Set<string>();
+    const childTimelineItems: unknown[] = [];
     session.subscribe((event) => {
       if (event.type === "provider_subagent" && event.event.type === "upsert") {
         providerSubagentIds.add(event.event.id);
+      }
+      if (
+        event.type === "provider_subagent" &&
+        event.event.type === "timeline" &&
+        event.event.id === "child-thread"
+      ) {
+        childTimelineItems.push(event.event.item);
       }
     });
 
@@ -9679,6 +9706,17 @@ process.stdin.on("data", (chunk) => {
       await resultPromise;
 
       expect(providerSubagentIds).toEqual(new Set(["child-thread"]));
+      expect(childTimelineItems).toContainEqual(
+        expect.objectContaining({
+          type: "tool_call",
+          callId: "parent-interacted",
+          detail: expect.objectContaining({
+            type: "sub_agent",
+            subAgentType: "Interacted with parent",
+            description: "",
+          }),
+        }),
+      );
       appServer.assertNoErrors();
     } finally {
       await session.close();

@@ -1109,10 +1109,9 @@ function mapCollabAgentToolCallItem(
 function mapSubAgentActivityItem(
   item: z.infer<typeof CodexSubAgentActivityItemSchema>,
 ): ToolCallTimelineItem {
-  let nativeName = item.agentPath;
-  if (nativeName === "/root") {
-    nativeName = "";
-  } else if (nativeName.startsWith("/root/")) {
+  const targetsParent = /^\/root\/*$/.test(item.agentPath.trim());
+  let nativeName = targetsParent ? "" : item.agentPath;
+  if (nativeName.startsWith("/root/")) {
     nativeName = nativeName.slice("/root/".length);
   } else if (/[\\/]/.test(nativeName)) {
     nativeName = nativeName.slice(
@@ -1120,18 +1119,18 @@ function mapSubAgentActivityItem(
     );
   }
   const description = nativeName;
-  const targetsParent = nativeName.length === 0;
-  nativeName = nativeName
-    .split("/")
-    .map((segment) => segment.replace(/[_-]+/g, " ").trim())
-    .filter(Boolean)
-    .map((segment) => segment[0]?.toUpperCase() + segment.slice(1))
-    .join(" / ");
-  // An interaction that resolves to the root namespace is with the parent agent.
+  // An interaction targeting the root namespace is with the parent agent.
   if (targetsParent && item.kind === "interacted") {
     nativeName = "Interacted with parent";
+  } else {
+    nativeName = nativeName
+      .split("/")
+      .map((segment) => segment.replace(/[_-]+/g, " ").trim())
+      .filter(Boolean)
+      .map((segment) => segment[0]?.toUpperCase() + segment.slice(1))
+      .join(" / ");
+    nativeName ||= "Sub-agent";
   }
-  nativeName ||= "Sub-agent";
   return {
     type: "tool_call",
     callId: item.id,
