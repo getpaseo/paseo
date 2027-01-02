@@ -1472,23 +1472,25 @@ fn shared_lru_cache_reuses_entry_when_yoga_shrinks_prompt_to_measured_width() {
     let wider_key = PromptLayoutKey::new(doc.content_hash, Some(400.0), &style, "Inter");
     assert!(cache.get_verified(&wider_key, &source, &[]).is_none());
 
-    // With 2+ pills, require exact width match so post-pill kerning refinement cannot shift wraps.
-    let pill_src = "/a mid /b";
-    let two_pills = resolve_tokens_json(
+    // With any inline pill (even 1 pill that wraps after a kerning-narrowed prefix), require
+    // exact width match so warm and cold layouts never disagree.
+    let pill_src = "AVATAR /a";
+    let one_pill = resolve_tokens_json(
         pill_src,
-        &tokens_json_for(
-            pill_src,
-            &[
-                ("a", "command", "/a", "/a", None),
-                ("b", "command", "/b", "/b", None),
-            ],
-        ),
+        &tokens_json_for(pill_src, &[("a", "command", "/a", "/a", None)]),
     );
-    let pill_doc = Arc::new(layout_prompt_text(pill_src, &two_pills, Vec::new(), 20.0, Some(400.0), &grid));
+    let pill_doc = Arc::new(layout_prompt_text(
+        pill_src,
+        &one_pill,
+        Vec::new(),
+        20.0,
+        Some(400.0),
+        &grid,
+    ));
     let pill_offered = PromptLayoutKey::new(pill_doc.content_hash, Some(400.0), &style, "Inter");
     cache.insert(pill_offered, pill_doc.clone());
     let pill_shrunk = PromptLayoutKey::new(pill_doc.content_hash, Some(300.0), &style, "Inter");
-    assert!(cache.get_verified(&pill_shrunk, pill_src, &two_pills).is_none());
+    assert!(cache.get_verified(&pill_shrunk, pill_src, &one_pill).is_none());
 }
 
 #[gpui::test]

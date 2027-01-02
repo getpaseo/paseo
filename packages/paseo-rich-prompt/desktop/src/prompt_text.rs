@@ -191,12 +191,10 @@ impl SharedPromptLayoutCache {
                         return false;
                     }
                     let offered = entry.key.wrap_width().unwrap_or(f32::INFINITY);
-                    // Only reuse shrunk widths when a post-pill run cannot later be narrowed by
-                    // exact shaping before a second pill, and never when a pill could clamp below
-                    // `MAX_PILL_WIDTH`.
-                    let shrunk_reuse_exact =
-                        tokens.is_empty() || (tokens.len() == 1 && req >= crate::core::MAX_PILL_WIDTH);
-                    shrunk_reuse_exact && entry.doc.width <= req && req <= offered
+                    // Only reuse shrunk widths for plain-text prompts: exact shaping before a pill
+                    // can narrow the reported line width below the char-sum width that wrapping
+                    // used, so a fresh layout at the narrowed width can wrap earlier.
+                    tokens.is_empty() && entry.doc.width <= req && req <= offered
                 })
             })?;
         let entry = self.entries.remove(pos)?;
