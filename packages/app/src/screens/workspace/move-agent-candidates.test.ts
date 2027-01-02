@@ -38,5 +38,6 @@ describe("move conversation candidates", () => {
   it("keeps the distinguishing end of a long path", () => {
     expect(compactPathTail("~/Projects/app/.dev/workspaces/wks_1")).toBe("…/workspaces/wks_1");
     expect(compactPathTail("~/Projects/app")).toBe("~/Projects/app");
+    expect(compactPathTail("C:\\Users\\me\\code\\app\\wks_1")).toBe("…/app/wks_1");
   });
 });

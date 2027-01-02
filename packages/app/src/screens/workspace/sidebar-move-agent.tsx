@@ -4,7 +4,7 @@ import { useHostFeature } from "@/runtime/host-features";
 import { selectWorkspaceBucket } from "@/stores/session-agent-index";
 import { useSessionStore } from "@/stores/session-store";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
-import { listMovableAgents } from "./move-agent-candidates";
+import { isMovableAgent } from "./move-agent-candidates";
 import { MoveAgentSheet } from "./move-agent-sheet";
 
 const useSidebarMoveTarget = create<{ workspace: WorkspaceRef | null }>(() => ({
@@ -21,9 +21,8 @@ export function useSidebarMoveAgent(serverId?: string, workspaceId?: string) {
   const movable = useSessionStore((state) => {
     if (!supported || !serverId || !workspaceId) return false;
     const index = state.sessions[serverId]?.agentIndex;
-    return (
-      !!index && listMovableAgents(selectWorkspaceBucket(index, workspaceId)?.values()).length > 0
-    );
+    const bucket = index && selectWorkspaceBucket(index, workspaceId);
+    return !!bucket && Array.from(bucket.values()).some(isMovableAgent);
   });
   const open = useCallback(() => {
     if (!serverId || !workspaceId) return;

@@ -6,13 +6,14 @@ export function canMoveAgent(agent: Agent | null | undefined): boolean {
   );
 }
 
+export function isMovableAgent(agent: Agent): boolean {
+  return !agent.archivedAt && !agent.background && !agent.parentAgentId && canMoveAgent(agent);
+}
+
 /** The conversations a workspace row can move, most recently active first. */
 export function listMovableAgents(agents: Iterable<Agent> | undefined): Agent[] {
   return Array.from(agents ?? [])
-    .filter(
-      (agent) =>
-        !agent.archivedAt && !agent.background && !agent.parentAgentId && canMoveAgent(agent),
-    )
+    .filter(isMovableAgent)
     .sort((a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime());
 }
 
@@ -25,6 +26,6 @@ export function pickDefaultAgentId(
 
 /** Keeps the end of a long path, which is what tells sibling workspaces apart. */
 export function compactPathTail(path: string): string {
-  const segments = path.split("/");
+  const segments = path.split(/[\\/]/);
   return segments.length > 4 ? `…/${segments.slice(-2).join("/")}` : path;
 }
