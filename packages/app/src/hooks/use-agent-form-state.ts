@@ -184,6 +184,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
 
   // The store reads what the host offers when a command runs; each render publishes the latest.
   const catalogRef = useRef<AgentFormCatalog>(EMPTY_CATALOG);
+  const pendingProfileRef = useRef<MaterializedAgentProfile | null>(null);
   const [formStore] = useState(() => openAgentForm(() => catalogRef.current));
   const { form: formState, resolution } = useSyncExternalStore(
     formStore.subscribe,
@@ -309,6 +310,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
 
   const setProviderAndModelFromUser = useCallback(
     (provider: AgentProvider, modelId: string): boolean => {
+      pendingProfileRef.current = null;
       if (!formStore.setProviderAndModel(provider, modelId)) return false;
       const providerModels = allProviderModels.get(provider) ?? null;
       const nextModelId =
@@ -328,6 +330,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
   );
 
   const clearProviderSelectionFromUser = useCallback(() => {
+    pendingProfileRef.current = null;
     dispatch({ type: "CLEAR_PROVIDER_SELECTION_FROM_USER" });
   }, [dispatch]);
 
@@ -335,8 +338,11 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
     (profile: MaterializedAgentProfile) => {
       const provider = profile.provider as AgentProvider;
       if (!selectableProviderDefinitionMap.has(provider)) {
+        const entry = snapshotEntries?.find((candidate) => candidate.provider === provider);
+        pendingProfileRef.current = !entry || entry.status === "loading" ? profile : null;
         return;
       }
+      pendingProfileRef.current = null;
 
       const formBefore = formStore.getState();
       const previousProvider = formBefore.form.provider;
@@ -382,12 +388,33 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       formStore,
       providerDefinitionMap,
       selectableProviderDefinitionMap,
+      snapshotEntries,
       updateCurrentPreferences,
     ],
   );
 
+  useEffect(() => {
+    pendingProfileRef.current = null;
+  }, [isVisible, serverId]);
+
+  useEffect(() => {
+    const pending = pendingProfileRef.current;
+    if (!pending) return;
+    const provider = pending.provider as AgentProvider;
+    if (selectableProviderDefinitionMap.has(provider)) {
+      pendingProfileRef.current = null;
+      applyProfileFromUser(pending);
+      return;
+    }
+    const entry = snapshotEntries?.find((candidate) => candidate.provider === provider);
+    if (entry && entry.status !== "loading") {
+      pendingProfileRef.current = null;
+    }
+  }, [applyProfileFromUser, selectableProviderDefinitionMap, snapshotEntries]);
+
   const setModeFromUser = useCallback(
     (modeId: string) => {
+      pendingProfileRef.current = null;
       dispatch({ type: "SET_MODE_FROM_USER", modeId });
       const { provider } = formStore.getState().form;
       if (provider) {
@@ -407,6 +434,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
 
   const setModelFromUser = useCallback(
     (modelId: string) => {
+      pendingProfileRef.current = null;
       formStore.setModel(modelId);
       const { provider } = formStore.getState().form;
       if (provider) {
