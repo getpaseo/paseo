@@ -5339,15 +5339,17 @@ function mapPlanToTimeline(plan: Plan): AgentTimelineItem {
   };
 }
 
+interface ToolSnapshotContext {
+  snapshot: ACPToolSnapshot;
+  terminals: Map<string, TerminalEntry>;
+  subagents?: Pick<AcpSubagentSessions, "getChild">;
+}
+
 function mapToolSnapshotToTimeline({
   snapshot,
   terminals,
   subagents,
-}: {
-  snapshot: ACPToolSnapshot;
-  terminals: Map<string, TerminalEntry>;
-  subagents?: Pick<AcpSubagentSessions, "getChild">;
-}): ToolCallTimelineItem {
+}: ToolSnapshotContext): ToolCallTimelineItem {
   const status = mapToolStatus(snapshot.status);
   const detail = mapToolDetail({ snapshot, terminals, subagents });
   const base = {
@@ -5405,15 +5407,7 @@ interface MapToolDetailContext {
   rawOutput: ReturnType<typeof readRecord>;
 }
 
-function mapToolDetail({
-  snapshot,
-  terminals,
-  subagents,
-}: {
-  snapshot: ACPToolSnapshot;
-  terminals: Map<string, TerminalEntry>;
-  subagents?: Pick<AcpSubagentSessions, "getChild">;
-}): ToolCallDetail {
+function mapToolDetail({ snapshot, terminals, subagents }: ToolSnapshotContext): ToolCallDetail {
   const referencedSessionIds = extractSessionContentIds(snapshot.content);
   if (shouldCollapseToSubAgentDetail(referencedSessionIds, snapshot.content)) {
     const childSessionId = referencedSessionIds[0];
@@ -5661,19 +5655,21 @@ function extractTerminalContent(
   };
 }
 
+interface PermissionRequestInput {
+  provider: string;
+  requestId: string;
+  params: RequestPermissionRequest;
+  snapshot: ACPToolSnapshot;
+  child?: AcpSubagentRecord;
+}
+
 function mapPermissionRequest({
   provider,
   requestId,
   params,
   snapshot,
   child,
-}: {
-  provider: string;
-  requestId: string;
-  params: RequestPermissionRequest;
-  snapshot: ACPToolSnapshot;
-  child?: AcpSubagentRecord;
-}): AgentPermissionRequest {
+}: PermissionRequestInput): AgentPermissionRequest {
   const kind: AgentPermissionRequestKind = snapshot.kind === "switch_mode" ? "mode" : "tool";
   const chooserText = isACPChooserRequest(params.options)
     ? extractToolText(params.toolCall.content)

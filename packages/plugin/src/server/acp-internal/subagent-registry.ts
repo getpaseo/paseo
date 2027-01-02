@@ -133,6 +133,14 @@ export interface AcpSubagentRegistryOptions {
   onWarning?: (message: string) => void;
 }
 
+/** Which parts of a child an update changed, and so belong in its patch. */
+interface ChangedFields {
+  title: boolean;
+  description: boolean;
+  cwd: boolean;
+  state: boolean;
+}
+
 /**
  * State of one session's ACP v1 child sessions: identity, cwd inheritance,
  * replay/live phase, and work-state transitions.
@@ -296,7 +304,7 @@ export class AcpSubagentRegistry {
 
   private upsertsFor(
     entry: MutableSubagentEntry,
-    changed: { title: boolean; description: boolean; cwd: boolean; state: boolean },
+    changed: ChangedFields,
   ): AcpSubagentUpsertPatch[] {
     if (!changed.title && !changed.description && !changed.cwd && !changed.state) return [];
     const patch: AcpSubagentUpsertPatch = {

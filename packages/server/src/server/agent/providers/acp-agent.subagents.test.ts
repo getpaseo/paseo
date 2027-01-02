@@ -1,5 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { EventEmitter } from "node:events";
+import { readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { ACPAgentClient, type ACPAgentSession } from "./acp-agent.js";
@@ -11,7 +10,6 @@ import { AgentTimeline } from "../timeline/index.js";
 import { DeferredTimelineBackend } from "../timeline/testing.js";
 import { createTempDir, removeTempDir } from "../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
-import * as spawnUtils from "../../../utils/spawn.js";
 
 // A controlled ACP stdio peer driven by a JSON scenario or interactive control file.
 const subagentPeerScript = String.raw`
@@ -523,21 +521,19 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
   test("inherits child cwd for terminal/create, ignores relative paths, and rejects unknown sessionId", async () => {
     const peer = await setupPeer({ sessionId: "root-1" });
     const session = await peer.createSession();
-    const makeFakeChild = () => {
-      const fake = new EventEmitter() as EventEmitter & {
-        stdout: EventEmitter;
-        stderr: EventEmitter;
-        kill: () => boolean;
-      };
-      fake.stdout = new EventEmitter();
-      fake.stderr = new EventEmitter();
-      fake.kill = vi.fn(() => {
-        fake.emit("exit", 0, null);
-        return true;
+    const childDir = await createTempDir("acp-child-cwd-", { cleanup: "manual" });
+    cleanups.push(() => removeTempDir(childDir));
+    /** Runs a real terminal for the session and reports the directory it started in. */
+    const startedIn = async (sessionId: string) => {
+      const { terminalId } = await session.createTerminal({
+        sessionId,
+        command: process.execPath,
+        args: ["-e", "process.stdout.write(process.cwd())"],
       });
-      return fake as never;
+      await session.waitForTerminalExit({ sessionId, terminalId });
+      const { output } = await session.terminalOutput({ sessionId, terminalId });
+      return realpath(output);
     };
-    const spawnSpy = vi.spyOn(spawnUtils, "spawnProcess").mockImplementation(makeFakeChild);
 
     await session.sessionUpdate({
       sessionId: "root-1",
@@ -553,22 +549,19 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
       update: { sessionUpdate: "subagent_update", sessionId: "g1" } as never,
     });
 
-    await session.createTerminal({ sessionId: "g1", command: "echo ok" });
-    expect(spawnSpy.mock.calls[0]?.[2]).toMatchObject({ cwd: peer.dir });
+    expect(await startedIn("g1")).toBe(await realpath(peer.dir));
 
     await session.sessionUpdate({
       sessionId: "root-1",
-      update: { sessionUpdate: "subagent_update", sessionId: "c1", cwd: "/opt/child" } as never,
+      update: { sessionUpdate: "subagent_update", sessionId: "c1", cwd: childDir } as never,
     });
-    await session.createTerminal({ sessionId: "g1", command: "echo ok" });
-    expect(spawnSpy.mock.calls[1]?.[2]).toMatchObject({ cwd: "/opt/child" });
+    expect(await startedIn("g1")).toBe(await realpath(childDir));
 
     await session.sessionUpdate({
       sessionId: "root-1",
       update: { sessionUpdate: "subagent_update", sessionId: "c1", cwd: null } as never,
     });
-    await session.createTerminal({ sessionId: "g1", command: "echo ok" });
-    expect(spawnSpy.mock.calls[2]?.[2]).toMatchObject({ cwd: peer.dir });
+    expect(await startedIn("g1")).toBe(await realpath(peer.dir));
 
     await expect(
       session.createTerminal({ sessionId: "stranger", command: "echo nope" }),

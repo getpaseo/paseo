@@ -200,12 +200,14 @@ export class AcpSubagentSessions {
     if (direction === "incoming" && !isRoot) {
       return { type: "user_message", messageId, text };
     }
-    const sender = isRoot && direction === "incoming" ? message.senderSessionId : null;
-    const label = sender === null ? null : (this.registry.getChild(sender)?.displayLabel ?? sender);
-    return {
-      type: "notification",
-      level: "info",
-      message: label === null ? text : `From ${label}:\n${text}`,
-    };
+    return { type: "notification", level: "info", message: this.noticeText(message, isRoot) };
+  }
+
+  /** What one agent told another. The parent's view of a child's note names the child. */
+  private noticeText(message: AcpAssembledMessage, isRoot: boolean): string {
+    const { direction, senderSessionId, text } = message;
+    if (!isRoot || direction !== "incoming" || senderSessionId === null) return text;
+    const label = this.registry.getChild(senderSessionId)?.displayLabel ?? senderSessionId;
+    return `From ${label}:\n${text}`;
   }
 }
