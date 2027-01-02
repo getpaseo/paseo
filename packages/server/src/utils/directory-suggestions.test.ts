@@ -245,7 +245,7 @@ describe("searchDirectoryEntries", () => {
       { path: "src/components", kind: "directory" },
     ]);
 
-    for (const explicitQuery of [".", "./", "~", `${configuredSearchRoot}${path.sep}`]) {
+    for (const explicitQuery of [".", "./", "~", `${searchRoot}${path.sep}`]) {
       await expect(
         searchDirectoryEntries({
           ...common,
