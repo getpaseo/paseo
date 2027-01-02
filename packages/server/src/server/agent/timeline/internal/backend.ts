@@ -12,7 +12,12 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
-import type { ProjectedTimelineRow, TimelineRetirement } from "../../timeline-projection.js";
+import type {
+  CommittedTimelineEntry,
+  ProjectedTimelineRow,
+  TimelineRetirement,
+} from "../../timeline-projection.js";
+export type { CommittedTimelineEntry };
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 
 /** Root history uses `agentId` alone; provider-child history adds the child's id. */
@@ -157,8 +162,14 @@ export interface DeliveryEvidence {
   lastPrompt: Extract<AgentTimelineItem, { type: "user_message" }> | null;
 }
 
+export interface TimelineAppendedRow {
+  row: AgentTimelineRow;
+  /** Canonical stored row anchor (`timeline_rows.seq_start`) that absorbed `row`. */
+  seqStart: number;
+}
+
 export interface TimelineBackendAppendResult {
-  rows: AgentTimelineRow[];
+  committed: TimelineAppendedRow[];
   head: TimelineHead;
 }
 
@@ -273,6 +284,14 @@ export interface AgentTimelineBackend {
     options: { afterSeq?: number; limit: number },
   ): MaybePromise<ProjectedTimelineRow[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
+  /**
+   * Walks active committed events in descending commit-sequence order, invoking `visit` until it
+   * returns `false` or active history is exhausted.
+   */
+  walkActiveCommitsBack(
+    scope: TimelineScope,
+    visit: (entry: CommittedTimelineEntry) => boolean,
+  ): MaybePromise<void>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */
   lastAssistantMessage(scope: TimelineScope, turnId?: string): MaybePromise<string | null>;
 }

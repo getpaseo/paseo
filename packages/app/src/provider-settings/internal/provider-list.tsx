@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
-import { SettingsAddRow, SettingsCard } from "@/components/settings";
+import { SettingsAddRow, SettingsCard, SettingsSection } from "@/components/settings";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { createCardRowGeometry } from "@/components/ui/control-geometry";
@@ -110,9 +110,7 @@ export function ProviderList({
 
   return (
     <>
-      <View style={settingsStyles.section} testID="host-page-providers-card">
-        {body}
-      </View>
+      <SettingsSection testID="host-page-providers-card">{body}</SettingsSection>
       {canAdd ? (
         <AddProviderSheet
           serverId={serverId}

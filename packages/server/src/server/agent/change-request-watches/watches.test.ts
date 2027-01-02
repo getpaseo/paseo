@@ -73,7 +73,7 @@ function createHarness(
     },
     async dispatch(request) {
       turns.push({ recipientId: request.recipientId, prompt: String(request.prompt) });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError(error) {
       throw error;

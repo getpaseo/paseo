@@ -44,7 +44,7 @@
 
 Paseo is an open source environment for working with coding agents. Start them, see what each one is doing, review their changes, and merge, all in one place.
 
-- **Your agents and subscriptions:** Paseo runs Claude Code, Codex, Copilot, OpenCode, Pi, Cursor, Antigravity, Mistral Vibe, Muse Code, and many other agents as you installed them, with your skills and configuration. Switch providers at any time.
+- **Your agents and subscriptions:** Paseo runs Claude Code, Codex, Copilot, OpenCode, Pi, Cursor, Antigravity, Mistral Vibe, Grok Build, Muse Code, and many other agents as you installed them, with your skills and configuration. Switch providers at any time.
 - **Many agents at once:** Give each task its own [workspace](https://paseo.sh/docs/workspaces) and Git worktree, so agents do not overwrite each other's work.
 - **Orchestration:** An agent in Paseo can create worktrees, start other agents, and send them messages, across providers.
 - **Review and merge:** Read diffs, edit files, use terminals, check your app in the built-in browser, and merge pull requests, in split panes that you arrange.
@@ -111,6 +111,7 @@ You need at least one agent CLI installed and configured with your credentials:
 - [Pi](https://pi.dev)
 - [Antigravity](https://paseo.sh/docs/providers/antigravity)
 - [Mistral Vibe](https://paseo.sh/docs/providers/mistral-vibe)
+- [Grok Build](https://paseo.sh/docs/providers/grok)
 - [Muse Code](https://paseo.sh/docs/providers/muse-code)
 - [fx](https://paseo.sh/docs/providers/fx)
 - [Hoplite](https://paseo.sh/docs/providers/hoplite)
@@ -153,7 +154,7 @@ docker run -d --name paseo \
   ghcr.io/getpaseo/paseo:latest
 ```
 
-Open `http://localhost:6767` after it starts. Extend the base image with the agent CLIs you use, then provide credentials through environment variables or the persistent `/home/paseo` volume. See the [Docker documentation](docs/docker.md) for full setup details.
+Open `http://localhost:6767` after it starts. Extend the base image with the agent CLIs you use, then provide credentials through environment variables or the persistent `/home/paseo` volume. See the [Docker documentation](https://paseo.sh/docs/server/docker) for full setup details.
 
 ## CLI
 

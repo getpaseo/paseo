@@ -99,7 +99,7 @@ function ExplorerFrameBase({
     [insets.top, overlay],
   );
   return (
-    <RetainedPanelActivity active={active}>
+    <RetainedPanelActivity active={active} keepsContent={overlay && isWorkspaceActive}>
       <FileExplorerCloseGestureContext value={gestureRef}>
         <MobilePanelOverlay
           panel="file-explorer"

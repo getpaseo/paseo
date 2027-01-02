@@ -175,23 +175,6 @@ export type DevicesScreenModel =
       otherConnections: DaemonSessionSummary[];
     };
 
-/**
- * Who this connection is signed in as, from `server_info` alone. Null while disconnected, where the
- * last answer may no longer hold, and on a host that names no account.
- */
-export function describeSignedInAccount(input: {
-  isConnected: boolean;
-  /** `server_info.currentAccount`. */
-  currentAccount: Omit<AccountIdentity, "role"> | undefined;
-  /** `server_info.permissions`. */
-  serverPermissions: readonly DaemonPermission[] | undefined;
-}): AccountIdentity | null {
-  const { isConnected, currentAccount, serverPermissions } = input;
-  if (!isConnected || !currentAccount) return null;
-  const role = classifyHumanAccountRole({ id: currentAccount.id, permissions: serverPermissions });
-  return { ...currentAccount, role };
-}
-
 /** Null while the host has not answered, which is neither a mode nor a failure. */
 export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScreenModel | null {
   if (!input.daemonAccounts) {
@@ -208,7 +191,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     .map((entry) => buildAccountView(entry, classifyHumanAccountRole(entry), context));
   const invitations = buildPendingInvitations(context, [account, ...sharedAccounts]);
   const yourAccount: YourAccountView = { ...account, pendingInvitations: invitations.yours };
-  if (!canManageAccess(input.serverPermissions)) {
+  if (!canManageAccess({ permissions: input.serverPermissions })) {
     return { mode: "collaborator", yourAccount };
   }
   const hostAccess = buildHostAccess(context);

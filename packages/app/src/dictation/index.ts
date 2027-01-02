@@ -15,6 +15,7 @@ export {
   selectDictation,
   selectIsCapturePaused,
   selectOffScreenDictationKey,
+  subscribeDictationStart,
   type DictationTarget,
   type DictationStore,
   type DictationStoreDeps,

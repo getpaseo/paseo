@@ -5,11 +5,13 @@ import { expect, metroTest as test } from "../support/fixtures";
 import {
   addProjectFromSetup,
   continueSetup,
+  defaultSystemPromptSwitch,
   expectSetupStep,
   expectSheetCoversSetupCard,
   finishSetup,
   goToSetupStep,
   hostGivesAgentsPaseoTools,
+  hostSystemPrompts,
   hostToolGroups,
   openAppAsNewUser,
   openRelayPairingFromSetup,
@@ -23,6 +25,7 @@ import {
   projectSuggestionRow,
   readFirstLaunch,
   recordFirstLaunch,
+  saveSystemPrompt,
   setupModal,
   setupPrimaryButton,
   setHostTools,
@@ -162,6 +165,7 @@ test("a new user is walked through setup once", async ({ page }, testInfo) => {
       await continueSetup(page);
       await expectSetupStep(page, "Let agents use Paseo");
       await expect(paseoToolsSwitch(setupModal(page))).toBeChecked();
+      await expect(defaultSystemPromptSwitch(setupModal(page))).toBeChecked();
       await expect(
         setupModal(page).getByRole("switch", { name: "Paseo skills", exact: true }),
       ).toBeChecked();
@@ -455,11 +459,20 @@ test("setup choices carry over to Settings and the phone step pairs over relay",
     await openAppAsNewUser(page, host);
     await expectSetupStep(page, "Welcome to Paseo");
 
-    await test.step("Paseo tools start on in setup and Continue turns them on", async () => {
+    await test.step("Paseo tools and the default system prompt start on, and Continue turns them on", async () => {
       await goToSetupStep(page, "Orchestration");
       await expectSetupStep(page, "Let agents use Paseo");
       await expect(paseoToolsSwitch(setupModal(page))).toBeChecked();
+      await expect(defaultSystemPromptSwitch(setupModal(page))).toBeChecked();
+      // The switch is only a choice until Continue.
+      expect(await hostSystemPrompts(host)).toEqual({
+        defaultSystemPrompt: false,
+        appendSystemPrompt: "",
+      });
       await continueSetup(page);
+      await expect
+        .poll(() => hostSystemPrompts(host))
+        .toEqual({ defaultSystemPrompt: true, appendSystemPrompt: "" });
     });
 
     await test.step("Phone shows a disabled Tailscale switch and pairs over relay", async () => {
@@ -478,7 +491,26 @@ test("setup choices carry over to Settings and the phone step pairs over relay",
       await page.locator('[data-testid="sidebar-settings"]:visible').first().click();
       await openSettingsHostSection(page, host.serverId, "tools");
       await expect(paseoToolsSwitch(page)).toBeChecked();
+      await expect(defaultSystemPromptSwitch(page)).toBeChecked();
       await page.screenshot({ path: testInfo.outputPath("7-settings-agents.png") });
+    });
+
+    await test.step("the default system prompt switches off and on beside the user's own", async () => {
+      await saveSystemPrompt(page, "Keep replies short.");
+
+      await defaultSystemPromptSwitch(page).click();
+      await expect(defaultSystemPromptSwitch(page)).not.toBeChecked();
+      expect(await hostSystemPrompts(host)).toEqual({
+        defaultSystemPrompt: false,
+        appendSystemPrompt: "Keep replies short.",
+      });
+
+      await defaultSystemPromptSwitch(page).click();
+      await expect(defaultSystemPromptSwitch(page)).toBeChecked();
+      expect(await hostSystemPrompts(host)).toEqual({
+        defaultSystemPrompt: true,
+        appendSystemPrompt: "Keep replies short.",
+      });
     });
   } finally {
     await host.close();

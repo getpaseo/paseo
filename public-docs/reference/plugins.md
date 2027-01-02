@@ -83,10 +83,10 @@ The required root manifest is `paseo-plugin.json`:
 | Field          | Required | Behavior                                                                                                                                                                        |
 | -------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `id`           | Yes      | Default installation ID.                                                                                                                                                        |
-| `name`         | No       | Non-empty display name for the registry, the website, your row in **Settings → Plugins**, and your settings header. Without it, Paseo shows the ID.                             |
+| `name`         | No       | Non-empty display name for the registry, the website, your row in **Plugins**, and your settings header. Without it, Paseo shows the ID.                                        |
 | `icon`         | No       | Relative path to a PNG inside the plugin package.                                                                                                                               |
 | `media`        | No       | Array of default (English) image or video paths inside the package, or HTTPS URLs. Capture screenshots in English (**Settings → Language → English**). An empty array is valid. |
-| `description`  | No       | Non-empty summary shown below the plugin name in **Settings → Plugins**.                                                                                                        |
+| `description`  | No       | Non-empty summary shown below the plugin name in **Plugins**.                                                                                                                   |
 | `translations` | No       | Localized `name`, `description`, and `media` in other languages, read by the registry and ignored by Paseo. See [other languages](/docs/plugins/publishing#other-languages).    |
 | `requirements` | No       | Supported Paseo versions, described below.                                                                                                                                      |
 | `build`        | No       | Preparation commands, described in the CLI reference.                                                                                                                           |
@@ -129,7 +129,7 @@ release is incompatible; a minimum alone does not promise protection from future
 The daemon checks its version before installing, running preparation commands, or loading a plugin,
 and checks again on startup, enable, and reload. A rejected update keeps the installed revision.
 Each connected app checks its own version before evaluating client code and shows incompatibility
-in Settings → Plugins. A compatible daemon does not make an older app compatible. A plugin with no
+in **Plugins**. A compatible daemon does not make an older app compatible. A plugin with no
 client entry does not require the connected app to match.
 
 By default `requirements.paseo` applies to both the daemon and the app. Add `requirements.app` to
@@ -288,20 +288,26 @@ Do not import `lucide-react-native`, `react-native-svg`, or DOM libraries. Use t
 
 ### Cross-platform rules
 
-Client code runs on iOS, Android, and in browsers through React Native Web. A component that works
-in your browser and crashes on a phone is the most common plugin bug. The rules:
+Client code runs on iOS, Android, browsers and Electron (React Native Web), and the native GPUI
+desktop client (macOS, Linux, and Windows). A component that assumes DOM globals crashes on phones
+and on the native desktop client. The rules:
 
-| Do                                                                                                                          | Do not                                                                      |
-| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `View`, `Text`, `Pressable`, `TextInput` from `react-native`; `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` | `<div>`, `<span>`, `<button>`, or any HTML element                          |
-| `style` objects built from `theme.colors` and `layout.compact`                                                              | `className`, CSS strings, or hardcoded colors                               |
-| `onPress`                                                                                                                   | `onClick`, `onMouseEnter`, or other DOM handlers                            |
-| `Linking`, `Clipboard`-style React Native APIs                                                                              | `window`, `document`, `localStorage`, `navigator`, `location` in components |
+| Do                                                                                                                                                      | Do not                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `View`, `Text`, `Pressable`, `TextInput` from `react-native`; `ScrollView`, `FlatList`, `ContextMenu`, `DropdownMenu` from `@getpaseo/plugin/client/ui` | `<div>`, `<span>`, `<button>`, or any HTML element                          |
+| `style` objects built from `theme.colors` and `layout.compact`                                                                                          | `className`, CSS strings, or hardcoded colors                               |
+| `onPress` and host primitives such as `ContextMenu` and `DropdownMenu`                                                                                  | `onClick`, `onMouseEnter`, or hand-rolled `Platform.OS === "web"` menus     |
+| `Linking`, `copyText`, and host UI primitives                                                                                                           | `window`, `document`, `localStorage`, `navigator`, `location` in components |
 
 The scaffold's `tsconfig.json` omits the DOM library. Keep DOM globals out of cross-platform
 components; do not add `/// <reference lib="dom" />` or `"DOM"` to `lib`.
-`layout.platform` carries the same value as React Native's `Platform.OS` for rendering decisions.
-The desktop (Electron) app reports `"web"`.
+
+`layout.platform` reports `"ios"`, `"android"`, or `"web"` (for browsers, Electron, and the native
+GPUI desktop client). React Native's `Platform.OS` reports the underlying runtime instead: `"ios"`,
+`"android"`, `"web"` (browsers and Electron), or `"macos"`, `"linux"`, or `"windows"` on the native
+GPUI desktop client. Because `Platform.OS` is not `"web"` on native desktop, use `layout.compact`
+for responsive layout decisions and use host primitives such as `ContextMenu` and `DropdownMenu`
+instead of branching on `Platform.OS === "web"`.
 
 ### Uncaught errors
 
@@ -520,8 +526,11 @@ configuration and persistence. Providers re-read external state during `session.
 Use `runAcpProvider()` from `@getpaseo/plugin/server/acp` to adapt a command-backed ACP. Add transformer
 hooks for vendor behavior. See [Adapt an ACP agent](/docs/plugins/providers#adapt-an-acp-agent).
 
-In `discover` and `configure`, call `context.request(method, params)` to send an ACP extension
-request. The promise returns a JSON value or rejects with the agent's JSON-RPC error.
+In `discover`, `configure`, `request`, and `steer`, call `context.request(method, params)` to send an
+ACP extension request. The promise returns a JSON value or rejects with the agent's JSON-RPC error.
+See [Handle agent extensions](/docs/plugins/providers#handle-agent-extensions) for the `request`,
+`steer`, and `error` hooks. `error(error, context)` also receives the agent's JSON-RPC
+`context.code` and `context.data`.
 
 In `toolCall`, use `context.mcpServerNames` to recognize servers that Paseo supplied when it opened
 the ACP session. Include an empty-list fallback for older SDK versions or servers configured
@@ -1470,6 +1479,8 @@ Declarative `open` targets require no client entry:
 - `{ type: "workspace", workspaceId: string }` opens the workspace.
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` opens your plugin's screen with URL params.
 
+On a host shared by several people, the `open` target also decides who is notified. An `agent` or `workspace` target reaches only the people who can open it. A notification with a `screen` target or no target is not sent to people limited to certain projects, workspaces, or folders.
+
 Deduplication and rate limits apply per scope. A notification with an `agent` target counts against that agent. Every other notification counts against your plugin. Two agents can send the same `key`, and one agent's burst does not limit another. All of your agent-targeted notifications also share a ceiling: a burst of 60, refilling 1 every second.
 
 `server.notifications.send()` resolves to one of:
@@ -1672,7 +1683,7 @@ const sandbox: PluginLaunchWrap = ["/usr/local/bin/sandbox-run", "--profile", "a
 - The first hook that returns a wrap selects it. A later hook, in the same plugin or a later one, may omit `wrap` or return the same value. A different value fails the operation.
 - A wrap is never saved. Every launch asks the hooks again.
 - A host that predates `wrap` rejects the field, so the operation fails instead of running unwrapped.
-- To make a wrap plugin fail closed across startup and runtime crashes, mark it as [required](#required-plugins) in **Settings → Plugins** or with `paseo plugin require <id>`.
+- To make a wrap plugin fail closed across startup and runtime crashes, mark it as [required](#required-plugins) on its **Plugins** page or with `paseo plugin require <id>`.
 
 Each hook section below lists what its wrap covers.
 
@@ -2274,7 +2285,7 @@ server.addHook("agent.turn.before", async ({ agent, turnId }) => {
 
 ### agent.turn.after
 
-A live turn completes, fails, or is canceled. Receives `{ agent, turnId, outcome }`. `outcome.kind` is `completed`, `failed`, or `canceled`. The payload carries no history. Read the turn from the agent's timeline: `refetch({ direction: "tail", limit: 1, wholeTurns: true })` returns the latest turn whole, as below. Keep the entries whose `turnId` equals `event.turnId`, because a turn that starts before your read, such as a follow-up another plugin sent, replaces this one as the latest. The filtered list is empty in that case, and when `event.turnId` is `null`. Plugins built against an older SDK that read `event.timeline` get an empty array.
+A live turn completes, fails, or is canceled. Receives `{ agent, turnId, outcome }`. `outcome.kind` is `completed`, `failed`, or `canceled`. The payload carries no history. The example below reads the latest output with `refetch({ direction: "tail", limit: 1, wholeTurns: true })`. Each timeline page is bounded (up to 200 rows and 512 KiB), so a large turn can span multiple pages; if you need the entire turn, walk `agent.timeline.pages({ wholeTurns: true })` or follow `startCursor` with `before` requests until you reach its start or exhaust the history. Keep the entries whose `turnId` equals `event.turnId`, because a turn that starts before your read, such as a follow-up another plugin sent, replaces this one as the latest. The filtered list is empty in that case, and when `event.turnId` is `null`. Plugins built against an older SDK that read `event.timeline` get an empty array.
 
 #### Send a follow-up when a turn ends
 
@@ -3067,6 +3078,123 @@ the modal. Dismissal calls `onOpenChange(false)`; the plugin must update `open` 
 Modal children keep the plugin runtime context. `usePaseo`, `useRpc`, `useWorkspace`, and
 `useAgent` work inside them.
 
+### ContextMenu and DropdownMenu
+
+Import `ContextMenu` and `DropdownMenu` from `@getpaseo/plugin/client/ui` for declarative menus
+that work across browsers, Electron, native GPUI desktop, iOS, and Android without platform
+branches.
+
+- `ContextMenu` opens a cursor-anchored popover on right-click on wide desktop layouts and a bottom
+  sheet on compact layouts (long-press on touch native).
+- `DropdownMenu` opens a trigger-anchored popover on press on wide desktop layouts and a bottom
+  sheet on compact layouts.
+
+Pass a lazy `items` builder function (`() => readonly MenuEntry[]`). Paseo calls `items()` only
+while the menu is open, so closed rows allocate nothing. While open, Paseo keys rows and submenus
+by `id` and dispatches `onPress` through the latest entry, so background updates keep submenu
+navigation intact.
+
+Share one `getItems` builder between a row's `ContextMenu` and its trailing `DropdownMenu`:
+
+```tsx
+import { usePaseo, useWorkspace, type WorkspaceRef } from "@getpaseo/plugin/client";
+import {
+  ContextMenu,
+  DropdownMenu,
+  Icon,
+  useToast,
+  type MenuEntry,
+} from "@getpaseo/plugin/client/ui";
+import { Pressable, Text, View } from "react-native";
+
+function WorkspaceRow({ reference }: { reference: WorkspaceRef }) {
+  const workspace = useWorkspace(reference);
+  const paseo = usePaseo();
+  const toast = useToast();
+  if (!workspace) return null;
+
+  const title = workspace.title ?? workspace.name;
+  const getItems = (): readonly MenuEntry[] => [
+    {
+      kind: "item",
+      id: "pin",
+      title: workspace.pinnedAt ? "Unpin" : "Pin",
+      icon: "Pin",
+      checked: Boolean(workspace.pinnedAt),
+      onPress: async () => {
+        await paseo.workspaces.ref(reference).setPinned(!workspace.pinnedAt);
+      },
+    },
+    {
+      kind: "menu",
+      id: "labels",
+      title: "Labels",
+      icon: "Tag",
+      items: ["Inbox", "Later"].map((label) => ({
+        kind: "item",
+        id: `label-${label}`,
+        title: label,
+        checked: workspace.labels.includes(label),
+        onPress: async () => {
+          const assigned = !workspace.labels.includes(label);
+          await paseo.workspaces.ref(reference).setLabel(label, { assigned });
+          toast.show(assigned ? `Added "${label}"` : `Removed "${label}"`, { variant: "success" });
+        },
+      })),
+    },
+    { kind: "separator", id: "sep-danger" },
+    {
+      kind: "item",
+      id: "archive",
+      title: "Archive",
+      icon: "Archive",
+      tone: "danger",
+      onPress: async () => {
+        const result = await paseo.workspaces.ref(reference).archive();
+        if (!result.archivedAt) {
+          toast.error(result.error ?? `Could not archive "${title}"`);
+        }
+      },
+    },
+  ];
+
+  return (
+    <ContextMenu title={title} items={getItems}>
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        <Text style={{ flex: 1 }}>{title}</Text>
+        <DropdownMenu title={title} items={getItems}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${title}`}>
+            <Icon name="Ellipsis" size={14} />
+          </Pressable>
+        </DropdownMenu>
+      </View>
+    </ContextMenu>
+  );
+}
+```
+
+Both `ContextMenu` and `DropdownMenu` accept the same props:
+
+| Prop       | Type                         | Required | Behavior                                                         |
+| ---------- | ---------------------------- | -------- | ---------------------------------------------------------------- |
+| `title`    | `string`                     | No       | Header shown on compact bottom sheets. Ignored on wide popovers. |
+| `items`    | `() => readonly MenuEntry[]` | Yes      | Lazy builder called only while the menu is open.                 |
+| `disabled` | `boolean`                    | No       | Prevents opening the menu when `true`.                           |
+| `children` | `ReactNode`                  | Yes      | Trigger content.                                                 |
+
+Each `MenuEntry` is one of four discriminated shapes:
+
+| `kind`        | Fields                                                                                                          | Behavior                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `"item"`      | `id`, `title`, `onPress()`, optional `icon`, `tone` (`"default" \| "danger"`), `checked`, `disabled`, `visible` | Action row. Rejected promises from `onPress` surface as error toasts.          |
+| `"menu"`      | `id`, `title`, `items: readonly MenuEntry[]`, optional `icon`, `disabled`, `visible`                            | Nested submenu (flyout on wide layouts, pushed page on sheets).                |
+| `"label"`     | `id`, `title`                                                                                                   | Non-interactive section heading.                                               |
+| `"separator"` | `id`                                                                                                            | Divider line. Leading, trailing, and adjacent dividers collapse automatically. |
+
+If `items()` returns an empty array (or no visible entries remain), the menu does not open. Custom
+icon components and menu actions keep the plugin runtime context (`usePaseo`, `useToast`,
+`useSettings`, `useRpc`) across desktop popovers and compact bottom sheets.
+
 ### Scrolling
 
 Import `ScrollView` and `FlatList` from `@getpaseo/plugin/client/ui` where a React Native scroller
@@ -3540,15 +3668,26 @@ export default function contribute(client: PluginClientContext) {
 
 `render` receives `PluginCodeBlockRenderInput`:
 
-| Field                     | Meaning                                                                        |
-| ------------------------- | ------------------------------------------------------------------------------ |
-| `code`                    | The text between the fence lines.                                              |
-| `language`                | The block's language in lowercase. One renderer can handle several.            |
-| `phase`                   | `"streaming"` while this block is still being written, otherwise `"complete"`. |
-| `context`                 | Where the Markdown is shown. See the next table.                               |
-| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                     |
+| Field                     | Meaning                                                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `code`                    | The text between the fence lines.                                                                                         |
+| `language`                | The block's language in lowercase. One renderer can handle several.                                                       |
+| `phase`                   | `"streaming"` while this block is still being written, otherwise `"complete"`.                                            |
+| `closed`                  | Whether the Markdown has the line that closes the fence.                                                                  |
+| `messagePhase`            | `"streaming"` until the message around the block has finished and its text has stopped appearing, otherwise `"complete"`. |
+| `context`                 | Where the Markdown is shown. See the next table.                                                                          |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                                                |
 
-`phase` is about one block. A block becomes `"complete"` when its fence closes, even if the agent is still writing the rest of the reply.
+`phase` and `closed` are about one block, and `messagePhase` is about the whole message:
+
+| The block                                          | `phase`       | `closed` | `messagePhase` |
+| -------------------------------------------------- | ------------- | -------- | -------------- |
+| Is still being written                             | `"streaming"` | `false`  | `"streaming"`  |
+| Is closed, and the agent is still writing below it | `"complete"`  | `true`   | `"streaming"`  |
+| Is closed in a finished message                    | `"complete"`  | `true`   | `"complete"`   |
+| Has no closing line in a finished message          | `"complete"`  | `false`  | `"complete"`   |
+
+Wait for `messagePhase` to be `"complete"` before you offer an action that should follow the whole reply, such as sending a form. Paseo can shorten a very long message, and `messagePhase` is then `"complete"` without the rest on screen. Check `closed` before you act on a block that may have been cut off. In Markdown that does not stream, such as a file preview, `messagePhase` is always `"complete"`.
 
 `context` decides which IDs you get:
 
@@ -3574,7 +3713,7 @@ When several renderers name a language, Paseo asks them in order of plugin ID an
 Failures leave the user with the code:
 
 - If `render` returns `null` or `undefined`, or throws, Paseo asks the next renderer and then shows the normal code block.
-- If your component throws while rendering, Paseo shows the normal code block. It tries your element again when the block changes or the plugin reloads.
+- If your component throws while rendering, Paseo shows the normal code block. It tries your element again when the block or its message's phase changes, or the plugin reloads.
 
 Your element fills the Markdown column with no padding or card around it. Copying a selection across it on web and desktop copies the original code block. On iOS and Android, a text selection stops at your element.
 
@@ -3692,8 +3831,7 @@ Themes need a host that supports them. A client released before `addTheme` canno
 ## Settings screens
 
 Register a component with `client.addSettingsScreen({ id, title, icon, Component })` in
-`index.client.tsx`. Your plugin's row in **Settings → Plugins** on that host then shows a settings
-button (cog) that opens your first screen. When you register several screens, the settings page shows
+`index.client.tsx`. Your plugin's page in **Plugins** then shows your first screen inline. When you register several screens, the settings page shows
 one tab per screen, labeled with its `title` and `icon`, in registration order. With one screen there
 are no tabs. The page header shows your manifest `name`, or your plugin ID when you leave `name`
 out; it never includes a screen title. `id` is unique within the installation; `icon` is any [icon](#icons) form. Registration returns an
@@ -4481,6 +4619,7 @@ import { z } from "zod";
 
 const refreshReview = defineRpc({
   name: "review.refresh",
+  permissions: ["workspace.write"],
   input: z.object({ agentId: z.string(), scope: z.string().optional() }),
   output: z.object({ refreshed: z.boolean() }),
 });
@@ -5493,6 +5632,7 @@ import { z } from "zod";
 
 export const greeting = defineRpc({
   name: "greeting.create",
+  permissions: ["workspace.read"],
   input: z.object({ name: z.string() }),
   output: z.object({ message: z.string() }),
 });
@@ -5549,15 +5689,15 @@ export default function contribute(server: PluginServerContext) {
 
 Inputs are parsed once in the plugin process; outputs are parsed once on the client. Send schema inputs from the client and return output-schema inputs from the handler; schema transforms run at the receiving side. RPC names start with a lowercase letter and contain lowercase letters, numbers, dots, hyphens, or underscores. `useRpc()` returns a typed async function. Use TanStack Query for request state, caching, and mutations.
 
-`defineRpc` and `defineSubscription` accept an optional `permissions` field (`DaemonPermission | readonly DaemonPermission[]`). Any listed permission grants access. Omitting `permissions` defaults internally to `["daemon.manage"]`.
+`defineRpc` and `defineSubscription` accept an optional `permissions` field (`DaemonPermission | readonly DaemonPermission[]`). Any listed permission grants access. Omitting `permissions` defaults to `["daemon.manage"]` (Owner-only): Collaborators still see the plugin UI (which requires only `daemon.read`), then get denied on every RPC or subscription unless you declare a permission they hold (such as `["workspace.read"]` or `["workspace.write"]`).
 
 Inside an RPC or subscription handler, `context` carries `{ paseo, account, origin }`:
 
-- `context.paseo` acts as the calling `account` over the daemon's IPC channel. The daemon enforces the caller's live permissions (intersected with its session ceiling) and stamps the caller's account automatically. Changes to the caller's permissions or revocation take effect immediately, including mid-subscription. It works until the RPC handler returns, or until the subscription is released. Later calls on it, or on a handle you got from it, fail with `Caller-scoped context.paseo cannot be used after its handler returned`.
+- `context.paseo` runs with the caller's live permissions (intersected with the session ceiling) and stamps the caller's account. Permission changes and revocations apply immediately, including mid-subscription. It stays valid only until the RPC returns or the subscription is released; later calls on it or any handle obtained from it fail with `Caller-scoped context.paseo cannot be used after its handler returned`.
 - `context.account` is the calling `PluginAccount` (`{ id, service, label, permissions, metadata }`).
 - `context.origin` is the `PluginCallOrigin` (`{ sessionId?, agentId?, scheduleId?, transport? }`).
 
-For background timers, webhooks, or explicitly privileged work, use `server.paseo` on `PluginServerContext`. It authenticates as the plugin's own `plugin:<id>` service account (`service: true`) with owner permissions. Service accounts never stamp human chat message attribution.
+Use `context.paseo` for caller-triggered work. Reserve `server.paseo` on `PluginServerContext` for background timers, webhooks, or explicitly privileged work: it runs as the plugin's own `plugin:<id>` service account (`service: true`) with Owner permissions and never stamps human chat attribution.
 
 Backend code can use Node APIs and dependencies installed in the plugin directory. Follow the [SDK event contract](/docs/sdk/providers-and-events) for cleanup and timeline replacements.
 
@@ -5575,6 +5715,7 @@ import { z } from "zod";
 
 export const diffWatch = defineSubscription({
   name: "diff.watch",
+  permissions: ["workspace.read"],
   input: z.object({ cwd: z.string(), from: z.string() }),
   event: z.object({ type: z.literal("changes"), files: z.array(z.string()) }),
 });
@@ -5655,6 +5796,7 @@ JSON. The rule applies to subscription events, RPC outputs, and RPC inputs. A No
 ```ts
 export const thumbnail = defineRpc({
   name: "thumbnail.render",
+  permissions: ["workspace.read"],
   input: z.object({ path: z.string(), width: z.number() }),
   output: z.instanceof(Uint8Array),
 });
@@ -5699,6 +5841,7 @@ export function decodeMediaFrame(bytes: Uint8Array) {
 
 export const mediaStream = defineSubscription({
   name: "media.stream",
+  permissions: ["workspace.read"],
   input: z.object({ source: z.string() }),
   event: z.instanceof(Uint8Array),
 });
@@ -5738,7 +5881,8 @@ before the plugin subprocess starts. Paseo also captures output emitted during i
 handlers, cleanup, and process failure. Protocol traffic uses a separate channel, so `console.log()`
 cannot corrupt plugin RPCs.
 
-Open **Settings → Plugins → Logs** for the plugin, or inspect the same recent tail from the daemon
+Open the plugin in **Plugins** and select **Logs** from its **⋯** menu (or from the target host
+row's **⋯** menu under **Hosts** when multiple hosts are configured), or inspect the same recent tail from the daemon
 CLI:
 
 ```bash
@@ -5772,6 +5916,7 @@ import { z } from "zod";
 
 export const searchIssues = defineRpc({
   name: "issues.search",
+  permissions: ["workspace.read"],
   input: z.object({ query: z.string() }),
   output: z.object({
     items: z.array(
@@ -5858,7 +6003,8 @@ reports `failed` because the plugin is absent from the runtime catalog until its
 
 ## Plugin sources
 
-Paste one of these source identifiers into **Settings → Plugins**, or pass it to
+Paste one of these source identifiers into **Install from source** in the **Plugins** screen's
+**⋯** menu, or pass it to
 `paseo plugin install`. `paseo plugin add <source>` and `paseo plugin install <source>` are aliases.
 The CLI resolves relative directory paths from your current working directory and expands `~`
 to your local home directory, preserving any `:plugin/path` suffix. With `--host`, use an absolute
@@ -6031,16 +6177,23 @@ output; with the global `--host` option, execution is on that daemon host.
 Run `npm run typecheck` before install or reload. Manage plugin source entries with the CLI or
 Settings; see [Plugin sources](#plugin-sources) for install syntax.
 
-The daemon-wide **Enable plugins** switch lives under **Settings → Plugins**. A configured plugin remains `disabled` until that switch and the plugin's own enabled state are both on.
+The daemon-wide **Enable plugins** action lives in the **⋯** menu on the **Plugins** screen (labelled **Enable plugins on `<host>`** when multiple hosts are configured). A configured plugin remains `disabled` until that switch and the plugin's own enabled state are both on.
 
 The switch is the root `pluginsEnabled` field in `config.json`. After changing it, run `paseo reload --json`. Enabling starts every configured plugin whose own `enabled` value is not `false`; disabling tears down all plugins. No daemon restart is required. Manual edits to plugin source entries are not reloaded; use the plugin lifecycle commands for those.
 
 ## Required plugins
 
 Mark an installed, running plugin as required when the daemon must not run without it, such as a
-launch-wrap sandbox plugin. Open the plugin's three-dot menu under **Settings → Plugins** and
-toggle **Required**, run `paseo plugin require <id>`, or add `"required": true` to its entry under
+launch-wrap sandbox plugin. Open the plugin in **Plugins**, open its **⋯** menu (or the target
+host row's **⋯** menu under **Hosts** when multiple hosts are configured), and select
+**Mark required**, run `paseo plugin require <id>`, or add `"required": true` to its entry under
 `plugins` in `config.json`.
+
+To install and require a plugin in one step, run `paseo plugin install <source> --require`. A host
+that cannot require plugins rejects the command before installing anything. If the plugin installs
+but cannot be marked required, for example because `pluginsEnabled` is not `true`, the command exits
+with code `1` and leaves the plugin installed. Fix the reported cause, then run
+`paseo plugin require <id>`.
 
 - **Startup**: The daemon refuses to start if `pluginsEnabled` is not `true` or if any enabled
   required plugin fails to compile, load, or initialize. Schedules wait for plugins to start before

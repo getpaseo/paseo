@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineWorkflow, step, terminal } from "../src/dsl.js";
+import { defineWorkflow, step, finish } from "../src/dsl.js";
 import {
   createWorkflowEngine,
   type IntegrationContext,
@@ -149,13 +149,12 @@ describe("hard mechanical boundaries", () => {
 
     const ir = defineWorkflow({
       id: "boundary-ctx-check",
-      on: { "acme.ping": {} },
-      initial: "run_check",
+      on: [{ event: "manual.run", next: "run_check" }],
       steps: {
         run_check: step.integration("acme.check", {
           auth: { acme: { connection: "acme-main" } },
           input: { ticket: "ACME-1" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -177,7 +176,7 @@ describe("hard mechanical boundaries", () => {
     });
 
     const run = await engine.start({ workflowId: "boundary-ctx-check" });
-    expect(run.status).toBe("done");
+    expect(run.status).toBe("succeeded");
     expect(observedKeySets.length).toBe(3); // mint + execute + revoke
     for (const keys of observedKeySets) {
       expect(keys).toEqual(expectedSortedKeys);

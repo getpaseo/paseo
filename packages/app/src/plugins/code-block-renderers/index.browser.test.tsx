@@ -1,4 +1,14 @@
-import React, { act, useContext, useState, type ReactElement, type ReactNode } from "react";
+import React, {
+  act,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { PortalProvider } from "@gorhom/portal";
@@ -6,6 +16,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
 import { preloadMarkdownParser } from "react-native-enriched-markdown";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import type { PluginCleanup } from "@getpaseo/plugin";
 import {
   usePaseo,
@@ -13,7 +24,7 @@ import {
   type PluginCodeBlockRendererContribution,
   type PluginCodeBlockRenderInput,
 } from "@getpaseo/plugin/client";
-import { AgentStreamView } from "@/agent-stream/view";
+import { AgentStreamView, type AgentStreamViewProps } from "@/agent-stream/view";
 import { createElementClipboardContent } from "@/assistant-selection-copy/content.web";
 import { CodeFenceRegistryContext, type CodeFenceRegistry } from "@/components/markdown/fence";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
@@ -264,7 +275,12 @@ describe("plugin code block renderers", () => {
         <Probe />
       </PluginMarkdownSurface>,
     );
-    const chart = { language: "chart", phase: "complete" } as const;
+    const chart = {
+      language: "chart",
+      phase: "complete",
+      closed: true,
+      messagePhase: "complete",
+    } as const;
 
     expect(registry!.render({ ...chart, code: "decline:alpha" })).toBeNull();
     expect(registry!.render({ ...chart, code: "a,b" })).not.toBeNull();
@@ -287,6 +303,36 @@ describe("plugin code block renderers", () => {
     expect(container.textContent).toContain("broken");
 
     renderOnHost(fence("fixed"));
+    expect(drawnBy()).toEqual(["chart"]);
+  });
+
+  it("tries a component that threw again when its fence closes and when the message finishes", () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    function Chart({ needs }: { needs: string }): ReactElement {
+      if (needs) throw new Error(`waiting for ${needs}`);
+      return <output data-renderer="chart" />;
+    }
+    install(
+      plugin("alpha", [
+        {
+          id: "chart",
+          languages: ["chart", "report"],
+          render({ language, closed, messagePhase }) {
+            if (language === "chart") return <Chart needs={closed ? "" : "the closing line"} />;
+            return <Chart needs={messagePhase === "complete" ? "" : "the message"} />;
+          },
+        },
+      ]),
+    );
+
+    renderOnHost("```chart\na");
+    expect(drawnBy()).toEqual([]);
+    renderOnHost("```chart\na\n```");
+    expect(drawnBy()).toEqual(["chart"]);
+
+    renderOnHost(fence("a", "report"), { streaming: true });
+    expect(drawnBy()).toEqual([]);
+    renderOnHost(fence("a", "report"));
     expect(drawnBy()).toEqual(["chart"]);
   });
 
@@ -328,6 +374,25 @@ describe("plugin code block renderers", () => {
     renderOnHost(fence("a,b", "Chart"));
 
     expect(drawnBy()).toEqual(["alpha"]);
+  });
+
+  it("reads character references in a fence label", () => {
+    const inputs: PluginCodeBlockRenderInput[] = [];
+    install(
+      plugin("alpha", [renderer("alpha", { languages: ["chart", "c\\+"], inputs })]),
+      plugin("beta", [renderer("beta", { languages: ["c++"] })]),
+    );
+
+    renderOnHost(fence("first", "ch&#97;rt"));
+    expect(drawnBy()).toEqual(["alpha"]);
+    expect(inputs.at(-1)).toMatchObject({ code: "first", language: "chart" });
+
+    renderOnHost(`${fence("first", "ch&#97;rt")}\n\n${fence("second")}`);
+    expect(drawnBy()).toEqual(["alpha", "alpha"]);
+
+    // The parser removes escapes itself, so what is left of an escaped backslash is literal.
+    renderOnHost(`${fence("a", "c\\+&#43;")}\n\n${fence("b", "c\\\\+")}`);
+    expect(drawnBy()).toEqual(["beta", "alpha"]);
   });
 
   it("keeps the code block while its fence streams and draws it once the fence closes", () => {
@@ -397,6 +462,291 @@ describe("plugin code block renderers", () => {
     install(plugin("other", [renderer("other")], "host-b"));
 
     expect(registries.size).toBe(1);
+  });
+});
+
+/** What a renderer was last told about each fence, by its code. */
+function progress(inputs: PluginCodeBlockRenderInput[]) {
+  return Object.fromEntries(
+    inputs.map(({ code, phase, closed, messagePhase }) => [code, { phase, closed, messagePhase }]),
+  );
+}
+
+describe("a fence's progress and its message's", () => {
+  let inputs: PluginCodeBlockRenderInput[];
+
+  beforeEach(() => {
+    inputs = [];
+    install(plugin("alpha", [renderer("alpha", { inputs })]));
+  });
+
+  /** What the renderer is told in the frame that shows `text`. */
+  function toldFor(text: string, options: { streaming?: boolean } = {}) {
+    inputs.length = 0;
+    renderOnHost(text, options);
+    return progress(inputs);
+  }
+
+  const OPEN = "```chart\na";
+
+  it("reports a fence that opens, closes, and is part of a finished reply", () => {
+    const streaming = { streaming: true };
+    expect(toldFor(OPEN, streaming)).toEqual({
+      a: { phase: "streaming", closed: false, messagePhase: "streaming" },
+    });
+    expect(toldFor(`${OPEN}\n\`\`\``, streaming)).toEqual({
+      a: { phase: "complete", closed: true, messagePhase: "streaming" },
+    });
+    renderOnHost(`${OPEN}\n\`\`\`\n\nBelow.`, streaming);
+    expect(toldFor(`${OPEN}\n\`\`\`\n\nBelow.`)).toEqual({
+      a: { phase: "complete", closed: true, messagePhase: "complete" },
+    });
+  });
+
+  it.each([
+    ["streamed", true],
+    ["never streamed", false],
+  ])("reports a missing closing line in a finished reply that %s", (_name, streamed) => {
+    if (streamed) renderOnHost(OPEN, { streaming: true });
+
+    expect(toldFor(OPEN)).toEqual({
+      a: { phase: "complete", closed: false, messagePhase: "complete" },
+    });
+  });
+
+  it("keeps every fence of a reply on the message's phase until the reply finishes", () => {
+    const seen: PluginCodeBlockRenderInput[] = [];
+    install(plugin("alpha", [renderer("alpha", { inputs: seen })]));
+    const reply = [fence("a"), "Between.", fence("b"), LONG_PARAGRAPH, LONG_PARAGRAPH, "End."].join(
+      "\n\n",
+    );
+    for (let end = 1; end <= reply.length; end += 5) {
+      renderOnHost(reply.slice(0, end), { streaming: true });
+    }
+    const settled = { phase: "complete", closed: true, messagePhase: "streaming" };
+    expect(progress(seen)).toEqual({ a: settled, b: settled });
+    expect(new Set(seen.map((input) => input.messagePhase))).toEqual(new Set(["streaming"]));
+
+    seen.length = 0;
+    renderOnHost(reply);
+    const finished = { phase: "complete", closed: true, messagePhase: "complete" };
+    expect(progress(seen)).toEqual({ a: finished, b: finished });
+  });
+
+  it("tells fences apart around other code, HTML and lists", () => {
+    const text = [
+      "    ```chart\n    indented",
+      fence("ts", "ts"),
+      "<b>Note</b>",
+      "- ```chart\n  cut\n- Next",
+      "$$\nx\n$$",
+      `> ${fence("quoted").replaceAll("\n", "\n> ")}`,
+      "```math\ny\n```",
+      "```chart\nlast",
+    ].join("\n\n");
+
+    const told = toldFor(text);
+
+    expect(Object.entries(told).map(([code, { closed }]) => [code, closed])).toEqual([
+      ["cut", false],
+      ["quoted", true],
+      ["last", false],
+    ]);
+  });
+
+  it("reports the closing line of each block as the reader sees it drawn", () => {
+    const text = [
+      "- ```chart\n  closed at the margin\n```",
+      "| a |\n| - |\n```ts",
+      fence("below"),
+    ].join("\n\n");
+
+    const told = toldFor(text);
+
+    expect(Object.entries(told).map(([code, { closed }]) => [code, closed])).toEqual([
+      ["closed at the margin", true],
+      ["below", true],
+    ]);
+  });
+});
+
+/** A card that holds what the reader types, labelled with the code and titled with its progress. */
+function formRenderer(): PluginCodeBlockRendererContribution {
+  function Form({ label, status }: { label: string; status: string }): ReactElement {
+    const [value, setValue] = useState("");
+    const change = useCallback(
+      (event: ChangeEvent<HTMLInputElement>) => setValue(event.currentTarget.value),
+      [],
+    );
+    return <input aria-label={label} title={status} value={value} onChange={change} />;
+  }
+  return {
+    id: "form",
+    languages: ["form"],
+    render: ({ code, closed, messagePhase }) => (
+      <Form label={code} status={`${closed ? "closed" : "open"}, ${messagePhase}`} />
+    ),
+  };
+}
+
+function field(label: string): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  if (!input) throw new Error(`No field labelled ${label}`);
+  return input;
+}
+
+async function typeInto(input: HTMLInputElement, text: string): Promise<void> {
+  await act(async () => {
+    await userEvent.click(input);
+    await userEvent.keyboard(text);
+  });
+  expect(input.value).toBe(text);
+  expect(document.activeElement).toBe(input);
+}
+
+const IMAGE = "![Shot](https://example.com/shot.png)";
+const LONG_PARAGRAPH = "word ".repeat(450).trim();
+
+describe("interactive plugin code blocks", () => {
+  beforeEach(() => install(plugin("alpha", [formRenderer()])));
+
+  it.each([
+    ["on its own", fence("name", "form")],
+    ["in a list item", `- Item\n\n  ${fence("name", "form").replaceAll("\n", "\n  ")}`],
+    ["after HTML", `<b>Note</b>\n\n${fence("name", "form")}`],
+  ])("keeps a field %s mounted and focused until the reply finishes", async (_name, card) => {
+    // The card can be drawn, and filled in, before its closing line arrives.
+    let reply = `Fill this in.\n\n${card}`;
+    renderOnHost(reply.slice(0, reply.lastIndexOf("\n")), { streaming: true });
+    const input = field("name");
+    expect(input.title).toBe("open, streaming");
+    await typeInto(input, "Ada");
+    renderOnHost(reply, { streaming: true });
+
+    const arriving = [
+      "\n\n",
+      `${IMAGE} arrives beside the field`,
+      ".\n\nA paragraph.\n",
+      `\n${LONG_PARAGRAPH}\n`,
+      `\n${LONG_PARAGRAPH}\n\nThe last`,
+      " paragraph.",
+    ];
+    for (const text of arriving) {
+      reply += text;
+      renderOnHost(reply, { streaming: true });
+      expect(field("name"), `after ${JSON.stringify(text.slice(0, 30))}`).toBe(input);
+      expect(input.title).toBe("closed, streaming");
+    }
+    renderOnHost(reply);
+
+    expect(field("name")).toBe(input);
+    expect(input.title).toBe("closed, complete");
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("Ada");
+  });
+
+  it("keeps each field of a reply with several cards", async () => {
+    const reply = [
+      fence("first", "form"),
+      fence("second", "form"),
+      "Between.",
+      fence("third", "form"),
+    ]
+      .join("\n\n")
+      .concat("\n\nAfter.");
+    const inputs: Record<string, HTMLInputElement> = {};
+    for (let end = 1; end <= reply.length; end++) {
+      renderOnHost(reply.slice(0, end), { streaming: true });
+      for (const label of ["first", "second", "third"]) {
+        const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+        if (input) inputs[label] ??= input;
+      }
+    }
+    renderOnHost(reply);
+
+    for (const label of ["first", "second", "third"]) expect(field(label)).toBe(inputs[label]);
+  });
+
+  it("lays out and copies a finished reply as if it had never streamed", () => {
+    install(plugin("alpha", [formRenderer(), renderer("alpha")]));
+    const reply = [
+      "Before.",
+      fence("one", "form"),
+      "Between.",
+      fence("decline:alpha"),
+      LONG_PARAGRAPH,
+      LONG_PARAGRAPH,
+      `- Item\n\n  ${fence("two", "form").replaceAll("\n", "\n  ")}\n- Next`,
+      "After.",
+    ].join("\n\n");
+    const measure = () => ({
+      height: container.getBoundingClientRect().height,
+      copied: createElementClipboardContent(container)?.plainText,
+    });
+    renderOnHost(reply);
+    const expected = measure();
+    act(() => root.unmount());
+    root = createRoot(container);
+
+    for (let end = 100; end < reply.length; end += 100) {
+      renderOnHost(reply.slice(0, end), { streaming: true });
+    }
+    renderOnHost(reply);
+
+    expect(measure()).toEqual(expected);
+  });
+
+  it.each([
+    ["blocks", (label: string) => fence(label, "form"), "\n\n"],
+    ["quoted", (label: string) => `> ${fence(label, "form").replaceAll("\n", "\n> ")}`, "\n>\n"],
+  ])("leaves values in their own cards when a paragraph appears above %s", async (_, card, gap) => {
+    const cards = [card("first"), card("second")].join(gap);
+    renderOnHost(cards);
+    await typeInto(field("first"), "Ada");
+    await typeInto(field("second"), "Grace");
+
+    renderOnHost(`A new paragraph.\n\n${cards}`);
+
+    expect(field("first").value).toBe("Ada");
+    expect(field("second").value).toBe("Grace");
+  });
+
+  it("leaves values in their own cards when a paragraph appears above a reply that streamed", async () => {
+    const cards = `${fence("first", "form")}\n\n${fence("second", "form")}`;
+    renderOnHost(cards, { streaming: true });
+    renderOnHost(cards);
+    await typeInto(field("first"), "Ada");
+    await typeInto(field("second"), "Grace");
+
+    // As long as the first card, so the second card's old place becomes the first card's.
+    const paragraph = "x".repeat(fence("first", "form").length);
+    renderOnHost(`${paragraph}\n\n${cards}`);
+
+    expect(field("first").value).toBe("Ada");
+    expect(field("second").value).toBe("Grace");
+  });
+
+  it("keeps the spaces that end an unfinished fence", () => {
+    install(plugin("alpha", [renderer("alpha")]));
+    const reply = "Intro.\n\n```chart\nvalue  ";
+    renderOnHost(reply, { streaming: true });
+    renderOnHost(reply);
+
+    expect(container.querySelector("output")?.textContent).toBe("value  ");
+  });
+
+  it("leaves values in their own cards when a paragraph appears above them in a quote", async () => {
+    const cards = ["first", "second"]
+      .map((label) => `> ${fence(label, "form").replaceAll("\n", "\n> ")}`)
+      .join("\n>\n");
+    renderOnHost(cards);
+    await typeInto(field("first"), "Ada");
+    await typeInto(field("second"), "Grace");
+
+    renderOnHost(`> A new paragraph.\n>\n${cards}`);
+
+    expect(field("first").value).toBe("Ada");
+    expect(field("second").value).toBe("Grace");
   });
 });
 
@@ -565,7 +915,14 @@ describe("plugin code block surfaces", () => {
     });
   });
 
-  function renderStream(options: { readOnly?: boolean } = {}): void {
+  function renderStream(
+    options: Partial<
+      Pick<
+        AgentStreamViewProps,
+        "readOnly" | "streamItems" | "streamHead" | "pendingPermissions" | "turnPresentation"
+      >
+    > = {},
+  ): void {
     render(
       <PortalProvider>
         <CoreRegistriesProvider>
@@ -577,11 +934,11 @@ describe("plugin code block surfaces", () => {
                 agentId="agent-1"
                 serverId="host-a"
                 context={AGENT_CONTEXT}
-                readOnly={options.readOnly}
                 streamItems={STREAM_ITEMS}
                 pendingPermissions={PLAN_PERMISSIONS}
                 turnPresentation={IDLE_TURN}
                 isAuthoritativeHistoryReady
+                {...options}
               />
             </View>
           </PaneFocusProvider>
@@ -604,6 +961,82 @@ describe("plugin code block surfaces", () => {
       host: "host-a",
     };
     expect(distinctContexts(inputs)).toEqual({ message: inAgent, plan: inAgent });
+  });
+
+  const pendingPermissions = new Map<string, PendingPermission>();
+
+  function reply(text: string): StreamItem {
+    const timestamp = new Date("2026-12-01T00:00:00.000Z");
+    return { kind: "assistant_message", id: "message-1", text, timestamp };
+  }
+
+  /** The reply as the live row of a turn that is still running. */
+  function live(text: string): void {
+    renderStream({
+      streamItems: [],
+      streamHead: [reply(text)],
+      turnPresentation: {
+        isActive: true,
+        isCancelling: false,
+        startedAt: new Date("2026-12-01T00:00:00.000Z"),
+        turnId: "turn-1",
+      },
+      pendingPermissions,
+    });
+  }
+
+  it("calls the message complete only once all of its paced text is on screen", async () => {
+    const seen: { messagePhase: string; shown: string }[] = [];
+    function Probe({ messagePhase }: { messagePhase: string }): ReactElement {
+      const ref = useRef<HTMLOutputElement>(null);
+      useLayoutEffect(() => {
+        const message = ref.current!.closest('[data-testid="assistant-message"]');
+        seen.push({ messagePhase, shown: message!.textContent });
+      });
+      return <output ref={ref} />;
+    }
+    install(
+      plugin("alpha", [
+        {
+          id: "probe",
+          languages: ["chart"],
+          render: ({ messagePhase }) => <Probe messagePhase={messagePhase} />,
+        },
+      ]),
+    );
+    const start = `${fence("a")}\n\nStart.`;
+    const text = `${start}${" More words.".repeat(200)} The end.`;
+    live(start);
+    await expect.poll(() => container.querySelector("output")).not.toBeNull();
+
+    // Arrives at once and is revealed over several frames. The turn ends before the last one.
+    live(text);
+    expect(container.textContent).not.toContain("The end.");
+    expect(seen.map((frame) => frame.messagePhase)).not.toContain("complete");
+    renderStream({ streamItems: [], streamHead: [reply(text)], pendingPermissions });
+    await expect.poll(() => seen.at(-1)?.messagePhase).toBe("complete");
+
+    for (const { messagePhase, shown } of seen)
+      if (messagePhase === "complete") expect(shown).toContain("The end.");
+  });
+
+  it("keeps a field focused while its reply streams, finishes and joins the history", async () => {
+    install(plugin("alpha", [formRenderer()]));
+    const card = `Fill this in.\n\n${fence("name", "form")}\n`;
+    live(card);
+    await expect.poll(() => container.querySelector("input")).not.toBeNull();
+    const input = field("name");
+    await typeInto(input, "Ada");
+
+    const paragraphs = "\nOne paragraph.\n\nAnother paragraph.\n\nThe last one.";
+    live(card + paragraphs);
+    await expect.poll(() => container.textContent).toContain("Another paragraph.");
+    renderStream({ streamItems: [reply(card + paragraphs)], streamHead: [], pendingPermissions });
+
+    expect(container.textContent).toContain("The last one.");
+    expect(field("name")).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("Ada");
   });
 
   it("puts a provider subagent's transcript in the workspace, as its ID names no agent", () => {

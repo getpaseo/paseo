@@ -36,7 +36,7 @@ import {
   hasSynchronousInitialStreamPlacement,
   type AgentStreamViewHandle,
 } from "@/agent-stream/view";
-import { CHAT_COLUMN_RAIL_DATASET, ChatColumnRailSurface } from "@/chat-rail";
+import { ChatColumnRailSurface, useChatColumnRailPadding } from "@/chat-rail";
 import { ArchivedAgentCallout } from "@/components/archived-agent-callout";
 import { ComposerDock } from "@/composer/dock";
 import { WorkspaceFileDropZone } from "@/attachments/workspace-file-dnd";
@@ -146,6 +146,7 @@ import type { StreamItem } from "@/types/stream";
 import type { ViewedTimelineStatus, ViewedTimelineUiBridge } from "@/timeline/viewed-timeline-sync";
 import { getInitDeferred, getInitKey } from "@/utils/agent-initialization";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { watchdog } from "@/watchdog";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
@@ -1605,7 +1606,7 @@ function useHistoryPresentation({
       hasDraft: draft !== null,
     });
   const onInitialHistoryVisibilityChange = useStableEvent((visible: boolean) => {
-    if (visible) switchDestination?.measure?.("listReady");
+    if (visible && switchDestination) watchdog?.workspaceSwitch.listReady(switchDestination.id);
     onInitialHistoryOverlayVisibilityChange(visible);
     if (!switchDestination) return;
     const nextPresentation = resolveHistoryPresentation({
@@ -1817,8 +1818,10 @@ function TimelineSyncErrorCallout({
   onRetry: () => void;
 }) {
   const { t } = useTranslation();
+  const railPadding = useChatColumnRailPadding();
+  const railStyle = useMemo(() => [styles.timelineSyncCalloutRail, railPadding], [railPadding]);
   return (
-    <View style={styles.timelineSyncCalloutRail} dataSet={CHAT_COLUMN_RAIL_DATASET}>
+    <View style={railStyle}>
       <View style={styles.timelineSyncCalloutContent}>
         <View style={styles.timelineSyncCallout} testID="agent-timeline-sync-error">
           <View style={styles.timelineSyncCalloutCopy}>
@@ -2314,7 +2317,7 @@ function EmbeddedAgentComposer({
   // owning embed's handler still wins and this takes over only when none does.
   const { editingSession } = props;
   useActionHandler(
-    "paseo/message-input.focus",
+    "paseo.message-input.focus",
     () => {
       surface.claimFocus();
       editingSession.focus();

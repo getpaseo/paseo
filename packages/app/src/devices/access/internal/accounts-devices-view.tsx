@@ -14,7 +14,7 @@ import {
 } from "@/devices/connected-devices-view";
 import { canManageDaemon } from "@/devices/can-manage-access";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
-import { TailscaleSection } from "@/devices/ways-to-connect";
+import type { RelayRowProps } from "@/devices/relay-row";
 import { useRetainedValue } from "@/hooks/use-retained-value";
 import { useHostName } from "@/devices/use-host-name";
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
@@ -32,6 +32,8 @@ import { AccessControlSwitchRow, RelayInvitesCallout } from "./access-control-ro
 import type { AccessControlChange, AccessControlEffects } from "./access-control-effects";
 import { AccessControlSheet } from "./access-control-sheet";
 import type { SheetOutcome } from "./change-lock";
+import { useRelayServer } from "./relay-server-sheet";
+import { useRelayTurnOff } from "./relay-turn-off-sheet";
 import type { SignOutEffects } from "./sign-out-effects";
 import { SignOutSheet } from "./sign-out-sheet";
 import { useAccessActions, type AccessActions } from "./use-access-actions";
@@ -172,8 +174,10 @@ function useAccessControl(input: {
   serverId: string;
   model: DevicesScreenModel | null;
   actions: AccessActions;
+  /** Nobody connects over a relay that is off, so its callout has nothing to warn about. */
+  relayIsOff: boolean;
 }) {
-  const { serverId, model, actions } = input;
+  const { serverId, model, actions, relayIsOff } = input;
   const hostName = useHostName(serverId);
   const [confirming, setConfirming] = useState<AccessControlChange | null>(null);
   const close = useCallback(() => setConfirming(null), []);
@@ -190,7 +194,7 @@ function useAccessControl(input: {
     />
   );
   const relayCallout = (owner: OwnerModel, disabled: boolean) =>
-    effectsOf("require_relay_invites", owner) ? (
+    !relayIsOff && effectsOf("require_relay_invites", owner) ? (
       <RelayInvitesCallout disabled={disabled} onRequest={requestRelayInvites} />
     ) : null;
 
@@ -295,7 +299,7 @@ function OwnerDevicesBody({
   controlsDisabled,
   accessControl,
   signOutActions,
-  showConnectivity,
+  waysToConnect,
   onEditProfile,
   onConnectAnotherDevice,
   onInviteSomeone,
@@ -307,7 +311,7 @@ function OwnerDevicesBody({
   controlsDisabled: boolean;
   accessControl: ReturnType<typeof useAccessControl>;
   signOutActions: AccountsSectionActions;
-  showConnectivity: boolean;
+  waysToConnect: RelayRowProps | null;
   onEditProfile: () => void;
   onConnectAnotherDevice: () => void;
   onInviteSomeone: () => void;
@@ -317,15 +321,16 @@ function OwnerDevicesBody({
   const { serverId, serverInfo } = data;
   return (
     <>
-      <View style={settingsStyles.section}>
+      <SettingsSection>
         <SignInStatusAlert status={model.hostAccess.signIn} />
-      </View>
+      </SettingsSection>
       <DevicesAccessSection
         serverId={serverId}
         disabled={controlsDisabled}
         serverInfo={serverInfo}
         connections={data.connections}
         accessControl={accessControl.switchRow(model, controlsDisabled)}
+        waysToConnect={waysToConnect}
         callout={accessControl.relayCallout(model, controlsDisabled)}
       />
       {model.yourAccount ? (
@@ -363,7 +368,6 @@ function OwnerDevicesBody({
           )}
         </ConnectedClientsSection>
       )}
-      {showConnectivity ? <TailscaleSection serverId={serverId} /> : null}
       <HostsSectionIfAny data={data} />
     </>
   );
@@ -389,12 +393,36 @@ export function AccountsDevicesView({
   // A directory that just arrived is newer than the minute tick, so a fresh invite reads its full
   // time instead of a minute less.
   const nowMs = freshestNowMs(data.nowMs, access.state);
+  const mayManageDaemon = canManageDaemon(serverInfo);
+  const relayTurnOff = useRelayTurnOff({
+    serverId,
+    connections: data.connections,
+    enabled: mayManageDaemon,
+  });
+  const relayServer = useRelayServer({
+    serverId,
+    connections: data.connections,
+    enabled: mayManageDaemon,
+  });
+  const waysToConnect = useMemo(
+    () =>
+      mayManageDaemon
+        ? {
+            serverId,
+            connections: data.connections,
+            onConfirmTurnOff: relayTurnOff.request,
+            onOpenServer: relayServer.open,
+          }
+        : null,
+    [data.connections, mayManageDaemon, relayServer.open, relayTurnOff.request, serverId],
+  );
   // Never treat an offline host with no handshake as a legacy host: wait until `serverInfo` arrives.
-  // Also wait for the first connected-clients read on accounts hosts so `Devices` above `Ways to
-  // connect` settles in one paint instead of shifting the rows below it.
-  const clientsSettled = !data.daemonAccounts || data.clients.status !== "loading";
+  // Also wait on accounts hosts for the first reads of the connected clients and of Relay, whose
+  // callout goes away when it is off, so the page settles in one paint instead of shifting rows.
+  const settled =
+    !data.daemonAccounts || (data.clients.status !== "loading" && relayTurnOff.isSettled);
   const liveModel =
-    isOnline && serverInfo !== null && clientsSettled ? buildModel(data, access, nowMs) : null;
+    isOnline && serverInfo !== null && settled ? buildModel(data, access, nowMs) : null;
   // Keep the last settled screen while the host is away or re-reading after a reconnect so every
   // sheet on this page stays mounted in one structure.
   const model = useRetainedValue(liveModel, liveModel !== null);
@@ -417,7 +445,12 @@ export function AccountsDevicesView({
     liveModel,
     isOnline,
   });
-  const accessControl = useAccessControl({ serverId, model, actions });
+  const accessControl = useAccessControl({
+    serverId,
+    model,
+    actions,
+    relayIsOff: relayTurnOff.relayIsOff,
+  });
   const signOut = useSignOut({ serverId, model, actions, nowMs });
 
   if (model === null) {
@@ -437,7 +470,7 @@ export function AccountsDevicesView({
   const connectionAlert = renderConnectionAlert(offlineFallback);
   const accessErrorBanner =
     isOnline && access.state.status === "error" ? (
-      <View style={settingsStyles.section}>
+      <SettingsSection>
         <Alert
           size="sm"
           variant="error"
@@ -445,10 +478,8 @@ export function AccountsDevicesView({
           description={access.state.message}
           testID="devices-access-error-banner"
         />
-      </View>
+      </SettingsSection>
     ) : null;
-
-  const showConnectivity = canManageDaemon(serverInfo?.permissions);
 
   let body: ReactNode;
   if (model.mode === "legacy") {
@@ -456,6 +487,13 @@ export function AccountsDevicesView({
   } else if (model.mode === "collaborator") {
     body = (
       <>
+        <DevicesAccessSection
+          serverId={serverId}
+          disabled={controlsDisabled}
+          serverInfo={serverInfo}
+          connections={data.connections}
+          waysToConnect={waysToConnect}
+        />
         <YourAccountSection
           serverId={serverId}
           account={model.yourAccount}
@@ -464,7 +502,6 @@ export function AccountsDevicesView({
           disabled={controlsDisabled}
           onEditProfile={editProfile}
         />
-        {showConnectivity ? <TailscaleSection serverId={serverId} /> : null}
       </>
     );
   } else {
@@ -476,7 +513,7 @@ export function AccountsDevicesView({
         controlsDisabled={controlsDisabled}
         accessControl={accessControl}
         signOutActions={signOut.rowActions}
-        showConnectivity={showConnectivity}
+        waysToConnect={waysToConnect}
         onEditProfile={editProfile}
         onConnectAnotherDevice={handleConnectAnotherDevice}
         onInviteSomeone={handleInviteSomeone}
@@ -494,6 +531,8 @@ export function AccountsDevicesView({
       <PairOrInviteModal serverId={serverId} flow={inviteFlow} onClose={handleCloseInvite} />
       {accessControl.sheet}
       {signOut.sheet}
+      {relayTurnOff.sheet}
+      {relayServer.sheet}
     </View>
   );
 }

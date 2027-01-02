@@ -7,12 +7,12 @@ import type { DictationStatus } from "@/dictation";
 import type { Theme } from "@/styles/theme";
 import { VolumeMeter } from "./volume-meter";
 
-/** `regular` fills the composer. `compact` floats over other screens. */
+/** `regular` fills the composer. `compact` floats over other screens. Buttons are one size in both. */
 export type DictationControlSize = "regular" | "compact";
 
 type AccentPressableState = PressableStateCallbackType & { hovered?: boolean };
 
-export const DICTATION_BUTTON_SIZE = { regular: 44, compact: 36 } as const;
+export const DICTATION_BUTTON_SIZE = 36;
 /** The dots grow with volume. A fixed slot keeps the timer still. */
 const METER_WIDTH = 40;
 
@@ -45,7 +45,10 @@ export function DictationReadout({
           variant={size === "compact" ? "compact" : "default"}
         />
       </View>
-      <Text style={[styles.timer, size === "compact" && styles.timerCompact]}>
+      <Text
+        maxFontSizeMultiplier={1.15}
+        style={[styles.timer, size === "compact" && styles.timerCompact]}
+      >
         {formatDuration(duration)}
       </Text>
     </>
@@ -71,8 +74,8 @@ export function DictationButton({
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      hitSlop={size === "compact" ? COMPACT_HIT_SLOP : undefined}
-      style={size === "compact" ? styles.buttonCompact : styles.button}
+      hitSlop={HIT_SLOP[size]}
+      style={styles.button}
     >
       {({ hovered, pressed }: AccentPressableState) => (
         <>
@@ -98,15 +101,19 @@ export function DictationButton({
 }
 
 /** Takes the place of a button while the recording is transcribed. */
-export function DictationSpinner({ size }: { size: DictationControlSize }) {
+export function DictationSpinner() {
   return (
-    <View style={size === "compact" ? styles.buttonCompact : styles.button}>
+    <View style={styles.button}>
       <ThemedLoadingSpinner uniProps={onAccentColorMapping} size="small" />
     </View>
   );
 }
 
-const COMPACT_HIT_SLOP = { top: 4, bottom: 4, left: 2, right: 2 };
+/** Sideways, each target reaches halfway to the next button, so two targets never overlap. */
+const HIT_SLOP = {
+  regular: { top: 4, bottom: 4, left: 4, right: 4 },
+  compact: { top: 4, bottom: 4, left: 2, right: 2 },
+} as const satisfies Record<DictationControlSize, object>;
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedVolumeMeter = withUnistyles(VolumeMeter);
@@ -128,14 +135,8 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
   },
   button: {
-    width: DICTATION_BUTTON_SIZE.regular,
-    height: DICTATION_BUTTON_SIZE.regular,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  buttonCompact: {
-    width: DICTATION_BUTTON_SIZE.compact,
-    height: DICTATION_BUTTON_SIZE.compact,
+    width: DICTATION_BUTTON_SIZE,
+    height: DICTATION_BUTTON_SIZE,
     alignItems: "center",
     justifyContent: "center",
   },

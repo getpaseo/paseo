@@ -1,10 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  DEFAULT_NOTIFICATION_PREFERENCES,
-  type NotificationKind,
-} from "@getpaseo/protocol/notification-preferences";
+import { DEFAULT_NOTIFICATION_PREFERENCES } from "@getpaseo/protocol/notification-preferences";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { SessionDelivery } from "./session/owned-subscriptions/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -26,11 +23,11 @@ import {
   asScheduleService,
   createProviderSnapshotManagerStub,
 } from "./test-utils/session-stubs.js";
+import { createPushNotifications, type PushNotifications } from "./push/index.js";
 import {
-  createPushNotifications,
-  type PushNotificationSender,
-  type PushPayload,
-} from "./push/index.js";
+  OWNER_PUSH_AUTH,
+  RecordingPushNotifications,
+} from "./test-utils/recording-push-notifications.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 
 const wsModuleMock = vi.hoisted(() => {
@@ -62,16 +59,6 @@ vi.mock("./session.js", () => ({
 
 import { createTestServerAuth, createTestServerResources } from "./test-utils/session-stubs.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
-
-class RecordingPushNotificationSender implements PushNotificationSender {
-  readonly sent: PushPayload[] = [];
-  readonly sentWithKind: Array<{ payload: PushPayload; kind?: NotificationKind }> = [];
-
-  async send(payload: PushPayload, kind?: NotificationKind): Promise<void> {
-    this.sent.push(payload);
-    this.sentWithKind.push({ payload, kind });
-  }
-}
 
 function createLogger() {
   const logger = {
@@ -135,10 +122,9 @@ function createWorkspaceRegistry(records: PersistedWorkspaceRecord[]): Workspace
 function createServer(
   terminalManager: TerminalManager,
   workspaceRegistry?: WorkspaceRegistry,
-  customPushSender?: PushNotificationSender,
+  customPush?: PushNotifications,
 ) {
-  const pushNotifications = new RecordingPushNotificationSender();
-  const sender = customPushSender ?? pushNotifications;
+  const pushNotifications = new RecordingPushNotifications();
   const agentManager = {
     setAgentAttentionCallback: vi.fn(),
     subscribe: vi.fn(() => () => {}),
@@ -203,8 +189,16 @@ function createServer(
     undefined,
     undefined,
     undefined,
-    sender,
     createProviderSnapshotManagerStub().manager,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    customPush ?? pushNotifications,
   );
 
   return { server, pushNotifications };
@@ -226,9 +220,12 @@ function connectClient(server: VoiceAssistantWebSocketServer, subscribed = true)
   delivery.attach(ws, false);
   asInternals<{ sessions: Map<unknown, unknown> }>(server).sessions.set(ws, {
     kind: "trusted",
+    accountId: "owner",
+    viaSessionId: null,
     session: {
       delivery,
       wantsSourceNotification: () => true,
+      mayReceive: () => true,
       getClientActivity: vi.fn(() => null),
       subscribesToTerminalDirectory: vi.fn(async () => subscribed),
     },
@@ -544,14 +541,22 @@ describe("VoiceAssistantWebSocketServer terminal attention notifications", () =>
         },
       });
       // Token with explicit default preferences: terminalNeedsInput: true, terminalFinished: false
-      realPush.renew("ExponentPushToken[phone-default]", DEFAULT_NOTIFICATION_PREFERENCES);
+      realPush.renew({
+        token: "ExponentPushToken[phone-default]",
+        auth: OWNER_PUSH_AUTH,
+        preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+      });
       // Token with terminalFinished: true, terminalNeedsInput: false
-      realPush.renew("ExponentPushToken[phone-terminal-finished]", {
-        ...DEFAULT_NOTIFICATION_PREFERENCES,
-        events: {
-          ...DEFAULT_NOTIFICATION_PREFERENCES.events,
-          terminalNeedsInput: false,
-          terminalFinished: true,
+      realPush.renew({
+        token: "ExponentPushToken[phone-terminal-finished]",
+        auth: OWNER_PUSH_AUTH,
+        preferences: {
+          ...DEFAULT_NOTIFICATION_PREFERENCES,
+          events: {
+            ...DEFAULT_NOTIFICATION_PREFERENCES.events,
+            terminalNeedsInput: false,
+            terminalFinished: true,
+          },
         },
       });
 

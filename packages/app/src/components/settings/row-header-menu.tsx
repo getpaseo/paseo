@@ -35,7 +35,7 @@ export function useRowAffordanceVisibility(pointerOver: boolean): {
     pointerOver || keyboardFocused || shownWithoutHover,
   );
   const onFocus = useCallback<NonNullable<ViewProps["onFocus"]>>(
-    (event) => setKeyboardFocused(focusCameFromKeyboard(event.target)),
+    (event) => setKeyboardFocused(focusCameFromKeyboard(event)),
     [],
   );
   const onBlur = useCallback(() => setKeyboardFocused(false), []);

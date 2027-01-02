@@ -15,6 +15,7 @@ import type { AgentTimeline } from "./internal/agent-timeline.js";
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  CommittedTimelineEntry,
   DeliveryEvidence,
   DeliveryKeys,
   MaybePromise,
@@ -38,7 +39,7 @@ import { SqliteTimelineBackend, timelineSchema } from "./internal/sqlite-backend
  * Testing entry point of the timeline module. Production code imports `./index.js`.
  */
 
-export { selectTimelinePage } from "./internal/page-selector.js";
+export { TIMELINE_PAGE_BUDGET, selectTimelinePage } from "./internal/page-selector.js";
 
 /** A backend tests can also ask for the rows rewinds retired, which stay stored. */
 export interface InspectableTimelineBackend extends AgentTimelineBackend {
@@ -111,7 +112,7 @@ export {
  */
 export class DeferredTimelineBackend implements AgentTimelineBackend {
   readonly appends: TimelineEntry[][] = [];
-  /** Reads that load every row: a fetch with `limit: 0`. */
+  /** Reads that load every row: a fetch with `limit: 0` and no page budget. */
   fullHistoryReads = 0;
   failNextAppend = false;
   failNextRetire = false;
@@ -238,7 +239,7 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
     scope: TimelineScope,
     options: AgentTimelineFetchOptions,
   ): Promise<AgentTimelineFetchResult> {
-    if (options.limit === 0) this.fullHistoryReads += 1;
+    if (options.limit === 0 && options.legacyPages) this.fullHistoryReads += 1;
     return this.defer(() => this.inner.fetch(scope, options));
   }
   rowsBefore(
@@ -255,6 +256,12 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   }
   lastItem(scope: TimelineScope): Promise<AgentTimelineItem | null> {
     return this.defer(() => this.inner.lastItem(scope));
+  }
+  walkActiveCommitsBack(
+    scope: TimelineScope,
+    visit: (entry: CommittedTimelineEntry) => boolean,
+  ): Promise<void> {
+    return this.defer(() => this.inner.walkActiveCommitsBack(scope, visit));
   }
   lastAssistantMessage(scope: TimelineScope, turnId?: string): Promise<string | null> {
     return this.defer(() => this.inner.lastAssistantMessage(scope, turnId));

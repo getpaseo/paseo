@@ -18,6 +18,8 @@ export interface Conditions {
    * "behind" (#14969). The client drops what it was sent, so older daemons lose it.
    */
   answersBehindOnceSent: boolean;
+  /** Live rows say which stored row they change (`seqStart`). An older daemon leaves it out. */
+  namesLiveRows: boolean;
 }
 
 /** A current daemon, one chat, and pages as large as the app asks for. */
@@ -27,6 +29,7 @@ export const BASE_CONDITIONS: Conditions = {
   subscribesWithOtherChats: false,
   rowsOvertakePages: false,
   answersBehindOnceSent: true,
+  namesLiveRows: true,
 };
 
 export interface SavedCopy {
@@ -249,7 +252,7 @@ class Run {
   }
 
   private deliver({ event, live }: RecordedEvent): void {
-    this.app.receive(live);
+    this.app.receive(this.conditions.namesLiveRows ? live : { ...live, seqStart: undefined });
     if (event.kind !== "row") this.app.receiveAgent(this.daemon.agentAfter(this.eventCount));
     if (this.batching === "one by one") this.app.applyQueuedRows();
   }

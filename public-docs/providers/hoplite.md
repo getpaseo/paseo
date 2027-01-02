@@ -2,7 +2,7 @@
 title: Hoplite
 description: Install and add Hoplite for Paseo.
 nav: Hoplite
-order: 126
+order: 127
 category: Features
 ---
 

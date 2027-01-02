@@ -12,7 +12,6 @@ import {
   decodeWorkspaceIdFromPathSegment,
   encodeFilePathForPathSegment,
   encodeWorkspaceIdForPathSegment,
-  buildClientHostSettingsRoute,
   isSettingsSectionSlug,
   normalizeHostSectionSlug,
   normalizeSettingsSectionSlug,
@@ -282,12 +281,14 @@ describe("host settings section slugs", () => {
     expect(normalizeHostSectionSlug("voice")).toBe("voice");
     expect(normalizeHostSectionSlug("usage")).toBe("usage");
     expect(normalizeHostSectionSlug("terminals")).toBe("terminals");
+    expect(normalizeHostSectionSlug("connection")).toBe("connection");
     expect(normalizeHostSectionSlug("plugins")).toBe("plugins");
     expect(normalizeHostSectionSlug("devices")).toBe("devices");
     expect(normalizeHostSectionSlug("daemon")).toBe("daemon");
   });
 
   it("maps old host settings sections to their new names", () => {
+    expect(normalizeHostSectionSlug("connections")).toBe("connection");
     expect(normalizeHostSectionSlug("pair-device")).toBe("devices");
     expect(normalizeHostSectionSlug("agents")).toBe("tools");
     expect(normalizeHostSectionSlug("orchestration")).toBe("tools");
@@ -299,11 +300,9 @@ describe("host settings section slugs", () => {
 describe("settings section slugs", () => {
   it("includes consolidated app settings sections", () => {
     expect(isSettingsSectionSlug("general")).toBe(true);
-    expect(isSettingsSectionSlug("hosts")).toBe(true);
     expect(isSettingsSectionSlug("chat")).toBe(true);
     expect(isSettingsSectionSlug("notifications")).toBe(true);
     expect(isSettingsSectionSlug("about")).toBe(true);
-    expect(buildClientHostSettingsRoute("host a")).toBe("/settings/device-hosts/host%20a");
   });
 
   it("maps legacy app settings sections to their consolidated sections", () => {
@@ -318,6 +317,10 @@ describe("settings section slugs", () => {
 
   it("no longer treats daemon as a valid app-level settings section", () => {
     expect(isSettingsSectionSlug("daemon")).toBe(false);
+  });
+
+  it("no longer has an app-level list of hosts", () => {
+    expect(isSettingsSectionSlug("hosts")).toBe(false);
   });
 });
 

@@ -75,20 +75,8 @@ export function createAgentMcpBaseUrl(listenTarget: ListenTarget | null): string
   ).toString();
 }
 
-export function createTerminalActivityUrl(listenTarget: ListenTarget | null): string | null {
-  const loopbackTarget = resolvePrimaryLoopbackTarget(listenTarget);
-  if (!loopbackTarget) {
-    return null;
-  }
-  return new URL(
-    "/api/terminal-activity",
-    `http://${formatHostForHttpUrl(loopbackTarget.host)}:${loopbackTarget.port}`,
-  ).toString();
-}
-
 interface LoopbackAgentEndpointOptions {
   handleAgentMcpRequest: express.RequestHandler;
-  handleTerminalActivityRequest: express.RequestHandler;
 }
 
 interface StartedLoopbackAgentEndpoint {
@@ -101,16 +89,6 @@ export interface LoopbackAgentEndpoint {
   stop(): Promise<void>;
   getTarget(): LoopbackTcpTarget | null;
   getMcpBaseUrl(): string | null;
-  getTerminalActivityUrl(): string | null;
-}
-
-/**
- * Terminal activity hooks send small uncompressed JSON payloads over loopback,
- * so body inflation is disabled on this unauthenticated route. `/_internal/mcp/agents`
- * keeps standard `express.json()` parsing for general MCP HTTP clients.
- */
-export function createTerminalActivityJsonParser(): express.RequestHandler {
-  return express.json({ inflate: false });
 }
 
 export function createLoopbackAgentEndpoint(
@@ -160,11 +138,6 @@ export function createLoopbackAgentEndpoint(
     internalApp.post("/_internal/mcp/agents", parseJson, options.handleAgentMcpRequest);
     internalApp.get("/_internal/mcp/agents", parseJson, options.handleAgentMcpRequest);
     internalApp.delete("/_internal/mcp/agents", parseJson, options.handleAgentMcpRequest);
-    internalApp.post(
-      "/api/terminal-activity",
-      createTerminalActivityJsonParser(),
-      options.handleTerminalActivityRequest,
-    );
 
     const server = createHTTPServer(internalApp);
     const boundPort = await new Promise<number>((resolve, reject) => {
@@ -196,6 +169,5 @@ export function createLoopbackAgentEndpoint(
     stop,
     getTarget: () => target,
     getMcpBaseUrl: () => createAgentMcpBaseUrl(target),
-    getTerminalActivityUrl: () => createTerminalActivityUrl(target),
   };
 }

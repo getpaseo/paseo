@@ -1,7 +1,18 @@
-import MarkdownIt from "markdown-it";
+import { createRequire } from "node:module";
+import type MarkdownIt from "markdown-it";
 import type { ProjectedTimelineRow } from "../../timeline-projection.js";
 
-const markdown = new MarkdownIt({ html: false });
+const require = createRequire(import.meta.url);
+let markdown: MarkdownIt | undefined;
+
+/** markdown-it loads with the first timeline search, not with the daemon. */
+function loadMarkdownParser(): MarkdownIt {
+  if (!markdown) {
+    const Parser = require("markdown-it") as typeof MarkdownIt;
+    markdown = new Parser({ html: false });
+  }
+  return markdown;
+}
 
 export const TIMELINE_SEARCH_PAGE_SIZE = 200;
 
@@ -18,7 +29,7 @@ export interface TimelineSearchLocation {
 // a block boundary, or on syntax the reader never sees — still inflates the total until
 // navigation reaches that message and drops it.
 function searchableBlocks(text: string): string[] {
-  return markdown
+  return loadMarkdownParser()
     .parse(text, {})
     .map((token) => {
       if (token.type === "inline") {

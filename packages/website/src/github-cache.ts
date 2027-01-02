@@ -9,7 +9,7 @@ export interface WebsiteCacheContext {
   waitUntil: (promise: Promise<unknown>) => void;
 }
 
-interface CachedValue<T> {
+export interface CachedValue<T> {
   fetchedAt: number;
   value: T;
 }
@@ -22,7 +22,7 @@ function isCachedValue<T>(value: unknown, isValue: Validator<T>): value is Cache
   return typeof record.fetchedAt === "number" && isValue(record.value);
 }
 
-async function readCachedValue<T>(
+export async function readCachedValue<T>(
   cache: KVNamespace | null,
   key: string,
   isValue: Validator<T>,

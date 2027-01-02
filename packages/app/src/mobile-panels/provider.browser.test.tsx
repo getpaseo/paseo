@@ -23,6 +23,7 @@ import type { ShellIntent, ViewportSnapshot } from "@/shell-layout/types";
 import { ViewportContext } from "@/shell-layout/viewport-context";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { usePanelStore } from "@/stores/panel-store";
+import { toTopPage } from "@/test/top-page";
 import {
   useCloseAgentListGesture,
   useCloseFileExplorerGesture,
@@ -70,12 +71,6 @@ const IOS_VIEWPORT: ViewportSnapshot = {
   windowLayout: null,
 };
 
-function toPage(x: number, y: number): { x: number; y: number } {
-  const frame = window.frameElement?.getBoundingClientRect();
-  const scale = frame ? frame.width / window.innerWidth : 1;
-  return { x: x * scale, y: y * scale };
-}
-
 /** How much of a mounted drawer is on screen, as rendered. */
 function visiblePanelWidth(host: HTMLElement, panel: "agent-list" | "file-explorer"): number {
   const rect = host.querySelector(`[data-testid="${panel}-panel"]`)!.getBoundingClientRect();
@@ -90,7 +85,7 @@ async function swipeTouch(
 ) {
   const session = cdp();
   const touch = (type: "touchStart" | "touchMove", x: number) =>
-    session.send("Input.dispatchTouchEvent", { type, touchPoints: [toPage(x, y)] });
+    session.send("Input.dispatchTouchEvent", { type, touchPoints: [toTopPage(x, y)] });
   await touch("touchStart", fromX);
   const steps = 8;
   for (let i = 1; i <= steps; i += 1) {
@@ -315,9 +310,9 @@ it("accepts an immediate second swipe in both directions before the first swipe 
     // 3. Adding a second finger mid-drag must not lock out subsequent swipes.
     await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
     const session = cdp();
-    const p1Start = toPage(220, 300);
-    const p1Mid = toPage(170, 300);
-    const p2Down = toPage(260, 420);
+    const p1Start = toTopPage(220, 300);
+    const p1Mid = toTopPage(170, 300);
+    const p2Down = toTopPage(260, 420);
     await session.send("Input.dispatchTouchEvent", {
       type: "touchStart",
       touchPoints: [{ ...p1Start, id: 1 }],
@@ -550,12 +545,12 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
     const session = cdp();
     await session.send("Input.dispatchTouchEvent", {
       type: "touchStart",
-      touchPoints: [toPage(10, 300)],
+      touchPoints: [toTopPage(10, 300)],
     });
     const moveFinger = (x: number) =>
       session.send("Input.dispatchTouchEvent", {
         type: "touchMove",
-        touchPoints: [toPage(x, 300)],
+        touchPoints: [toTopPage(x, 300)],
       });
     // This move hands the touch to the pan, which counts the drag from here.
     await moveFinger(40);

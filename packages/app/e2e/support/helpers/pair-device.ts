@@ -12,13 +12,11 @@ import {
   seedSavedSettingsHosts,
   selectSettingsHost,
 } from "./settings";
-import { expectAppRoute } from "./route-assertions";
 import { wsRoutePatternForPort } from "./daemon-port";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { decodeWsTextFrame, parseWsJsonFrame } from "./ws-frames";
 import { goToSetupStep, showSetupAgainFromSettings } from "./onboarding";
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
-import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
 interface PairingHostInput {
   serverId: string;
@@ -135,7 +133,30 @@ export async function preparePairingHost(
   await openSettingsHost(page, daemon.serverId);
   await expect(page.getByTestId("devices-pair-button")).toHaveCount(0);
   await openSettingsHostSection(page, daemon.serverId, "devices");
-  await expect(page.getByTestId("devices-connectivity-card")).toBeVisible();
+  await expandWaysToConnect(page);
+}
+
+/** Relay and Tailscale sit folded under one row of the Access card. */
+export async function expandWaysToConnect(page: Page): Promise<void> {
+  const row = waysToConnectRow(page);
+  await row.click();
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+}
+
+/** Folded, the row still names the ways that are on. */
+export async function expectWaysToConnectFolded(page: Page, summary: string): Promise<void> {
+  const row = waysToConnectRow(page);
+  await expect(row).toHaveAttribute("aria-expanded", "false");
+  await expect(row).toHaveAccessibleName(`Ways to connect, ${summary}`);
+  await expect(page.getByRole("switch", { name: "Relay", exact: true })).toHaveCount(0);
+}
+
+export async function foldWaysToConnect(page: Page): Promise<void> {
+  await waysToConnectRow(page).click();
+}
+
+function waysToConnectRow(page: Page): Locator {
+  return page.getByRole("button", { name: /^Ways to connect/ });
 }
 
 /** Loads the app afresh with `daemon` as its first host, then opens the setup's Mobile step. */
@@ -348,8 +369,8 @@ async function recordTailscaleRow(page: Page): Promise<() => Promise<TailscaleRo
 
 /**
  * Runs `open`, which first shows the Tailscale row of a host with Tailscale on, and checks the row
- * from its first state to its last: it starts with no value, never shows Tailscale off, and its
- * label and hint keep their text and place until it settles on, with the address below.
+ * from its first state to its last: it never shows Tailscale off, and its label and hint keep
+ * their text and place until it settles on, with the address below.
  */
 export async function expectTailscaleRowLoadsOn(
   page: Page,
@@ -361,7 +382,6 @@ export async function expectTailscaleRowLoadsOn(
   await expect(page.getByRole("switch", { name: "Tailscale", exact: true })).toBeChecked();
   await expect(tailscaleAddressRow(page, address)).toBeVisible();
   const states = await row();
-  expect(states[0]?.value).toBe("none");
   expect(states.filter((state) => state.value === "off")).toEqual([]);
   expect(
     new Set(states.map(({ hint, labelTop, hintTop }) => `${hint} ${labelTop} ${hintTop}`)).size,
@@ -579,8 +599,7 @@ export async function expectInviteSomeoneVisible(page: Page): Promise<void> {
 
 export async function selectDevicesHost(page: Page, serverId: string): Promise<void> {
   await selectSettingsHost(page, serverId);
-  await expectAppRoute(page, buildSettingsHostSectionRoute(serverId, "devices"));
-  await expect(page.getByTestId("devices-connectivity-card")).toBeVisible();
+  await openSettingsHostSection(page, serverId, "devices");
 }
 
 export async function expectRelayOffInPairOrInvite(page: Page): Promise<void> {

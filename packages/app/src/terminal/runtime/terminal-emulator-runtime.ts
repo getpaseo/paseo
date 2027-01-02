@@ -219,7 +219,7 @@ function findFileOnlyPaste(transfer: DataTransfer | null): File | null {
 }
 
 // Grapheme widths match the daemon and native buffers. Legacy hosts keep the
-// Unicode 11 table web used before. See docs/terminal-rendering.md.
+// Unicode 11 table web used before. See docs/terminal.md.
 function applyCharacterWidths(terminal: Terminal, widths: TerminalCharacterWidths): void {
   terminal.unicode.activeVersion = widths === "graphemes" ? "15-graphemes" : "11";
 }
@@ -559,7 +559,9 @@ export class TerminalEmulatorRuntime {
       linkHandler: { activate: openExternalLink },
       lineHeight: 1.0,
       macOptionIsMeta: true,
-      minimumContrastRatio: 1,
+      // The Light palette keeps white and bright white as cell backgrounds too, so leave the
+      // palette alone and let xterm raise low-contrast foreground text at render time (WCAG AA).
+      minimumContrastRatio: 4.5,
       rescaleOverlappingGlyphs: true,
       scrollbar: {
         width: 8,

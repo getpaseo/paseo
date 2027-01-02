@@ -31,6 +31,7 @@ import { getIsElectron } from "@/constants/platform";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
 import { useGitActionRunner, useGitActions } from "@/git/use-actions";
+import { useGitCommandHandlers } from "@/git/use-command-handlers";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import { useToast } from "@/contexts/toast-context";
 import { useHostFeature } from "@/runtime/host-features";
@@ -61,6 +62,7 @@ import {
   buildWorkspaceFileSearchContribution,
   type WorkspaceCommandCenterLabelChoice,
 } from "./workspace-contributions";
+import { useWorkspaceArchiveAction } from "@/workspace/use-workspace-archive-action";
 
 const WORKSPACE_COMMAND_CENTER_ICONS = {
   newAgent: getCommandCenterIcon(SquarePen),
@@ -215,6 +217,21 @@ function useWorkspaceFileSearchAction(
   });
 }
 
+/** The workspace's Git actions, listed here and attached to their `paseo.git.*` ids. */
+function useWorkspaceGitCommands({
+  serverId,
+  workspaceId,
+  cwd,
+}: {
+  serverId: string | null;
+  workspaceId: string | null;
+  cwd: string | null;
+}) {
+  const git = useGitActions({ serverId: serverId ?? "", cwd: cwd ?? "" });
+  useGitCommandHandlers(git.gitActions, { serverId, workspaceId });
+  return git;
+}
+
 export function useWorkspaceCommandCenterActions(): void {
   const actionRegistry = useCommandCenterActionRunner();
   const bindings = useKeybindings();
@@ -256,12 +273,10 @@ export function useWorkspaceCommandCenterActions(): void {
     fields?.setupStatus ?? null,
     supportsSetupObservation,
   );
-  const { gitActions, isGit, archiveWorkspace } = useGitActions({
-    serverId: serverId ?? "",
-    workspaceId,
-    cwd: cwd ?? "",
-    icons: GIT_ACTION_ICONS,
-  });
+  const { canArchive } = useWorkspaceArchiveAction(
+    serverId && workspaceId ? { serverId, workspaceId } : null,
+  );
+  const { gitActions, isGit } = useWorkspaceGitCommands({ serverId, workspaceId, cwd });
   const runGitAction = useGitActionRunner();
   const clipboard = useWorkspaceClipboardActions();
 
@@ -288,7 +303,7 @@ export function useWorkspaceCommandCenterActions(): void {
     (actionId: string) => displayKeysFor(bindings, actionId, getDisplayPlatform()) ?? undefined,
     [bindings],
   );
-  const searchFilesKeys = useMemo(() => shortcutKeys("paseo/command-center.files"), [shortcutKeys]);
+  const searchFilesKeys = useMemo(() => shortcutKeys("paseo.command-center.files"), [shortcutKeys]);
   useWorkspaceFileSearchAction(serverId, workspaceId, searchFilesKeys);
 
   const actions = useMemo(
@@ -351,11 +366,12 @@ export function useWorkspaceCommandCenterActions(): void {
         shortcutKeys,
         capabilities: {
           canSplitPanes: supportsDesktopPaneSplits() && !isCompact,
-          canMaximizePane: actionRegistry.canDispatch("paseo/workspace.pane.maximize.toggle"),
+          canMaximizePane: actionRegistry.canDispatch("paseo.workspace.pane.maximize.toggle"),
           canOpenBrowserTabs: getIsElectron(),
           isGit,
           canPin,
           canShowSetup,
+          canArchive,
         },
         activeTabKind,
         activeTabIndex,
@@ -368,15 +384,14 @@ export function useWorkspaceCommandCenterActions(): void {
           actionRegistry.dispatch(actionId);
         },
         runGitAction,
-        archiveWorkspace,
         copyPath,
         copyBranchName,
         toggleLabel,
       }),
     [
       activeTabIndex,
-      archiveWorkspace,
       activeTabKind,
+      canArchive,
       canPin,
       canShowSetup,
       copyBranchName,

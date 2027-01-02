@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,12 +11,16 @@ import { ExternalCliCommandError } from "./cli/external";
 import {
   createDaemonCommandHandlers,
   keepsTerminalsOnStop,
+  prestartManagedDaemon,
   stopCapturedDaemon,
+  type DesktopDaemonStatus,
   type DesktopDaemonStopReason,
 } from "./daemon-manager";
+import { stopDesktopManagedDaemonOnQuitIfNeeded } from "./quit-lifecycle";
 
 const mocks = vi.hoisted(() => ({
   paseoHome: "",
+  isPackaged: true,
   settingsError: null as Error | null,
   settings: {
     releaseChannel: "stable" as "stable" | "nightly",
@@ -34,11 +39,13 @@ const mocks = vi.hoisted(() => ({
   downloadAndInstallUpdate: vi.fn(),
   runExternalCliJsonCommand: vi.fn(),
   runExternalCliTextCommand: vi.fn(),
-  createNodeEntrypointInvocation: vi.fn(() => ({
-    command: "node",
-    args: [],
-    env: {},
-  })),
+  createNodeEntrypointInvocation: vi.fn(
+    (): { command: string; args: string[]; env: NodeJS.ProcessEnv } => ({
+      command: "node",
+      args: [],
+      env: {},
+    }),
+  ),
   spawnProcess: vi.fn(),
   stopDaemonInstance: vi.fn(),
   logInfo: vi.fn(),
@@ -51,7 +58,9 @@ vi.mock("electron", () => ({
   app: {
     getPath: vi.fn(() => mocks.paseoHome),
     getVersion: vi.fn(() => "1.2.3"),
-    isPackaged: true,
+    get isPackaged() {
+      return mocks.isPackaged;
+    },
   },
   autoUpdater: undefined,
   BrowserWindow: { getAllWindows: vi.fn(() => []) },
@@ -85,7 +94,13 @@ vi.mock("../settings/desktop-settings-electron.js", () => ({
       }
       return mocks.settings;
     },
-    patch: vi.fn(),
+    patch: async (patch: { daemon?: Partial<typeof mocks.settings.daemon> }) => {
+      mocks.settings = {
+        ...mocks.settings,
+        daemon: { ...mocks.settings.daemon, ...patch.daemon },
+      };
+      return mocks.settings;
+    },
     migrateLegacyRendererSettings: vi.fn(),
   }),
 }));
@@ -369,6 +384,428 @@ describe("daemon-manager commands", () => {
       { senderWebContentsId: 7 },
     );
     expect(calls).toEqual(["desired:7:true", "desired:7:false"]);
+  });
+});
+
+describe("starting the built-in daemon", () => {
+  let fixtureRoot: string;
+  let home: string;
+  let originalPaseoHome: string | undefined;
+
+  const publishedLock = {
+    hostname: "test-host",
+    uid: process.getuid?.() ?? 0,
+    listen: "127.0.0.1:6799",
+    ownerEndpoint: "/run/user/1000/paseo/owner-0123456789abcdef.sock",
+    serverId: "srv_started",
+  };
+
+  beforeEach(() => {
+    fixtureRoot = mkdtempSync(path.join(tmpdir(), "paseo daemon start "));
+    originalPaseoHome = process.env.PASEO_HOME;
+    home = path.join(fixtureRoot, "home");
+    mkdirSync(home);
+    mocks.paseoHome = home;
+    process.env.PASEO_HOME = home;
+    mocks.isPackaged = true;
+    mocks.settingsError = null;
+    mocks.settings = DEFAULT_DESKTOP_SETTINGS;
+    mocks.runExternalCliJsonCommand.mockReset();
+    mocks.runExternalCliTextCommand.mockReset();
+    mocks.stopDaemonInstance.mockReset();
+    mocks.createNodeEntrypointInvocation.mockReset();
+  });
+
+  afterEach(async () => {
+    if (originalPaseoHome === undefined) {
+      delete process.env.PASEO_HOME;
+    } else {
+      process.env.PASEO_HOME = originalPaseoHome;
+    }
+    killFakeSupervisor();
+    // Windows reports a killed process gone before it releases its working directory, and only
+    // the asynchronous `rm` retries that.
+    await rm(fixtureRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  // The fake records its PID before anything else, so cleanup finds it even when a start fails.
+  function killFakeSupervisor(): void {
+    for (const pid of spawnedPids()) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // It already exited.
+      }
+    }
+  }
+
+  function spawnedPids(): number[] {
+    const pidsPath = path.join(home, "spawned.pids");
+    if (!existsSync(pidsPath)) return [];
+    return readFileSync(pidsPath, "utf8").trim().split("\n").map(Number);
+  }
+
+  function isAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Stands in for the supervisor: publishes a ready paseo.pid and keeps running. Like the real
+  // one it deletes a stale lock and creates its own, because Windows can refuse to rename over a
+  // file the launcher is reading. A held one waits for releaseSupervisor() first, a failing one
+  // exits instead of publishing, and a booting one never gets a listen address.
+  function useFakeSupervisor(
+    input: { lockPid?: number; held?: boolean; fails?: boolean; booting?: boolean } = {},
+  ): void {
+    const script = `
+      const { appendFileSync, existsSync, rmSync, writeFileSync } = require("node:fs");
+      const { join } = require("node:path");
+      const home = process.env.PASEO_HOME;
+      appendFileSync(join(home, "spawned.pids"), process.pid + "\\n");
+      function publish() {
+        if (${input.fails === true}) process.exit(1);
+        rmSync(join(home, "paseo.pid"), { force: true });
+        writeFileSync(join(home, "paseo.pid"), JSON.stringify({
+          ...${JSON.stringify(input.booting ? { ...publishedLock, listen: null } : publishedLock)},
+          pid: ${input.lockPid ?? "process.pid"},
+          startedAt: new Date().toISOString(),
+          desktopManaged: process.env.PASEO_DESKTOP_MANAGED === "1",
+        }), { flag: "wx" });
+      }
+      function publishWhenReleased() {
+        if (${input.held !== true} || existsSync(join(home, "release"))) return publish();
+        setTimeout(publishWhenReleased, 5);
+      }
+      publishWhenReleased();
+      setTimeout(() => {}, 60_000);
+    `;
+    mocks.createNodeEntrypointInvocation.mockReturnValue({
+      command: process.execPath,
+      args: ["-e", script],
+      env: process.env,
+    });
+  }
+
+  function releaseSupervisor(): void {
+    writeFileSync(path.join(home, "release"), "");
+  }
+
+  async function supervisorSpawned(count = 1): Promise<void> {
+    await vi.waitFor(() => expect(spawnedPids()).toHaveLength(count), { timeout: 10_000 });
+  }
+
+  function readLock(): { pid: number; startedAt: string } {
+    return JSON.parse(readFileSync(path.join(home, "paseo.pid"), "utf8"));
+  }
+
+  function commandHandlers() {
+    return createDaemonCommandHandlers({
+      outputMute: { setWindowDesired: async () => {}, restoreAll: async () => {} },
+    });
+  }
+
+  async function startDesktopDaemon(): Promise<DesktopDaemonStatus> {
+    return (await commandHandlers().start_desktop_daemon()) as DesktopDaemonStatus;
+  }
+
+  function setManageBuiltInDaemon(manageBuiltInDaemon: boolean): void {
+    mocks.settings = {
+      ...DEFAULT_DESKTOP_SETTINGS,
+      daemon: { ...DEFAULT_DESKTOP_SETTINGS.daemon, manageBuiltInDaemon },
+    };
+  }
+
+  function writeRunningDaemon(): void {
+    writeFileSync(
+      path.join(home, "paseo.pid"),
+      JSON.stringify({
+        ...publishedLock,
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        desktopManaged: true,
+      }),
+    );
+  }
+
+  function statusOfStartedDaemon() {
+    const { pid, startedAt } = readLock();
+    return {
+      serverId: "srv_started",
+      status: "running",
+      listen: publishedLock.listen,
+      ownerEndpoint: publishedLock.ownerEndpoint,
+      hostname: "test-host",
+      pid,
+      home,
+      version: "1.2.3",
+      desktopManaged: true,
+      ownedByDesktop: true,
+      startedAt,
+      error: null,
+    };
+  }
+
+  it("reports a daemon it started from paseo.pid without running the CLI", async () => {
+    useFakeSupervisor();
+
+    const status = await startDesktopDaemon();
+
+    expect(status).toEqual(statusOfStartedDaemon());
+    expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalled();
+    expect(mocks.runExternalCliTextCommand).not.toHaveBeenCalled();
+  });
+
+  it("asks a running daemon for its version and replaces an older one", async () => {
+    const older = {
+      ...publishedLock,
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      serverId: "srv_older",
+      desktopManaged: true,
+    };
+    writeFileSync(path.join(home, "paseo.pid"), JSON.stringify(older));
+    mocks.runExternalCliJsonCommand.mockResolvedValue({
+      ...older,
+      localDaemon: "running",
+      daemonVersion: "1.2.2",
+    });
+    mocks.stopDaemonInstance.mockImplementation(async () => {
+      rmSync(path.join(home, "paseo.pid"));
+      return { action: "stopped", pid: older.pid, forced: false, usedLifecycleRpc: true };
+    });
+    useFakeSupervisor();
+
+    const status = await startDesktopDaemon();
+
+    expect(mocks.stopDaemonInstance).toHaveBeenCalledTimes(1);
+    expect(mocks.runExternalCliJsonCommand.mock.calls).toEqual([
+      [["daemon", "status", "--home", home, "--json"]],
+    ]);
+    expect(status).toEqual(statusOfStartedDaemon());
+  });
+
+  it("asks the daemon for its status when another supervisor takes the home first", async () => {
+    mocks.runExternalCliJsonCommand.mockResolvedValue({
+      ...publishedLock,
+      pid: process.pid,
+      localDaemon: "running",
+      daemonVersion: "1.2.2",
+      desktopManaged: false,
+    });
+    useFakeSupervisor({ lockPid: process.pid });
+
+    const status = await startDesktopDaemon();
+
+    expect(status).toMatchObject({ version: "1.2.2", desktopManaged: false });
+    expect(mocks.runExternalCliJsonCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("joins the renderer to the start the main process already began", async () => {
+    useFakeSupervisor({ held: true });
+    const prestart = prestartManagedDaemon();
+    await supervisorSpawned();
+
+    const requested = startDesktopDaemon();
+    releaseSupervisor();
+
+    await prestart;
+    expect(await requested).toEqual(statusOfStartedDaemon());
+    expect(spawnedPids()).toHaveLength(1);
+  });
+
+  it("leaves a running daemon to the renderer's start", async () => {
+    writeRunningDaemon();
+    useFakeSupervisor();
+
+    await prestartManagedDaemon();
+
+    expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalled();
+    expect(spawnedPids()).toEqual([]);
+  });
+
+  it("leaves the start to the renderer in an unpackaged build", async () => {
+    mocks.isPackaged = false;
+    useFakeSupervisor();
+
+    await prestartManagedDaemon();
+    expect(spawnedPids()).toEqual([]);
+
+    expect(await startDesktopDaemon()).toMatchObject({ status: "running" });
+    expect(spawnedPids()).toHaveLength(1);
+  });
+
+  it("starts nothing early while management is off, and starts once it is turned on", async () => {
+    setManageBuiltInDaemon(false);
+    useFakeSupervisor();
+
+    await prestartManagedDaemon();
+    expect(spawnedPids()).toEqual([]);
+    await expect(startDesktopDaemon()).rejects.toThrow("Built-in daemon management is disabled.");
+
+    setManageBuiltInDaemon(true);
+    expect(await startDesktopDaemon()).toEqual(statusOfStartedDaemon());
+  });
+
+  it("starts again on Retry after the early start failed", async () => {
+    useFakeSupervisor({ fails: true });
+    await prestartManagedDaemon();
+    expect(spawnedPids()).toHaveLength(1);
+
+    useFakeSupervisor();
+
+    expect(await startDesktopDaemon()).toEqual(statusOfStartedDaemon());
+    expect(spawnedPids()).toHaveLength(2);
+  });
+
+  it("gives a renderer that joined a failing early start its error, then a fresh Retry", async () => {
+    useFakeSupervisor({ held: true, fails: true });
+    const prestart = prestartManagedDaemon();
+    await supervisorSpawned();
+    const requested = startDesktopDaemon();
+    releaseSupervisor();
+
+    await expect(requested).rejects.toMatchObject({ code: "DAEMON_START_FAILED" });
+    await prestart;
+
+    useFakeSupervisor();
+    expect(await startDesktopDaemon()).toEqual(statusOfStartedDaemon());
+  });
+
+  it("starts a new daemon after the first one stopped outside the app", async () => {
+    useFakeSupervisor();
+    const first = await startDesktopDaemon();
+    killFakeSupervisor();
+    await vi.waitFor(() => expect(isAlive(spawnedPids()[0])).toBe(false));
+
+    const second = await startDesktopDaemon();
+
+    expect(second).toEqual(statusOfStartedDaemon());
+    expect(second.pid).not.toBe(first.pid);
+  });
+
+  it("cancels a start in flight when management is turned off, and starts fresh when back on", async () => {
+    useFakeSupervisor({ held: true });
+    const cancelled = startDesktopDaemon();
+    const cancellation = expect(cancelled).rejects.toThrow("cancelled");
+    await supervisorSpawned();
+
+    const stopping = commandHandlers().stop_desktop_daemon({ reason: "settings" });
+    useFakeSupervisor();
+    const restarted = startDesktopDaemon();
+
+    await cancellation;
+    expect(await stopping).toMatchObject({ status: "stopped" });
+    expect(await restarted).toEqual(statusOfStartedDaemon());
+    const [first, second] = spawnedPids();
+    expect(isAlive(first)).toBe(false);
+    expect(isAlive(second)).toBe(true);
+  });
+
+  it("cancels a start in flight when settings turn management off before paseo.pid exists", async () => {
+    useFakeSupervisor({ held: true });
+    const cancelled = expect(startDesktopDaemon()).rejects.toThrow("management was turned off");
+    await supervisorSpawned();
+
+    await commandHandlers().patch_desktop_settings({ daemon: { manageBuiltInDaemon: false } });
+    await cancelled;
+
+    expect(isAlive(spawnedPids()[0])).toBe(false);
+  });
+
+  it("stops the booting daemon the user confirmed", async () => {
+    useFakeSupervisor({ booting: true });
+    const cancelled = expect(startDesktopDaemon()).rejects.toThrow("cancelled");
+    const { pid, startedAt } = await vi.waitFor(() => readLock(), { timeout: 10_000 });
+
+    const status = await commandHandlers().stop_desktop_daemon({ pid, startedAt });
+
+    expect(status).toMatchObject({ status: "stopped" });
+    expect(isAlive(pid)).toBe(false);
+    await cancelled;
+  });
+
+  it("leaves a start alone when the user confirmed stopping an earlier daemon", async () => {
+    useFakeSupervisor({ held: true });
+    const started = startDesktopDaemon();
+    await supervisorSpawned();
+
+    await expect(
+      commandHandlers().stop_desktop_daemon({ pid: 4242, startedAt: "2026-10-21T00:00:00.000Z" }),
+    ).rejects.toThrow("Daemon changed since confirmation");
+
+    releaseSupervisor();
+    expect(await started).toEqual(statusOfStartedDaemon());
+  });
+
+  describe("when the app quits", () => {
+    // Quitting is final for a session, so each case gets a manager of its own.
+    async function openSession(settings: { keepRunningAfterQuit?: boolean } = {}) {
+      vi.resetModules();
+      const manager = await import("./daemon-manager");
+      mocks.settings = {
+        ...DEFAULT_DESKTOP_SETTINGS,
+        daemon: { ...DEFAULT_DESKTOP_SETTINGS.daemon, ...settings },
+      };
+      const handlers = manager.createDaemonCommandHandlers({
+        outputMute: { setWindowDesired: async () => {}, restoreAll: async () => {} },
+      });
+      return {
+        prestart: manager.prestartManagedDaemon,
+        requestStart: () => Promise.resolve(handlers.start_desktop_daemon()),
+        quit: () =>
+          stopDesktopManagedDaemonOnQuitIfNeeded({
+            settingsStore: { get: async () => mocks.settings },
+            isDaemonStarting: manager.isDesktopDaemonStarting,
+            endDaemonStarts: manager.endDesktopDaemonStarts,
+            isDesktopManagedDaemonRunning: manager.isDesktopManagedDaemonRunningSync,
+            stopDaemon: () => manager.stopDesktopDaemon("quit"),
+            showShutdownFeedback: () => {},
+          }),
+      };
+    }
+
+    it("stops a daemon that has not written paseo.pid yet, and starts no other", async () => {
+      useFakeSupervisor({ held: true });
+      const session = await openSession();
+      const prestart = session.prestart();
+      await supervisorSpawned();
+
+      await session.quit();
+
+      expect(isAlive(spawnedPids()[0])).toBe(false);
+      expect(existsSync(path.join(home, "paseo.pid"))).toBe(false);
+      await prestart;
+      await expect(session.requestStart()).rejects.toThrow("quitting");
+      expect(spawnedPids()).toHaveLength(1);
+    });
+
+    it("starts nothing when quit comes before the early start spawned a daemon", async () => {
+      useFakeSupervisor();
+      const session = await openSession();
+      const prestart = session.prestart();
+
+      await session.quit();
+      await prestart;
+
+      expect(spawnedPids().filter(isAlive)).toEqual([]);
+    });
+
+    it("lets a daemon still starting finish when it should outlive the app", async () => {
+      useFakeSupervisor({ held: true });
+      const session = await openSession({ keepRunningAfterQuit: true });
+      const prestart = session.prestart();
+      await supervisorSpawned();
+
+      await session.quit();
+      releaseSupervisor();
+      await prestart;
+
+      expect(spawnedPids().filter(isAlive)).toHaveLength(1);
+    });
   });
 });
 

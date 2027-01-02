@@ -877,3 +877,16 @@ test("clearing an unsent submittedPrompt persists to recovery storage so reopeni
   await olderSave({ id: "attempt", submittedPrompt: null }, { clearPrompt: "first" });
   expect(await store.read()).toEqual({ id: "attempt", submittedPrompt: "first" });
 });
+
+test("a state this app does not know stays an active sign-in that accepts its prompt", async () => {
+  const h = harness();
+  const model = await started(h);
+  h.update({ ...waiting, state: "awaiting_approval" });
+  await model.start();
+  expect(h.starts).toBe(1);
+  await model.submit("first", "answer");
+  expect(h.submitted).toEqual(["first"]);
+  await model.cancel();
+  expect(h.cancels).toBe(1);
+  model.close();
+});

@@ -29,4 +29,17 @@ test.describe("Desktop startup", () => {
     await startup.expectsDesktopDaemonStartup();
     await startup.expectsSidebarHidden();
   });
+
+  test("settings-route refresh stays on settings behind the bootstrap splash while the daemon starts", async ({
+    page,
+  }) => {
+    const startup = await startupScenario(page)
+      .withPendingDesktopDaemon()
+      .withBlockedPort(getE2EDaemonPort())
+      .openSettingsSection("shortcuts");
+
+    await startup.expectsDesktopDaemonStartup();
+    await startup.expectsSidebarHidden();
+    await startup.expectsPathname("/settings/shortcuts");
+  });
 });

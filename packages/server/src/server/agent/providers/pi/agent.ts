@@ -1,6 +1,11 @@
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
+  formatProviderRetryMessage,
+  StreamRetryTracker,
+  type StreamRetryTerminalOutcome,
+} from "../stream-retry-status.js";
+import {
   MessageContentStream,
   type AssistantMessageContentChunk,
 } from "../message-content-stream.js";
@@ -397,6 +402,7 @@ function parseAutoCompactMode(value: string | undefined): AutoCompactMode {
   return "unknown";
 }
 
+// An image sent to a text-only model is persisted in history and rejected, so callers emit a file hint instead.
 function piModelSupportsImageInput(model: PiModel | null | undefined): boolean {
   return model?.input?.includes("image") === true;
 }
@@ -770,6 +776,7 @@ function createPiPaseoExtensionFile({
 	    }
 	  }
 
+	  // Never pass --append-system-prompt: it replaces Pi's APPEND_SYSTEM.md discovery.
 	  ${
       systemPrompt
         ? `// Returning \`systemPrompt\` makes Pi replace the whole prompt for the run and drop the
@@ -1066,6 +1073,12 @@ function isExtensionUiRequestEvent(
   return event.type === "extension_ui_request" && typeof event.id === "string";
 }
 
+const PI_STREAM_RETRY_IDENTITY = {
+  name: "pi_retry",
+  source: "pi_stream_retry",
+  callIdPrefix: "pi-retry",
+} as const;
+
 function isProcessExitEvent(
   event: PiRuntimeEvent,
 ): event is Extract<PiRuntimeEvent, { type: "process_exit" }> {
@@ -1089,6 +1102,7 @@ function isPiAgentSessionEvent(event: PiRuntimeEvent): event is PiAgentSessionEv
     case "agent_end":
     case "agent_settled":
     case "auto_retry_start":
+    case "auto_retry_end":
       return true;
     default:
       return false;
@@ -1246,6 +1260,7 @@ export class PiRpcAgentSession implements AgentSession {
   private activeClientMessageId: string | null = null;
   private activeAssistantMessageId: string | null = null;
   private readonly activeAssistantContent = new MessageContentStream();
+  private readonly streamRetry = new StreamRetryTracker(PI_STREAM_RETRY_IDENTITY);
   private activeTurnStarted = false;
   private activeTurnStartedEmitted = false;
   // A run Pi starts by itself (extension message, process exit notice, answered ask) has no
@@ -1678,6 +1693,7 @@ export class PiRpcAgentSession implements AgentSession {
       }
       if (terminalError) {
         this.flushActiveAssistantContent(turnId);
+        this.settleStreamRetry({ status: "failed", error: terminalError }, turnId);
         this.usagePoller.stopTurn();
         this.activeTurnId = null;
         this.activeClientMessageId = null;
@@ -1704,6 +1720,7 @@ export class PiRpcAgentSession implements AgentSession {
       this.currentTurnIdForEvent() === turnId
     ) {
       this.flushActiveAssistantContent(turnId);
+      this.settleStreamRetry({ status: "canceled" }, turnId);
       this.usagePoller.stopTurn();
       this.activeTurnId = null;
       this.activeClientMessageId = null;
@@ -1819,7 +1836,7 @@ export class PiRpcAgentSession implements AgentSession {
 
   tryHandleOutOfBand(
     prompt: AgentPromptInput,
-  ): { run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void> } | null {
+  ): ReturnType<NonNullable<AgentSession["tryHandleOutOfBand"]>> {
     if (typeof prompt !== "string") {
       return null;
     }
@@ -1830,6 +1847,7 @@ export class PiRpcAgentSession implements AgentSession {
     const commandName = parsed.commandName.toLowerCase();
     if (commandName === "compact") {
       return {
+        settlesOnReturn: true,
         run: async ({ emit }) => {
           await this.executeCompactCommand(parsed.args, emit);
         },
@@ -2385,6 +2403,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.interruptingTurn = null;
     if (!this.activeTurnId && !this.activeTurnStarted) {
       this.activeAssistantContent.reset();
+      this.streamRetry.clear();
       return;
     }
     const turnId = this.currentTurnIdForEvent();
@@ -2400,7 +2419,11 @@ export class PiRpcAgentSession implements AgentSession {
     this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
     // Shutdown preserves unfinished work, but a timed-out Stop still cancels it.
-    if (this.closed && !stopped) return;
+    if (this.closed && !stopped) {
+      this.streamRetry.clear();
+      return;
+    }
+    this.settleStreamRetry(stopped ? { status: "canceled" } : { status: "failed", error }, turnId);
     this.emit(
       stopped
         ? { type: "turn_canceled", provider: this.provider, turnId, reason: "interrupted" }
@@ -2459,33 +2482,9 @@ export class PiRpcAgentSession implements AgentSession {
       case "message_update":
         this.handleMessageUpdate(event, turnId);
         return;
-      case "tool_execution_start": {
-        this.flushActiveAssistantContent(turnId);
-        this.turnMeter.toolStarted(event.toolCallId, Date.now());
-        const call = this.openToolCall(event, event.args);
-        this.activeToolCalls.set(event.toolCallId, call);
-        const request = this.extensionHost.onToolStart(
-          {
-            callId: event.toolCallId,
-            toolName: event.toolName,
-            args: call.toolCall.args,
-            status: "running",
-            result: null,
-          },
-          this.provider,
-        );
-        if (request) {
-          this.pendingExtensionUiRequests.set(request.id, request);
-          this.emit({
-            type: "permission_requested",
-            provider: this.provider,
-            request,
-            turnId: this.currentTurnIdForEvent(),
-          });
-        }
-        this.emitToolCallEvent(call, "running", null);
+      case "tool_execution_start":
+        this.handleToolExecutionStart(event, turnId);
         return;
-      }
       case "tool_execution_update": {
         const call = this.activeToolCalls.get(event.toolCallId);
         if (!call) {
@@ -2522,15 +2521,10 @@ export class PiRpcAgentSession implements AgentSession {
         });
         return;
       case "auto_retry_start":
-        this.emit({
-          type: "timeline",
-          provider: this.provider,
-          turnId,
-          item: {
-            type: "error",
-            message: `Provider retry (attempt ${event.attempt}): ${event.errorMessage}`,
-          },
-        });
+        this.handleAutoRetryStart(event, turnId);
+        return;
+      case "auto_retry_end":
+        this.handleAutoRetryEnd(event, turnId);
         return;
       default:
         return;
@@ -2649,11 +2643,80 @@ export class PiRpcAgentSession implements AgentSession {
     }
     this.firstToken.replyUpdated(event.assistantMessageEvent, Date.now());
     const message = event.message?.role === "assistant" ? event.message : undefined;
-    this.emitMessageContentChunks(
-      this.activeAssistantContent.update(event.assistantMessageEvent),
-      turnId,
-      message?.responseId,
+    const chunks = this.activeAssistantContent.update(event.assistantMessageEvent);
+    if (chunks.length > 0) {
+      this.settleStreamRetry({ status: "completed" }, turnId);
+    }
+    this.emitMessageContentChunks(chunks, turnId, message?.responseId);
+  }
+
+  private handleToolExecutionStart(
+    event: Extract<PiAgentSessionEvent, { type: "tool_execution_start" }>,
+    turnId: string | undefined,
+  ): void {
+    this.flushActiveAssistantContent(turnId);
+    this.settleStreamRetry({ status: "completed" }, turnId);
+    this.turnMeter.toolStarted(event.toolCallId, Date.now());
+    const call = this.openToolCall(event, event.args);
+    this.activeToolCalls.set(event.toolCallId, call);
+    const request = this.extensionHost.onToolStart(
+      {
+        callId: event.toolCallId,
+        toolName: event.toolName,
+        args: call.toolCall.args,
+        status: "running",
+        result: null,
+      },
+      this.provider,
     );
+    if (request) {
+      this.pendingExtensionUiRequests.set(request.id, request);
+      this.emit({
+        type: "permission_requested",
+        provider: this.provider,
+        request,
+        turnId: this.currentTurnIdForEvent(),
+      });
+    }
+    this.emitToolCallEvent(call, "running", null);
+  }
+
+  private handleAutoRetryStart(
+    event: Extract<PiAgentSessionEvent, { type: "auto_retry_start" }>,
+    turnId: string | undefined,
+  ): void {
+    this.emit({
+      type: "timeline",
+      provider: this.provider,
+      turnId,
+      item: this.streamRetry.update({
+        message: formatProviderRetryMessage(event.attempt, event.errorMessage),
+      }),
+    });
+  }
+
+  private handleAutoRetryEnd(
+    event: Extract<PiAgentSessionEvent, { type: "auto_retry_end" }>,
+    turnId: string | undefined,
+  ): void {
+    if (event.success) {
+      this.settleStreamRetry({ status: "completed" }, turnId);
+      return;
+    }
+    const error =
+      event.finalError?.trim() || this.streamRetry.currentMessage || "Provider retry failed";
+    this.settleStreamRetry({ status: "failed", error }, turnId);
+  }
+
+  private settleStreamRetry(outcome: StreamRetryTerminalOutcome, turnId: string | undefined): void {
+    const item = this.streamRetry.settle(outcome);
+    if (!item) return;
+    this.emit({
+      type: "timeline",
+      provider: this.provider,
+      turnId,
+      item,
+    });
   }
 
   private flushActiveAssistantContent(turnId: string | undefined, responseId?: string): void {
@@ -2848,6 +2911,7 @@ export class PiRpcAgentSession implements AgentSession {
     const measured = this.turnMeter.finish(Date.now());
     this.turnMeter.reset();
     if (typeof errorMessage === "string" && errorMessage.length > 0) {
+      this.settleStreamRetry({ status: "failed", error: errorMessage }, turnId);
       this.usagePoller.stopTurn();
       this.emit({
         type: "turn_failed",
@@ -2857,6 +2921,7 @@ export class PiRpcAgentSession implements AgentSession {
       });
       return;
     }
+    this.settleStreamRetry({ status: "completed" }, turnId);
     const finalUsage = this.usagePoller.completeTurn(turnId);
     this.emit({
       type: "turn_completed",

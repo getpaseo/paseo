@@ -35,7 +35,6 @@ export function createRecorder(native: NativeRecorder, build: DiagnosticBuild, n
   const workspaceSwitch = createSwitchDiagnostics(record, {
     reactProfiling: build.reactProfiling,
     pressClocks: () => pairClocks(now, () => native.elapsedMs()),
-    now,
   });
   function flushRenders() {
     for (const [region, summary] of renders) {

@@ -34,7 +34,7 @@ export interface ScopeVisibilityOptions {
 
 /**
  * The stack of named action scopes that mounted surfaces activate, such as
- * `"inbox/list"` under `"inbox/popover"`. The innermost active scope wins; no
+ * `"inbox.list"` under `"inbox.popover"`. The innermost active scope wins; no
  * weights or priorities. The latest open overlay hides everything beneath it,
  * including what no scope encloses.
  */

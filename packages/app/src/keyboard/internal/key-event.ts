@@ -65,7 +65,7 @@ function matchesKeyOrCode(combo: KeyCombo, event: KeyboardShortcutInput): boolea
     return event.code === combo.code;
   }
   const eventKey = event.key.toLowerCase();
-  if (eventKey === combo.key) return true;
+  if (eventKey === combo.key.toLowerCase()) return true;
   if (combo.shift === true && combo.shiftedKey !== undefined && eventKey === combo.shiftedKey) {
     return true;
   }

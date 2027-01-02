@@ -12,7 +12,7 @@ import { useSessionStore } from "@/stores/session-store";
 import type { ResolvedAuthor } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { isNative } from "@/constants/platform";
-import { useDisclosureHold } from "@/agent-stream/disclosure";
+import { useDeferredCollapse, useDisclosureHold } from "@/agent-stream/disclosure";
 import { readCurrentViewportSnapshot } from "@/shell-layout/viewport-context";
 import { applyOrDeferLayoutUpdate, useLayoutCommitDeferral } from "@/utils/layout-commit-deferral";
 import { useUserMessageExpanded } from "./expansion-context";
@@ -67,6 +67,7 @@ export function MessagePreview({
   itemId,
   text,
   hasAttachments = false,
+  showAll = false,
   children,
 }: {
   itemId: string;
@@ -74,6 +75,8 @@ export function MessagePreview({
   text?: string;
   /** Whether an attachment row renders above the text inside the preview body. */
   hasAttachments?: boolean;
+  /** Holds the preview open, leaving the reader's own choice to return to. */
+  showAll?: boolean;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -135,12 +138,13 @@ export function MessagePreview({
     [hold, toggleExpanded],
   );
   const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
+  const heldOpen = useDeferredCollapse(showAll, !expanded && overflowing);
   return (
-    <View style={!expanded && previewStyle}>
+    <View style={!expanded && !heldOpen && previewStyle}>
       <View ref={bodyRef} style={styles.body} onLayout={measure}>
         {children}
       </View>
-      {overflowing ? (
+      {overflowing && (expanded || !heldOpen) ? (
         <View style={!expanded && styles.collapsedControl} testID="user-message-preview-control">
           {!expanded ? (
             <EdgeFade edge="bottom" solidFraction={0} backdrop="surface3" style={styles.fade} />

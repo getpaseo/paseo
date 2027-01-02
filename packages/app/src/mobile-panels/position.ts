@@ -4,6 +4,13 @@ export const PANEL_SLIDE_DURATION_MS = 220;
 export const PANEL_SLIDE_BEZIER = [0.25, 0.1, 0.25, 1] as const;
 
 /**
+ * The same slide as a spring that stops where it first reaches its target. It follows the curve
+ * above to within about 1% of the travel, so `samplePanelPosition` holds for it too. Refit it when
+ * the curve or the duration changes.
+ */
+export const PANEL_SLIDE_SPRING = { stiffness: 555, damping: 40, mass: 1 } as const;
+
+/**
  * Where the drawers are, as the UI thread knows it: held at `to`, or sliding there since
  * `startMs`. A platform driver renders each new `seq`.
  */
