@@ -44,13 +44,21 @@ const BudgetWindowSchema = z.object({
   resets_at: z.string().datetime({ offset: true }).nullish(),
 });
 
-// Shorter allowances Vibe reports in `windows` next to the monthly one. The "month" entry
+interface BudgetWindowSpec {
+  id: string;
+  label: string;
+  shortLabel: string;
+  durationSeconds: number;
+}
+
+// Shorter allowances Vibe reports in `windows` next to the monthly one, ordered shortest-first
+// to match Paseo's usage window order across providers (day → week → month). The "month" entry
 // repeats the budget's top-level fields, which already back the monthly window. A name not
 // listed here does not establish a duration, so it is not shown.
-const WINDOW_NAMES: Readonly<Record<string, { id: string; label: string; shortLabel: string }>> = {
-  week: { id: "weekly", label: "Weekly", shortLabel: "wk" },
-  day: { id: "daily", label: "Daily", shortLabel: "day" },
-};
+const WINDOW_SPECS: ReadonlyMap<string, BudgetWindowSpec> = new Map([
+  ["day", { id: "daily", label: "Daily", shortLabel: "1d", durationSeconds: 86_400 }],
+  ["week", { id: "weekly", label: "Weekly", shortLabel: "wk", durationSeconds: 7 * 86_400 }],
+]);
 const BudgetResponseSchema = z.object({
   vibe_budget: z.unknown().optional(),
   api_budget: z.unknown().optional(),
@@ -198,23 +206,27 @@ async function resolveOidcTenant(
 
 function budgetWindows(spec: (typeof BUDGETS)[number], raw: unknown): UsageWindow[] {
   if (!Array.isArray(raw)) return [];
-  const windows: UsageWindow[] = [];
-  const seen = new Set<string>();
+  const byName = new Map<string, z.infer<typeof BudgetWindowSchema>>();
   for (const entry of raw) {
     const parsed = BudgetWindowSchema.safeParse(entry);
     if (!parsed.success) continue;
-    const name = WINDOW_NAMES[parsed.data.name];
-    if (!name || seen.has(name.id)) continue;
-    seen.add(name.id);
+    if (!WINDOW_SPECS.has(parsed.data.name) || byName.has(parsed.data.name)) continue;
+    byName.set(parsed.data.name, parsed.data);
+  }
+  const windows: UsageWindow[] = [];
+  for (const [key, windowSpec] of WINDOW_SPECS) {
+    const entry = byName.get(key);
+    if (!entry) continue;
     windows.push(
       windowFromUsedPct({
-        id: `${spec.windowIdPrefix}${name.id}`,
-        label: `${spec.windowLabelPrefix}${name.label}`,
-        shortLabel: `${spec.windowShortLabelPrefix}${name.shortLabel}`,
+        id: `${spec.windowIdPrefix}${windowSpec.id}`,
+        label: `${spec.windowLabelPrefix}${windowSpec.label}`,
+        shortLabel: `${spec.windowShortLabelPrefix}${windowSpec.shortLabel}`,
         summary: true,
-        utilizationPct: parsed.data.usage_percentage,
-        resetsAt: parsed.data.resets_at,
-        tone: toneFromUsedPct(parsed.data.usage_percentage),
+        utilizationPct: entry.usage_percentage,
+        durationSeconds: windowSpec.durationSeconds,
+        resetsAt: entry.resets_at,
+        tone: toneFromUsedPct(entry.usage_percentage),
       }),
     );
   }
@@ -288,6 +300,7 @@ async function fetchBudgetReport({
     }
     const allowance = budget.data;
     windows.push(
+      ...budgetWindows(spec, allowance.windows),
       windowFromUsedPct({
         id: spec.id,
         label: spec.label,
@@ -298,7 +311,6 @@ async function fetchBudgetReport({
         tone: toneFromUsedPct(allowance.usage_percentage),
       }),
     );
-    windows.push(...budgetWindows(spec, allowance.windows));
     if (allowance.payg_enabled != null) {
       const value = allowance.payg_enabled ? "Enabled" : "Disabled";
       details.push({ id: spec.extraId, label: spec.extraLabel, value });
