@@ -225,16 +225,17 @@ export function createRuntimeBoundaryPlugin(
         owner: PluginBuildTarget | "shared",
       ): Promise<{ files: Set<string>; error: OnResolveResult | null }> {
         const declaration = imports.resolve(specifier, file, kind);
+        const fromDeclaration = /\.d\.[cm]?ts$/.test(file);
         const dependencyFiles = new Set<string>();
         if (declaration && (typeOnly || /\.d\.[cm]?ts$/.test(declaration))) {
           const boundaryError = resolvedBoundaryError(declaration, specifier, file, owner);
           if (boundaryError) return { files: dependencyFiles, error: boundaryError };
           dependencyFiles.add(declaration);
         }
-        if (typeOnly && !declaration) {
+        if (typeOnly && !declaration && !fromDeclaration) {
           throw new Error(`Could not resolve type dependency "${specifier}" imported by ${file}`);
         }
-        if (!typeOnly && kind !== "type-reference") {
+        if (!typeOnly && !fromDeclaration && kind !== "type-reference") {
           const resolution = await resolveFileImport(file, specifier, kind);
           // esbuild owns missing-runtime errors: erased imports and guarded optional
           // requires are legal. Inspect every dependency that actually resolves, and leave
@@ -266,16 +267,17 @@ export function createRuntimeBoundaryPlugin(
         if (checked.has(key) || !/\.[cm]?[jt]sx?$/.test(file)) return null;
         checked.add(key);
         const sourceImports = imports.read(file);
+        const inDeclaration = /\.d\.[cm]?ts$/.test(file);
         // Ask for all of them at once; the checks below still run in source order.
         for (const { specifier, kind, typeOnly } of sourceImports) {
-          if (!typeOnly && kind !== "type-reference" && !isHostModule(specifier))
+          if (!inDeclaration && !typeOnly && kind !== "type-reference" && !isHostModule(specifier))
             void resolveFileImport(file, specifier, kind);
         }
         for (const { specifier, kind, typeOnly } of sourceImports) {
           const packageSpecifier = declaredPackage({ specifier, kind, typeOnly });
           const error =
-            runtimeSpecifierError(specifier, owner, file) ??
-            runtimeSpecifierError(packageSpecifier, owner, file) ??
+            (inDeclaration ? null : runtimeSpecifierError(specifier, owner, file)) ??
+            (inDeclaration ? null : runtimeSpecifierError(packageSpecifier, owner, file)) ??
             lexicalBoundaryError(specifier, path.dirname(file), pluginDirectory, owner);
           if (error) return error;
           // Protocol types are shared host contracts, also exposed by the SDK's peer
