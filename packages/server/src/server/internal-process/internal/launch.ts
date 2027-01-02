@@ -90,7 +90,6 @@ interface ResolvedInternalWorkerLaunch {
   readonly command: string;
   readonly scriptPath: string;
   readonly execArgv: string[];
-  readonly env: NodeJS.ProcessEnv | undefined;
 }
 
 function requiresElectronRunAsNode(runtime?: InternalProcessRuntime): boolean {
@@ -141,32 +140,23 @@ function resolveSafeWindowsCwd(runtime?: InternalProcessRuntime): string {
 function resolveWorkerEnv(input: {
   readonly policy: InternalWorkerRolePolicy;
   readonly explicitEnv: ProcessEnvRecord | undefined;
-  readonly materializeInheritedEnv: boolean;
   readonly runtime?: InternalProcessRuntime;
-}): NodeJS.ProcessEnv | undefined {
+}): NodeJS.ProcessEnv {
+  const baseEnv = input.explicitEnv ?? input.runtime?.env ?? process.env;
   if (input.policy.envIsolation === "isolated") {
-    const baseEnv = input.explicitEnv ?? input.runtime?.env ?? process.env;
     const env = createExternalProcessEnv(baseEnv);
     if (requiresElectronRunAsNode(input.runtime)) {
       env[ELECTRON_RUN_AS_NODE] = "1";
     }
     return env;
   }
-  if (input.explicitEnv !== undefined) {
-    return createPaseoInternalEnv(input.explicitEnv);
-  }
-  if (input.materializeInheritedEnv) {
-    return createPaseoInternalEnv(input.runtime?.env ?? process.env);
-  }
-  return undefined;
+  return createPaseoInternalEnv(baseEnv);
 }
 
 function resolveInternalWorkerLaunch(input: {
   readonly role: InternalWorkerRole;
   readonly scriptPath?: string;
   readonly extraExecArgv?: readonly string[];
-  readonly env?: ProcessEnvRecord;
-  readonly materializeInheritedEnv: boolean;
   readonly runtime?: InternalProcessRuntime;
 }): ResolvedInternalWorkerLaunch {
   const policy = getInternalWorkerRolePolicy(input.role);
@@ -176,19 +166,12 @@ function resolveInternalWorkerLaunch(input: {
     ...(input.extraExecArgv ?? []),
     ...tsLoaderExecArgv(scriptPath, policy.tsLoader),
   ];
-  const env = resolveWorkerEnv({
-    policy,
-    explicitEnv: input.env,
-    materializeInheritedEnv: input.materializeInheritedEnv,
-    runtime: input.runtime,
-  });
 
   return {
     policy,
     command: input.runtime?.execPath ?? process.execPath,
     scriptPath,
     execArgv,
-    env,
   };
 }
 
@@ -214,15 +197,17 @@ export function buildInternalWorkerCommand(
     role: input.role,
     scriptPath: input.scriptPath,
     extraExecArgv: input.extraExecArgv,
-    env: input.env,
-    materializeInheritedEnv: true,
     runtime: input.runtime,
   });
 
   return {
     command: launch.command,
     args: [...launch.execArgv, launch.scriptPath, ...(input.args ?? [])],
-    env: launch.env ?? createPaseoInternalEnv(process.env),
+    env: resolveWorkerEnv({
+      policy: launch.policy,
+      explicitEnv: input.env,
+      runtime: input.runtime,
+    }),
   };
 }
 
@@ -231,8 +216,6 @@ export function spawnInternalIpcWorker(input: SpawnInternalIpcWorkerInput): Chil
     role: input.role,
     scriptPath: input.scriptPath,
     extraExecArgv: input.extraExecArgv,
-    env: input.env,
-    materializeInheritedEnv: false,
     runtime: input.runtime,
   });
   const cwd = resolveIpcWorkerCwd({
@@ -240,6 +223,14 @@ export function spawnInternalIpcWorker(input: SpawnInternalIpcWorkerInput): Chil
     useSafeWindowsCwd: launch.policy.useSafeWindowsCwd,
     runtime: input.runtime,
   });
+  const env =
+    launch.policy.envIsolation === "isolated" || input.env !== undefined
+      ? resolveWorkerEnv({
+          policy: launch.policy,
+          explicitEnv: input.env,
+          runtime: input.runtime,
+        })
+      : undefined;
 
   const options: ForkOptions = {
     execArgv: launch.execArgv,
@@ -248,7 +239,7 @@ export function spawnInternalIpcWorker(input: SpawnInternalIpcWorkerInput): Chil
     ...(launch.policy.serialization !== undefined
       ? { serialization: launch.policy.serialization }
       : {}),
-    ...(launch.env !== undefined ? { env: launch.env } : {}),
+    ...(env !== undefined ? { env } : {}),
     ...(cwd !== undefined ? { cwd } : {}),
     ...(input.detached !== undefined ? { detached: input.detached } : {}),
   };
