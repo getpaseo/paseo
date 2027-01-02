@@ -48,6 +48,7 @@ export function createViewportWindowModel(): ViewportWindowModel {
   });
 
   function scheduleUpdate(): void {
+    if (!viewport) return;
     cancelAnimationFrame(scheduledUpdate);
     scheduledUpdate = requestAnimationFrame(core.updateCells);
   }
@@ -73,6 +74,7 @@ export function createViewportWindowModel(): ViewportWindowModel {
 
     return () => {
       cancelAnimationFrame(scheduledUpdate);
+      scheduledUpdate = 0;
       node.removeEventListener("scroll", scheduleUpdate);
       node.removeEventListener("focusout", scheduleUpdate);
       changes.disconnect();
