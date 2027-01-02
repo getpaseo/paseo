@@ -250,9 +250,7 @@ async function formatPathMatches(options: CommandResolutionDiagnosticRowsOptions
   const platform = resolvePlatform(options);
   const rawPath = resolvePathValue(options);
   const pathEntries =
-    platform === "win32"
-      ? windowsPathEntries(rawPath)
-      : rawPath.split(path.delimiter).filter(Boolean);
+    platform === "win32" ? windowsPathEntries(rawPath) : rawPath.split(":").filter(Boolean);
   const matches: string[] = [];
   const seen = new Set<string>();
 

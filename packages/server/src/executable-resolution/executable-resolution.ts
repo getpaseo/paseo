@@ -51,33 +51,29 @@ async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promis
   if (absolutePathDirs.length === 0) {
     return [];
   }
-  // which splits PATH again, even inside quotes. Pass absolute names in this case
-  // so it only expands PATHEXT and keeps the original directory order.
-  if (process.platform === "win32" && absolutePathDirs.some((dir) => dir.includes(";"))) {
-    const matches: string[] = [];
-    for (const dir of absolutePathDirs) {
-      const found = await enumerateCandidatesViaLibrary(join(dir, name), env);
-      matches.push(
-        ...found.filter((file) => normalizeDirectory(dirname(file)) === normalizeDirectory(dir)),
-      );
-    }
-    return matches;
-  }
   const filteredEnv: ProcessEnvRecord = {
     ...(env ?? process.env),
     PATH: absolutePathDirs.join(delimiter),
     PATHEXT: readEnvValue(env, "PATHEXT") ?? process.env.PATHEXT,
   };
-  // On Windows, which prepends the process cwd even when it occurs later in PATH.
-  // Group by the first PATH occurrence and keep PATHEXT order inside each directory.
-  const byDirectory = new Map<string, string[]>(
-    absolutePathDirs.map((dir) => [normalizeDirectory(dir), []]),
-  );
-  const candidates = await enumerateCandidatesViaLibrary(name, filteredEnv);
-  for (const candidate of candidates) {
-    byDirectory.get(normalizeDirectory(dirname(candidate)))?.push(candidate);
+  if (process.platform === "win32") {
+    // On Windows, `which` prepends process.cwd() and re-splits PATH on every semicolon
+    // even inside quotes. Query each deduplicated directory directly so `which` only
+    // expands PATHEXT while keeping the original PATH order.
+    const seenDirs = new Set<string>();
+    const matches: string[] = [];
+    for (const dir of absolutePathDirs) {
+      const normalizedDir = normalizeDirectory(dir);
+      if (seenDirs.has(normalizedDir)) {
+        continue;
+      }
+      seenDirs.add(normalizedDir);
+      const found = await enumerateCandidatesViaLibrary(join(dir, name), filteredEnv);
+      matches.push(...found.filter((file) => normalizeDirectory(dirname(file)) === normalizedDir));
+    }
+    return matches;
   }
-  return Array.from(byDirectory.values()).flat();
+  return enumerateCandidatesViaLibrary(name, filteredEnv);
 }
 
 async function enumerateCandidatesViaLibrary(

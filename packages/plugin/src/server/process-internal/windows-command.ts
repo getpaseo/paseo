@@ -22,10 +22,10 @@ export function* windowsPathEntries(value: string): Generator<string> {
   for (let i = 0; i <= value.length; i++) {
     if (value[i] === '"') quoted = !quoted;
     if (quoted || (i < value.length && value[i] !== ";")) continue;
-    const entry = value.slice(start, i);
+    const entry = value.slice(start, i).trim();
     start = i + 1;
     const directory = entry.startsWith('"') && entry.endsWith('"') ? entry.slice(1, -1) : entry;
-    if (directory && !directory.includes('"')) yield directory;
+    if (directory.trim() && !directory.includes('"')) yield directory;
   }
 }
 

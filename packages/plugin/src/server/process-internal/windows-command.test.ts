@@ -2,7 +2,12 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { findWindowsCommand, quoteWindowsCommand, windowsCommandLine } from "./windows-command.js";
+import {
+  findWindowsCommand,
+  quoteWindowsCommand,
+  windowsCommandLine,
+  windowsPathEntries,
+} from "./windows-command.js";
 
 const program = { commandScript: false } as const;
 const script = { commandScript: true } as const;
@@ -101,9 +106,33 @@ describe("findWindowsCommand", () => {
     const lookup = (PATH: string) => findWindowsCommand("agent", { PATH, PATHEXT: ".EXE;.CMD" });
     expect(lookup('"' + first + '";' + second)).toBe(a);
     expect(lookup('"' + first + '"')).toBe(a);
+    expect(lookup(' "' + first + '" ; ' + second + " ")).toBe(a);
     expect(lookup(';"' + second + '";"' + first + '"')).toBe(b);
     expect(lookup(first + ";" + second)).toBe(b);
     expect(lookup('"missing;' + second + ';missing"')).toBeUndefined();
     expect(lookup('"missing;' + second)).toBeUndefined();
+  });
+});
+
+describe("windowsPathEntries", () => {
+  test("splits unquoted semicolons while preserving quoted semicolons and handling edge cases", () => {
+    expect([...windowsPathEntries('"C:\\Tools\\first;tools";C:\\Tools\\second')]).toEqual([
+      "C:\\Tools\\first;tools",
+      "C:\\Tools\\second",
+    ]);
+    expect([...windowsPathEntries(' "C:\\Tools\\first;tools" ; C:\\Tools\\second ')]).toEqual([
+      "C:\\Tools\\first;tools",
+      "C:\\Tools\\second",
+    ]);
+    expect([...windowsPathEntries(';;"";"   "; ;C:\\Tools\\only;;')]).toEqual(["C:\\Tools\\only"]);
+    expect([...windowsPathEntries('C:\\Tools\\first;"C:\\missing;C:\\Tools\\second')]).toEqual([
+      "C:\\Tools\\first",
+    ]);
+    expect([...windowsPathEntries('"C:\\Tools\\a""C:\\Tools\\b";C:\\Tools\\c')]).toEqual([
+      "C:\\Tools\\c",
+    ]);
+    expect([
+      ...windowsPathEntries('C:\\Tools\\a;"C:\\Tools\\b;c";"C:\\Program Files\\Tool";C:\\Tools\\d'),
+    ]).toEqual(["C:\\Tools\\a", "C:\\Tools\\b;c", "C:\\Program Files\\Tool", "C:\\Tools\\d"]);
   });
 });

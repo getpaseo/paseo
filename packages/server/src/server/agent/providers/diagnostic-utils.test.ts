@@ -118,20 +118,42 @@ describe("buildCommandResolutionDiagnosticRows", () => {
   test("lists quoted Windows PATH matches in order even with embedded semicolons", async () => {
     const first = makeTempDir("first;tools-");
     const second = makeTempDir();
+    const trailing = makeTempDir();
     const a = writeExecutable(first, "agent.CMD");
     const b = writeExecutable(second, "agent.CMD");
+    writeExecutable(trailing, "agent.CMD");
     const rows = await buildCommandResolutionDiagnosticRows(
       { command: "agent", args: [], source: "default" },
       {
         knownBinaryNames: ["agent"],
         includeCommandProbes: false,
         pathext: ".CMD",
-        pathValue: '"' + first + '";' + second,
+        pathValue: ` "${first}" ; ; ${second} ; "unclosed;${trailing}`,
         platform: "win32",
       },
     );
     expect(rows).toContainEqual({ label: "PATH matches", value: [a, b].join("\n    ") });
   });
+
+  test.skipIf(process.platform === "win32")(
+    "keeps POSIX PATH colon splitting unaffected for directories with semicolons",
+    async () => {
+      const first = makeTempDir("first;tools-");
+      const second = makeTempDir();
+      const a = writeExecutable(first, "agent");
+      const b = writeExecutable(second, "agent");
+      const rows = await buildCommandResolutionDiagnosticRows(
+        { command: "agent", args: [], source: "default" },
+        {
+          knownBinaryNames: ["agent"],
+          includeCommandProbes: false,
+          pathValue: `${first}:${second}`,
+          platform: "linux",
+        },
+      );
+      expect(rows).toContainEqual({ label: "PATH matches", value: [a, b].join("\n    ") });
+    },
+  );
 
   test("does not treat absolute configured commands as PATH binary names", async () => {
     const rows = await buildCommandResolutionDiagnosticRows(

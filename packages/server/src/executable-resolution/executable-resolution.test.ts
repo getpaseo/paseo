@@ -227,6 +227,20 @@ describe("findExecutable", () => {
         process.chdir(previousCwd);
       }
     });
+
+    test("keeps POSIX colon PATH splitting unaffected for directories containing semicolons", async () => {
+      const root = makeTempDir();
+      const semiDir = path.join(root, "first;tools");
+      mkdirSync(semiDir);
+      const bin = writeExecutable(path.join(semiDir, "posix-semi-cmd"), "#!/bin/sh\necho 0.1\n");
+
+      await expect(
+        findExecutable("posix-semi-cmd", {
+          env: { PATH: `${semiDir}:${root}` },
+          probe: false,
+        }),
+      ).resolves.toBe(bin);
+    });
   });
 
   describe.runIf(isPlatform("win32"))("Windows", () => {
@@ -243,7 +257,26 @@ describe("findExecutable", () => {
         findExecutable(name, { env: { ...process.env, PATH, PATHEXT: ".CMD" } });
       expectWindowsPathsEqual(await lookup('"' + first + '"'), preferred);
       expectWindowsPathsEqual(await lookup('"' + first + '";' + root), preferred);
+      expectWindowsPathsEqual(await lookup(' "' + first + '" ; ' + root + " "), preferred);
       expectWindowsPathsEqual(await lookup(root + ';"' + first + '"'), fallback);
+      await expect(lookup('"missing;' + root)).resolves.toBeNull();
+
+      // Mixed-case Path and PathExt work on the quoted-semicolon lookup path too.
+      const exeInFirst = writeExecutable(path.join(first, `${name}.exe`), "");
+      expectWindowsPathsEqual(
+        await findExecutable(name, {
+          env: { Path: `"${first}";${root}`, PathExt: ".CMD;.EXE" },
+          probe: false,
+        }),
+        preferred,
+      );
+      expectWindowsPathsEqual(
+        await findExecutable(name, {
+          env: { Path: `"${first}";${root}`, PathExt: ".EXE;.CMD" },
+          probe: false,
+        }),
+        exeInFirst,
+      );
     });
 
     test("returns a working .cmd when an invalid .exe candidate appears first", async () => {

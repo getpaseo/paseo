@@ -1,5 +1,6 @@
 import { access, realpath } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { windowsPathEntries } from "@getpaseo/plugin/internal/windows-command";
 import { ownRetainedString } from "./own-retained-string.js";
 
 const MAX_DISCOVERED_SYSTEM_CONFIGS = 16;
@@ -52,7 +53,9 @@ function isGitConfigNoSystemEnabled(raw: string | undefined): boolean {
 
 async function scanPathForGitBinary(pathEnv: string): Promise<string | null> {
   const names = process.platform === "win32" ? ["git.exe", "git.cmd"] : ["git"];
-  for (const rawDir of pathEnv.split(delimiter)) {
+  const pathEntries =
+    process.platform === "win32" ? windowsPathEntries(pathEnv) : pathEnv.split(delimiter);
+  for (const rawDir of pathEntries) {
     const dir = rawDir.trim();
     if (!dir) {
       continue;
