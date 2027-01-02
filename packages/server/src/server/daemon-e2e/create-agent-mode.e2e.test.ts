@@ -176,8 +176,9 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
     );
 
     // agy's plan mode can still edit and run commands once approved, so it ranks with default.
-    // `permissionTier` stays daemon/MCP-internal (ProviderModeSchema), while wire AgentModeSchema
-    // strips it and preserves UI/unattended fields (`id`, `icon`, `colorTier`, `isUnattended`).
+    // Both MCP and wire AgentModeSchema preserve `permissionTier` alongside UI/unattended fields
+    // (`id`, `icon`, `colorTier`, `isUnattended`) so plugins and SDK clients can read the same
+    // security tier without guessing from mode names.
     const { agentId, availableModes: createdModes } = created as {
       agentId: string;
       availableModes: unknown[];
@@ -198,13 +199,8 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
     expect(createdModes).toEqual(expectedModes.map((mode) => expect.objectContaining(mode)));
 
     const availableModes = (await ctx.client.fetchAgent(agentId))?.agent.availableModes;
-    expect(availableModes).toEqual(
-      expectedModes.map(({ permissionTier: _permissionTier, ...wireMode }) =>
-        expect.objectContaining(wireMode),
-      ),
-    );
+    expect(availableModes).toEqual(expectedModes.map((mode) => expect.objectContaining(mode)));
     expect(availableModes?.find((mode) => mode.id === "auto")?.colorTier).toBeUndefined();
-    expect(availableModes?.some((mode) => "permissionTier" in mode)).toBe(false);
   } finally {
     await mcp?.close();
     await ctx.cleanup();

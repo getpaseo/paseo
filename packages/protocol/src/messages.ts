@@ -466,21 +466,22 @@ export const MutableDaemonConfigPatchSchema = z
 
 export type MutableDaemonConfig = z.infer<typeof MutableDaemonConfigSchema>;
 export type MutableDaemonConfigPatch = z.infer<typeof MutableDaemonConfigPatchSchema>;
-import type {
-  AgentCapabilityFlags,
-  AgentMetric,
-  AgentModelDefinition,
-  AgentMode,
-  AgentPermissionRequest,
-  AgentPermissionResponse,
-  AgentPersistenceHandle,
-  ProviderStatus,
-  AgentRuntimeInfo,
-  AgentTimelineItem,
-  AgentProviderNotice,
-  ToolCallDetail,
-  ToolCallTimelineItem,
-  AgentUsage,
+import {
+  AGENT_MODE_PERMISSION_TIERS,
+  type AgentCapabilityFlags,
+  type AgentMetric,
+  type AgentModelDefinition,
+  type AgentMode,
+  type AgentPermissionRequest,
+  type AgentPermissionResponse,
+  type AgentPersistenceHandle,
+  type ProviderStatus,
+  type AgentRuntimeInfo,
+  type AgentTimelineItem,
+  type AgentProviderNotice,
+  type ToolCallDetail,
+  type ToolCallTimelineItem,
+  type AgentUsage,
 } from "./agent-types.js";
 
 export const AgentStatusSchema = z.enum(AGENT_LIFECYCLE_STATUSES);
@@ -491,6 +492,7 @@ export const AgentModeSchema: z.ZodType<AgentMode> = z.object({
   description: z.string().optional(),
   icon: z.string().optional(),
   colorTier: z.string().optional(),
+  permissionTier: z.enum(AGENT_MODE_PERMISSION_TIERS).optional(),
   isUnattended: z.boolean().optional(),
 });
 
