@@ -52,6 +52,15 @@ export function resolveDesktopSidebarWidth(input: {
   });
 }
 
+// Android otherwise lays out and records every row on each frame of a dock resize.
+export function resolveSidebarContentWidth(input: {
+  nativePlatform: boolean;
+  dragging: boolean;
+  settledWidth: number;
+}): number | undefined {
+  return input.nativePlatform && input.dragging ? input.settledWidth : undefined;
+}
+
 export function resolveSidebarActivity(
   visible: boolean,
   compact: boolean,

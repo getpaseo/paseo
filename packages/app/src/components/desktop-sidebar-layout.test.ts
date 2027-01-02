@@ -4,10 +4,18 @@ import {
   resolveDesktopSidebarInsetLeft,
   resolveDesktopSidebarInsetTop,
   resolveSidebarActivity,
+  resolveSidebarContentWidth,
   resolveDesktopSidebarWidth,
 } from "@/components/desktop-sidebar-layout";
 
 describe("desktop sidebar layout", () => {
+  it("pins rows to the settled width only during a native drag", () => {
+    const drag = { nativePlatform: true, dragging: true, settledWidth: 320 };
+    expect(resolveSidebarContentWidth(drag)).toBe(320);
+    expect(resolveSidebarContentWidth({ ...drag, dragging: false })).toBeUndefined();
+    expect(resolveSidebarContentWidth({ ...drag, nativePlatform: false })).toBeUndefined();
+  });
+
   const geometry: WindowLayout = {
     bounds: { x: 0, y: 0, width: 951, height: 669 },
     verticalBarEdge: "trailing",
