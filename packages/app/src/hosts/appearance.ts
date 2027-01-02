@@ -6,7 +6,9 @@ export type HostColor = "none" | IdentityColorName;
 
 export const HOST_COLORS: readonly HostColor[] = ["none", ...IDENTITY_COLOR_NAMES];
 
-export const HOST_ICONS = [
+export const MAC_HOST_ICONS = ["macbook", "imac", "mac-mini", "mac-studio", "mac-pro"] as const;
+
+export const GENERAL_HOST_ICONS = [
   "server",
   "laptop",
   "desktop",
@@ -17,6 +19,8 @@ export const HOST_ICONS = [
   "board",
   "terminal",
 ] as const;
+
+export const HOST_ICONS = [...MAC_HOST_ICONS, ...GENERAL_HOST_ICONS] as const;
 
 export type HostIcon = (typeof HOST_ICONS)[number];
 
@@ -78,12 +82,29 @@ export function normalizeStoredHostAppearance(value: unknown): HostAppearance {
   return result.success ? result.data : defaultHostAppearance();
 }
 
+export function selectDetectedMachineIcon(
+  serverInfo:
+    | {
+        machineKind?: string | null;
+        machineModelKind?: string | null;
+      }
+    | null
+    | undefined,
+): HostIcon | null {
+  return (
+    normalizeDetectedHostIcon(serverInfo?.machineModelKind) ??
+    normalizeDetectedHostIcon(serverInfo?.machineKind)
+  );
+}
+
 export function resolveHostIcon(input: {
   appearance: HostAppearance;
   detectedMachineKind?: string | null;
+  detectedMachineModelKind?: string | null;
 }): HostIcon {
   return (
     normalizeDetectedHostIcon(input.appearance.icon) ??
+    normalizeDetectedHostIcon(input.detectedMachineModelKind) ??
     normalizeDetectedHostIcon(input.detectedMachineKind) ??
     DEFAULT_HOST_ICON
   );
