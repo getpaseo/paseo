@@ -22,6 +22,7 @@ import {
 } from "./source";
 import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
+import { useAssistantFileLinkEnvironment } from "@/assistant-file-links";
 
 interface AcquiredMarkdownImage {
   uri: string;
@@ -110,6 +111,11 @@ export function usePreparedMarkdownSource(
   const { commandNames, forgeReferencePattern, destinations = "host", matcherPatterns } = links;
   const resolvedWorkspaceRoot = destinations === "https" ? undefined : workspaceRoot;
   const streaming = options?.streaming === true;
+  const environment = useAssistantFileLinkEnvironment();
+  const projectKind =
+    resolvedWorkspaceRoot && resolvedWorkspaceRoot === environment.workspaceRoot
+      ? environment.projectKind
+      : undefined;
   return useMemo(
     () =>
       prepareMarkdownSource(text, resolvedWorkspaceRoot, {
@@ -120,6 +126,7 @@ export function usePreparedMarkdownSource(
         matcherPatterns,
         // Every reveal of a live reply is new text; caching them would push out settled messages.
         cache: !streaming,
+        projectKind,
       }),
     [
       text,
@@ -129,6 +136,7 @@ export function usePreparedMarkdownSource(
       destinations,
       matcherPatterns,
       streaming,
+      projectKind,
     ],
   );
 }

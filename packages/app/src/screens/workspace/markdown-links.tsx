@@ -116,6 +116,7 @@ export function WorkspaceLinkEnvironment({
       serverId={serverId}
       workspace={paneWorkspace}
       workspaceRoot={getWorkspaceDirectory(descriptor) ?? undefined}
+      projectKind={descriptor?.projectKind ?? null}
       onOpenWorkspaceFile={onOpenWorkspaceFile}
       onOpenBrowserUrl={onOpenBrowserUrl}
       toast={toast}
