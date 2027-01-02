@@ -866,7 +866,17 @@ async function waitForCapturedLog(
         });
         expect(await read()).toMatchObject({ coverage: "denied" });
         expect(await read({ workspaceId: other.id })).toMatchObject({ coverage: "available" });
-        await receiver.manageHostInstructions({ action: "revoke_summary", id: limited.id });
+        await receiver.archiveWorkspace(other.id, undefined, { force: true });
+        const edited = await share("all", "allow");
+        await receiver.manageHostInstructions({ action: "activate_summary", id: edited.id });
+        expect(await read()).toMatchObject({ coverage: "available" });
+        expect(await read({ workspaceId: other.id })).not.toMatchObject({ coverage: "available" });
+        expect((await discover())!.registrations).not.toContainEqual({
+          serverId,
+          workspaceId: other.id,
+        });
+        await receiver.manageHostInstructions({ action: "revoke_summary", id: edited.id });
+        await expect(share("off", "allow")).rejects.toThrow("active workspace");
         expect(await read({ workspaceId: other.id })).toMatchObject({ coverage: "denied" });
         const online = await receiver.manageHostInstructions({
           action: "grant_summary",

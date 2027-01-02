@@ -68,6 +68,8 @@ import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscri
 import {
   createAgentQueueBackend,
   toQueuedAgentMessagePayload,
+  projectQueueSender,
+  projectLegacyQueueEntries,
   type AgentQueueBackend,
 } from "./session/agent-queue-source.js";
 import { handleSyncRequest, SyncRefusedError } from "./sync/index.js";
@@ -10353,8 +10355,28 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "agent.queue.sync.request" }>,
     source?: object,
   ): Promise<void> {
+    const supportsHost = source
+      ? this.supportsForSource(CLIENT_CAPS.hostInstructionQueueSender, source)
+      : this.supports(CLIENT_CAPS.hostInstructionQueueSender);
     return handleSyncRequest({
       resource: AgentQueueCollection,
+      projectResponse: (result) => {
+        if (supportsHost) return result;
+        if (result.mode === "snapshot")
+          return {
+            ...result,
+            snapshot: {
+              ...result.snapshot,
+              items: projectLegacyQueueEntries(result.snapshot.items),
+            },
+          };
+        return {
+          ...result,
+          delta: { ...result.delta, upserts: projectLegacyQueueEntries(result.delta.upserts) },
+        };
+      },
+      projectLive: (delta) =>
+        supportsHost ? delta : { ...delta, upserts: projectLegacyQueueEntries(delta.upserts) },
       backend: this.agentQueue,
       delivery: this.delivery,
       emitForSource: (message, target) => this.emitForSource(message, target),
@@ -10572,7 +10594,10 @@ export class Session {
                 agentId: msg.agentId,
                 messageId: msg.messageId,
                 withdrawn: true,
-                item: toQueuedAgentMessagePayload(result.item),
+                item: projectQueueSender(
+                  toQueuedAgentMessagePayload(result.item),
+                  this.supports(CLIENT_CAPS.hostInstructionQueueSender),
+                ),
                 reason: null,
                 error: null,
               }

@@ -408,16 +408,19 @@ export class HostInstructionsRuntime {
   ) {
     if (command.sourceId === this.options.serverId) throw new Error("Choose another host");
     const ids = new Set<string>();
+    const inactive: string[] = [];
     for (const rule of command.policy.overrides) {
-      if (
-        ids.has(rule.workspaceId) ||
-        (rule.access === "allow" && !(await this.isSummaryWorkspace(rule.workspaceId)))
-      )
-        throw new Error("Choose distinct active workspaces");
+      if (ids.has(rule.workspaceId)) throw new Error("Choose distinct active workspaces");
       ids.add(rule.workspaceId);
+      if (rule.access === "allow" && !(await this.isSummaryWorkspace(rule.workspaceId)))
+        inactive.push(rule.workspaceId);
     }
     const offer = await this.getRelayOffer();
     await this.getCredentialKey();
+    // Check against the latest policy after async preparation. A retained
+    // override never bypasses the active-workspace check at read time.
+    if (inactive.some((id) => !this.summaryGrants.hasSavedAllow(command.sourceId, id)))
+      throw new Error("Choose an active workspace");
     const grant = await this.summaryGrants.issue(
       command.sourceId,
       { policy: command.policy },

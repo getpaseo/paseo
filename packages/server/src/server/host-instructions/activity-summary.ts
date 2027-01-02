@@ -141,6 +141,17 @@ export class ActivitySummaryGrants {
     });
   }
 
+  hasSavedAllow(sourceId: string, workspaceId: string) {
+    return this.grants.some(
+      (grant) =>
+        grant.sourceId === sourceId &&
+        "policy" in grant &&
+        grant.policy.overrides.some(
+          (rule) => rule.workspaceId === workspaceId && rule.access === "allow",
+        ),
+    );
+  }
+
   async issue(
     sourceId: string,
     scope: { workspaceId: string } | { policy: ActivitySharingPolicy },
