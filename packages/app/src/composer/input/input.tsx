@@ -84,6 +84,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  type DropdownMenuItemProps,
 } from "@/components/ui/dropdown-menu";
 import { useIosHardwareKeyboardSubmit } from "@/hooks/use-ios-hardware-keyboard-submit";
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
@@ -147,6 +148,8 @@ function resolveSendKeys(sendShortcut: SendShortcut): ShortcutKey[][] {
 export interface AttachmentMenuItem {
   id: string;
   label: string;
+  description?: DropdownMenuItemProps["description"];
+  descriptionTone?: DropdownMenuItemProps["descriptionTone"];
   onSelect: () => void;
   disabled?: boolean;
   icon?: React.ReactElement | null;
@@ -298,6 +301,8 @@ function AttachmentMenuList({ getItems }: { getItems: () => AttachmentMenuItem[]
           key={item.id}
           testID={`message-input-attachment-menu-item-${item.id}`}
           disabled={item.disabled}
+          description={item.description}
+          descriptionTone={item.descriptionTone}
           onSelect={item.onSelect}
           leading={item.icon ?? null}
         >
@@ -310,7 +315,6 @@ function AttachmentMenuList({ getItems }: { getItems: () => AttachmentMenuItem[]
 
 const AttachmentDropdown = memo(function AttachmentDropdown({
   visible,
-  isConnected,
   disabled,
   attachButtonStyle,
   renderAttachButtonIcon,
@@ -318,21 +322,19 @@ const AttachmentDropdown = memo(function AttachmentDropdown({
   addAttachmentLabel,
 }: {
   visible: boolean;
-  isConnected: boolean;
   disabled: boolean;
   attachButtonStyle: React.ComponentProps<typeof DropdownMenuTrigger>["style"];
   renderAttachButtonIcon: (input: { hovered?: boolean }) => React.ReactElement;
   getAttachmentMenuItems: () => AttachmentMenuItem[];
   addAttachmentLabel: string;
 }) {
-  const isButtonDisabled = !isConnected || disabled;
   if (!visible) return null;
   return (
     <DropdownMenu compactMode="sheet">
       <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger
-            disabled={isButtonDisabled}
+            disabled={disabled}
             accessibilityLabel={addAttachmentLabel}
             accessibilityRole="button"
             testID="message-input-attach-button"
@@ -547,7 +549,7 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
     () => () => {
       pasteGenerationRef.current += 1;
     },
-    [disabled, documentKey, isConnected, isDictating, isRealtimeVoiceForCurrentAgent, onAddImages],
+    [disabled, documentKey, isDictating, isRealtimeVoiceForCurrentAgent, onAddImages],
   );
 
   return useCallback(
@@ -569,7 +571,7 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
         if (didPasteFiles) return null;
         return convertLinkedPasteToMarkdown(paste.html, paste.text) ?? paste.text;
       }
-      if (!isConnected || !onAddImages) return didPasteFiles ? null : paste.text;
+      if (!onAddImages) return didPasteFiles ? null : paste.text;
 
       const generation = pasteGenerationRef.current;
       void holdSavedAttachments(async () => {
@@ -2024,9 +2026,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
         styles.attachButton,
         Boolean(hovered || pressed) && styles.iconButtonHovered,
-        (!isConnected || disabled) && styles.buttonDisabled,
+        disabled && styles.buttonDisabled,
       ],
-      [isConnected, disabled],
+      [disabled],
     );
 
     const voiceButtonStyle = useCallback(
@@ -2282,7 +2284,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               {!isFullscreen && (
                 <AttachmentDropdown
                   visible={mode.showAttachments}
-                  isConnected={isConnected}
                   disabled={disabled}
                   attachButtonStyle={attachButtonStyle}
                   renderAttachButtonIcon={renderAttachButtonIcon}
@@ -2319,7 +2320,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         buttonRowStyle,
         isFullscreen,
         mode.showAttachments,
-        isConnected,
         disabled,
         attachButtonStyle,
         renderAttachButtonIcon,
