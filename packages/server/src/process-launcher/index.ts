@@ -407,6 +407,10 @@ class ProxyProcessLauncher implements ProcessLauncher {
     if (this.activeSession && this.activeSession.isAcceptingSpawns) {
       return this.activeSession;
     }
+    if (this.activeSession) {
+      this.retiredSessions.add(this.activeSession);
+      this.activeSession = null;
+    }
 
     const session = new ProxySession({
       socketBaseDir: this.socketBaseDir,

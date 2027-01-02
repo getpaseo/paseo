@@ -1,23 +1,37 @@
+import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { ProxiedChildProcess } from "./proxied-child-process.js";
+import { ProxiedChildProcess } from "./proxied-child-process.js";
 import { ProxySession, type SpawnDispatchPayload } from "./proxy-session.js";
 
-let fakeHelper: EventEmitter & {
-  connected: boolean;
-  exitCode: number | null;
-  signalCode: NodeJS.Signals | null;
-  channel: EventEmitter;
-  send: ReturnType<typeof vi.fn>;
-  kill: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-};
-let initSent: Promise<void>;
+class FakeHelperProcess extends EventEmitter {
+  connected = true;
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  readonly channel = Object.assign(new EventEmitter(), {
+    ref: vi.fn(),
+    unref: vi.fn(),
+  });
+  readonly send: ReturnType<typeof vi.fn>;
+  readonly kill = vi.fn();
+  readonly disconnect = vi.fn(() => {
+    this.connected = false;
+  });
+  readonly ref = vi.fn();
+  readonly unref = vi.fn();
 
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  spawn: vi.fn(() => fakeHelper),
-}));
+  constructor(onInit: () => void) {
+    super();
+    this.send = vi.fn((msg: { type: string }) => {
+      if (msg.type === "init") {
+        onInit();
+      }
+    });
+  }
+}
+
+let fakeHelper: FakeHelperProcess;
+let initSent: Promise<void>;
 
 const SPAWN_PAYLOAD: SpawnDispatchPayload = {
   command: "sleep",
@@ -33,6 +47,7 @@ function createSession() {
   const onClosed = vi.fn();
   const session = new ProxySession({
     responseTimeoutMs: 1_000,
+    spawnHelper: () => fakeHelper as unknown as ChildProcess,
     onRetireRequested: vi.fn(),
     onClosed,
   });
@@ -40,16 +55,23 @@ function createSession() {
   return { session, onClosed };
 }
 
-function createPendingFailure() {
+function createPendingChild() {
   const errors: Error[] = [];
-  const handle = {
-    isActive: true,
-    isRefed: false,
-    phase: "spawning",
-    failBeforeSpawn: vi.fn((error: Error) => errors.push(error)),
-    handleHelperLost: vi.fn((error: Error) => errors.push(error)),
-  };
-  return { handle: handle as unknown as ProxiedChildProcess, errors };
+  const closes: Array<{ code: number | null; signal: NodeJS.Signals | null }> = [];
+  const handle = new ProxiedChildProcess({
+    command: SPAWN_PAYLOAD.command,
+    args: SPAWN_PAYLOAD.args,
+    stdio: SPAWN_PAYLOAD.stdio,
+    detached: false,
+    killSignal: "SIGTERM",
+    onRefChange: () => {},
+    onSettled: () => {},
+  });
+  handle.on("error", (error: Error) => errors.push(error));
+  handle.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
+    closes.push({ code, signal });
+  });
+  return { handle, errors, closes };
 }
 
 type HelperEvent = "disconnect" | "error" | "exit";
@@ -64,7 +86,7 @@ async function runOrder(
     fakeHelper.emit("message", { type: "ready", pid: 4242 });
     await created.session.ready;
   }
-  const pending = createPendingFailure();
+  const pending = createPendingChild();
   created.session.dispatch(SPAWN_PAYLOAD, pending.handle, vi.fn());
   for (const event of events) {
     if (event === "exit") {
@@ -74,6 +96,7 @@ async function runOrder(
     } else if (event === "error") {
       fakeHelper.emit("error", new Error("IPC write failed"));
     } else {
+      fakeHelper.connected = false;
       fakeHelper.emit("disconnect");
     }
   }
@@ -87,21 +110,7 @@ describe("ProxySession helper disconnect/exit ordering", () => {
     initSent = new Promise<void>((resolve) => {
       resolveInit = resolve;
     });
-    fakeHelper = Object.assign(new EventEmitter(), {
-      connected: true,
-      exitCode: null,
-      signalCode: null,
-      channel: new EventEmitter(),
-      send: vi.fn((msg: { type: string }) => {
-        if (msg.type === "init") resolveInit();
-      }),
-      kill: vi.fn(),
-      disconnect: vi.fn(() => {
-        fakeHelper.connected = false;
-      }),
-      ref: vi.fn(),
-      unref: vi.fn(),
-    });
+    fakeHelper = new FakeHelperProcess(resolveInit);
   });
 
   afterEach(() => {
@@ -136,10 +145,15 @@ describe("ProxySession helper disconnect/exit ordering", () => {
     const { session, onClosed, pending } = await runOrder(events, options);
     if (advanceMs) {
       expect(pending.errors).toEqual([]);
+      expect(session.isAcceptingSpawns).toBe(false);
+      expect(session.helperPid).toBeNull();
       await vi.advanceTimersByTimeAsync(advanceMs);
+      // Flush the setImmediate I/O-poll deferral queued by the grace timeout.
+      await vi.advanceTimersToNextTimerAsync();
     }
     expect(pending.errors).toHaveLength(1);
     expect(pending.errors[0]?.message).toBe(expected);
+    expect(pending.closes).toHaveLength(1);
     expect(onClosed).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(200);
     expect(pending.errors).toHaveLength(1);
@@ -159,19 +173,40 @@ describe("ProxySession helper disconnect/exit ordering", () => {
     await session.close();
   });
 
+  test("startup exit -> disconnect settles once with exit wording and does not arm grace timer", async () => {
+    const { session, onClosed, pending } = await runOrder(["exit", "disconnect"], {
+      startup: true,
+      exitCode: 17,
+    });
+    await expect(session.ready).rejects.toThrow(
+      "Process launcher helper exited unexpectedly (code=17, signal=null)",
+    );
+    expect(pending.errors).toHaveLength(1);
+    expect(pending.errors[0]?.message).toBe(
+      "Process launcher helper exited unexpectedly (code=17, signal=null)",
+    );
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(pending.errors).toHaveLength(1);
+    await session.close();
+  });
+
   test("disconnect just before readiness deadline preserves SIGKILL over ETIMEDOUT", async () => {
     const { session, onClosed } = createSession();
     await initSent;
-    const pending = createPendingFailure();
+    const pending = createPendingChild();
     session.dispatch(SPAWN_PAYLOAD, pending.handle, vi.fn());
     let readySettled = false;
-    void session.ready.then(
-      () => (readySettled = true),
-      () => (readySettled = true),
-    );
+    void session.ready
+      .finally(() => {
+        readySettled = true;
+      })
+      .catch(() => {});
 
     await vi.advanceTimersByTimeAsync(990);
+    fakeHelper.connected = false;
     fakeHelper.emit("disconnect");
+    expect(session.isAcceptingSpawns).toBe(false);
     await vi.advanceTimersByTimeAsync(50);
     expect(readySettled).toBe(false);
     expect(pending.errors).toEqual([]);
@@ -190,12 +225,59 @@ describe("ProxySession helper disconnect/exit ordering", () => {
     await session.close();
   });
 
+  test("disconnect just before spawn response deadline preserves SIGKILL over ETIMEDOUT", async () => {
+    const { session, onClosed } = createSession();
+    await initSent;
+    fakeHelper.emit("message", { type: "ready", pid: 4242 });
+    await session.ready;
+
+    const pending = createPendingChild();
+    session.dispatch(SPAWN_PAYLOAD, pending.handle, vi.fn());
+
+    await vi.advanceTimersByTimeAsync(990);
+    fakeHelper.connected = false;
+    fakeHelper.emit("disconnect");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(pending.errors).toEqual([]);
+
+    fakeHelper.signalCode = "SIGKILL";
+    fakeHelper.emit("exit", null, "SIGKILL");
+
+    expect(pending.errors).toHaveLength(1);
+    expect(pending.errors[0]?.message).toBe(
+      "Process launcher helper IPC disconnected unexpectedly (code=null, signal=SIGKILL)",
+    );
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    await session.close();
+  });
+
+  test("exit arriving before grace setImmediate deferral still retains SIGKILL", async () => {
+    const { session, onClosed, pending } = await runOrder(["disconnect", "error"]);
+    await vi.advanceTimersByTimeAsync(100);
+    // Timer elapsed and queued the setImmediate I/O-poll deferral; exit arriving
+    // in that poll turn must still win over the fallback.
+    expect(pending.errors).toEqual([]);
+
+    fakeHelper.signalCode = "SIGKILL";
+    fakeHelper.emit("exit", null, "SIGKILL");
+
+    expect(pending.errors).toHaveLength(1);
+    expect(pending.errors[0]?.message).toBe(
+      "Process launcher helper IPC disconnected unexpectedly (code=null, signal=SIGKILL)",
+    );
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersToNextTimerAsync();
+    expect(pending.errors).toHaveLength(1);
+    await session.close();
+  });
+
   test("close() during startup disconnect grace rejects ready without waiting for exit", async () => {
     const { session, onClosed } = createSession();
     await initSent;
-    const pending = createPendingFailure();
+    const pending = createPendingChild();
     session.dispatch(SPAWN_PAYLOAD, pending.handle, vi.fn());
 
+    fakeHelper.connected = false;
     fakeHelper.emit("disconnect");
     const closePromise = session.close();
 
