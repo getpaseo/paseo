@@ -44,7 +44,7 @@
 
 Paseo is an open source environment for working with coding agents. Start them, see what each one is doing, review their changes, and merge, all in one place.
 
-- **Your agents and subscriptions:** Paseo runs Claude Code, Codex, Copilot, OpenCode, Pi, Cursor, Antigravity, Mistral Vibe, Muse Code, and many other agents as you installed them, with your skills and configuration. Switch providers at any time.
+- **Your agents and subscriptions:** Paseo runs Claude Code, Codex, Copilot, OpenCode, Pi, Cursor, Antigravity, Mistral Vibe, Grok Build, Muse Code, and many other agents as you installed them, with your skills and configuration. Switch providers at any time.
 - **Many agents at once:** Give each task its own [workspace](https://paseo.sh/docs/workspaces) and Git worktree, so agents do not overwrite each other's work.
 - **Orchestration:** An agent in Paseo can create worktrees, start other agents, and send them messages, across providers.
 - **Review and merge:** Read diffs, edit files, use terminals, check your app in the built-in browser, and merge pull requests, in split panes that you arrange.
@@ -56,7 +56,7 @@ Paseo is an open source environment for working with coding agents. Start them, 
 
 ## Sponsors
 
-<!-- Sponsors: one cell per sponsor in the order of packages/website/src/data/sponsors.ts, two to a row, then "become a sponsor" cells up to three. -->
+<!-- Sponsors: follow the instructions in packages/website/src/data/sponsors.ts. -->
 <table>
   <tr valign="top">
     <td align="center" width="50%"><a href="https://hoplite.sh/?utm_source=paseo&utm_medium=readme&utm_campaign=sponsor"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/website/public/sponsors/hoplite-on-dark.svg"><img src="packages/website/public/sponsors/hoplite-on-light.svg" alt="Hoplite" height="56"></picture></a><br><sub>Hoplite runs swarms of coding agents in the cloud.</sub></td>
@@ -65,6 +65,10 @@ Paseo is an open source environment for working with coding agents. Start them, 
   <tr valign="top">
     <td align="center" width="50%"><a href="https://logits.com/?utm_source=paseo&utm_medium=readme&utm_campaign=sponsor"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/website/public/sponsors/logits-on-dark.svg"><img src="packages/website/public/sponsors/logits-on-light.svg" alt="Logits" height="56"></picture></a><br><sub>Logits is a neolab that trains custom models and offers optimized inference for enterprises.</sub></td>
     <td align="center" width="50%"><a href="https://my.host/?utm_source=paseo&utm_medium=readme&utm_campaign=sponsor"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/website/public/sponsors/myhost-on-dark.svg"><img src="packages/website/public/sponsors/myhost-on-light.svg" alt="my.host" height="56"></picture></a><br><sub>my.host offers fast, affordable VPS servers, ready for your AI agents via MCP.</sub></td>
+  </tr>
+  <tr valign="top">
+    <td align="center" width="50%"><a href="https://coreload.com/?utm_source=paseo&utm_medium=readme&utm_campaign=sponsor"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/website/public/sponsors/coreload-on-dark.svg"><img src="packages/website/public/sponsors/coreload-on-light.svg" alt="Coreload" height="56"></picture></a><br><sub>Agent-scale CI. 2× faster & 14× cheaper than GitHub. Independently verified #1 on runnersbench.com.</sub></td>
+    <td align="center" valign="middle" width="50%"><a href="https://paseo.sh/sponsor">Become a sponsor</a></td>
   </tr>
 </table>
 
@@ -107,6 +111,7 @@ You need at least one agent CLI installed and configured with your credentials:
 - [Pi](https://pi.dev)
 - [Antigravity](https://paseo.sh/docs/providers/antigravity)
 - [Mistral Vibe](https://paseo.sh/docs/providers/mistral-vibe)
+- [Grok Build](https://paseo.sh/docs/providers/grok)
 - [Muse Code](https://paseo.sh/docs/providers/muse-code)
 - [fx](https://paseo.sh/docs/providers/fx)
 - [Hoplite](https://paseo.sh/docs/providers/hoplite)
@@ -149,7 +154,7 @@ docker run -d --name paseo \
   ghcr.io/getpaseo/paseo:latest
 ```
 
-Open `http://localhost:6767` after it starts. Extend the base image with the agent CLIs you use, then provide credentials through environment variables or the persistent `/home/paseo` volume. See the [Docker documentation](docs/docker.md) for full setup details.
+Open `http://localhost:6767` after it starts. Extend the base image with the agent CLIs you use, then provide credentials through environment variables or the persistent `/home/paseo` volume. See the [Docker documentation](https://paseo.sh/docs/server/docker) for full setup details.
 
 ## CLI
 

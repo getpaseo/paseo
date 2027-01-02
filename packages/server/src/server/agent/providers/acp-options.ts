@@ -14,6 +14,7 @@ export const ACPProviderOptionsSchema = z
           })
           .optional(),
         terminal: z.boolean().optional(),
+        subagents: z.record(z.string(), z.unknown()).nullable().optional(),
       })
       .optional(),
   })

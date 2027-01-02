@@ -2,6 +2,15 @@ import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { i18n } from "@/i18n/i18next";
 import { formatTimeOfDay, localCalendarDaysBetween } from "@/utils/time";
 
+/** Whether a schedule belongs to `agentId` as a live (non-completed) heartbeat pill. */
+export function isVisibleAgentHeartbeat(schedule: ScheduleSummary, agentId: string): boolean {
+  return (
+    schedule.target.type === "agent" &&
+    schedule.target.agentId === agentId &&
+    schedule.status !== "completed"
+  );
+}
+
 /**
  * An agent's heartbeats within one host's schedules: the schedules that send it prompts. They are
  * part of how the agent is set up, not work it is doing, so between runs the agent is idle and can
@@ -12,12 +21,7 @@ export function selectAgentHeartbeats<T extends ScheduleSummary>(
   agentId: string,
 ): T[] {
   return schedules
-    .filter(
-      (schedule) =>
-        schedule.target.type === "agent" &&
-        schedule.target.agentId === agentId &&
-        schedule.status !== "completed",
-    )
+    .filter((schedule) => isVisibleAgentHeartbeat(schedule, agentId))
     .sort(compareByNextRun);
 }
 

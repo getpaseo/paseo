@@ -7,6 +7,7 @@ import {
   DownloadPill,
   type DownloadSearch,
   MonitorIcon,
+  NativeDesktopSection,
   NightlyDownloadContent,
   PhoneIcon,
   PillGroup,
@@ -153,6 +154,8 @@ function Download() {
           </PlatformRow>
         </div>
       </section>
+
+      {nightly && <NativeDesktopSection nightly={nightly} />}
 
       {/* Mobile */}
       <section className="rounded-xl border border-border bg-card/40 p-6 md:p-8 mb-6">

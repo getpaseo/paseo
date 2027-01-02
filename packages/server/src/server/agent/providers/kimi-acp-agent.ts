@@ -1,3 +1,4 @@
+import { methods } from "@agentclientprotocol/sdk";
 import type { Logger } from "pino";
 
 import type { AgentModelDefinition } from "../agent-sdk-types.js";
@@ -41,7 +42,7 @@ export async function resolveKimiCatalogModels({
   for (const model of models) {
     try {
       const response = await runRequest(() =>
-        connection.setSessionConfigOption({
+        connection.agent.request(methods.agent.session.setConfigOption, {
           sessionId,
           configId: modelOption.id,
           value: model.id,

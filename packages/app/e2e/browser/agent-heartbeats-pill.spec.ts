@@ -1,4 +1,5 @@
 import { test, expect } from "../support/fixtures";
+import { expectComposerVisible } from "../support/helpers/composer";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
   openAgentRoute,
@@ -39,7 +40,7 @@ test.describe("An agent's heartbeats", () => {
     await subject.client.waitForFinish(subject.agentId, 20_000);
     const connection = await installDaemonWebSocketGate(page);
     await openAgentRoute(page, { workspaceId: subject.workspaceId, agentId: subject.agentId });
-    await expect(page.getByTestId("composer-track-scroll")).toBeAttached({ timeout: 30_000 });
+    await expectComposerVisible(page, { timeout: 30_000 });
     const heartbeats = page.getByTestId("agent-heartbeats");
     await expect(heartbeats).toHaveCount(0);
 
@@ -102,7 +103,7 @@ test.describe("An agent's heartbeats", () => {
     await subject.client.waitForFinish(subject.agentId, 20_000);
     const gate = await installDaemonWebSocketGate(page);
     await openAgentRoute(page, { workspaceId: subject.workspaceId, agentId: subject.agentId });
-    await expect(page.getByTestId("composer-track-scroll")).toBeAttached({ timeout: 30_000 });
+    await expectComposerVisible(page, { timeout: 30_000 });
     const heartbeats = page.getByTestId("agent-heartbeats");
 
     await test.step("create a heartbeat and flush it to IndexedDB", async () => {

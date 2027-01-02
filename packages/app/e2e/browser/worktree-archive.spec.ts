@@ -5,6 +5,7 @@ import path from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { runCommandCenterItem } from "../support/helpers/command-center";
 import {
   getOrInstallDaemonWebSocketGate,
   type ClientRequest,
@@ -41,11 +42,6 @@ import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 type WorktreeClient = Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>;
 
 const UNCOMMITTED_FILE_WARNING = "1 uncommitted file will be permanently deleted";
-
-function gitActionsArchiveButton(page: Page) {
-  // A clean Paseo worktree's primary git action in the workspace header is Archive.
-  return page.getByTestId("changes-primary-cta").and(page.getByLabel("Archive workspace"));
-}
 
 async function clickRowArchiveButton(page: Page, workspaceId: string): Promise<void> {
   await workspaceRow(page, workspaceId).hover();
@@ -540,13 +536,13 @@ test.describe("Worktree archive and risk warnings", () => {
     await expectAppRoute(page, openedRoute);
   });
 
-  test("opening another workspace while the host answers keeps it open after a git actions archive", async ({
+  test("opening another workspace while the host answers keeps it open after a Command Center archive", async ({
     page,
   }) => {
     const openedRoute = await archiveWhileOpeningAnotherWorkspace(
       page,
-      "archive-risk-switch-git",
-      () => gitActionsArchiveButton(page).click(),
+      "archive-risk-switch-command",
+      () => runCommandCenterItem(page, "Archive workspace"),
     );
     await expectAppRoute(page, openedRoute);
   });
@@ -616,15 +612,15 @@ test.describe("Worktree archive and risk warnings", () => {
     await expectAppRoute(page, otherRoute);
   });
 
-  test("archiving the open worktree from its git actions leaves it for a new workspace", async ({
+  test("archiving the open worktree from the Command Center leaves it for a new workspace", async ({
     page,
   }) => {
-    const worktree = await createWorktree("archive-risk-git-redirect");
+    const worktree = await createWorktree("archive-risk-command-redirect");
     await openSidebarRow(page, worktree.workspaceId);
     await workspaceRow(page, worktree.workspaceId).click();
     await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), worktree.workspaceId));
 
-    await gitActionsArchiveButton(page).click();
+    await runCommandCenterItem(page, "Archive workspace");
 
     await expect.poll(() => new URL(page.url()).pathname).toBe("/new");
     await expectWorkspaceAbsentFromSidebar(page, worktree.workspaceId);

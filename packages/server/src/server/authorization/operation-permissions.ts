@@ -3,6 +3,12 @@ import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.
 import type { DaemonPermission } from "./index.js";
 
 type InboundOperation = SessionInboundMessage["type"];
+
+/** What decides the permission an inbound message takes. */
+export interface InboundOperationMessage {
+  type: InboundOperation;
+  providerSwitch?: unknown;
+}
 type OutboundOperation = SessionOutboundMessage["type"];
 export type PermissionRequirement =
   | DaemonPermission
@@ -104,12 +110,14 @@ const INBOUND_PERMISSION = {
   "checkout.commits.list.request": "workspace.read",
   "checkout.worktrees.list.request": "workspace.read",
   "checkout.discard_changes.request": "workspace.write",
+  "checkout.fetch.request": "workspace.write",
   "checkout.forge.get_check_details.request": "workspace.read",
   "checkout.forge.set_auto_merge.request": "workspace.write",
   "checkout.github.get_check_details.request": "workspace.read",
   "checkout.github.set_auto_merge.request": "workspace.write",
   "checkout.refresh.request": "workspace.read",
   "checkout.rename_branch.request": "workspace.write",
+  "checkout.sync.request": "workspace.write",
   checkout_commit_request: "workspace.write",
   checkout_merge_from_base_request: "workspace.write",
   checkout_merge_request: "workspace.write",
@@ -134,6 +142,7 @@ const INBOUND_PERMISSION = {
   "daemon.get_pairing_offer.request": "access.manage",
   "daemon.get_status.request": "daemon.read",
   "daemon.tailscale.set.request": "daemon.manage",
+  "daemon.relay.set.request": "daemon.manage",
   "daemon.update.request": "daemon.manage",
   delete_agent_request: "workspace.write",
   "diagnostics.request": "daemon.read",
@@ -206,8 +215,8 @@ const INBOUND_PERMISSION = {
   "plugin.rpc.subscribe.request": NON_HUB_CLIENT_PERMISSIONS,
   "plugin.source.install.request": "daemon.manage",
   "plugin.source.status.request": "daemon.manage",
-  "plugin.registry.list.request": "daemon.manage",
-  "plugin.registry.get.request": "daemon.manage",
+  "plugin.registry.list.request": ["daemon.read", "daemon.manage"],
+  "plugin.registry.get.request": ["daemon.read", "daemon.manage"],
   "plugin.source.update.request": "daemon.manage",
   "plugin.source.update.preview.request": "daemon.manage",
   "plugin.source.update.apply.request": "daemon.manage",
@@ -421,12 +430,14 @@ const OUTBOUND_PERMISSION = {
   "checkout.commits.list.response": "workspace.read",
   "checkout.worktrees.list.response": "workspace.read",
   "checkout.discard_changes.response": "workspace.write",
+  "checkout.fetch.response": "workspace.write",
   "checkout.forge.get_check_details.response": "workspace.read",
   "checkout.forge.set_auto_merge.response": "workspace.write",
   "checkout.github.get_check_details.response": "workspace.read",
   "checkout.github.set_auto_merge.response": "workspace.write",
   "checkout.refresh.response": "workspace.read",
   "checkout.rename_branch.response": "workspace.write",
+  "checkout.sync.response": "workspace.write",
   checkout_commit_response: "workspace.write",
   checkout_diff_update: "workspace.read",
   checkout_merge_from_base_response: "workspace.write",
@@ -450,6 +461,7 @@ const OUTBOUND_PERMISSION = {
   "daemon.get_pairing_offer.response": "access.manage",
   "daemon.get_status.response": "daemon.read",
   "daemon.tailscale.set.response": "daemon.manage",
+  "daemon.relay.set.response": "daemon.manage",
   "daemon.update.progress": "daemon.manage",
   "daemon.update.response": "daemon.manage",
   "diagnostics.response": "daemon.read",
@@ -526,8 +538,8 @@ const OUTBOUND_PERMISSION = {
   "plugin.rpc.closed": NON_HUB_CLIENT_PERMISSIONS,
   "plugin.source.install.response": "daemon.manage",
   "plugin.source.status.response": "daemon.manage",
-  "plugin.registry.list.response": "daemon.manage",
-  "plugin.registry.get.response": "daemon.manage",
+  "plugin.registry.list.response": ["daemon.read", "daemon.manage"],
+  "plugin.registry.get.response": ["daemon.read", "daemon.manage"],
   "plugin.source.update.response": "daemon.manage",
   "plugin.source.update.preview.response": "daemon.manage",
   "plugin.source.update.apply.response": "daemon.manage",
@@ -635,8 +647,14 @@ const OUTBOUND_PERMISSION = {
   write_project_config_response: "workspace.write",
 } as const satisfies Record<OutboundOperation, PermissionRequirement>;
 
-export function requiredPermissionForInbound(operation: InboundOperation): PermissionRequirement {
-  return INBOUND_PERMISSION[operation];
+export function requiredPermissionForInbound(
+  message: InboundOperationMessage,
+): PermissionRequirement {
+  // It changes the agent's provider, which takes the permission a provider switch takes.
+  if (message.type === "send_agent_message_request" && message.providerSwitch) {
+    return INBOUND_PERMISSION["agent.provider.switch.request"];
+  }
+  return INBOUND_PERMISSION[message.type];
 }
 
 export function requiredPermissionForOutbound(

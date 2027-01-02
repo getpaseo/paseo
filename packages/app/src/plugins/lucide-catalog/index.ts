@@ -2,17 +2,28 @@ import type { LucideIcon } from "lucide-react-native";
 import { useEffect, useSyncExternalStore } from "react";
 import { LUCIDE_BASE_NAMES } from "./names";
 
-type Catalog = Readonly<Record<string, unknown>>;
+type CatalogLoader = (baseName: string) => LucideIcon | null;
 
-const ICON_NAMES = new Set(
-  LUCIDE_BASE_NAMES.split(" ").flatMap((name) => [name, `${name}Icon`, `Lucide${name}`]),
-);
+const BASE_NAMES = new Set(LUCIDE_BASE_NAMES.split(" "));
+
+function resolveBaseName(name: string): string | null {
+  if (BASE_NAMES.has(name)) return name;
+  if (name.endsWith("Icon")) {
+    const stripped = name.slice(0, -4);
+    if (BASE_NAMES.has(stripped)) return stripped;
+  }
+  if (name.startsWith("Lucide")) {
+    const stripped = name.slice(6);
+    if (BASE_NAMES.has(stripped)) return stripped;
+  }
+  return null;
+}
 
 // A failed download is retried while an icon is still waiting on it, for example after the
 // connection returns.
 const RETRY_MS = 5_000;
 
-let catalog: Catalog | null = null;
+let catalogLoader: CatalogLoader | null = null;
 let loading: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
@@ -21,12 +32,12 @@ const listeners = new Set<() => void>();
  * back without loading the icons.
  */
 export function isLucideIconName(name: string): boolean {
-  return ICON_NAMES.has(name);
+  return resolveBaseName(name) !== null;
 }
 
 async function importCatalog(): Promise<void> {
   try {
-    catalog = (await import("./catalog")).lucideIcons;
+    catalogLoader = (await import("./catalog")).loadLucideIcon;
   } catch (error) {
     loading = null;
     console.warn("[Plugins] Lucide icons failed to load", error);
@@ -47,16 +58,18 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-function getCatalog(): Catalog | null {
-  return catalog;
+function getCatalog(): CatalogLoader | null {
+  return catalogLoader;
 }
 
 /** The Lucide icon named `name`, or null while the catalog loads or when `name` is not an icon. */
 export function useLucideIcon(name: string): LucideIcon | null {
-  const loaded = useSyncExternalStore(subscribe, getCatalog, getCatalog);
+  const loader = useSyncExternalStore(subscribe, getCatalog, getCatalog);
   useEffect(() => {
-    if (!loaded) loadCatalog();
-  }, [loaded]);
-  if (!loaded || !isLucideIconName(name)) return null;
-  return loaded[name] as LucideIcon;
+    if (!loader) loadCatalog();
+  }, [loader]);
+  if (!loader) return null;
+  const baseName = resolveBaseName(name);
+  if (!baseName) return null;
+  return loader(baseName);
 }

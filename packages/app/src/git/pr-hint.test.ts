@@ -35,6 +35,15 @@ describe("selectPrHintFromStatus", () => {
     expect(hint?.forge).toBe("bitbucket");
   });
 
+  it("prefers the reported number over a url that does not name it", () => {
+    const hint = selectPrHintFromStatus({
+      ...githubStatus,
+      number: 9,
+      url: "https://example.com/x",
+    });
+    expect(hint?.number).toBe(9);
+  });
+
   it("returns null when the url has no parseable change-request number", () => {
     expect(
       selectPrHintFromStatus({ url: "https://example.com/x", state: "open", isMerged: false }),

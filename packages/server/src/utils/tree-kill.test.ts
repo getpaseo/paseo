@@ -139,12 +139,13 @@ afterEach(async () => {
 
 describe("signalProcessTree", () => {
   test("reports failure when the direct kill fails", async () => {
-    const target = { pid: 0, kill: () => false };
+    // No pid: signalProcessTree signals the child handle directly.
+    const target = { kill: () => false };
     await expect(signalProcessTree(target, "SIGKILL")).resolves.toBe(false);
   });
 
   test("reports success when the direct kill succeeds", async () => {
-    const target = { pid: 0, kill: () => true };
+    const target = { kill: () => true };
     await expect(signalProcessTree(target, "SIGKILL")).resolves.toBe(true);
   });
 
@@ -264,4 +265,21 @@ describe("terminateWithTreeKill", () => {
       );
     },
   );
+});
+
+describe("signalProcessTree", () => {
+  test.each([0, -1])("never invokes kill when pid is %s", async (pid) => {
+    const signals: Array<NodeJS.Signals | number | undefined> = [];
+    await signalProcessTree(
+      {
+        pid,
+        kill: (signal) => {
+          signals.push(signal);
+          return true;
+        },
+      },
+      "SIGKILL",
+    );
+    expect(signals).toEqual([]);
+  });
 });

@@ -23,7 +23,13 @@ import {
 } from "@getpaseo/highlight/themes";
 import { darkTheme, lightTheme, type Theme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
-import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
+import { resolveHostImageContext } from "./renderer";
+import {
+  isRecognizedLink,
+  prepareMarkdownSource,
+  PENDING_MARKDOWN_IMAGE,
+  PUNCTUATION_BOUNDARY_RANGES,
+} from "./source";
 import { normalizeMarkdownHtml } from "./html";
 
 it("recognizes complete known commands in inline code", () => {
@@ -634,6 +640,45 @@ describe("bare URL sentence punctuation", () => {
       "见https://zh.wikipedia.org/wiki/人工智能。",
       ["见", "https://zh.wikipedia.org/wiki/人工智能", "。"],
     ],
+    // After a space md4c autolinks the URL itself, so its own scan must stop at the same characters.
+    ["上线至 https://example.com/intake。", ["上线至 ", "https://example.com/intake", "。"]],
+    ["见 https://example.com/a/b，还有", ["见 ", "https://example.com/a/b", "，还有"]],
+    ["见 https://example.com/a（说明）以及", ["见 ", "https://example.com/a", "（说明）以及"]],
+    ["见 https://example.com/?q=1、下一个", ["见 ", "https://example.com/?q=1", "、下一个"]],
+    ["참고 https://example.com/a#b”까지", ["참고 ", "https://example.com/a#b", "”까지"]],
+    [
+      "见 https://example.com/a、https://example.com/b。",
+      ["见 ", "https://example.com/a", "、", "https://example.com/b", "。"],
+    ],
+    ["（见 https://example.com/a）", ["（见 ", "https://example.com/a", "）"]],
+    ["【见 https://example.com/a】", ["【见 ", "https://example.com/a", "】"]],
+    ["「见 https://example.com/a」", ["「见 ", "https://example.com/a", "」"]],
+    ["《见 https://example.com/a》", ["《见 ", "https://example.com/a", "》"]],
+    ["见 https://example.com/a；还有", ["见 ", "https://example.com/a", "；还有"]],
+    ["见 https://example.com/a：说明", ["见 ", "https://example.com/a", "：说明"]],
+    [
+      "见 https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87。",
+      ["见 ", "https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87", "。"],
+    ],
+    [
+      "见 https://zh.wikipedia.org/wiki/人工智能 ok",
+      ["见 ", "https://zh.wikipedia.org/wiki/人工智能", " ok"],
+    ],
+    [
+      "见 https://zh.wikipedia.org/wiki/中文。",
+      ["见 ", "https://zh.wikipedia.org/wiki/中文", "。"],
+    ],
+    ["见 https://中文.example.com/路径。", ["见 ", "https://中文.example.com/路径", "。"]],
+    [
+      "见 https://en.wikipedia.org/wiki/Foo_(bar)。",
+      ["见 ", "https://en.wikipedia.org/wiki/Foo_(bar)", "。"],
+    ],
+    [
+      "见 (https://en.wikipedia.org/wiki/Foo_(bar))。",
+      ["见 (", "https://en.wikipedia.org/wiki/Foo_(bar)", ")。"],
+    ],
+    ["见 https://example.com。", ["见 ", "https://example.com", "。"]],
+    ["见 www.example.com/a。", ["见 ", "http://www.example.com/a", "。"]],
   ])("ends a bare URL at CJK and typographic punctuation: %s", async (source, expected) => {
     const prepared = prepareMarkdownSource(source);
     const tree = recognizeTextLinks(
@@ -649,6 +694,74 @@ describe("bare URL sentence punctuation", () => {
       isDisabled: false,
       isDefault: false,
     });
+  });
+
+  it.each([
+    ["https://example.com/very/long/pa…", "https://example.com/very/long/path"],
+    ["见 https://example.com/a。", "https://example.com/a"],
+    ["see https://example.com/a for more", "https://example.com/b"],
+  ])("keeps a URL in link text as text: [%s](%s)", async (text, url) => {
+    const tree = await parseMarkdown(prepareMarkdownSource(`[${text}](${url})`).render());
+    expect(tree.children?.[0]?.children).toEqual([
+      { type: "Link", attributes: { url }, children: [{ type: "Text", content: text }] },
+    ]);
+  });
+
+  it("keeps md4c and text link recognition aligned on every punctuation boundary range", async () => {
+    const isBoundary = (codePoint: number) =>
+      PUNCTUATION_BOUNDARY_RANGES.some(([start, end]) => codePoint >= start && codePoint <= end);
+
+    const boundaryCodePoints: number[] = [];
+    const adjacentNonBoundaryCodePoints = new Set<number>();
+    for (const [start, end] of PUNCTUATION_BOUNDARY_RANGES) {
+      for (let cp = start; cp <= end; cp++) {
+        boundaryCodePoints.push(cp);
+      }
+      if (!isBoundary(start - 1)) adjacentNonBoundaryCodePoints.add(start - 1);
+      if (!isBoundary(end + 1)) adjacentNonBoundaryCodePoints.add(end + 1);
+    }
+
+    const extract = async (source: string, runTextRecognition: boolean) => {
+      const prepared = prepareMarkdownSource(source);
+      const parsed = await parseMarkdown(prepared.render(), { latexMath: false });
+      const tree = runTextRecognition
+        ? recognizeTextLinks(
+            parsed,
+            prepared.linkRecognition.text,
+            prepared.linkRecognition.inlineCode,
+          )
+        : parsed;
+      return (tree.children?.[0]?.children ?? []).map((node) =>
+        node.type === "Link" ? String(node.attributes?.url) : String(node.content),
+      );
+    };
+
+    for (const cp of boundaryCodePoints) {
+      const ch = String.fromCodePoint(cp);
+      // After a space, md4c autolinks directly; without a space, recognizeTextLinks owns it.
+      expect(await extract(`见 https://example.com/a${ch}后`, false)).toEqual([
+        "见 ",
+        "https://example.com/a",
+        `${ch}后`,
+      ]);
+      expect(await extract(`见https://example.com/a${ch}后`, true)).toEqual([
+        "见",
+        "https://example.com/a",
+        `${ch}后`,
+      ]);
+    }
+
+    for (const cp of adjacentNonBoundaryCodePoints) {
+      const ch = String.fromCodePoint(cp);
+      expect(await extract(`见 https://example.com/a${ch}后`, false)).toEqual([
+        "见 ",
+        `https://example.com/a${ch}后`,
+      ]);
+      expect(await extract(`见https://example.com/a${ch}后`, true)).toEqual([
+        "见",
+        `https://example.com/a${ch}后`,
+      ]);
+    }
   });
 });
 
@@ -1562,6 +1675,105 @@ it("makes the web Markdown container selectable in Safari as well as unprefixed 
     userSelect: "text",
     WebkitUserSelect: "text",
   });
+});
+
+it("caches static markdown styles per theme and variant options", () => {
+  const darkRegular1 = createMarkdownStyles(darkTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 16,
+  });
+  const darkRegular2 = createMarkdownStyles(darkTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 16,
+  });
+  const darkCompact = createMarkdownStyles(darkTheme, {
+    compact: true,
+    muted: false,
+    blockGap: 16,
+  });
+  const darkCompactMuted = createMarkdownStyles(darkTheme, {
+    compact: true,
+    muted: true,
+    blockGap: 16,
+  });
+  const darkTightGap = createMarkdownStyles(darkTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 12,
+  });
+  const lightRegular = createMarkdownStyles(lightTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 16,
+  });
+  const clonedDark = createMarkdownStyles({ ...darkTheme }, { compact: false, blockGap: 16 });
+
+  expect(darkRegular2).toBe(darkRegular1);
+  expect(darkRegular2.markdownStyle).toBe(darkRegular1.markdownStyle);
+  expect(darkCompact).not.toBe(darkRegular1);
+  expect(darkCompactMuted).not.toBe(darkCompact);
+  expect(darkTightGap).not.toBe(darkRegular1);
+  expect(lightRegular).not.toBe(darkRegular1);
+  expect(clonedDark).not.toBe(darkRegular1);
+});
+
+it("resolves host workspaceRoot consistently for omitted, explicit undefined, and cross-host image contexts", () => {
+  const envClient = {
+    readFileConditional: async () => ({
+      status: "not_modified" as const,
+      kind: "image" as const,
+      path: "shot.png",
+      mime: "image/png",
+      size: 0,
+      modifiedAt: "2026-12-27T00:00:00.000Z",
+    }),
+  };
+  const environment = {
+    serverId: "srv_a",
+    workspaceRoot: "/repo-a",
+    workspace: undefined,
+    client: envClient as never,
+    onOpenWorkspaceFile: undefined,
+  };
+
+  // Omitted workspaceRoot inherits environment.workspaceRoot
+  const omitted = resolveHostImageContext("host", {}, environment);
+  expect(omitted.workspaceRoot).toBe("/repo-a");
+  expect(omitted.serverId).toBe("srv_a");
+  expect(omitted.client).toBeDefined();
+
+  // Explicit workspaceRoot: undefined also inherits environment.workspaceRoot (does not wipe fallback)
+  const explicitUndefined = resolveHostImageContext(
+    "host",
+    { serverId: "srv_a", workspaceRoot: undefined },
+    environment,
+  );
+  expect(explicitUndefined.workspaceRoot).toBe("/repo-a");
+  expect(explicitUndefined.serverId).toBe("srv_a");
+  expect(explicitUndefined.client).toBeDefined();
+
+  // Different host never inherits environment.workspaceRoot or environment.client
+  const crossHost = resolveHostImageContext(
+    "host",
+    { serverId: "srv_b", workspaceRoot: undefined },
+    environment,
+  );
+  expect(crossHost.workspaceRoot).toBeUndefined();
+  expect(crossHost.serverId).toBe("srv_b");
+  expect(crossHost.client).toBeUndefined();
+
+  // Explicit workspaceRoot override wins
+  const overridden = resolveHostImageContext(
+    "host",
+    { serverId: "srv_a", workspaceRoot: "/repo-override" },
+    environment,
+  );
+  expect(overridden.workspaceRoot).toBe("/repo-override");
+
+  // https-only strips host context
+  expect(resolveHostImageContext("https", { workspaceRoot: "/repo-a" }, environment)).toEqual({});
 });
 
 it.each([false, true])(

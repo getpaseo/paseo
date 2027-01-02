@@ -43,12 +43,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
 import { normalizeDaemonToolGroups, type ResolvedDaemonToolsConfig } from "../../tools-config.js";
-import {
-  BUILTIN_TOOL_METADATA,
-  isBuiltInToolGroup,
-  isToolAllowedInScope,
-  type BuiltInToolName,
-} from "./tool-metadata.js";
+import { BUILTIN_TOOL_METADATA, type BuiltInToolName } from "./tool-metadata.js";
 import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import {
   AgentFeatureSchema,
@@ -160,7 +155,7 @@ import {
   type PaseoToolResult,
 } from "./types.js";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
-import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
+import { offersBuiltinTool } from "../paseo-tool-policy.js";
 import { createAgentCallerPolicy } from "../agent-caller-policy.js";
 
 export interface PaseoToolHostDependencies {
@@ -195,7 +190,10 @@ export interface PaseoToolHostDependencies {
   listActiveWorkspaces?: ArchiveDependencies["listActiveWorkspaces"];
   archiveWorkspaceRecord?: ArchiveDependencies["archiveWorkspaceRecord"];
   emitWorkspaceUpdatesForWorkspaceIds?: ArchiveDependencies["emitWorkspaceUpdatesForWorkspaceIds"];
-  workspaceRegistry?: Pick<WorkspaceRegistry, "get" | "listActive" | "upsert" | "update">;
+  workspaceRegistry?: Pick<
+    WorkspaceRegistry,
+    "get" | "listActive" | "listMetadataByIds" | "listWorkspaceIdsByFilter" | "upsert" | "update"
+  >;
   projectRegistry?: Pick<ProjectRegistry, "get" | "list">;
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
   getArchivingAt?: (workspaceId: string) => string | null;
@@ -943,20 +941,10 @@ function createToolCatalog(
   ) => {
     builtinNames.add(name);
     const metadata = BUILTIN_TOOL_METADATA[name];
-    if (!isToolAllowedInScope(metadata.scope, scope)) {
-      return;
-    }
-    // Voice mode delivers `speak` on its own, whether or not agent tools are enabled.
-    if (scope === "agent" && !toolsConfig.enabled && metadata.group !== "voice") {
-      return;
-    }
-    if (isBuiltInToolGroup(metadata.group) && !toolsConfig.groups[metadata.group]) {
+    if (!offersBuiltinTool(name, { scope, toolsConfig, policy: options.paseoToolPolicy })) {
       return;
     }
     if (options.allowedPermissions && !options.allowedPermissions.has(metadata.permission)) {
-      return;
-    }
-    if (!isPaseoToolEnabled(options.paseoToolPolicy, name)) {
       return;
     }
     const operation = hostTools.get(name as Parameters<typeof hostTools.get>[0]);
@@ -1901,6 +1889,7 @@ function createToolCatalog(
           includeBackground: true,
           includeAncestors: true,
         }),
+      archivedAgentUpdates: (ids) => agentStorage.archivedAgentUpdates(ids),
       workspaceLastUserMessageTimes: (workspaceIds) =>
         agentDirectory.workspaceLastUserMessageTimes(workspaceIds),
       listProviderSubagentActivity: async () =>

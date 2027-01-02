@@ -1,100 +1,24 @@
-import React, { act, useCallback, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { PortalProvider } from "@gorhom/portal";
-import { NavigationContainer } from "expo-router/react-navigation";
-import { I18nextProvider } from "react-i18next";
-import { SafeAreaInsetsContext } from "react-native-safe-area-context";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { act } from "react";
+import { describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type {
   AgentProfile,
   AgentSkillsStatus,
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
-  ServerInfoStatusPayload,
   TailscaleStatus,
 } from "@getpaseo/protocol/messages";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
-import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { AgentProfilesListAndItem } from "@/agent-profiles/settings/agent-profiles-section";
 import { SettingsCard } from "@/components/settings";
-import { ToastProvider } from "@/contexts/toast-context";
-import { daemonConfigQueryKey } from "@/data/daemon-config";
-import { queryClient } from "@/data/query-client";
 import { PairDeviceSection } from "@/devices/pair-device-section";
 import { TailscaleRow } from "@/devices/tailscale-row";
 import { i18n } from "@/i18n/i18next";
-import { createRealStack } from "@/navigation/route-location/testing";
-import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
-import { CompactViewportContext } from "@/shell-layout/viewport-context";
-import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { useSessionStore } from "@/stores/session-store";
-import {
-  connectHostRuntime,
-  createConnectedHostClient,
-  createHostConnection,
-} from "@/test/connected-host";
+import { byTestId, isDisabled, mountWithHost, queryTestId } from "@/test/mount-with-host";
 import { HostDaemonPage, HostTerminalsPage, HostToolsPage, HostWorkspacesPage } from "./host-page";
 import { HostVoicePage } from "./voice/voice-page";
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
-const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 const noop = () => {};
-const Stack = createRealStack();
-
-function RouteShell({ children }: { children: ReactNode }) {
-  const renderScreen = useCallback(() => children, [children]);
-  return (
-    <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
-      <ViewportProvider>
-        <CompactViewportContext.Provider value={false}>
-          <PortalProvider>
-            <NavigationContainer>
-              <Stack.Navigator>
-                <Stack.Screen name="settings">{renderScreen}</Stack.Screen>
-              </Stack.Navigator>
-            </NavigationContainer>
-          </PortalProvider>
-        </CompactViewportContext.Provider>
-      </ViewportProvider>
-    </SafeAreaInsetsContext.Provider>
-  );
-}
-
-let root: Root | null = null;
-let container: HTMLDivElement | null = null;
-let activeStore: HostRuntimeStore | null = null;
-let activeServerId: string | null = null;
-
-afterEach(() => {
-  act(() => root?.unmount());
-  container?.remove();
-  activeStore?.dispose();
-  if (activeServerId) {
-    useSessionStore.getState().clearSession(activeServerId);
-  }
-  queryClient.clear();
-  root = null;
-  container = null;
-  activeStore = null;
-  activeServerId = null;
-});
-
-function byTestId(testID: string): HTMLElement {
-  const found = document.querySelector(`[data-testid="${testID}"]`);
-  if (!(found instanceof HTMLElement)) {
-    throw new Error(`Missing testID: ${testID}`);
-  }
-  return found;
-}
-
-function queryTestId(testID: string): HTMLElement | null {
-  const found = document.querySelector(`[data-testid="${testID}"]`);
-  return found instanceof HTMLElement ? found : null;
-}
 
 function pressDetailRow(testID: string): void {
   const row = byTestId(testID);
@@ -132,13 +56,6 @@ function inputValue(element: HTMLElement): string {
   return resolveInput(element).value;
 }
 
-function isDisabled(element: HTMLElement): boolean {
-  return (
-    element.getAttribute("aria-disabled") === "true" ||
-    (element instanceof HTMLButtonElement && element.disabled)
-  );
-}
-
 function makeDaemonConfig(overrides: Partial<MutableDaemonConfig> = {}): MutableDaemonConfig {
   return {
     mcp: { injectIntoAgents: true },
@@ -165,65 +82,6 @@ function makeDaemonStatus(
     providers: [],
     tailscale,
   };
-}
-
-async function mountWithHost(input: {
-  serverId: string;
-  features?: ServerInfoStatusPayload["features"];
-  answers?: Partial<DaemonClient>;
-  initialConfig?: MutableDaemonConfig;
-  element: ReactNode;
-}) {
-  await page.viewport(1280, 800);
-  const connection = createHostConnection();
-  const client = createConnectedHostClient({
-    serverId: input.serverId,
-    connection,
-    features: input.features,
-    answers: input.answers,
-  });
-  const store = await connectHostRuntime({ serverId: input.serverId, client });
-  await store.upsertConnectionFromListen({
-    serverId: input.serverId,
-    hostname: "host",
-    listenAddress: "127.0.0.1:1",
-  });
-  await expect.poll(() => store.getSnapshot(input.serverId)?.connectionStatus).toBe("online");
-  activeStore = store;
-  activeServerId = input.serverId;
-
-  useSessionStore.getState().updateSessionServerInfo(input.serverId, {
-    serverId: input.serverId,
-    hostname: "host",
-    version: "0.23.0",
-    features: input.features,
-  });
-  if (input.initialConfig) {
-    queryClient.setQueryData(daemonConfigQueryKey(input.serverId), input.initialConfig);
-  }
-
-  const scopes = createActionScopeStore();
-  const actions = createActionRegistry({ scopes });
-  container = document.createElement("div");
-  document.body.appendChild(container);
-  root = createRoot(container);
-  act(() => {
-    root?.render(
-      <HostRuntimeStoreProvider store={store}>
-        <ActionRegistryProvider actions={actions} scopes={scopes}>
-          <QueryClientProvider client={queryClient}>
-            <I18nextProvider i18n={i18n}>
-              <ToastProvider>
-                <RouteShell>{input.element}</RouteShell>
-              </ToastProvider>
-            </I18nextProvider>
-          </QueryClientProvider>
-        </ActionRegistryProvider>
-      </HostRuntimeStoreProvider>,
-    );
-  });
-
-  return { connection, store, client };
 }
 
 describe("Settings reconnect view gates and draft retention", () => {
@@ -505,7 +363,6 @@ describe("Settings reconnect view gates and draft retention", () => {
   it("keeps HostTerminalsPage and open TerminalProfileEditModal draft mounted across disconnect", async () => {
     const serverId = "srv-terminals-page";
     const initialConfig = makeDaemonConfig({
-      enableTerminalAgentHooks: true,
       terminalProfiles: [{ id: "prof-1", name: "Claude", command: "claude", args: ["--resume"] }],
     });
     const patchDaemonConfig = vi.fn<DaemonClient["patchDaemonConfig"]>(
@@ -528,9 +385,8 @@ describe("Settings reconnect view gates and draft retention", () => {
       element: <HostTerminalsPage serverId={serverId} />,
     });
 
-    await expect.poll(() => queryTestId("host-page-terminal-agent-hooks-switch")).not.toBeNull();
-    const hooksSwitch = () => byTestId("host-page-terminal-agent-hooks-switch");
-    expect(isDisabled(hooksSwitch())).toBe(false);
+    await expect.poll(() => queryTestId("terminal-profile-edit-prof-1")).not.toBeNull();
+    expect(isDisabled(byTestId("terminal-profile-edit-prof-1"))).toBe(false);
 
     await act(async () => {
       byTestId("terminal-profile-edit-prof-1").click();
@@ -546,11 +402,7 @@ describe("Settings reconnect view gates and draft retention", () => {
 
     await expect.poll(() => queryTestId("host-connection-error")).not.toBeNull();
     expect(queryTestId("host-offline-banner")).toBeNull();
-    expect(isDisabled(hooksSwitch())).toBe(true);
     expect(isDisabled(byTestId("terminal-profile-edit-prof-1"))).toBe(true);
-    expect(byTestId("host-page-terminal-agent-hooks-card").textContent).toContain(
-      i18n.t("settings.host.terminalAgents.hooks.description"),
-    );
     expect(byTestId("terminal-profile-offline-alert").getAttribute("role")).toBe("alert");
     expect(isDisabled(byTestId("terminal-profile-save-button"))).toBe(true);
     expect(inputValue(byTestId("terminal-profile-name-input"))).toBe("Claude Draft");
@@ -558,7 +410,6 @@ describe("Settings reconnect view gates and draft retention", () => {
     await act(async () => {
       connection.reconnect();
     });
-    await expect.poll(() => isDisabled(hooksSwitch())).toBe(false);
     await expect.poll(() => isDisabled(byTestId("terminal-profile-save-button"))).toBe(false);
     await act(async () => {
       byTestId("terminal-profile-save-button").click();

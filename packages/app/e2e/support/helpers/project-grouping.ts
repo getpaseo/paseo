@@ -2,9 +2,8 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { gotoAppShell } from "./app";
 import { addConnectedHostsAndReload, waitForConnectedHost } from "./hosts";
 import { openProjectSettings } from "./project-settings";
-import { selectSettingsHost } from "./settings";
+import { openSettingsHostSection, selectSettingsHost } from "./settings";
 import { waitForSidebarHydration } from "./workspace-ui";
-import { buildProjectsSettingsRoute } from "@/utils/host-routes";
 
 const PROJECT_VISIBILITY_TIMEOUT = 30_000;
 
@@ -70,7 +69,8 @@ export async function expectSeparateProjects(
 export async function beginWorkspaceFromProject(page: Page, projectName: string): Promise<void> {
   const group = projectGroup(page, projectName);
   await expect(group).toBeVisible({ timeout: PROJECT_VISIBILITY_TIMEOUT });
-  await group.hover();
+  // The button shows while the pointer is on the project's name, not on the rows under it.
+  await group.getByText(projectName, { exact: true }).hover();
   await group.getByLabel(`Create a new workspace for ${projectName}`).click();
   await expect(page.getByRole("button", { name: "Workspace project", exact: true })).toContainText(
     projectName,
@@ -113,7 +113,7 @@ export async function openGroupedProjectSettings(
   input: { serverId: string; projectName: string },
 ): Promise<void> {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(page).toHaveURL(/\/settings\/general$/);
+  await expect(page).toHaveURL(/\/settings\/./);
   await selectSettingsHost(page, input.serverId);
   await page.locator('[data-testid="settings-host-section-projects"]:visible').click();
   await expect(page).toHaveURL(/\/settings\/hosts\/[^/]+\/projects$/);
@@ -125,7 +125,7 @@ export async function openProjectsForSettingsHost(
   input: { serverId: string; projectName: string },
 ): Promise<void> {
   await selectSettingsHost(page, input.serverId);
-  await expect(page).toHaveURL(buildProjectsSettingsRoute(input.serverId));
+  await openSettingsHostSection(page, input.serverId, "projects");
   await openProjectSettings(page, input.projectName);
 }
 

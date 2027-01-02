@@ -7,7 +7,11 @@ import type {
 import { renderPromptAttachmentAsText } from "@getpaseo/protocol/prompt-attachment-text";
 import type { Logger } from "pino";
 import { readUploadedImageFile, writeUploadedImage } from "../file-upload/index.js";
-import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-types.js";
+import type {
+  AgentPromptContentBlock,
+  AgentPromptInput,
+  ImagePathsAttachment,
+} from "./agent-sdk-types.js";
 import { sniffRasterMimeType } from "./image-dimensions.js";
 import { preprocessImages } from "./preprocess-image.js";
 
@@ -22,15 +26,98 @@ export interface ResolvedAgentPrompt {
   attachments: AgentAttachment[];
 }
 
+const IMAGE_PATHS_TAG_OPEN = "<paseo-image-paths>";
+const IMAGE_PATHS_TAG_CLOSE = "</paseo-image-paths>";
+const IMAGE_PATHS_BLOCK_SOURCE =
+  "<paseo-image-paths>\\r?\\nOriginal image paths \\(in order\\):(?:\\r?\\n\\d+\\. [^\\r\\n]+)+\\r?\\n</paseo-image-paths>";
+const IMAGE_PATHS_BLOCK_RE = new RegExp(IMAGE_PATHS_BLOCK_SOURCE);
+const IMAGE_PATHS_STRIP_RE = new RegExp(
+  `((?:\\r?\\n)*)${IMAGE_PATHS_BLOCK_SOURCE}((?:\\r?\\n)*)`,
+  "g",
+);
+
+function formatSafeImagePath(filePath: string): string {
+  // Keep normal POSIX and Windows paths (including spaces and single backslashes) verbatim.
+  // Escape only if the path contains a line break or the closing tag delimiter.
+  if (/\r|\n/.test(filePath) || filePath.includes(IMAGE_PATHS_TAG_CLOSE)) {
+    return JSON.stringify(filePath);
+  }
+  return filePath;
+}
+
+export function createImagePathsAttachment(
+  uploadedImages: readonly UploadedImage[],
+): ImagePathsAttachment | null {
+  if (uploadedImages.length === 0) {
+    return null;
+  }
+  const lines = uploadedImages.map(
+    (image, index) => `${index + 1}. ${formatSafeImagePath(image.path)}`,
+  );
+  return {
+    type: "text",
+    mimeType: "text/plain",
+    contextKind: "image_paths",
+    text: [
+      IMAGE_PATHS_TAG_OPEN,
+      "Original image paths (in order):",
+      ...lines,
+      IMAGE_PATHS_TAG_CLOSE,
+    ].join("\n"),
+  };
+}
+
+export function isImagePathsAttachment(
+  block: AgentPromptContentBlock,
+): block is ImagePathsAttachment {
+  return block.type === "text" && "contextKind" in block && block.contextKind === "image_paths";
+}
+
+export function hasImagePathsAttachment(prompt: AgentPromptInput): boolean {
+  if (typeof prompt === "string") {
+    return IMAGE_PATHS_BLOCK_RE.test(prompt);
+  }
+  return prompt.some(
+    (block) =>
+      isImagePathsAttachment(block) ||
+      (block.type === "text" && IMAGE_PATHS_BLOCK_RE.test(block.text)),
+  );
+}
+
+export function stripImagePathsAttachment(prompt: AgentPromptInput): AgentPromptInput {
+  if (typeof prompt === "string") {
+    return prompt;
+  }
+  return prompt.filter((block) => !isImagePathsAttachment(block));
+}
+
+export function stripImagePathsTag(text: string): string {
+  if (!text.includes(IMAGE_PATHS_TAG_OPEN)) {
+    return text;
+  }
+  return text.replace(
+    IMAGE_PATHS_STRIP_RE,
+    (match, before: string, after: string, offset: number, source: string) => {
+      const hasContentBefore = offset > 0;
+      const hasContentAfter = offset + match.length < source.length;
+      if (hasContentBefore && hasContentAfter) {
+        return before || after;
+      }
+      return "";
+    },
+  );
+}
+
 export function buildAgentPrompt(
   text: string,
   images?: Array<{ data: string; mimeType: string }>,
   attachments?: AgentAttachment[],
+  imagePathsAttachment?: ImagePathsAttachment | null,
 ): AgentPromptInput {
   const normalized = text.trim();
   const hasImages = (images?.length ?? 0) > 0;
   const hasAttachments = (attachments?.length ?? 0) > 0;
-  if (!hasImages && !hasAttachments) {
+  if (!hasImages && !hasAttachments && !imagePathsAttachment) {
     return normalized;
   }
 
@@ -56,6 +143,9 @@ export function buildAgentPrompt(
     });
   }
   blocks.push(...otherAttachments);
+  if (imagePathsAttachment) {
+    blocks.push(imagePathsAttachment);
+  }
   return blocks;
 }
 
@@ -132,9 +222,15 @@ export async function resolveAgentPrompt(input: {
       ? ((await preprocessImages({ images: uploadedPayloads, logger: input.logger })) ?? [])
       : [];
 
+  const imagePathsAttachment = createImagePathsAttachment(uploadedImages);
   const savedInlineImageIds = new Set(savedInlineImages.map((image) => image.id));
   return {
-    prompt: buildAgentPrompt(input.text, processedImages, remainingAttachments),
+    prompt: buildAgentPrompt(
+      input.text,
+      processedImages,
+      remainingAttachments,
+      imagePathsAttachment,
+    ),
     uploadedImages,
     clientUploadedImages: uploadedImages.filter((image) => !savedInlineImageIds.has(image.id)),
     attachments,

@@ -59,6 +59,8 @@ export interface CursorCredentialLookup {
   platform?: NodeJS.Platform;
   home?: string;
   env?: NodeJS.ProcessEnv;
+  /** The cursor provider's launch environment, which places cursor-agent's own stores. */
+  launchEnv?: NodeJS.ProcessEnv;
   readKeychain?: CursorKeychainReader;
 }
 
@@ -98,10 +100,19 @@ interface NodeSqliteModule {
   DatabaseSync: new (path: string, options?: { readOnly?: boolean }) => CursorStateDatabase;
 }
 
+const CURSOR_DASHBOARD_SERVICE = "https://api2.cursor.sh/aiserver.v1.DashboardService";
+const CURSOR_PLAN_INFO_TIMEOUT_MS = 8_000;
+
 const CursorBillingCycleTimestampSchema = z.preprocess(
   (value) => (typeof value === "string" || typeof value === "number" ? value : null),
   z.union([z.string(), z.number()]).nullable(),
 );
+
+const CursorPlanResponseSchema = z.object({
+  planInfo: z.object({
+    planName: z.string().trim().toLowerCase(),
+  }),
+});
 
 const CursorUsageResponseSchema = z.object({
   planUsage: z
@@ -123,6 +134,32 @@ const CursorUsageResponseSchema = z.object({
 const CursorAuthStatusSchema = z.object({
   accessToken: z.string().optional(),
 });
+
+const GrokSwitchSchema = z.object({
+  schema: z.number(),
+  state: z.string(),
+});
+
+// Mirrors the Grok Build installer's Cursor config directory lookup.
+function resolveCursorConfigDir(env: NodeJS.ProcessEnv, home: string): string {
+  const explicit = env.CURSOR_CONFIG_DIR?.trim();
+  if (explicit) return explicit;
+  const xdgConfigHome = env.XDG_CONFIG_HOME?.trim();
+  if (xdgConfigHome) return join(xdgConfigHome, "cursor");
+  return join(home, ".cursor");
+}
+
+async function isGrokSwitchActive(env: NodeJS.ProcessEnv, home: string): Promise<boolean> {
+  const switchPath = join(resolveCursorConfigDir(env, home), "grok-switch.json");
+  if (!existsSync(switchPath)) return false;
+  try {
+    const parsed = GrokSwitchSchema.safeParse(JSON.parse(await readFile(switchPath, "utf8")));
+    if (!parsed.success || parsed.data.schema !== 1) return false;
+    return parsed.data.state === "pending" || parsed.data.state === "active";
+  } catch {
+    return false;
+  }
+}
 
 type CursorUsageResponse = z.infer<typeof CursorUsageResponseSchema>;
 
@@ -204,6 +241,22 @@ async function readCursorTokenFromAuthJson(path: string): Promise<string | null>
   }
 }
 
+async function readUnentitledPlanLabel(
+  fetchApi: typeof fetch,
+  request: RequestInit,
+): Promise<"Free" | "Hobby" | undefined> {
+  const response = await fetchApi(`${CURSOR_DASHBOARD_SERVICE}/GetPlanInfo`, {
+    ...request,
+    redirect: "error",
+    signal: AbortSignal.timeout(CURSOR_PLAN_INFO_TIMEOUT_MS),
+  });
+  if (response.status !== 200) return undefined;
+  const { planInfo } = CursorPlanResponseSchema.parse(await response.json());
+  if (planInfo.planName === "free") return "Free";
+  if (planInfo.planName === "hobby") return "Hobby";
+  return undefined;
+}
+
 export async function fetchUsage(
   input: UsageInput,
   fetchApi: typeof fetch = fetch,
@@ -212,25 +265,28 @@ export async function fetchUsage(
   const token = await readToken(input, lookup);
   if (!token) throw new Error("Cursor login store no longer exists");
 
-  const res = await fetchApi(
-    "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
-    {
-      signal: AbortSignal.timeout(15_000),
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        "Connect-Protocol-Version": "1",
-      },
-      body: JSON.stringify({}),
+  const request: RequestInit = {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "Connect-Protocol-Version": "1",
     },
-  );
+    body: JSON.stringify({}),
+  };
+  // Missing or unreadable plan metadata must never classify an account as Free.
+  const planPromise = readUnentitledPlanLabel(fetchApi, request).catch(() => undefined);
+  const res = await fetchApi(`${CURSOR_DASHBOARD_SERVICE}/GetCurrentPeriodUsage`, {
+    ...request,
+    signal: AbortSignal.timeout(15_000),
+  });
 
   if (res.status === 401 || res.status === 403)
     return unavailable({ kind: "rejected", status: res.status });
   if (!res.ok) throw new Error(`Cursor usage API returned ${res.status}`);
 
   const resp = CursorUsageResponseSchema.parse(await res.json());
+  const planLabel = await planPromise;
   const billingCycleEnd = parseCursorBillingCycleTimestamp(resp.billingCycleEnd);
   const windows: UsageWindow[] = [];
   const balances: UsageBalance[] = [];
@@ -242,6 +298,8 @@ export async function fetchUsage(
       ["third_party_usage", "Third Party", resp.planUsage.apiPercentUsed],
     ] as const) {
       if (usedPct === null) continue;
+      // Free and Hobby plans have no third-party model entitlement; omit the spurious bar.
+      if (planLabel && id === "third_party_usage") continue;
       windows.push(
         windowFromUsedPct({
           id,
@@ -274,7 +332,7 @@ export async function fetchUsage(
 
   return {
     status: "available",
-    planLabel: undefined,
+    planLabel,
     windows,
     balances,
     details: [],
@@ -323,74 +381,75 @@ function cursorAccount(token: string, input: UsageInput): UsageAccount {
   return { key: `store-${key}`, input };
 }
 
-function globalCandidates(lookup: CursorCredentialLookup): UsageInput[] {
-  const platform = lookup.platform ?? process.platform;
-  const env = lookup.env ?? process.env;
-  const home = lookup.home ?? homedir();
-  const appData =
-    env.APPDATA || (platform === "win32" ? join(home, "AppData", "Roaming") : undefined);
+function userHome(env: NodeJS.ProcessEnv): string {
+  return env.HOME || env.USERPROFILE || homedir();
+}
 
-  const candidates: UsageInput[] = [];
-  const seenLocators = new Set<string>();
-  const add = (input: UsageInput) => {
-    const id = `${input.store}:${input.locator}`;
-    if (seenLocators.has(id)) return;
-    seenLocators.add(id);
-    candidates.push(input);
-  };
+interface StoreLocation {
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+  home: string;
+}
 
-  for (const locator of ["CURSOR_ACCESS_TOKEN", "CURSOR_TOKEN"]) {
-    add({ store: "env", locator });
-  }
+function appDataDir({ platform, env, home }: StoreLocation): string | undefined {
+  return env.APPDATA || (platform === "win32" ? join(home, "AppData", "Roaming") : undefined);
+}
 
-  if (appData) {
-    add({
-      store: "sqlite",
-      locator: join(appData, "Cursor", "User", "globalStorage", "state.vscdb"),
-    });
-  }
-  add({
+/** Env tokens and the Cursor desktop app's logins, which belong to the daemon's user. */
+function desktopAndEnvCandidates(location: StoreLocation): UsageInput[] {
+  const { env, home } = location;
+  const appData = appDataDir(location);
+  const stateDb = (configRoot: string): UsageInput => ({
     store: "sqlite",
-    locator: join(
-      home,
-      "Library",
-      "Application Support",
-      "Cursor",
-      "User",
-      "globalStorage",
-      "state.vscdb",
-    ),
-  });
-  if (env.XDG_CONFIG_HOME) {
-    add({
-      store: "sqlite",
-      locator: join(env.XDG_CONFIG_HOME, "Cursor", "User", "globalStorage", "state.vscdb"),
-    });
-  }
-  add({
-    store: "sqlite",
-    locator: join(home, ".config", "Cursor", "User", "globalStorage", "state.vscdb"),
+    locator: join(configRoot, "Cursor", "User", "globalStorage", "state.vscdb"),
   });
 
-  if (appData) {
-    add({ store: "file", locator: join(appData, "Cursor", "auth.json") });
-  }
-  if (env.XDG_CONFIG_HOME) {
-    add({ store: "file", locator: join(env.XDG_CONFIG_HOME, "cursor", "auth.json") });
-  }
-  add({ store: "file", locator: join(home, ".config", "cursor", "auth.json") });
+  return [
+    { store: "env", locator: "CURSOR_ACCESS_TOKEN" },
+    { store: "env", locator: "CURSOR_TOKEN" },
+    ...(appData ? [stateDb(appData)] : []),
+    stateDb(join(home, "Library", "Application Support")),
+    ...(env.XDG_CONFIG_HOME ? [stateDb(env.XDG_CONFIG_HOME)] : []),
+    stateDb(join(home, ".config")),
+  ];
+}
+
+/** cursor-agent's own stores, which follow its environment and are what grok-switch.json migrates. */
+function cursorAgentCandidates(location: StoreLocation): UsageInput[] {
+  const { platform, env, home } = location;
+  const appData = appDataDir(location);
+  const authFile = (dir: string): UsageInput => ({
+    store: "file",
+    locator: join(dir, "auth.json"),
+  });
+  const candidates = [
+    ...(appData ? [authFile(join(appData, "Cursor"))] : []),
+    ...(env.XDG_CONFIG_HOME ? [authFile(join(env.XDG_CONFIG_HOME, "cursor"))] : []),
+    authFile(join(home, ".config", "cursor")),
+  ];
   if (platform === "darwin") {
-    add({ store: "file", locator: join(home, ".cursor", "auth.json") });
-    add({ store: "keychain", locator: CURSOR_KEYCHAIN_SERVICE });
+    candidates.push(authFile(join(home, ".cursor")), {
+      store: "keychain",
+      locator: CURSOR_KEYCHAIN_SERVICE,
+    });
   }
-
   return candidates;
 }
 
 export async function discover(lookup: CursorCredentialLookup = {}): Promise<UsageAccount[]> {
+  const platform = lookup.platform ?? process.platform;
+  const env = lookup.env ?? process.env;
+  const daemon = { platform, env, home: lookup.home ?? homedir() };
+  // Only cursor-agent follows its provider's launch environment. Desktop and env logins stay on
+  // the daemon's, which is where fetch() reads env logins back.
+  const agentEnv = lookup.launchEnv ?? env;
+  const agent = { platform, env: agentEnv, home: lookup.home ?? userHome(agentEnv) };
+  const candidates = desktopAndEnvCandidates(daemon);
+  const switched = await isGrokSwitchActive(agent.env, agent.home);
+  if (!switched) candidates.push(...cursorAgentCandidates(agent));
   const accounts: UsageAccount[] = [];
   const seenTokens = new Set<string>();
-  for (const input of globalCandidates(lookup)) {
+  for (const input of candidates) {
     const token = await readToken(input, lookup);
     if (!token || seenTokens.has(token)) continue;
     seenTokens.add(token);
@@ -407,6 +466,7 @@ export async function discoverSession(
 ): Promise<UsageAccount[]> {
   if (scope.provider !== "cursor") return [];
   const cursorEnv = scope.launch ? { ...scope.env, ...scope.launch.env } : scope.env;
+  if (await isGrokSwitchActive(cursorEnv, userHome(cursorEnv))) return [];
   const input = cursorAgentLogin(cursorEnv, platform);
   if (!input) return [];
   const token = await readToken(input, { platform, env: cursorEnv, readKeychain });
@@ -423,7 +483,7 @@ function cursorAgentLogin(
   if (env.CURSOR_API_KEY || env.CURSOR_AUTH_TOKEN) return null;
   const store = env.AGENT_CLI_CREDENTIAL_STORE;
   if (store === "memory") return null;
-  const home = env.HOME || env.USERPROFILE || homedir();
+  const home = userHome(env);
   if (platform === "darwin") {
     return store === "file"
       ? { store: "file", locator: join(home, ".cursor", "auth.json") }

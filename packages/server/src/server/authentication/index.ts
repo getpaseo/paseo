@@ -9,6 +9,7 @@ import {
   type AuthSource,
   type AuthStatus,
 } from "@getpaseo/protocol/messages";
+import type { AuthAttemptState, AuthStep } from "@getpaseo/protocol/authentication";
 import { z } from "zod";
 import type { Logger } from "pino";
 import {
@@ -44,8 +45,10 @@ interface Source {
   mutating: boolean;
   saving?: Attempt;
 }
+// `AuthAttempt` is the tolerant received shape; the host only produces states and steps it defines.
+type AttemptSnapshot = AuthAttempt & { state: AuthAttemptState; step?: AuthStep };
 interface Attempt {
-  snapshot: AuthAttempt;
+  snapshot: AttemptSnapshot;
   owner: string;
   pluginId: string;
   source: Source;
@@ -803,7 +806,7 @@ export class AuthenticationService {
     error,
   }: {
     attempt: Attempt;
-    state: AuthAttempt["state"];
+    state: AuthAttemptState;
     error?: string;
   }): void {
     this.clearPrompt(attempt);

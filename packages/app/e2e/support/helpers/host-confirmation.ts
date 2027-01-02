@@ -94,14 +94,16 @@ export async function expectHostIdentityChangedWarning(
 /** The question shown when an opened link would sign in to a saved host again. */
 export async function expectReplaceLoginQuestion(page: Page, savedLabel: string): Promise<void> {
   const sheet = hostConfirmation(page);
-  await expect(sheet.getByText("Replace your login?", { exact: true })).toBeVisible({
+  await expect(sheet.getByText("Replace your saved sign-in?", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
   await expect(sheet.getByTestId("host-confirmation-saved-host")).toHaveText(savedLabel);
 }
 
 export async function replaceLogin(page: Page): Promise<void> {
-  await hostConfirmation(page).getByRole("button", { name: "Replace login", exact: true }).click();
+  await hostConfirmation(page)
+    .getByRole("button", { name: "Replace sign-in", exact: true })
+    .click();
   await expect(hostConfirmation(page)).toHaveCount(0);
 }
 
@@ -122,15 +124,14 @@ export async function connectToConfirmedHost(page: Page): Promise<void> {
   await expect(hostConfirmation(page)).toHaveCount(0);
 }
 
-/** Checks the host picker on the settings page the app is already showing. */
-export async function expectHostInHostPicker(
+/** Checks the hosts in the navigation of the Settings page the app is already showing. */
+export async function expectHostInSettings(
   page: Page,
   serverId: string,
   expected: "listed" | "not listed",
 ): Promise<void> {
-  await page.getByTestId("settings-host-picker").click();
-  await expect(page.getByTestId(`settings-host-picker-item-${serverId}`)).toHaveCount(
+  await expect(page.getByTestId("settings-add-host")).toBeVisible();
+  await expect(page.getByTestId(`settings-host-${serverId}`)).toHaveCount(
     expected === "listed" ? 1 : 0,
   );
-  await page.keyboard.press("Escape");
 }

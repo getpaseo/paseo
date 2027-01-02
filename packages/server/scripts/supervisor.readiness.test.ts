@@ -9,13 +9,12 @@ async function runWorker(
   worker: string,
   publicationDelay = 0,
   options: {
-    useSpawnSpec?: boolean;
     workerReadyTimeoutMs?: number;
     workerKillExitTimeoutMs?: number;
     settleMs?: number;
     controlledReadinessTimeout?: boolean;
     fireReadinessOnStart?: boolean;
-    fakeChild?: { pid: number; killResult: boolean };
+    fakeChild?: { pid?: number; killResult: boolean };
   } = {},
 ) {
   const home = await mkdtemp(path.join(tmpdir(), "paseo-readiness-"));
@@ -76,7 +75,7 @@ async function runWorker(
   await writeFile(
     runnerPath,
     `
-    import { fork as realFork, spawn as realSpawn } from "node:child_process";
+    import { fork as realFork } from "node:child_process";
     import { EventEmitter } from "node:events";
     import { appendFileSync } from "node:fs";
     import { appendFile } from "node:fs/promises";
@@ -96,22 +95,10 @@ async function runWorker(
       ${options.workerKillExitTimeoutMs === undefined ? "" : `workerKillExitTimeoutMs: ${options.workerKillExitTimeoutMs},`}
       ${options.controlledReadinessTimeout ? "scheduleReadinessTimeout," : ""}
       resolveWorkerEntry: () => ${JSON.stringify(workerPath)}, workerArgs: [], workerExecArgv: [],
-      ...( ${JSON.stringify(options.useSpawnSpec ?? false)}
-        ? {
-            resolveWorkerSpawnSpec: (entry) => ({
-              command: process.execPath,
-              args: [entry],
-            }),
-          }
-        : {}),
       ${
         options.fakeChild
           ? "fork: () => attachReadinessTrigger(createFakeChild()),"
-          : `spawn: (command, args, spawnOptions) => {
-        recordSpawn("spawn", spawnOptions);
-        return attachReadinessTrigger(realSpawn(command, args, spawnOptions));
-      },
-      fork: (modulePath, args, forkOptions) => {
+          : `fork: (modulePath, args, forkOptions) => {
         recordSpawn("fork", forkOptions);
         return attachReadinessTrigger(realFork(modulePath, args, forkOptions));
       },`
@@ -256,33 +243,23 @@ test("fatal worker intent after readiness exits supervisor non-zero without resp
   expect(result.events).toEqual(["test-endpoint", null]);
 });
 
-test.each([
-  { label: "fork", useSpawnSpec: false },
-  { label: "spawn", useSpawnSpec: true },
-])(
-  "launches the worker with ignored stdin and windowsHide on the $label path",
-  async ({ useSpawnSpec }) => {
-    const result = await runWorker(
-      `
+test("launches the worker with ignored stdin and windowsHide", async () => {
+  const result = await runWorker(`
     process.on("message", message => {
       if (message.type === "paseo:graceful-shutdown") process.exit(0);
     });
     process.send({ type: "paseo:ready", listen: "test-endpoint", serverId: "srv_test" });
     process.send({ type: "paseo:shutdown", reason: "windows_hide_probe" });
-  `,
-      0,
-      { useSpawnSpec },
-    );
-    expect(result.code).toBe(0);
-    expect(result.spawnOptions).toEqual([
-      {
-        kind: useSpawnSpec ? "spawn" : "fork",
-        stdio: ["ignore", "pipe", "pipe", "ipc"],
-        windowsHide: true,
-      },
-    ]);
-  },
-);
+  `);
+  expect(result.code).toBe(0);
+  expect(result.spawnOptions).toEqual([
+    {
+      kind: "fork",
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+      windowsHide: true,
+    },
+  ]);
+});
 
 test("forwards worker-reported ownerEndpoint in paseo:ready without fabricating one when absent", async () => {
   const withOwner = await runWorker(`
@@ -389,7 +366,7 @@ test("a readiness timeout exits the supervisor even when the worker cannot be ki
     workerReadyTimeoutMs: 250,
     controlledReadinessTimeout: true,
     fireReadinessOnStart: true,
-    fakeChild: { pid: 0, killResult: false },
+    fakeChild: { killResult: false },
     settleMs: 3000,
   });
   expect(result.code).toBe(1);
@@ -403,7 +380,7 @@ test("a readiness timeout bounds supervisor exit when the killed worker never ex
     workerKillExitTimeoutMs: 100,
     controlledReadinessTimeout: true,
     fireReadinessOnStart: true,
-    fakeChild: { pid: 0, killResult: true },
+    fakeChild: { killResult: true },
     settleMs: 3000,
   });
   expect(result.code).toBe(1);

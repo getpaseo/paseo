@@ -5,12 +5,12 @@ import {
   type MessageInputEnterContext,
   type MessageInputKeyboardActionKind,
   resolveActiveSendBehavior,
+  resolveComposerReservedKeys,
   resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
   resolvePromptResetKey,
-  shouldResetPromptInput,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
   resolveShouldSubmitOnEnter,
@@ -52,13 +52,12 @@ function createDictationKeyboard({
         focusInput: () => undefined,
         isDictationRecording: () => isRecording,
         isDictationProcessing: () => processing,
-        markTranscriptForSend: () => actions.push("send transcript"),
         startDictation: () => {
           actions.push("start");
           isRecording = startsRecording;
         },
-        confirmDictation: () => {
-          actions.push("confirm");
+        confirmDictationAndSend: () => {
+          actions.push("confirm and send");
           isRecording = false;
         },
         cancelDictation: () => {
@@ -172,7 +171,7 @@ describe("dictation keyboard behavior", () => {
     keyboard.press("dictation-toggle");
     keyboard.press("dictation-toggle");
 
-    expect(keyboard.actions).toEqual(["start", "send transcript", "confirm", "start"]);
+    expect(keyboard.actions).toEqual(["start", "confirm and send", "start"]);
   });
 
   it("can retry when starting dictation does not enter the recording state", () => {
@@ -752,18 +751,59 @@ describe("resolveShouldSubmitOnEnter", () => {
   });
 });
 
-describe("resetting the prompt input", () => {
-  const empty = { kind: "hydrated", text: "", key: "a:1", documentKey: "a" } as const;
+describe("resolveComposerReservedKeys", () => {
+  it("adds Mod+Enter whenever submitOnEnter is enabled and preserves caller keys", () => {
+    expect(
+      resolveComposerReservedKeys({
+        callerReservedKeys: ["ArrowUp"],
+        submitOnEnter: true,
+        sendShortcut: "enter",
+        isAgentRunning: false,
+        onQueue: undefined,
+      }),
+    ).toEqual(["ArrowUp", "Mod+Enter"]);
 
-  it("keeps the freshly mounted empty native input when hydration confirms it", () => {
-    expect(shouldResetPromptInput("", empty, true)).toBe(false);
-    expect(shouldResetPromptInput("", empty, false)).toBe(true);
+    expect(
+      resolveComposerReservedKeys({
+        callerReservedKeys: ["ArrowUp", "ArrowDown", "Tab", "Enter", "Escape"],
+        submitOnEnter: true,
+        sendShortcut: "mod-enter",
+        isAgentRunning: true,
+        onQueue: () => undefined,
+      }),
+    ).toEqual(["ArrowUp", "ArrowDown", "Tab", "Enter", "Escape", "Mod+Enter"]);
   });
 
-  it("resets prior sizing when hydration clears text or the user explicitly clears", () => {
-    expect(shouldResetPromptInput("two\nlines", empty, true)).toBe(true);
-    expect(shouldResetPromptInput("", { ...empty, kind: "replace" }, true)).toBe(true);
-    expect(shouldResetPromptInput("old", { ...empty, kind: "initial" }, true)).toBe(false);
-    expect(shouldResetPromptInput("old", { ...empty, text: "loaded" }, true)).toBe(false);
+  it("omits Mod+Enter when submitOnEnter is disabled and avoids duplicating an existing entry", () => {
+    const base = ["ArrowUp", "Mod+Enter"] as const;
+    expect(
+      resolveComposerReservedKeys({
+        callerReservedKeys: base,
+        submitOnEnter: true,
+        sendShortcut: "enter",
+        isAgentRunning: true,
+        onQueue: () => undefined,
+      }),
+    ).toBe(base);
+
+    expect(
+      resolveComposerReservedKeys({
+        callerReservedKeys: ["ArrowUp"],
+        submitOnEnter: false,
+        sendShortcut: "enter",
+        isAgentRunning: true,
+        onQueue: () => undefined,
+      }),
+    ).toEqual(["ArrowUp"]);
+
+    expect(
+      resolveComposerReservedKeys({
+        callerReservedKeys: undefined,
+        submitOnEnter: false,
+        sendShortcut: "mod-enter",
+        isAgentRunning: false,
+        onQueue: undefined,
+      }),
+    ).toEqual([]);
   });
 });

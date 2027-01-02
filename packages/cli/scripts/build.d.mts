@@ -1,3 +1,7 @@
+import type { Plugin } from "esbuild";
+
+export const externalServerExceptThinSubpaths: Plugin;
+
 export interface BuildCliOptions {
   outDir?: string;
   conditions?: string[];

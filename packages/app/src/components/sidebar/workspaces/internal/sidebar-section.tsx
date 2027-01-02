@@ -5,8 +5,8 @@ import { View } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import Plus from "lucide-react-native/icons/plus";
-import type { DraggableRenderItemInfo } from "@/components/draggable-list";
-import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
+import type { SortableListRenderItemInfo } from "@/dnd";
+import { useIsSidebarSelectionMode } from "@/sidebar-selection";
 import {
   SidebarFilterEmptyState,
   SidebarProjectEmptyState,
@@ -17,9 +17,11 @@ import { sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { SidebarGroupLink, SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
 import { useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarSectionBody } from "@/components/sidebar/sidebar-section-header";
+import { ViewportWindowCell } from "@/components/viewport-window";
 import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pin";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { resolveProjectCreateHost } from "@/utils/sidebar-project-row-model";
+import { estimateGroupHeight, useSidebarItemHeights } from "./item-heights";
 import { useSidebarModelStores } from "./model-provider";
 import { SidebarDragSequence } from "./sidebar-drag-sequence";
 import { SidebarHeader } from "./sidebar-header";
@@ -88,9 +90,8 @@ export interface SidebarSectionCallbacks {
 export interface SidebarSectionViewProps {
   section: SidebarSection;
   callbacks: SidebarSectionCallbacks;
-  drag?: () => void;
+  draggable?: boolean;
   isDragging?: boolean;
-  dragHandleProps?: DraggableListDragHandleProps;
 }
 
 /**
@@ -101,9 +102,8 @@ export interface SidebarSectionViewProps {
 export const SidebarSectionView = memo(function SidebarSectionView({
   section,
   callbacks,
-  drag,
+  draggable = false,
   isDragging = false,
-  dragHandleProps,
 }: SidebarSectionViewProps) {
   if (section.layout === "section") {
     return <TopLevelSectionView section={section} callbacks={callbacks} />;
@@ -113,9 +113,8 @@ export const SidebarSectionView = memo(function SidebarSectionView({
     <GroupSectionView
       section={section}
       callbacks={callbacks}
-      drag={drag}
+      draggable={draggable}
       isDragging={isDragging}
-      dragHandleProps={dragHandleProps}
     />
   );
 });
@@ -170,13 +169,10 @@ function TopLevelSectionView({
         />
       ) : (
         <View testID={resolved.listTestID}>
-          {resolved.items.map((row) => (
-            <SidebarWorkspaceRow
-              key={row.key}
-              row={row}
-              onToggleWorkspacePin={callbacks.onToggleWorkspacePin}
-            />
-          ))}
+          <WindowedRows
+            items={resolved.items}
+            onToggleWorkspacePin={callbacks.onToggleWorkspacePin}
+          />
         </View>
       );
   }
@@ -243,15 +239,13 @@ function TopLevelSectionView({
 function GroupSectionView({
   section,
   callbacks,
-  drag,
+  draggable,
   isDragging,
-  dragHandleProps,
 }: {
   section: SidebarSection;
   callbacks: SidebarSectionCallbacks;
-  drag?: () => void;
+  draggable: boolean;
   isDragging: boolean;
-  dragHandleProps?: DraggableListDragHandleProps;
 }) {
   const groupReveal = useSidebarGroupReveal();
   const resolved = useResolvedSectionRows(section.rows);
@@ -279,7 +273,7 @@ function GroupSectionView({
         />
       </>
     );
-  } else if (resolved.order === null) {
+  } else if (resolved.order === null || isDragging) {
     content = (
       <View testID={resolved.listTestID}>
         {resolved.leading ? (
@@ -289,13 +283,10 @@ function GroupSectionView({
             onToggleWorkspacePin={callbacks.onToggleWorkspacePin}
           />
         ) : null}
-        {resolved.items.map((row) => (
-          <SidebarWorkspaceRow
-            key={row.key}
-            row={row}
-            onToggleWorkspacePin={callbacks.onToggleWorkspacePin}
-          />
-        ))}
+        <WindowedRows
+          items={resolved.items}
+          onToggleWorkspacePin={callbacks.onToggleWorkspacePin}
+        />
         <SectionMoreLink
           expandKey={section.expandKey}
           more={resolved.more}
@@ -344,9 +335,8 @@ function GroupSectionView({
           onToggleFold={callbacks.onToggleFold}
           onExpand={groupReveal.expanding}
           onBeforeCreateNavigate={callbacks.onBeforeCreateNavigate}
-          drag={drag}
+          draggable={draggable}
           isDragging={isDragging}
-          dragHandleProps={dragHandleProps}
         />
       ) : null}
       {content}
@@ -384,13 +374,7 @@ function SectionBlockView({
           />
         );
       }
-      return (
-        <>
-          {block.items.map((child) => (
-            <SidebarSectionView key={child.key} section={child} callbacks={callbacks} />
-          ))}
-        </>
-      );
+      return <WindowedSections items={block.items} callbacks={callbacks} />;
 
     case "empty":
       if (block.view === "clearFilters") {
@@ -416,6 +400,38 @@ function SectionBlockView({
   }
 }
 
+/** Rows in an order the user cannot change. */
+function WindowedRows({
+  items,
+  onToggleWorkspacePin,
+}: {
+  items: readonly SidebarRowPlacement[];
+  onToggleWorkspacePin: ToggleSidebarWorkspacePin;
+}) {
+  const heights = useSidebarItemHeights();
+  return items.map((row) => (
+    <ViewportWindowCell key={row.key} estimatedHeight={heights.row}>
+      <SidebarWorkspaceRow row={row} onToggleWorkspacePin={onToggleWorkspacePin} />
+    </ViewportWindowCell>
+  ));
+}
+
+/** Groups in an order the user cannot change. */
+function WindowedSections({
+  items,
+  callbacks,
+}: {
+  items: readonly SidebarSection[];
+  callbacks: SidebarSectionCallbacks;
+}) {
+  const heights = useSidebarItemHeights();
+  return items.map((section) => (
+    <ViewportWindowCell key={section.key} estimatedHeight={estimateGroupHeight(section, heights)}>
+      <SidebarSectionView section={section} callbacks={callbacks} />
+    </ViewportWindowCell>
+  ));
+}
+
 function DraggableRowsBlock({
   items,
   order,
@@ -428,18 +444,20 @@ function DraggableRowsBlock({
   callbacks: SidebarSectionCallbacks;
 }) {
   const { onToggleWorkspacePin, onReorderRows, parentGestureRef } = callbacks;
+  const isSelectionMode = useIsSidebarSelectionMode();
+  const heights = useSidebarItemHeights();
+  const estimateRowHeight = useCallback(() => heights.row, [heights]);
 
   const renderRow = useCallback(
-    ({ item, drag, isActive, dragHandleProps }: DraggableRenderItemInfo<SidebarRowPlacement>) => (
+    ({ item, isDragging }: SortableListRenderItemInfo<SidebarRowPlacement>) => (
       <SidebarWorkspaceRow
         row={item}
         onToggleWorkspacePin={onToggleWorkspacePin}
-        drag={drag}
-        isDragging={isActive}
-        dragHandleProps={dragHandleProps}
+        draggable={!isSelectionMode}
+        isDragging={isDragging}
       />
     ),
-    [onToggleWorkspacePin],
+    [isSelectionMode, onToggleWorkspacePin],
   );
 
   const handleReorderKeys = useCallback(
@@ -453,10 +471,11 @@ function DraggableRowsBlock({
     <SidebarDragSequence
       items={items}
       keyExtractor={rowKeyExtractor}
+      estimateItemHeight={estimateRowHeight}
       renderItem={renderRow}
       onReorderKeys={handleReorderKeys}
+      disabled={isSelectionMode}
       testID={testID}
-      extraData={onToggleWorkspacePin}
       parentGestureRef={parentGestureRef}
     />
   );
@@ -474,16 +493,15 @@ function DraggableSectionsBlock({
   callbacks: SidebarSectionCallbacks;
 }) {
   const { onReorderSections, parentGestureRef } = callbacks;
+  const heights = useSidebarItemHeights();
+  const estimateSectionHeight = useCallback(
+    (section: SidebarSection) => estimateGroupHeight(section, heights),
+    [heights],
+  );
 
   const renderSection = useCallback(
-    ({ item, drag, isActive, dragHandleProps }: DraggableRenderItemInfo<SidebarSection>) => (
-      <SidebarSectionView
-        section={item}
-        callbacks={callbacks}
-        drag={drag}
-        isDragging={isActive}
-        dragHandleProps={dragHandleProps}
-      />
+    ({ item, isDragging }: SortableListRenderItemInfo<SidebarSection>) => (
+      <SidebarSectionView section={item} callbacks={callbacks} draggable isDragging={isDragging} />
     ),
     [callbacks],
   );
@@ -499,11 +517,11 @@ function DraggableSectionsBlock({
     <SidebarDragSequence
       items={items}
       keyExtractor={sectionKeyExtractor}
+      estimateItemHeight={estimateSectionHeight}
       renderItem={renderSection}
       onReorderKeys={handleReorderKeys}
       testID={testID}
       containerStyle={styles.sectionsListContainer}
-      extraData={callbacks}
       parentGestureRef={parentGestureRef}
     />
   );

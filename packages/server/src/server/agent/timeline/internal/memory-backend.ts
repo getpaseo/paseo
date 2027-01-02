@@ -10,6 +10,8 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  DeleteAgentRecord,
+  CommittedTimelineEntry,
   DeliveryEvidence,
   DeliveryKeys,
   TimelineBackendAppendResult,
@@ -24,7 +26,7 @@ import type {
   TimelineScope,
   TimelineSeed,
 } from "./backend.js";
-import { isPromptRow, UnknownTimelineError, type PromptTimelineRow } from "./backend.js";
+import { UnknownTimelineError, type PromptRowsPage, type PromptTimelineRow } from "./backend.js";
 import { fetchTimelinePage } from "./fetch-page.js";
 import { buildSourceRow } from "./source-row.js";
 
@@ -87,7 +89,8 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     return this.describe(state);
   }
 
-  delete(scope: TimelineScope): void {
+  delete(scope: TimelineScope, deleteRecord?: DeleteAgentRecord): void {
+    deleteRecord?.(null);
     this.states.delete(scopeKey(scope));
     if (scope.subagentId !== undefined) return;
     const prefix = childKeyPrefix(scope.agentId);
@@ -147,23 +150,22 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
   append(scope: TimelineScope, entries: readonly TimelineEntry[]): TimelineBackendAppendResult {
     const state = this.requireState(scope);
     const timestamp = new Date().toISOString();
-    const rows = entries.map((entry, index) =>
-      buildSourceRow(entry, state.nextSeq + index, timestamp),
-    );
-    for (const row of rows) {
-      state.projection.append(row);
+    const committed = entries.map((entry) => {
+      const row = buildSourceRow(entry, state.nextSeq, timestamp);
+      const projected = state.projection.append(row);
       state.nextSeq = row.seq + 1;
       if (state.minSeq === 0) state.minSeq = row.seq;
-    }
-    return { rows: rows.map(cloneRow), head: this.describe(state) };
+      return { row: cloneRow(row), seqStart: projected.seqStart };
+    });
+    return { committed, head: this.describe(state) };
   }
 
   isRetired(scope: TimelineScope, entry: TimelineEntry): boolean {
     return this.requireState(scope).projection.isRetired(entry);
   }
 
-  promptRows(scope: TimelineScope): PromptTimelineRow[] {
-    return this.requireState(scope).projection.getRows().filter(isPromptRow).map(cloneRow);
+  promptRows(scope: TimelineScope, page?: PromptRowsPage): PromptTimelineRow[] {
+    return this.requireState(scope).projection.promptRows(page);
   }
 
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): TimelineHead {
@@ -312,6 +314,13 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
   lastItem(scope: TimelineScope): AgentTimelineItem | null {
     const state = this.requireState(scope);
     return state.projection.getLastItem(state.nextSeq - 1);
+  }
+
+  walkActiveCommitsBack(
+    scope: TimelineScope,
+    visit: (entry: CommittedTimelineEntry) => boolean,
+  ): void {
+    this.requireState(scope).projection.walkActiveCommitsBack(visit);
   }
 
   lastAssistantMessage(scope: TimelineScope, turnId?: string): string | null {

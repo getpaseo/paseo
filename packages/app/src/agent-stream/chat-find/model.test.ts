@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
+import { createDeferred } from "@/test-utils/deferred";
 import { hydrateStreamState, type StreamItem } from "@/types/stream";
-import { ChatFindModel, type ChatFindOperations } from "./model";
+import { ChatFindModel, isFindJumpTargetLoaded, type ChatFindOperations } from "./model";
 
 function response(locations: Array<{ seq: number; role: "user" | "assistant"; count?: number }>) {
   return {
@@ -443,6 +444,159 @@ it("counts one match per message from a host that reports no counts", async () =
     model.next();
     await expect.poll(() => model.getSnapshot().selectedItemId).toBe("row-2");
     expect(model.getSnapshot()).toMatchObject({ occurrence: 2, count: 3 });
+  } finally {
+    model.close();
+  }
+});
+
+it("tracks pendingJump only while navigating to an unloaded match and clears it once ready", async () => {
+  const fetch = createDeferred<void>();
+  const model = new ChatFindModel({
+    async search() {
+      return response([{ seq: 10, role: "assistant" }]);
+    },
+    async load() {
+      await fetch.promise;
+    },
+    async reveal() {
+      return { count: 1, occurrence: 0 };
+    },
+    clear() {},
+  });
+  try {
+    model.updateHistory("epoch", [], null);
+    model.open();
+    model.setQuery("target");
+    await expect
+      .poll(() => model.getSnapshot().pendingJump)
+      .toEqual({
+        epoch: "epoch",
+        seq: 10,
+        role: "assistant",
+      });
+
+    model.updateHistory("epoch", [message(10)], null);
+    fetch.resolve();
+    await expect.poll(() => model.getSnapshot().phase).toBe("ready");
+    expect(model.getSnapshot().pendingJump).toBeNull();
+  } finally {
+    model.close();
+  }
+});
+
+it("keeps isFindJumpTargetLoaded false when only newer rows exist and true for exact or merged cursor ranges", async () => {
+  const newerUser: StreamItem = {
+    id: "user-100",
+    kind: "user_message",
+    text: "later prompt",
+    timestamp: new Date(0),
+    timelineCursor: { epoch: "epoch", seq: 100, anchorSeq: 100 },
+  };
+  const targetUser: StreamItem = {
+    id: "user-10",
+    kind: "user_message",
+    text: "requested prompt",
+    timestamp: new Date(0),
+    timelineCursor: { epoch: "epoch", seq: 10, anchorSeq: 10 },
+  };
+  const mergedAssistant: StreamItem = {
+    id: "assistant-1-3",
+    kind: "assistant_message",
+    text: "merged reply",
+    timestamp: new Date(0),
+    timelineCursor: { epoch: "epoch", seq: 3, anchorSeq: 1 },
+  };
+  const newerAssistant: StreamItem = {
+    id: "assistant-101-105",
+    kind: "assistant_message",
+    text: "newer reply",
+    timestamp: new Date(0),
+    timelineCursor: { epoch: "epoch", seq: 105, anchorSeq: 101 },
+  };
+
+  expect(isFindJumpTargetLoaded([newerUser], { epoch: "epoch", seq: 10, role: "user" })).toBe(
+    false,
+  );
+  expect(
+    isFindJumpTargetLoaded([newerUser, targetUser], { epoch: "epoch", seq: 10, role: "user" }),
+  ).toBe(true);
+  expect(
+    isFindJumpTargetLoaded([newerAssistant], { epoch: "epoch", seq: 2, role: "assistant" }),
+  ).toBe(false);
+  expect(
+    isFindJumpTargetLoaded([mergedAssistant], { epoch: "epoch", seq: 2, role: "assistant" }),
+  ).toBe(true);
+  expect(
+    isFindJumpTargetLoaded([mergedAssistant], { epoch: "epoch", seq: 3, role: "assistant" }),
+  ).toBe(true);
+
+  const delayedFetch = createDeferred<void>();
+  const model = new ChatFindModel({
+    async search() {
+      return response([{ seq: 10, role: "user" }]);
+    },
+    async load() {
+      await delayedFetch.promise;
+    },
+    async reveal() {
+      return { count: 1, occurrence: 0 };
+    },
+    clear() {},
+  });
+  try {
+    model.updateHistory("epoch", [newerUser], null);
+    model.open();
+    model.setQuery("target");
+    await expect
+      .poll(() => model.getSnapshot().pendingJump)
+      .toEqual({
+        epoch: "epoch",
+        seq: 10,
+        role: "user",
+      });
+    expect(isFindJumpTargetLoaded([newerUser], model.getSnapshot().pendingJump!)).toBe(false);
+
+    model.updateHistory("epoch", [targetUser, newerUser], null);
+    expect(isFindJumpTargetLoaded([targetUser, newerUser], model.getSnapshot().pendingJump!)).toBe(
+      true,
+    );
+    delayedFetch.resolve();
+    await expect.poll(() => model.getSnapshot().phase).toBe("ready");
+    expect(model.getSnapshot().pendingJump).toBeNull();
+  } finally {
+    model.close();
+  }
+});
+
+it("sets pendingJump while revealing an already-loaded match and clears it once revealed", async () => {
+  const loadedMatch = message(10);
+  const revealDeferred = createDeferred<{ occurrence: number; count: number }>();
+  const model = new ChatFindModel({
+    async search() {
+      return response([{ seq: 10, role: "assistant" }]);
+    },
+    async load() {
+      throw new Error("Should not fetch an already-loaded match");
+    },
+    reveal() {
+      return revealDeferred.promise;
+    },
+    clear() {},
+  });
+  try {
+    model.updateHistory("epoch", [loadedMatch], null);
+    model.open();
+    model.setQuery("target");
+    await expect
+      .poll(() => model.getSnapshot().pendingJump)
+      .toEqual({ epoch: "epoch", seq: 10, role: "assistant" });
+    expect(
+      isFindJumpTargetLoaded([loadedMatch], { epoch: "epoch", seq: 10, role: "assistant" }),
+    ).toBe(true);
+
+    revealDeferred.resolve({ count: 1, occurrence: 0 });
+    await expect.poll(() => model.getSnapshot().phase).toBe("ready");
+    expect(model.getSnapshot().pendingJump).toBeNull();
   } finally {
     model.close();
   }

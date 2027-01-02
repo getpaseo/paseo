@@ -132,6 +132,7 @@ function CodeBlockRenderer({
           code={extractNodeText(node)}
           language={language ?? ''}
           endsDocument={endsDocument}
+          closed={node.attributes?.fenceClosed === 'true'}
         />
       </div>
     );

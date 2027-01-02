@@ -11,8 +11,9 @@ import {
   MAX_FORK_CONTEXT_CHARS,
   type ActivityEntry,
 } from "../activity-curator.js";
+import { isImagePathsAttachment } from "../prompt-attachments.js";
 
-export const HANDOFF_TAIL_LIMIT = 80;
+const HANDOFF_TAIL_LIMIT = 80;
 export const MAX_HANDOFF_CONTEXT_CHARS = MAX_FORK_CONTEXT_CHARS;
 const MAX_HANDOFF_METADATA_CHARS = 1_000;
 const HANDOFF_OMITTED_MARKER = "[Earlier chat history omitted]\n";
@@ -96,19 +97,26 @@ function fitHandoffEntries(
   };
 }
 
-export function buildProviderSwitchHandoff(input: {
-  rows: readonly ProjectedTimelineRow[];
-  hasOlder: boolean;
+export async function buildProviderSwitchHandoff(input: {
+  newestFirst: AsyncIterable<ProjectedTimelineRow>;
   fromProvider: AgentProvider;
   toProvider: AgentProvider;
   agentTitle?: string | null;
   cwd?: string | null;
   budgetChars?: number;
-}): ProviderSwitchHandoffResult {
+}): Promise<ProviderSwitchHandoffResult> {
   const budgetChars = input.budgetChars ?? MAX_HANDOFF_CONTEXT_CHARS;
-  const tailWindowExceeded = input.rows.length > HANDOFF_TAIL_LIMIT;
-  const boundedRows = tailWindowExceeded ? input.rows.slice(-HANDOFF_TAIL_LIMIT) : input.rows;
-  const hasOlder = input.hasOlder || tailWindowExceeded;
+  const boundedRows: ProjectedTimelineRow[] = [];
+  let hasOlder = false;
+  for await (const row of input.newestFirst) {
+    if (!HANDOFF_CONTEXT_KINDS.includes(row.item.type)) continue;
+    if (boundedRows.length === HANDOFF_TAIL_LIMIT) {
+      hasOlder = true;
+      break;
+    }
+    boundedRows.push(row);
+  }
+  boundedRows.reverse();
   const entries = curateProjectedActivityEntries(
     boundedRows.map((row) => row.item),
     {
@@ -119,7 +127,9 @@ export function buildProviderSwitchHandoff(input: {
     },
   );
 
-  if (entries.length === 0 && !hasOlder) {
+  const hasConversation =
+    entries.length > 0 && boundedRows.some((row) => row.item.type !== "provider_switch");
+  if (!hasConversation && !hasOlder) {
     return {
       attachment: null,
       summary: {
@@ -201,7 +211,9 @@ export function renderProviderPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") return prompt;
   if (!Array.isArray(prompt)) return "";
   return prompt
-    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+    .flatMap((block) =>
+      block.type === "text" && !isImagePathsAttachment(block) ? [block.text] : [],
+    )
     .join("\n\n")
     .trim();
 }

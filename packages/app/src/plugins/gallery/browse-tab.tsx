@@ -387,10 +387,26 @@ export function BrowseTab({
   onInstall(listing: PluginListing, hosts?: readonly PluginHost[]): void;
 }) {
   const { t } = useTranslation();
-  if (!directory.supported)
+  const { availability } = directory;
+  if (availability === "requiresUpdateForReadAccess") {
+    return (
+      <Alert
+        size="sm"
+        variant="warning"
+        title={t("settings.plugins.gallery.directory.updateForReadAccess")}
+      />
+    );
+  }
+  if (availability === "unsupported") {
     return (
       <Alert size="sm" variant="warning" title={t("settings.plugins.gallery.directory.update")} />
     );
+  }
+  if (availability === "loading") {
+    return <PluginRowsSkeleton testID="plugin-directory-loading" />;
+  }
+  // Host failures and offline states are rendered by PluginsScreen above/instead of the tabs.
+  if (availability === "unavailable") return null;
   let content = directory.pending ? <PluginRowsSkeleton testID="plugin-directory-loading" /> : null;
   if (directory.index)
     content = (

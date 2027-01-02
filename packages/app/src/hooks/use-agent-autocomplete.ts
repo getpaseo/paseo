@@ -14,7 +14,7 @@ import {
   type DraftCommandTarget,
 } from "@/agent-commands";
 import { orderAutocompleteOptions } from "@/components/ui/autocomplete-utils";
-import { useAutocomplete } from "./use-autocomplete";
+import { useAutocomplete, type AutocompleteHandledKey } from "./use-autocomplete";
 import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
@@ -70,6 +70,8 @@ interface AgentAutocompleteResult {
   isVisible: boolean;
   options: AutocompleteOption[];
   selectedIndex: number;
+  /** Keys `onKeyPress` handles right now, straight from `useAutocomplete`. */
+  handledKeys: readonly AutocompleteHandledKey[];
   /** Shown in place of options; set exactly when `options` is empty. */
   status: AutocompleteStatus | null;
   onSelectOption: (option: AutocompleteOption, input?: AgentAutocompleteInputSnapshot) => void;
@@ -718,7 +720,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     [completion, mode, onSelectOption],
   );
 
-  const { selectedIndex, onKeyPress } = useAutocomplete({
+  const { selectedIndex, handledKeys, onKeyPress } = useAutocomplete({
     isVisible,
     options,
     query: completion?.query ?? "",
@@ -734,6 +736,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     isVisible,
     options,
     selectedIndex,
+    handledKeys,
     status,
     onSelectOption,
     onKeyPress,

@@ -12,18 +12,14 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { router } from "expo-router";
 import { NavigationContext } from "expo-router/react-navigation";
-import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { FLOATING_RAIL } from "@/components/ui/floating-control";
-import {
-  mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
-} from "@/components/ui/icon-button-chrome";
+import { Icon } from "@/components/ui/icon";
 import {
   resolveWideTouchTopRowPadding,
   ToolbarCapsule,
@@ -32,16 +28,19 @@ import {
   ToolbarPillGroup,
   useToolbarStyle,
 } from "@/components/ui/toolbar-chrome";
+import { desktopWindowChromeHost } from "@/desktop/window-chrome-host";
 import {
   BAR_HEIGHT,
   compactHeaderInnerHeight,
   HEADER_TOP_PADDING_MOBILE,
   useIsCompactFormFactor,
 } from "@/constants/layout";
+import { ICON_SIZE } from "@/styles/theme";
 import { usesCompactHeaderTitlebarHeight } from "@/shell-layout/solver";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import {
+  useHasOwnedWindowChromeObstruction,
   useOwnedTopBandTrailingObstructionWidth,
   WindowChromeSafeArea,
 } from "@/utils/desktop-window";
@@ -53,8 +52,6 @@ import {
   VerticalBarSlot,
   type VerticalBarGroupSpec,
 } from "@/window-layout";
-
-const ThemedArrowLeft = withUnistyles(ArrowLeft);
 
 const NO_SHORTCUT: ShortcutKey[] = [];
 const EMPTY_BAR_GROUPS: readonly VerticalBarGroupSpec<ReactNode>[] = [];
@@ -175,6 +172,8 @@ interface CompactHeaderProps {
   onBack?: () => void;
   title?: string;
   titleTestID?: string;
+  /** An icon leading the title. The subtitle starts where the title's text does. */
+  titleIcon?: ReactNode;
   /** A line under the title. */
   subtitle?: ReactNode;
   /** Show a placeholder instead of the title while it loads. */
@@ -203,6 +202,7 @@ export function CompactHeader({
   onBack,
   title,
   titleTestID,
+  titleIcon,
   subtitle,
   loading = false,
   actions,
@@ -213,8 +213,11 @@ export function CompactHeader({
   const insets = useSafeAreaInsets();
   const { fontScale } = useViewportSnapshot();
   const isCompactFormFactor = useIsCompactFormFactor();
+  const canDockSidebars = !isCompactFormFactor;
   const inTopBand = useTopBand() !== null;
   const topBandTrailingObstructionWidth = useOwnedTopBandTrailingObstructionWidth();
+  const hasTopLeftObstruction = useHasOwnedWindowChromeObstruction("top-left");
+  const hasTopRightObstruction = useHasOwnedWindowChromeObstruction("top-right");
   const barUse = useVerticalBarUse("center");
   const toolbarStyle = useToolbarStyle();
   const navigationInBar = barUse === "everything";
@@ -223,10 +226,11 @@ export function CompactHeader({
     inTopBand,
     inDesktopTitlebar,
     barUse,
+    canDockSidebars,
+    toolbarStyle,
   });
   const usesPillRail = toolbarStyle === "pill" || actionsInBar;
-  const usesWideTouchClearance =
-    !isCompactFormFactor && toolbarStyle === "pill" && usesTitlebarHeight;
+  const usesWideTouchClearance = canDockSidebars && toolbarStyle === "pill";
   const titlebarHeight = toolbarStyle === "pill" ? BAR_HEIGHT.touch : BAR_HEIGHT.pointer;
   const rootStyle = useMemo(() => {
     const padding = usesWideTouchClearance
@@ -245,10 +249,10 @@ export function CompactHeader({
     usesTitlebarHeight,
     usesWideTouchClearance,
   ]);
-  const navigationNode = useMemo(
-    () => (navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />),
-    [navigation, onBack],
-  );
+  const navigationNode = useMemo(() => {
+    if (!navigationInBar && navigation === "menu") return null;
+    return navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />;
+  }, [navigation, navigationInBar, onBack]);
   const inlineNavigationNode = useMemo(() => {
     if (navigationInBar) return null;
     if (navigation === "menu") {
@@ -274,31 +278,45 @@ export function CompactHeader({
     [fontScale, inDesktopTitlebar, titlebarHeight, usesTitlebarHeight],
   );
 
-  return (
-    <>
-      <CompactHeaderChrome>
-        <View style={rootStyle} testID={testID}>
-          <View style={rowStyle}>
-            {inlineNavigationNode}
-            <View style={styles.titleGroup}>
-              <CompactHeaderTitle
-                loading={loading}
-                title={title}
-                titleTestID={titleTestID}
-                subtitle={subtitle}
-              />
-            </View>
-            {actions || (!actionsInBar && resolvedBarGroups.length > 0) ? (
-              <View style={styles.actionsIsland}>
-                {actions}
-                {!actionsInBar && resolvedBarGroups.length > 0 ? (
-                  <InlineBarGroups groups={resolvedBarGroups} />
-                ) : null}
-              </View>
+  let headerBody: ReactNode = (
+    <View style={rootStyle} testID={testID}>
+      <View style={rowStyle}>
+        {inlineNavigationNode}
+        <View style={styles.titleGroup}>
+          <CompactHeaderTitle
+            loading={loading}
+            title={title}
+            titleTestID={titleTestID}
+            titleIcon={titleIcon}
+            subtitle={subtitle}
+          />
+        </View>
+        {actions || (!actionsInBar && resolvedBarGroups.length > 0) ? (
+          <View style={styles.actionsIsland}>
+            {actions}
+            {!actionsInBar && resolvedBarGroups.length > 0 ? (
+              <InlineBarGroups groups={resolvedBarGroups} />
             ) : null}
           </View>
-        </View>
-      </CompactHeaderChrome>
+        ) : null}
+      </View>
+    </View>
+  );
+
+  if (hasTopLeftObstruction || hasTopRightObstruction) {
+    headerBody = <WindowChromeSafeArea placement="inline">{headerBody}</WindowChromeSafeArea>;
+  }
+  if (inDesktopTitlebar || desktopWindowChromeHost.getSnapshot().mode !== null) {
+    headerBody = (
+      <TitlebarDragSurface style={styles.chromeContainer}>{headerBody}</TitlebarDragSurface>
+    );
+  }
+
+  return (
+    <>
+      <ToolbarChrome toolbarStyle={toolbarStyle} bareChromeScope="header-island">
+        {headerBody}
+      </ToolbarChrome>
       {actionsInBar ? (
         <CenterVerticalBarSlot
           activeOverride={verticalBarActive}
@@ -310,46 +328,50 @@ export function CompactHeader({
   );
 }
 
-function CompactHeaderChrome({ children }: { children: ReactNode }) {
-  return (
-    <ToolbarChrome bareChromeScope="header-island">
-      <TitlebarDragSurface style={styles.chromeContainer}>
-        <WindowChromeSafeArea placement="inline">{children}</WindowChromeSafeArea>
-      </TitlebarDragSurface>
-    </ToolbarChrome>
-  );
-}
-
 function CompactHeaderTitle({
   loading,
   title,
   titleTestID,
+  titleIcon,
   subtitle,
-}: Pick<CompactHeaderProps, "title" | "titleTestID" | "subtitle"> & {
+}: Pick<CompactHeaderProps, "title" | "titleTestID" | "titleIcon" | "subtitle"> & {
   loading: boolean;
 }) {
   if (loading) {
     return <View style={styles.titleSkeleton} />;
   }
+  const titleText = title ? (
+    <Text
+      style={subtitle ? styles.title : styles.singleLineTitle}
+      numberOfLines={1}
+      testID={titleTestID}
+    >
+      {title}
+    </Text>
+  ) : null;
+  if (!titleIcon) {
+    return (
+      <>
+        {titleText}
+        {subtitle}
+      </>
+    );
+  }
   return (
     <>
-      {title ? (
-        <Text
-          style={subtitle ? styles.title : styles.singleLineTitle}
-          numberOfLines={1}
-          testID={titleTestID}
-        >
-          {title}
-        </Text>
-      ) : null}
-      {subtitle}
+      <View style={styles.titleLine}>
+        <View style={styles.titleIcon} testID="header-title-icon">
+          {titleIcon}
+        </View>
+        {titleText}
+      </View>
+      {subtitle ? <View style={styles.subtitleAfterIcon}>{subtitle}</View> : null}
     </>
   );
 }
 
 function BackButton({ onBack }: { onBack?: () => void }) {
   const { t } = useTranslation();
-  const glyphSize = useIconButtonChromeGlyphSize("large");
   const handlePress = useCallback(() => {
     if (onBack) {
       onBack();
@@ -367,7 +389,7 @@ function BackButton({ onBack }: { onBack?: () => void }) {
       accessibilityRole="button"
       accessibilityLabel={t("common.actions.back")}
     >
-      <ThemedArrowLeft size={glyphSize} uniProps={mutedIconColorMapping} />
+      <Icon name="back" />
     </HeaderToggleButton>
   );
 }
@@ -421,7 +443,21 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
+  titleLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  // A fixed slot, so the subtitle can start where the title's text does.
+  titleIcon: {
+    width: ICON_SIZE.md,
+    alignItems: "center",
+  },
+  subtitleAfterIcon: {
+    marginLeft: ICON_SIZE.md + theme.spacing[2],
+  },
   title: {
+    flexShrink: 1,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
@@ -429,6 +465,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // A title without a subtitle has the header to itself, so it reads one step larger.
   singleLineTitle: {
+    flexShrink: 1,
     fontSize: theme.fontSize.lg,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,

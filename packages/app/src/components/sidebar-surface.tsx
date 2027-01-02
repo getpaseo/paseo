@@ -1,5 +1,5 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { StyleSheet } from "react-native-unistyles";
+import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
 import type { RegionPlacement } from "@/shell-layout";
 import {
   getSidebarSurfaceBackdrops,
@@ -81,9 +81,28 @@ export function getSidebarSurfaceStyles(surface: SidebarSurface) {
   };
 }
 
+function subscribeToThemeChanges(onChange: () => void): () => void {
+  return StyleSheet.addChangeListener(onChange);
+}
+
+function readSurfacePaint(): string {
+  const { colors } = UnistylesRuntime.getTheme();
+  const tokens = Object.keys(BACKDROP_STYLE_KEYS) as (keyof typeof BACKDROP_STYLE_KEYS)[];
+  return tokens.map((token) => colors[token]).join();
+}
+
+/**
+ * `getSidebarSurfaceStyles` for the enclosing sidebar, re-read when the theme repaints it. On native
+ * a style object keeps the colors it was read with. Unistyles updates the views that already use it,
+ * but a press or hover fill added later paints whatever the object in hand says.
+ */
 export function useSidebarSurfaceStyles() {
+  // React Compiler would cache this on `surface` alone and drop `paint`, keeping the previous theme.
+  "use no memo";
   const surface = useSidebarSurface();
-  return useMemo(() => getSidebarSurfaceStyles(surface), [surface]);
+  const paint = useSyncExternalStore(subscribeToThemeChanges, readSurfacePaint, readSurfacePaint);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a new `paint` means a new read
+  return useMemo(() => getSidebarSurfaceStyles(surface), [surface, paint]);
 }
 
 const styles = StyleSheet.create((theme) => ({

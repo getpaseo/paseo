@@ -2,10 +2,9 @@ import type { TFunction } from "i18next";
 import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
-import type { AgentBackgroundWorkSummary } from "@getpaseo/protocol/messages";
 import type { AgentLifecycleStatus } from "@getpaseo/protocol/agent-lifecycle";
 import { STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
-import type { SubagentRow } from "./select";
+import type { PaseoSubagentRow, SubagentRow } from "./select";
 import { isFinishedSubagent } from "./archive-finished";
 import { providerSubagentLifecycleStatus } from "./provider-store";
 
@@ -23,12 +22,17 @@ function presentationStatus(row: SubagentRow) {
  */
 export function deriveSubagentStatusBucket(
   status: AgentLifecycleStatus,
-  waiting?: { backgroundWork?: AgentBackgroundWorkSummary | null; waitingOn?: number | null },
+  waiting?: Partial<Pick<PaseoSubagentRow, "backgroundWork" | "waitingOn" | "hasBusyDescendant">>,
 ): SidebarStateBucket {
   if (status === "error") return "failed";
   // Running, waiting and done come from the shared rule, so the track cannot disagree with the
   // sidebar about a child that has ended its turn with background work still alive.
-  return deriveAgentStateBucket({ status, ...waiting });
+  const bucket = deriveAgentStateBucket({
+    status,
+    backgroundWork: waiting?.backgroundWork,
+    waitingOn: waiting?.waitingOn,
+  });
+  return bucket === "done" && waiting?.hasBusyDescendant ? "waiting" : bucket;
 }
 
 export interface SubagentRowPresentationData {
@@ -55,12 +59,7 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
     label: label ?? "",
     subtitle: subtitle ?? "",
     titleState: label ? "ready" : "loading",
-    statusBucket: deriveSubagentStatusBucket(
-      status,
-      row.kind === "paseo"
-        ? { backgroundWork: row.backgroundWork, waitingOn: row.waitingOn }
-        : undefined,
-    ),
+    statusBucket: deriveSubagentStatusBucket(status, row.kind === "paseo" ? row : undefined),
   };
 }
 

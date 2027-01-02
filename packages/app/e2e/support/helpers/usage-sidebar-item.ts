@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { expect, type Locator, type Page } from "@playwright/test";
+import { dragGripAboveTarget } from "./drag-reorder";
 import { chooseFromPhoneMore } from "./phone-sidebar";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { pluginRequirements } from "./plugin-fixture";
@@ -313,16 +314,13 @@ export async function dragUsageCardAbove(
 ): Promise<void> {
   const card = usageModal(page).getByTestId(`usage-report-${reportId}`);
   const target = usageModal(page).getByTestId(`usage-report-${targetReportId}`);
-  await card.hover();
-  const handle = await card.getByTestId("usage-card-drag-handle").boundingBox();
-  const targetBox = await target.boundingBox();
-  if (!handle || !targetBox) throw new Error("Both cards must be on screen to drag.");
-  const x = handle.x + handle.width / 2;
-  await page.mouse.move(x, handle.y + handle.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(x, handle.y + handle.height / 2 - 10, { steps: 3 });
-  await page.mouse.move(x, targetBox.y + 4, { steps: 12 });
-  await page.mouse.up();
+  await dragGripAboveTarget(
+    page,
+    card,
+    card.getByTestId("usage-card-drag-handle"),
+    target,
+    "Both cards must be on screen to drag.",
+  );
 }
 
 /** Each pinned value as it reads: a percent or amount and its short label, "31% 5h". */

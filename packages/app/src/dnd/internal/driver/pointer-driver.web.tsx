@@ -1,16 +1,19 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactElement,
   type ReactNode,
   type RefObject,
 } from "react";
-import { View } from "react-native";
+import { View, type ViewStyle } from "react-native";
 import { suspendBrowserSurfacePointerEvents } from "@/desktop/browser/resident-webviews";
+import { useDragEscapeOverlay } from "../escape-overlay";
 import {
   createWebPointerController,
   type DragHandleKeyboardBinding,
@@ -29,10 +32,21 @@ export function PointerDragGroup({ children }: PointerDragGroupProps): ReactNode
   return children;
 }
 
-const WebHandleContext = createContext<WebPointerController | null>(null);
+interface WebHandleContextValue {
+  ctrl: WebPointerController;
+  isDragging: boolean;
+}
+
+const WebHandleContext = createContext<WebHandleContextValue | null>(null);
+// React Native's style types omit web-only cursor/touchAction; react-native-web passes them through.
+const WEB_HANDLE_STYLE = { cursor: "grab", touchAction: "none" } as unknown as ViewStyle;
 let iframeLocks = 0;
 let iframeStyle: HTMLStyleElement | null = null;
 let dragEndReason: "drop" | "cancel" | "escape" = "cancel";
+
+function preventTouchScroll(event: TouchEvent): void {
+  if (event.cancelable) event.preventDefault();
+}
 
 function suppressTrailingClick(awaitPointerUp: boolean): void {
   if (typeof window === "undefined") return;
@@ -84,6 +98,9 @@ function suspendWebSurfaces(): () => void {
     iframeStyle.textContent =
       "iframe { pointer-events: none !important; } body { user-select: none !important; -webkit-user-select: none !important; }";
     document.head.appendChild(iframeStyle);
+    if (typeof window !== "undefined") {
+      window.addEventListener("touchmove", preventTouchScroll, { passive: false });
+    }
   }
   let done = false;
   return () => {
@@ -93,6 +110,9 @@ function suspendWebSurfaces(): () => void {
     if (typeof document !== "undefined" && iframeLocks > 0 && --iframeLocks === 0) {
       iframeStyle?.remove();
       iframeStyle = null;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("touchmove", preventTouchScroll);
+      }
     }
     if (dragEndReason === "drop") {
       suppressTrailingClick(false);
@@ -216,10 +236,33 @@ function useWebKeyboardBinding(
   }, [blurMode, ignoreTarget, liftButtonOnEnter, ref]);
 }
 
+function cancelPointerKeyDown(ctrl: WebPointerController, key: string): boolean {
+  dragEndReason = "escape";
+  try {
+    return ctrl.onKeyDown(key);
+  } finally {
+    dragEndReason = "cancel";
+  }
+}
+
 export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
-  const { source, keyboard, style, testID, session, children } = props;
+  const {
+    source,
+    keyboard,
+    isDragging,
+    preserveActiveOnUnmount = false,
+    style,
+    testID,
+    session,
+    children,
+  } = props;
   const ref = useRef<View>(null);
   const detachRef = useRef<(() => void) | null>(null);
+  const touchClaimedRef = useRef(false);
+  const preserveActiveRef = useRef(preserveActiveOnUnmount);
+  useLayoutEffect(() => {
+    preserveActiveRef.current = preserveActiveOnUnmount;
+  }, [preserveActiveOnUnmount]);
   const [ctrl] = useState(() => {
     const c = createWebPointerController(
       session,
@@ -236,6 +279,10 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
           return () => void (el.hasPointerCapture?.(pid) && el.releasePointerCapture(pid));
         },
         suspendSurfaces: suspendWebSurfaces,
+        claimTouch: () => {
+          touchClaimedRef.current = true;
+          return () => void (touchClaimedRef.current = false);
+        },
         bindTracking: (tracking) => {
           detachRef.current?.();
           detachRef.current = null;
@@ -268,12 +315,7 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
               "keydown",
               (e) => {
                 if (!(e instanceof KeyboardEvent)) return;
-                dragEndReason = "escape";
-                try {
-                  if (c.onKeyDown(e.key)) e.preventDefault();
-                } finally {
-                  dragEndReason = "cancel";
-                }
+                if (cancelPointerKeyDown(c, e.key)) e.preventDefault();
               },
             ],
             [window, "blur", c.onBlur],
@@ -286,7 +328,11 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
                 // lostpointercapture bubbles: taking capture from a child (e.g. an ancestor
                 // GestureDetector's PointerEventManager capturing event.target on pointerdown)
                 // fires lostpointercapture on that child, which must not cancel our capture.
-                if (e.target === el) onCancel(e);
+                // When a virtualized source row unmounts while active, removing the element from
+                // the DOM also releases element capture while window listeners keep tracking.
+                if (e.target === el && !(preserveActiveRef.current && !el.isConnected)) {
+                  onCancel(e);
+                }
               },
             ]);
           }
@@ -318,12 +364,43 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
       if (isEl(el)) {
         el.removeEventListener("pointerdown", onDown);
       }
-      ctrl.dispose();
+      ctrl.dispose({ preserveActive: preserveActiveRef.current });
     };
   }, [ctrl]);
 
+  const cancelPointerOnEscape = useCallback(() => cancelPointerKeyDown(ctrl, "Escape"), [ctrl]);
+  useDragEscapeOverlay({
+    name: "paseo.dnd-pointer-drag",
+    active: isDragging,
+    onEscape: cancelPointerOnEscape,
+  });
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!isEl(el) || source.handleOnly) return undefined;
+    // Chrome on Android decides when a finger lands whether the page may stop it from scrolling,
+    // so the touch listener is there before any hold. Adding it once the item is held is too late.
+    const onTouchMove = (e: TouchEvent) => {
+      if (touchClaimedRef.current) preventTouchScroll(e);
+    };
+    const onContextMenu = (e: Event) => {
+      if (touchClaimedRef.current) e.preventDefault();
+    };
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("contextmenu", onContextMenu);
+    return () => {
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("contextmenu", onContextMenu);
+    };
+  }, [source.handleOnly]);
+
+  const handleContextValue = useMemo<WebHandleContextValue>(
+    () => ({ ctrl, isDragging }),
+    [ctrl, isDragging],
+  );
+
   return (
-    <WebHandleContext.Provider value={ctrl}>
+    <WebHandleContext.Provider value={handleContextValue}>
       <View ref={ref} collapsable={false} style={style} testID={testID}>
         {children}
       </View>
@@ -332,20 +409,24 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
 }
 
 export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
-  const ctrl = useContext(WebHandleContext);
+  const handleCtx = useContext(WebHandleContext);
+  const ctrl = handleCtx?.ctrl ?? null;
+  const isContainer = props.variant === "container";
+  const disabled = Boolean(props.disabled);
+  const isPressed = Boolean(handleCtx?.isDragging || props.keyboard?.isActive);
   const ref = useRef<View>(null);
 
-  useWebKeyboardBinding(ref, props.keyboard, {
-    ignoreTarget: isInteractiveHandleDescendant,
-    liftButtonOnEnter: true,
-    blurMode: "blur",
+  useWebKeyboardBinding(ref, disabled ? null : props.keyboard, {
+    ignoreTarget: isContainer ? isHostKeyboardIgnoredDescendant : isInteractiveHandleDescendant,
+    liftButtonOnEnter: !isContainer,
+    blurMode: isContainer ? "focusout" : "blur",
   });
 
   useEffect(() => {
     const el = ref.current;
-    if (!isEl(el)) return undefined;
+    if (!isEl(el) || disabled) return undefined;
     const onDown = (e: PointerEvent) => {
-      if (!ctrl) return;
+      if (!ctrl || isDragIgnoredDescendant(el, e.target)) return;
       e.stopPropagation();
       ctrl.onPointerDown(toSample(e), true);
     };
@@ -353,18 +434,31 @@ export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
     return () => {
       el.removeEventListener("pointerdown", onDown);
     };
-  }, [ctrl]);
+  }, [ctrl, disabled]);
 
-  const tabIndex = props.keyboard?.focusable ? 0 : undefined;
+  const handleStyle = useMemo(
+    () => (isContainer ? props.style : [WEB_HANDLE_STYLE, props.style]),
+    [isContainer, props.style],
+  );
+  if (isContainer) {
+    return (
+      <View ref={ref} collapsable={false} style={handleStyle} testID={props.testID}>
+        {props.children}
+      </View>
+    );
+  }
+
+  const tabIndex = !disabled && props.keyboard?.focusable ? 0 : undefined;
   return (
     <View
       ref={ref}
       accessible
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel}
+      aria-pressed={isPressed ? true : undefined}
       collapsable={false}
       tabIndex={tabIndex}
-      style={props.style}
+      style={handleStyle}
       testID={props.testID}
     >
       {props.children}

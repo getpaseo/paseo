@@ -4,6 +4,7 @@ import { View } from "react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
 import { page } from "vitest/browser";
+import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AccessAccountsSnapshot } from "@getpaseo/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -433,6 +434,72 @@ describe("AgentStreamView flat live turn", () => {
     expect(container.querySelector('[data-testid="turn-summary"]')).toBeNull();
   });
 
+  function mountMcpApproval(overrides: Partial<AgentPermissionRequest> = {}) {
+    const props = baseProps("agent-mcp", [userPrompt("u1", "Show my agents")], [], true);
+    props.pendingPermissions.set("approval", {
+      key: "approval",
+      agentId: props.agentId,
+      request: {
+        id: "approval",
+        provider: "codex",
+        kind: "tool",
+        name: "paseo.list_agents",
+        mcp: { server: "paseo", tool: "list_agents" },
+        title: "MCP approval: paseo",
+        description: "Allow Paseo to list agents?",
+        actions: [
+          { id: "deny", label: "Deny", behavior: "deny" },
+          { id: "mcp_persist_session", label: "Allow for this session", behavior: "allow" },
+          { id: "mcp_persist_always", label: "Always allow", behavior: "allow" },
+          { id: "allow_once", label: "Allow once", behavior: "allow" },
+        ],
+        ...overrides,
+      },
+    });
+    mountStream(<AgentStreamView {...props} />);
+  }
+
+  it("omits empty permission details while keeping the tool name and approval choices", () => {
+    mountMcpApproval();
+    expect(container.textContent).toContain("List agents");
+    expect(container.textContent).toContain("Allow Paseo to list agents?");
+    const choices = container.querySelectorAll(
+      '[data-testid^="permission-request-"][role="button"]',
+    );
+    expect(Array.from(choices, (button) => button.textContent)).toEqual([
+      "Deny",
+      "Allow for this session",
+      "Always allow",
+      "Allow once",
+    ]);
+    expect(container.textContent).not.toContain("Input");
+    expect(container.textContent).not.toContain("No additional details available");
+  });
+
+  it("omits an empty input object from the permission card", () => {
+    mountMcpApproval({ input: {} });
+    expect(container.textContent).not.toContain("Input");
+    expect(container.textContent).not.toContain("No additional details available");
+  });
+
+  it.each([
+    { arguments: { limit: 10 } },
+    {
+      mode: "form",
+      requestedSchema: { type: "object", properties: { name: { type: "string" } } },
+      url: null,
+    },
+    { mode: "form", requestedSchema: { type: "object" }, url: "https://example.org/approve" },
+  ])("keeps meaningful permission input visible for %j", (input) => {
+    mountMcpApproval({ input });
+    expect(container.textContent).toContain(JSON.stringify(input, null, 2));
+  });
+
+  it("keeps explicit tool details even when permission input is absent", () => {
+    mountMcpApproval({ detail: { type: "unknown", input: { limit: 20 }, output: null } });
+    expect(container.textContent).toContain('"limit": 20');
+  });
+
   it("renders a lone plan tool call with PlanCard rather than a plain tool badge", async () => {
     const prompt = userPrompt("u1", "Draft a plan to fix webhooks");
     const planTool: ToolCallItem = {
@@ -818,6 +885,93 @@ describe("AgentStreamView completed turn collapse with a scrolled reader", () =>
     await nextFrames();
     expect(container.textContent).not.toContain(SHELL_COMMAND);
   });
+
+  it("holds each per-stretch summary trigger in place when expanded and collapsed independently", async () => {
+    const history = historyTurns(10);
+    const prompt = userPrompt("u-multi", "Audit the failure and update the plan file");
+    const stretchOneCall = shellTool("c-stretch-1", "git log -n 3", "commit 1\ncommit 2\ncommit 3");
+    const stretchOneNarration = assistantReply("a-narration", "Checking the config first.");
+    const stretchOneCall2 = shellTool("c-stretch-1b", "cat package.json", '{"name":"paseo"}');
+    const substantiveReply = assistantReply(
+      "a-substantive",
+      "## Root Cause Analysis\n\n" +
+        "Confirmed the collapse root cause and listed every step needed to fix it cleanly. ".repeat(
+          8,
+        ),
+    );
+    const stretchTwoCall = shellTool("c-stretch-2", "echo updated > plan.txt", "updated");
+    const closingLine = assistantReply(
+      "a-closing",
+      "The plan file now records the work list above.",
+    );
+    const items = [
+      ...history,
+      prompt,
+      stretchOneCall,
+      stretchOneNarration,
+      stretchOneCall2,
+      substantiveReply,
+      stretchTwoCall,
+      closingLine,
+    ];
+
+    mountScrollable(baseProps("agent-multi-stretch-hold", items, [], false));
+    await nextFrames();
+
+    const scroll = chatScroll();
+    // Scroll slightly above the bottom so both per-stretch summary buttons are inside the viewport.
+    scrollUpBy(scroll, 40);
+    await nextFrames();
+
+    const summaryButtons = () =>
+      Array.from(
+        container.querySelectorAll('[data-testid="turn-summary"] [role="button"]'),
+      ) as HTMLElement[];
+    expect(summaryButtons()).toHaveLength(2);
+    expect(container.textContent).toContain("Root Cause Analysis");
+    expect(container.textContent).toContain("The plan file now records the work list above.");
+    expect(container.textContent).not.toContain("git log -n 3");
+    expect(container.textContent).not.toContain("echo updated > plan.txt");
+
+    const topInViewport = (el: HTMLElement) =>
+      el.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    const clickSummary = (index: number) => () => {
+      act(() => {
+        summaryButtons()[index]!.click();
+      });
+    };
+
+    // Expand stretch 1 independently: stretch 1 trigger stays anchored, stretch 2 stays collapsed.
+    const firstTopBefore = topInViewport(summaryButtons()[0]!);
+    const firstExpandSamples = await sampleFrames(clickSummary(0), () =>
+      topInViewport(summaryButtons()[0]!),
+    );
+    expect(container.textContent).toContain("git log -n 3");
+    expect(container.textContent).toContain("Checking the config first.");
+    expect(container.textContent).not.toContain("echo updated > plan.txt");
+    for (const sample of firstExpandSamples) {
+      expect(Math.abs(sample - firstTopBefore)).toBeLessThanOrEqual(1);
+    }
+
+    // Collapse stretch 1 and expand stretch 2 independently: stretch 2 trigger stays anchored.
+    const firstCollapseSamples = await sampleFrames(clickSummary(0), () =>
+      topInViewport(summaryButtons()[0]!),
+    );
+    expect(container.textContent).not.toContain("git log -n 3");
+    for (const sample of firstCollapseSamples) {
+      expect(Math.abs(sample - firstTopBefore)).toBeLessThanOrEqual(1);
+    }
+
+    const secondTopBefore = topInViewport(summaryButtons()[1]!);
+    const secondExpandSamples = await sampleFrames(clickSummary(1), () =>
+      topInViewport(summaryButtons()[1]!),
+    );
+    expect(container.textContent).toContain("echo updated > plan.txt");
+    expect(container.textContent).not.toContain("git log -n 3");
+    for (const sample of secondExpandSamples) {
+      expect(Math.abs(sample - secondTopBefore)).toBeLessThanOrEqual(1);
+    }
+  });
 });
 
 describe("AgentStreamView optimistic steer footer geometry", () => {
@@ -873,6 +1027,10 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
           rejectSend = reject;
         });
       },
+      switchAgentProvider: () => Promise.reject(new Error("Unexpected provider switch")),
+      switchAgentProviderAndSendLegacy: () =>
+        Promise.reject(new Error("Unexpected provider switch")),
+      listAgentQueue: async () => ({ items: [] }),
       uploadFile: async () => ({ requestId: "req-1", file: null, error: null }),
       getLastServerInfoMessage: () => null,
     };

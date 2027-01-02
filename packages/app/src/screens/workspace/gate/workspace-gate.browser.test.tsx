@@ -1,16 +1,31 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, useEffect, useLayoutEffect, type ReactElement } from "react";
+import React, {
+  act,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactElement,
+} from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
+import { View } from "react-native";
 import { afterEach, describe, expect, it } from "vitest";
+import { EndPinnedScrollView } from "@/agent-stream/native-end-pin";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import type { FirstContent, SwitchDestination } from "@/mobile-panels/switch-cover";
+import { createWorkspaceSwitch } from "@/mobile-panels/workspace-switch";
 import { coverWorkspace, WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
 import {
   resolveGateSwitchContent,
   resolveRetainedGateSwitchMount,
 } from "@/screens/workspace/gate/workspace-gate";
 import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
+import { createRecordingSwitchCover } from "@/test/switch-cover";
+import { flushScheduler } from "@/test/scheduler-split";
 import { WorkspaceProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 
@@ -18,6 +33,8 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const WORKSPACE = workspaceRef("srv-gate", "ws-gate");
 const noop = () => {};
+const CHAT_SCROLL_STYLE = { width: 390, height: 400 } as const;
+const CHAT_ROW_STYLE = { width: 390, height: 120 } as const;
 const queryClient = new QueryClient();
 const core = createCoreRegistries();
 
@@ -205,7 +222,9 @@ describe("WorkspaceGate", () => {
     } finally {
       Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     }
-    expect(order.slice(0, 4)).toEqual(["commit", "task end", "laid out", "effects"]);
+    // SwitchLaidOutProbe runs in a post-commit microtask: strictly after commit layout effects
+    // finish and strictly before deferred passive effects.
+    expect(order.slice(0, 4)).toEqual(["commit", "laid out", "task end", "effects"]);
   });
 
   it("leaves nothing of a covered workspace behind when rebound", async () => {
@@ -303,5 +322,124 @@ describe("WorkspaceGate", () => {
       cover: LOADING,
     });
     expect(cacheWaitMount.liftOnMount).toBe(false);
+  });
+
+  it("arms native cover uncover in a post-commit microtask ahead of queued inbound updates and passive effects without leaking SyncLane work", async () => {
+    const order: string[] = [];
+    const afterPaint = createManualAfterPaintScheduler();
+    const controller = createWorkspaceSwitch({
+      cover: createRecordingSwitchCover(order),
+      prepare: () => () => {},
+      navigate: () => {},
+      afterPaint,
+    });
+    controller.subscribe(() => {
+      if (!controller.getSnapshot()) order.push("switch-ended");
+    });
+
+    let triggerInboundWsUpdate: (() => void) | null = null;
+    const inboundChannel = new MessageChannel();
+    const handleInboundMessage = () => {
+      order.push("inbound-ws-macrotask");
+      flushSync(() => {
+        triggerInboundWsUpdate?.();
+      });
+    };
+    inboundChannel.port1.addEventListener("message", handleInboundMessage, { once: true });
+    inboundChannel.port1.start();
+
+    function ChatDestination({ workspace }: { workspace: typeof WORKSPACE }) {
+      const destination = useSyncExternalStore(
+        controller.subscribe,
+        () => controller.getOpeningDestination(workspace.serverId, workspace.workspaceId),
+        () => controller.getOpeningDestination(workspace.serverId, workspace.workspaceId),
+      );
+      const [wsTick, setWsTick] = useState(0);
+      triggerInboundWsUpdate = () => setWsTick((n) => n + 1);
+
+      const handleContentSizeChange = useCallback(() => {
+        order.push("content-size-ready");
+        destination?.present({ kind: "fallthrough", view: "chat" });
+      }, [destination]);
+
+      useLayoutEffect(() => {
+        order.push(`layout:${wsTick}:${destination ? destination.id : "idle"}`);
+        if (wsTick === 0 && destination) {
+          inboundChannel.port2.postMessage(null);
+        }
+      }, [destination, wsTick]);
+
+      useEffect(() => {
+        order.push(`passive-mount:${wsTick}`);
+      }, [wsTick]);
+
+      return (
+        <WorkspaceGate gate={gateState(READY)} isFocused switchDestination={destination}>
+          <EndPinnedScrollView
+            endPinMode="initial"
+            style={CHAT_SCROLL_STYLE}
+            onContentSizeChange={handleContentSizeChange}
+          >
+            <View style={CHAT_ROW_STYLE} />
+          </EndPinnedScrollView>
+        </WorkspaceGate>
+      );
+    }
+
+    // Run outside `act` so React defers passive effects to a macrotask (matching production).
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+    try {
+      const switchId = controller.begin(WORKSPACE, noop);
+      expect(switchId).toBe(1);
+      order.length = 0;
+
+      container = document.createElement("div");
+      Object.assign(container.style, { display: "flex", width: "400px", height: "400px" });
+      document.body.append(container);
+      root = createRoot(container);
+
+      // Render Commit 1 outside `flushSync` / `act` so passive effects defer to a macrotask
+      // (matching production Commit 1). Queue an inbound WS macrotask right when Commit 1's
+      // layout effects run, reproducing sw 6 / sw 24 where an inbound agent_update preempts
+      // ImmediatePriority macrotasks and triggers flushPassiveEffects.
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <CoreRegistriesProvider registries={core}>
+            <WorkspaceProvider workspace={WORKSPACE}>
+              <ChatDestination workspace={WORKSPACE} />
+            </WorkspaceProvider>
+          </CoreRegistriesProvider>
+        </QueryClientProvider>,
+      );
+
+      await flushScheduler();
+      await expect.poll(() => order).toContain("switch-ended");
+      await expect.poll(() => order).toContain("inbound-ws-macrotask");
+
+      const layoutIdx = order.indexOf("layout:0:1");
+      const contentReadyIdx = order.indexOf("content-size-ready");
+      const uncoverIdx = order.indexOf("lift:1");
+      const inboundWsIdx = order.indexOf("inbound-ws-macrotask");
+      const passiveMountIdx = order.indexOf("passive-mount:0");
+      const emitIdx = order.indexOf("switch-ended");
+
+      expect(layoutIdx).toBeGreaterThanOrEqual(0);
+      expect(contentReadyIdx).toBeGreaterThan(layoutIdx);
+      expect(uncoverIdx).toBeGreaterThan(layoutIdx);
+      expect(inboundWsIdx).toBeGreaterThan(0);
+      expect(passiveMountIdx).toBeGreaterThan(0);
+      // Core sw 6 / sw 24 invariant: native uncover MUST be armed in the post-commit microtask
+      // strictly BEFORE the queued inbound WS macrotask AND strictly BEFORE passive effects flush.
+      expect(uncoverIdx).toBeLessThan(inboundWsIdx);
+      expect(uncoverIdx).toBeLessThan(passiveMountIdx);
+      // The useSyncExternalStore emit stays deferred out of the microtask checkpoint.
+      expect(emitIdx).toBeGreaterThan(uncoverIdx);
+      expect(order.filter((entry) => entry.includes("lift:"))).toEqual(["lift:1"]);
+      expect(controller.getSnapshot()).toBeNull();
+    } finally {
+      inboundChannel.port1.close();
+      inboundChannel.port2.close();
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    }
   });
 });

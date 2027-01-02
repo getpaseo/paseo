@@ -651,6 +651,22 @@ function useButtons(serverId: string, workspaceId: string, agentId: string | nul
   );
 }
 
+/** Lightweight presence check for `PluginComposerPills` on one agent tab. */
+export function useHasPluginComposerPills(
+  serverId: string,
+  workspaceId: string,
+  agentId: string,
+): boolean {
+  const getSnapshot = useCallback(
+    () =>
+      pluginButtonStore
+        .getSnapshot()
+        .some((entry) => buttonMatches(entry, serverId, workspaceId, agentId)),
+    [agentId, serverId, workspaceId],
+  );
+  return useSyncExternalStore(pluginButtonStore.subscribe, getSnapshot, getSnapshot);
+}
+
 export function PluginComposerPills({
   serverId,
   workspaceId,

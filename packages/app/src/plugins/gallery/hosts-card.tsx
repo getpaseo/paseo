@@ -1,11 +1,10 @@
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { SettingsCard, SettingsCardHeader } from "@/components/settings";
+import { SettingsCard, SettingsCardHeader, SettingsHeadingText } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent } from "@/components/ui/dropdown-menu";
-import { settingsStyles } from "@/styles/settings";
 import type { PluginCommands } from "./commands";
 import { HostActions, hostRowSpinner, useHostRowStatus } from "./host-menu";
 import { PluginHostRow } from "./host-row";
@@ -141,7 +140,7 @@ export function PluginHostsCard({
       <SettingsCard testID="plugin-page-hosts">
         <View style={styles.card}>
           <SettingsCardHeader>
-            <Text style={settingsStyles.sectionHeaderTitle}>{t("settings.sections.hosts")}</Text>
+            <SettingsHeadingText>{t("settings.sections.hosts")}</SettingsHeadingText>
             <OfflineHosts hosts={hosts} />
           </SettingsCardHeader>
           {rows.map(({ host, operation, row }) =>

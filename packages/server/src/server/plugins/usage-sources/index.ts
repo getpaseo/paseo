@@ -76,6 +76,7 @@ interface TargetScope {
 
 export interface AgentUsageLookup {
   hasAgent(id: string): boolean;
+  hasStoredAgent?(id: string): Promise<boolean>;
   usageSession(id: string): AgentUsageSession | null;
   /** The configured providers, for scoped host discovery and for naming who runs on a login. */
   usageProviders?(): Promise<UsageProviders>;
@@ -575,8 +576,12 @@ export class UsageSourceRegistry {
       );
     }
     if (options.agentId !== undefined) {
-      if (!this.agents.hasAgent(options.agentId))
+      if (
+        !this.agents.hasAgent(options.agentId) &&
+        !(await this.agents.hasStoredAgent?.(options.agentId))
+      ) {
         throw new Error(`Unknown agent: ${options.agentId}`);
+      }
       return this.listAgentReports(options.agentId, options);
     }
     return this.listHostReports(options, checkProvider);

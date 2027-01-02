@@ -9,9 +9,9 @@ import { openSettingsSection } from "../../app/e2e/support/helpers/settings";
 // settings-screen.tsx), and the gate reads `getIsElectronRuntime()`, which only
 // checks for `window.paseoDesktop` -- so this belongs in the desktop suite even
 // though no `.electron.*` module sits in the surface's import path.
-const SHORTCUTS_ROW = "paseo/shortcuts-dialog.toggle";
-const INTERRUPT_ROW = "paseo/agent.interrupt";
-const JUMP_TO_TAB_ROW = "paseo/workspace.tab.navigate.index";
+const SHORTCUTS_ROW = "paseo.shortcuts-dialog.toggle";
+const INTERRUPT_ROW = "paseo.agent.interrupt";
+const JUMP_TO_TAB_ROW = "paseo.workspace.tab.navigate.index";
 
 function shortcutRow(page: Page, action: string) {
   return page.getByTestId(`shortcut-row-${action}`);
@@ -116,7 +116,8 @@ test("unassigning a shortcut leaves it inert until it is reset", async ({ page }
   const clear = page.getByTestId(`shortcut-clear-${SHORTCUTS_ROW}`);
   const reset = page.getByTestId(`shortcut-reset-${SHORTCUTS_ROW}`);
   const bind = page.getByTestId(`shortcut-bind-${SHORTCUTS_ROW}`);
-  const notSet = page.getByText("Not set", { exact: true });
+  // Scoped to the row: other actions ship with no default binding and also read "Not set".
+  const notSet = shortcutRow(page, SHORTCUTS_ROW).getByText("Not set", { exact: true });
   const dialog = page.getByTestId("keyboard-shortcuts-dialog");
 
   // The shortcut fires before it is cleared, so the assertion after clearing
@@ -144,11 +145,9 @@ test("unassigning a shortcut leaves it inert until it is reset", async ({ page }
   await expect(dialog).not.toBeVisible({ timeout: 5_000 });
 
   // The unassignment has to survive a restart, or "cleared" is only a UI state.
-  // A reload lands back on the app shell, so Settings has to be reopened before
-  // the section is reachable.
+  // Reloading stays on the Settings Shortcuts section once startup settles.
   await page.reload();
-  await openSettings(page);
-  await openSettingsSection(page, "shortcuts");
+  await expect(page).toHaveURL(/\/settings\/shortcuts$/);
   await expect(notSet).toBeVisible({ timeout: 30_000 });
   await page.keyboard.press("Shift+?");
   await expect(dialog).not.toBeVisible({ timeout: 5_000 });
@@ -210,8 +209,8 @@ for (const { platform, keys, label, firstCombo, secondCombo } of [
     page,
   }) => {
     await openShortcutsSettings(page, platform);
-    await clearShortcut(page, "Archive workspace", "paseo/workspace.archive");
-    await captureShortcut(page, "Interrupt agent", "paseo/agent.interrupt", keys);
+    await clearShortcut(page, "Archive workspace", "paseo.workspace.archive");
+    await captureShortcut(page, "Interrupt agent", "paseo.agent.interrupt", keys);
     await expectInterruptShortcut(page, label);
     await finishInterruptCapture(page, "Done");
     await expectInterruptShortcut(page, label);
@@ -288,7 +287,7 @@ async function completeNumberShortcut(page: Page, action: string) {
 
 for (const { label, action } of [
   { label: "Jump to tab", action: JUMP_TO_TAB_ROW },
-  { label: "Jump to workspace", action: "paseo/workspace.navigate.index" },
+  { label: "Jump to workspace", action: "paseo.workspace.navigate.index" },
 ]) {
   test(`${label} requires a final number before a recorded shortcut can be saved`, async ({
     page,

@@ -1,5 +1,7 @@
+import { appendTranscript } from "@/utils/append-transcript";
 import type { SendShortcut } from "@/hooks/use-settings";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
+import type { PromptReservedKey } from "@/rich-text";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
 
 export type SendBehavior = ActiveTurnBehavior | "queue";
@@ -73,8 +75,7 @@ interface DictationTranscriptContext {
 
 export function applyDictationTranscript(text: string, ctx: DictationTranscriptContext): void {
   if (!text) return;
-  const shouldPad = ctx.value.length > 0 && !/\s$/.test(ctx.value);
-  const nextValue = `${ctx.value}${shouldPad ? " " : ""}${text}`;
+  const nextValue = appendTranscript(ctx.value, text);
 
   ctx.replaceText(nextValue);
   if (!ctx.autoSend || ctx.isSubmitDisabled) return;
@@ -115,8 +116,7 @@ interface MessageInputKeyboardActions {
   focusInput: () => void;
   isDictationRecording: () => boolean;
   isDictationProcessing?: () => boolean;
-  markTranscriptForSend: () => void;
-  confirmDictation: () => void | Promise<void>;
+  confirmDictationAndSend: () => void | Promise<void>;
   cancelDictation: () => void | Promise<void>;
   startDictation: () => void | Promise<void>;
   toggleRealtimeVoice: () => void;
@@ -180,6 +180,46 @@ export interface MessageInputEnterContext {
   onQueue: ((payload: MessagePayload) => void) | undefined;
 }
 
+export interface ComposerReservedKeysContext {
+  callerReservedKeys?: readonly PromptReservedKey[];
+  submitOnEnter: boolean;
+  sendShortcut: SendShortcut;
+  isAgentRunning: boolean;
+  onQueue: ((payload: MessagePayload) => void) | undefined;
+}
+
+const EMPTY_RESERVED_KEYS: readonly PromptReservedKey[] = [];
+
+/**
+ * Resolves the full set of keys the editor should reserve synchronously before handling them,
+ * combining caller-owned keys (autocomplete / recall) with `Mod+Enter` when it sends or queues.
+ */
+export function resolveComposerReservedKeys(
+  ctx: ComposerReservedKeysContext,
+): readonly PromptReservedKey[] {
+  const modEnterAction = resolveMessageInputEnterAction({
+    submitOnEnter: ctx.submitOnEnter,
+    sendShortcut: ctx.sendShortcut,
+    shiftKey: false,
+    metaKey: true,
+    ctrlKey: false,
+    isAgentRunning: ctx.isAgentRunning,
+    onQueue: ctx.onQueue,
+  });
+  const base = ctx.callerReservedKeys;
+  const hasBase = base !== undefined && base.length > 0;
+  if (modEnterAction === null) {
+    return hasBase ? base : EMPTY_RESERVED_KEYS;
+  }
+  if (!hasBase) {
+    return ["Mod+Enter"];
+  }
+  if (base.includes("Mod+Enter")) {
+    return base;
+  }
+  return [...base, "Mod+Enter"];
+}
+
 export function resolveMessageInputEnterAction(
   ctx: MessageInputEnterContext,
 ): MessageInputEnterAction | null {
@@ -225,8 +265,7 @@ export function runMessageInputKeyboardAction(
   }
   if (action === "send" || action === "dictation-confirm") {
     if (actions.isDictationRecording()) {
-      actions.markTranscriptForSend();
-      void actions.confirmDictation();
+      void actions.confirmDictationAndSend();
       return true;
     }
     return false;
@@ -250,8 +289,7 @@ export function runMessageInputKeyboardAction(
   }
   if (action === "dictation-toggle") {
     if (actions.isDictationRecording()) {
-      actions.markTranscriptForSend();
-      void actions.confirmDictation();
+      void actions.confirmDictationAndSend();
     } else {
       void actions.startDictation();
     }
@@ -284,17 +322,6 @@ export function resolveGlyphRailOffset(input: {
 }): number {
   const inkInset = (input.controlSize - input.glyphIconSize) / 2 + (2 * input.glyphIconSize) / 24;
   return -inkInset;
-}
-
-// A new document already mounts its own native input. Hydrating the same empty
-// text has no multiline sizing to discard. An explicit clear still resets history.
-export function shouldResetPromptInput(
-  liveText: string,
-  replacement: TextReplacement,
-  native: boolean,
-): boolean {
-  if (replacement.kind === "initial" || replacement.text !== "") return false;
-  return replacement.kind === "replace" || !native || liveText !== "";
 }
 
 export function resolveComposerSurfaceText(

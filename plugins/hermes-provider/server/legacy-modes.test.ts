@@ -13,6 +13,7 @@ async function configure(change: AcpConfigChange, modes = POLICY_MODES) {
   const applied: AcpConfigChange[] = [];
   const context: AcpConfigureContext = {
     sessionId: "session-1",
+    nativeSessionId: "native-session-1",
     config: { read: async () => ({}), set: async () => {} },
     request: async () => null,
     catalog: () => ({ models: [], modes }),

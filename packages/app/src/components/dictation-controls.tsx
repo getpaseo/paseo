@@ -1,434 +1,443 @@
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useMemo } from "react";
-import { View, Text, Pressable } from "react-native";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { View } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import X from "lucide-react-native/icons/x";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
-import Check from "lucide-react-native/icons/check";
-import Mic from "lucide-react-native/icons/mic";
+import Download from "lucide-react-native/icons/download";
 import Pencil from "lucide-react-native/icons/pencil";
-import { useTranslation } from "react-i18next";
+import Smartphone from "lucide-react-native/icons/smartphone";
+import Laptop from "lucide-react-native/icons/laptop";
+import Headset from "lucide-react-native/icons/headset";
+import Usb from "lucide-react-native/icons/usb";
+import Route from "lucide-react-native/icons/route";
 import type { TFunction } from "i18next";
-import { VolumeMeter } from "./volume-meter";
-import { FOOTER_HEIGHT } from "@/constants/layout";
-import { awaitsDictationDecision, type DictationStatus } from "@/hooks/use-dictation";
-import type { TransportEmptyReason } from "@/dictation";
+import { useTranslation } from "react-i18next";
+import type { DictationAudioInputDevice, DictationAudioInputKind } from "@/audio";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { FOOTER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
+import { isNative } from "@/constants/platform";
+import { awaitsDictationDecision, type DictationStatus } from "@/dictation";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
+import {
+  DICTATION_BUTTON_SIZE,
+  DictationButton,
+  DictationReadout,
+  DictationSpinner,
+} from "./dictation-accent";
 
-interface DictationControlsProps {
+export interface DictationInputChooserProps {
+  devices: readonly DictationAudioInputDevice[];
+  activeDevice: DictationAudioInputDevice | null;
+  preferredDeviceId: string | null;
+  disconnectedPreferredDevice: DictationAudioInputDevice | null;
+  switching: boolean;
+  pendingDeviceId: string | null;
+  onOpen: () => void;
+  onSelectDevice: (deviceId: string | null) => void;
+}
+
+interface DictationOverlayProps {
   volume: number;
   duration: number;
-  transcript?: string;
-  isRecording: boolean;
-  isProcessing: boolean;
   status: DictationStatus;
-  onStart: () => void;
   onCancel: () => void;
   onAccept: () => void;
   onAcceptAndSend: () => void;
-  onRetry?: () => void;
-  onDiscard?: () => void;
-  disabled?: boolean;
+  onRetry: () => void;
+  onSaveRecording?: () => void;
+  onDiscard: () => void;
+  inputChooser?: DictationInputChooserProps;
 }
 
-const EMPTY_REASON_MESSAGE_KEYS = {
-  "no-audio": "message.dictation.empty.noAudio",
-  "no-transcript": "message.dictation.empty.noTranscript",
-} as const satisfies Record<TransportEmptyReason, string>;
+const DEVICE_KIND_FALLBACK_KEY = {
+  builtin: "message.dictation.input.phoneMicrophone",
+  wired: "message.dictation.input.wiredHeadset",
+  usb: "message.dictation.input.usbMicrophone",
+  bluetooth: "message.dictation.input.bluetoothHeadset",
+} as const satisfies Record<DictationAudioInputKind, string>;
 
-function resolveResultText(input: {
-  t: TFunction;
-  status: DictationStatus;
-  errorText?: string;
-}): string | null {
-  const { t, status, errorText } = input;
-  if (status.kind === "empty") {
-    return t(EMPTY_REASON_MESSAGE_KEYS[status.reason]);
+function formatDeviceLabel(t: TFunction, device: DictationAudioInputDevice): string {
+  const customName = device.name.trim();
+  if ((device.kind === "usb" || device.kind === "bluetooth") && customName) {
+    return customName;
   }
-  if (status.kind !== "failed") {
-    return null;
-  }
-  return errorText
-    ? t("message.dictation.failed", { error: errorText })
-    : t("message.dictation.failedRetry");
+  return t(DEVICE_KIND_FALLBACK_KEY[device.kind]);
 }
 
-function formatDuration(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+interface DeviceIconOptions {
+  kind: DictationAudioInputKind;
+  useMobileBuiltInIcon: boolean;
 }
 
-export function DictationControls({
-  volume,
-  duration,
-  isRecording,
-  isProcessing,
-  status,
-  onStart,
-  onCancel,
-  onAccept,
-  onAcceptAndSend,
-  onRetry,
-  onDiscard,
-  disabled = false,
-}: DictationControlsProps) {
-  const { theme } = useUnistyles();
-  const { t } = useTranslation();
-  const isFailed = status.kind === "failed";
-  const showActiveState = isRecording || isProcessing || isFailed;
-  const actionsDisabled = isProcessing;
-  const handleCancel = isFailed && onDiscard ? onDiscard : onCancel;
-
-  const micButtonStyle = useMemo(
-    () => [styles.micButton, disabled && styles.buttonDisabled],
-    [disabled],
-  );
-  const timerTextStyle = useMemo(
-    () => [styles.timerText, { color: theme.colors.foreground }],
-    [theme.colors.foreground],
-  );
-  const cancelButtonStyle = useMemo(() => [styles.actionButton, styles.actionButtonCancel], []);
-
-  if (!showActiveState) {
-    return (
-      <Pressable
-        onPress={onStart}
-        disabled={disabled}
-        accessibilityRole="button"
-        accessibilityLabel={t("message.dictation.start")}
-        style={micButtonStyle}
-      >
-        <Mic size={theme.iconSize.md} color={theme.colors.foreground} />
-      </Pressable>
-    );
+function getDeviceIcon({ kind, useMobileBuiltInIcon }: DeviceIconOptions) {
+  switch (kind) {
+    case "bluetooth":
+    case "wired":
+      return ThemedHeadset;
+    case "usb":
+      return ThemedUsb;
+    case "builtin":
+      return useMobileBuiltInIcon ? ThemedSmartphone : ThemedLaptop;
   }
+}
 
-  return (
-    <View style={styles.activeContainer}>
-      <View style={styles.meterWrapper}>
-        <VolumeMeter volume={volume} isMuted={false} isSpeaking={false} orientation="horizontal" />
-      </View>
-      <Text style={timerTextStyle}>
-        {status.kind === "paused" ? t("message.dictation.paused") : formatDuration(duration)}
-      </Text>
-      <View style={styles.actionGroup}>
-        <Pressable
-          onPress={handleCancel}
-          disabled={false}
-          accessibilityLabel={t("message.dictation.cancel")}
-          style={cancelButtonStyle}
-        >
-          <X size={theme.iconSize.sm} color={theme.colors.foreground} />
-        </Pressable>
-        {actionsDisabled ? (
-          <View style={styles.loadingContainer}>
-            <LoadingSpinner size="small" color={theme.colors.foreground} />
-          </View>
-        ) : null}
-        {!actionsDisabled && isFailed ? (
-          <Pressable
-            onPress={onRetry}
-            accessibilityLabel={t("message.dictation.retry")}
-            style={[styles.actionButton, styles.actionButtonConfirm]}
-          >
-            <RefreshCcw size={theme.iconSize.sm} color={theme.colors.surface0} />
-          </Pressable>
-        ) : null}
-        {!actionsDisabled && !isFailed ? (
-          <>
-            <Pressable
-              onPress={onAccept}
-              accessibilityLabel={t("message.dictation.insert")}
-              style={[styles.actionButton, styles.actionButtonSecondary]}
-            >
-              <Check size={theme.iconSize.sm} color={theme.colors.foreground} />
-            </Pressable>
-            <Pressable
-              onPress={onAcceptAndSend}
-              accessibilityLabel={t("message.dictation.insertAndSend")}
-              style={[styles.actionButton, styles.actionButtonConfirm]}
-            >
-              <ArrowUp size={theme.iconSize.sm} color={theme.colors.surface0} />
-            </Pressable>
-          </>
-        ) : null}
-      </View>
-    </View>
-  );
+function renderActiveButtonGlyph({
+  switching,
+  ...device
+}: DeviceIconOptions & { switching: boolean }) {
+  if (switching) {
+    return <ThemedLoadingSpinner uniProps={onAccentColorMapping} size="small" />;
+  }
+  const Icon = getDeviceIcon(device);
+  return <Icon uniProps={onAccentIconMapping} strokeWidth={2} />;
+}
+
+function renderMenuDeviceIcon(device: DeviceIconOptions) {
+  const Icon = getDeviceIcon(device);
+  return <Icon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 }
 
 /**
- * Full-width overlay variant for the agent input footer.
- * Uses blue background with white icons.
+ * Fills the composer while a recording is captured, transcribed or waiting on a decision. It holds
+ * controls only, at one size. `DictationToasts` says what went wrong.
  */
 export function DictationOverlay({
   volume,
   duration,
-  isRecording,
-  isProcessing,
   status,
-  errorText,
   onCancel,
   onAccept,
   onAcceptAndSend,
   onRetry,
+  onSaveRecording,
   onDiscard,
-}: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript"> & {
-  errorText?: string;
-}) {
-  const { theme } = useUnistyles();
+  inputChooser,
+}: DictationOverlayProps) {
   const { t } = useTranslation();
-  const isEmpty = status.kind === "empty";
-  // An empty result is a finished attempt the user has to acknowledge, like a failure.
-  const isFailed = awaitsDictationDecision(status);
-  const canRetry = !isEmpty || status.reason !== "no-audio";
-  const showActiveState = isRecording || isProcessing || isFailed;
-  const actionsDisabled = isProcessing;
-  const handleCancel = isFailed && onDiscard ? onDiscard : onCancel;
-  const resultText = resolveResultText({ t, status, errorText });
+  const awaitsDecision = awaitsDictationDecision(status);
+  const canChooseInput =
+    inputChooser !== undefined && (status.kind === "recording" || status.kind === "paused");
 
-  const containerStyle = useMemo(
-    () => [
-      overlayStyles.container,
-      isEmpty && overlayStyles.emptyContainer,
-      { backgroundColor: theme.colors.accent },
-    ],
-    [theme.colors.accent, isEmpty],
-  );
-  const overlayTimerTextStyle = useMemo(
-    () => [overlayStyles.timerText, { color: theme.colors.accentForeground }],
-    [theme.colors.accentForeground],
-  );
-  const overlayTranscriptTextStyle = useMemo(
-    () => [overlayStyles.transcriptText, { color: theme.colors.accentForeground, opacity: 0.95 }],
-    [theme.colors.accentForeground],
-  );
-  const overlayRetryButtonStyle = useMemo(
-    () => [overlayStyles.actionButton, { backgroundColor: theme.colors.accentForeground }],
-    [theme.colors.accentForeground],
-  );
-  const overlayConfirmButtonStyle = overlayRetryButtonStyle;
-
-  if (!showActiveState) {
+  if (status.kind === "idle") {
     return null;
   }
 
-  return (
-    <View style={containerStyle}>
-      <Pressable
-        onPress={handleCancel}
-        disabled={false}
-        accessibilityRole="button"
-        accessibilityLabel={t("message.dictation.cancel")}
-        style={overlayStyles.cancelButton}
-      >
-        <X size={theme.iconSize.lg} color={theme.colors.accentForeground} strokeWidth={2.5} />
-      </Pressable>
+  const cancelButton = (
+    <DictationButton
+      tone="dim"
+      size="regular"
+      onPress={awaitsDecision ? onDiscard : onCancel}
+      accessibilityLabel={t(
+        awaitsDecision ? "message.dictation.discard" : "message.dictation.cancel",
+      )}
+    >
+      <ThemedX uniProps={onAccentIconMapping} strokeWidth={2.5} />
+    </DictationButton>
+  );
 
-      <View style={overlayStyles.centerContainer}>
-        {!isEmpty ? (
-          <View style={overlayStyles.meterRow}>
-            <VolumeMeter
-              volume={volume}
-              isMuted={false}
-              isSpeaking={false}
-              orientation="horizontal"
-              color={theme.colors.accentForeground}
-            />
-            <Text style={overlayTimerTextStyle}>{formatDuration(duration)}</Text>
-          </View>
-        ) : null}
-        {status.kind === "paused" ? (
-          <Text numberOfLines={2} style={overlayTranscriptTextStyle}>
-            {t("message.dictation.paused")}
-          </Text>
-        ) : null}
-        {resultText ? (
-          <Text numberOfLines={isEmpty ? undefined : 2} style={overlayTranscriptTextStyle}>
-            {resultText}
-          </Text>
-        ) : null}
+  return (
+    <View testID="dictation-bar" style={styles.container}>
+      {inputChooser ? (
+        <View style={styles.leading}>
+          {cancelButton}
+          {canChooseInput ? <DictationInputChooserButton {...inputChooser} /> : null}
+        </View>
+      ) : (
+        cancelButton
+      )}
+
+      <View style={styles.center}>
+        <DictationReadout status={status} volume={volume} duration={duration} size="regular" />
       </View>
 
-      <View style={overlayStyles.actionButtonsContainer}>
-        {actionsDisabled ? (
-          <View style={overlayStyles.loadingContainer}>
-            <LoadingSpinner size="small" color={theme.colors.accentForeground} />
-          </View>
-        ) : null}
-        {!actionsDisabled && isFailed && canRetry ? (
-          <Pressable
-            onPress={onRetry}
-            accessibilityRole="button"
-            accessibilityLabel={t("message.dictation.retry")}
-            style={overlayRetryButtonStyle}
-          >
-            <RefreshCcw size={theme.iconSize.lg} color={theme.colors.accent} strokeWidth={2.5} />
-          </Pressable>
-        ) : null}
-        {!actionsDisabled && !isFailed ? (
-          <>
-            <Pressable
-              onPress={onAccept}
-              accessibilityRole="button"
-              accessibilityLabel={t("message.dictation.insert")}
-              style={[overlayStyles.actionButton, OVERLAY_ACCEPT_BUTTON_BG]}
-            >
-              <Pencil
-                size={theme.iconSize.lg}
-                color={theme.colors.accentForeground}
-                strokeWidth={2.5}
-              />
-            </Pressable>
-            <Pressable
-              onPress={onAcceptAndSend}
-              accessibilityRole="button"
-              accessibilityLabel={t("message.dictation.insertAndSend")}
-              style={overlayConfirmButtonStyle}
-            >
-              <ArrowUp size={theme.iconSize.lg} color={theme.colors.accent} strokeWidth={2.5} />
-            </Pressable>
-          </>
-        ) : null}
+      <View style={styles.actions}>
+        <DictationActions
+          status={status}
+          onAccept={onAccept}
+          onAcceptAndSend={onAcceptAndSend}
+          onRetry={onRetry}
+          onSaveRecording={onSaveRecording}
+        />
       </View>
     </View>
   );
 }
 
-const BUTTON_SIZE = 32;
+interface DictationInputDeviceMenuItemProps {
+  device: DictationAudioInputDevice;
+  selected: boolean;
+  isPending: boolean;
+  showInUse: boolean;
+  useMobileBuiltInIcon: boolean;
+  onSelectDevice: (deviceId: string | null) => void;
+}
+
+function DictationInputDeviceMenuItem({
+  device,
+  selected,
+  isPending,
+  showInUse,
+  useMobileBuiltInIcon,
+  onSelectDevice,
+}: DictationInputDeviceMenuItemProps) {
+  const { t } = useTranslation();
+  const leading = useMemo(
+    () => renderMenuDeviceIcon({ kind: device.kind, useMobileBuiltInIcon }),
+    [device.kind, useMobileBuiltInIcon],
+  );
+  const handleSelect = useCallback(() => onSelectDevice(device.id), [device.id, onSelectDevice]);
+  return (
+    <DropdownMenuItem
+      leading={leading}
+      description={showInUse ? t("message.dictation.input.inUse") : undefined}
+      selected={selected}
+      status={isPending ? "pending" : "idle"}
+      onSelect={handleSelect}
+      testID={`dictation-input-option-${device.id}`}
+    >
+      {formatDeviceLabel(t, device)}
+    </DropdownMenuItem>
+  );
+}
+
+function DictationInputChooserButton({
+  devices,
+  activeDevice,
+  preferredDeviceId,
+  disconnectedPreferredDevice,
+  switching,
+  pendingDeviceId,
+  onOpen,
+  onSelectDevice,
+}: DictationInputChooserProps) {
+  const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
+  const useMobileBuiltInIcon = isNative || isCompact;
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<View | null>(null);
+
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      if (next) {
+        onOpen();
+      }
+      setOpen(next);
+    },
+    [onOpen],
+  );
+  const handleToggleOpen = useCallback(() => handleOpenChange(!open), [handleOpenChange, open]);
+  const handleSelectDefault = useCallback(() => onSelectDevice(null), [onSelectDevice]);
+
+  const defaultDevice = devices.find((device) => device.isDefault) ?? devices[0] ?? null;
+  const effectiveActive = activeDevice ?? defaultDevice;
+  const activeKind: DictationAudioInputKind = effectiveActive?.kind ?? "builtin";
+  const activeLabel = effectiveActive
+    ? formatDeviceLabel(t, effectiveActive)
+    : t("message.dictation.input.phoneMicrophone");
+  const defaultDescription = defaultDevice
+    ? formatDeviceLabel(t, defaultDevice)
+    : t("message.dictation.input.phoneMicrophone");
+
+  const routeIcon = useMemo(
+    () => <ThemedRoute size={ICON_SIZE.sm} uniProps={mutedIconMapping} />,
+    [],
+  );
+  const disconnectedKind = disconnectedPreferredDevice?.kind ?? "builtin";
+  const disconnectedIcon = useMemo(
+    () => renderMenuDeviceIcon({ kind: disconnectedKind, useMobileBuiltInIcon }),
+    [disconnectedKind, useMobileBuiltInIcon],
+  );
+
+  return (
+    <View ref={triggerRef} collapsable={false}>
+      <DictationButton
+        tone="soft"
+        size="regular"
+        onPress={handleToggleOpen}
+        accessibilityLabel={t("message.dictation.input.selectMicrophone", {
+          device: activeLabel,
+        })}
+      >
+        {renderActiveButtonGlyph({ kind: activeKind, switching, useMobileBuiltInIcon })}
+      </DictationButton>
+
+      <DropdownMenu
+        open={open}
+        onOpenChange={handleOpenChange}
+        triggerRef={triggerRef}
+        compactMode="sheet"
+      >
+        <DropdownMenuContent
+          sheetTitle={t("message.dictation.input.title")}
+          side="top"
+          align="start"
+          minWidth={220}
+          testID="dictation-input-menu"
+        >
+          <DropdownMenuItem
+            leading={routeIcon}
+            description={defaultDescription}
+            selected={preferredDeviceId === null}
+            onSelect={handleSelectDefault}
+            testID="dictation-input-option-default"
+          >
+            {t("message.dictation.input.systemDefault")}
+          </DropdownMenuItem>
+
+          {devices.map((device) => (
+            <DictationInputDeviceMenuItem
+              key={device.id}
+              device={device}
+              selected={preferredDeviceId === device.id}
+              isPending={switching && pendingDeviceId === device.id}
+              showInUse={disconnectedPreferredDevice !== null && effectiveActive?.id === device.id}
+              useMobileBuiltInIcon={useMobileBuiltInIcon}
+              onSelectDevice={onSelectDevice}
+            />
+          ))}
+
+          {disconnectedPreferredDevice ? (
+            <DropdownMenuItem
+              leading={disconnectedIcon}
+              description={t("message.dictation.input.disconnected")}
+              disabled
+              selected
+              testID={`dictation-input-option-${disconnectedPreferredDevice.id}`}
+            >
+              {formatDeviceLabel(t, disconnectedPreferredDevice)}
+            </DropdownMenuItem>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </View>
+  );
+}
+
+function DictationActions({
+  status,
+  onAccept,
+  onAcceptAndSend,
+  onRetry,
+  onSaveRecording,
+}: Pick<
+  DictationOverlayProps,
+  "status" | "onAccept" | "onAcceptAndSend" | "onRetry" | "onSaveRecording"
+>) {
+  const { t } = useTranslation();
+
+  if (status.kind === "uploading" || awaitsDictationDecision(status)) {
+    return (
+      <>
+        {onSaveRecording ? (
+          <DictationButton
+            tone="soft"
+            size="regular"
+            onPress={onSaveRecording}
+            accessibilityLabel={t("message.dictation.saveRecording")}
+          >
+            <ThemedDownload uniProps={onAccentIconMapping} strokeWidth={2.5} />
+          </DictationButton>
+        ) : null}
+        {status.kind === "uploading" ? (
+          <DictationSpinner />
+        ) : (
+          <DictationButton
+            tone="solid"
+            size="regular"
+            onPress={onRetry}
+            accessibilityLabel={t("message.dictation.retry")}
+          >
+            <ThemedRefreshCcw uniProps={accentIconMapping} strokeWidth={2.5} />
+          </DictationButton>
+        )}
+      </>
+    );
+  }
+  return (
+    <>
+      <DictationButton
+        tone="soft"
+        size="regular"
+        onPress={onAccept}
+        accessibilityLabel={t("message.dictation.insert")}
+      >
+        <ThemedPencil uniProps={onAccentIconMapping} strokeWidth={2.5} />
+      </DictationButton>
+      <DictationButton
+        tone="solid"
+        size="regular"
+        onPress={onAcceptAndSend}
+        accessibilityLabel={t("message.dictation.insertAndSend")}
+      >
+        <ThemedArrowUp uniProps={accentIconMapping} strokeWidth={2.5} />
+      </DictationButton>
+    </>
+  );
+}
+
+const ThemedX = withUnistyles(X);
+const ThemedArrowUp = withUnistyles(ArrowUp);
+const ThemedDownload = withUnistyles(Download);
+const ThemedPencil = withUnistyles(Pencil);
+const ThemedRefreshCcw = withUnistyles(RefreshCcw);
+const ThemedSmartphone = withUnistyles(Smartphone);
+const ThemedLaptop = withUnistyles(Laptop);
+const ThemedHeadset = withUnistyles(Headset);
+const ThemedUsb = withUnistyles(Usb);
+const ThemedRoute = withUnistyles(Route);
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+
+const onAccentColorMapping = (theme: Theme) => ({
+  color: theme.colors.accentForeground,
+});
+const onAccentIconMapping = (theme: Theme) => ({
+  color: theme.colors.accentForeground,
+  size: theme.iconSize.md,
+});
+const accentIconMapping = (theme: Theme) => ({
+  color: theme.colors.accent,
+  size: theme.iconSize.md,
+});
+const mutedIconMapping = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+});
+
+/** As far from the sides of the bar as from its top and bottom. */
+const BAR_INSET = (FOOTER_HEIGHT - DICTATION_BUTTON_SIZE) / 2;
 
 const styles = StyleSheet.create((theme) => ({
-  micButton: {
-    width: BUTTON_SIZE,
-    height: BUTTON_SIZE,
-    borderRadius: theme.borderRadius.full,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
-    backgroundColor: theme.colors.surface0,
-  },
-  activeContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[3],
-  },
-  meterWrapper: {
-    width: 80,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  timerText: {
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.semibold,
-    fontVariant: ["tabular-nums"],
-  },
-  actionGroup: {
-    flexDirection: "row",
-    gap: theme.spacing[2],
-  },
-  actionButton: {
-    width: BUTTON_SIZE,
-    height: BUTTON_SIZE,
-    borderRadius: theme.borderRadius.full,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: theme.borderWidth[1],
-  },
-  actionButtonCancel: {
-    borderColor: theme.colors.borderAccent,
-    backgroundColor: theme.colors.surface0,
-  },
-  actionButtonSecondary: {
-    borderColor: theme.colors.borderAccent,
-    backgroundColor: theme.colors.surface0,
-  },
-  actionButtonConfirm: {
-    borderColor: theme.colors.foreground,
-    backgroundColor: theme.colors.foreground,
-  },
-  buttonDisabled: {
-    opacity: 0.4,
-  },
-  loadingContainer: {
-    width: BUTTON_SIZE,
-    height: BUTTON_SIZE,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  statusLabel: {
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.semibold,
-  },
-}));
-
-const OVERLAY_BUTTON_SIZE = 44;
-const OVERLAY_VERTICAL_PADDING = (FOOTER_HEIGHT - OVERLAY_BUTTON_SIZE) / 2;
-
-const overlayStyles = StyleSheet.create((theme) => ({
   container: {
     flexDirection: "row",
     alignItems: "center",
     width: "100%",
-    borderRadius: theme.borderRadius["2xl"],
-    justifyContent: "space-between",
-    paddingHorizontal: theme.spacing[4],
-    paddingVertical: OVERLAY_VERTICAL_PADDING,
     height: FOOTER_HEIGHT,
+    borderRadius: theme.borderRadius["2xl"],
+    paddingHorizontal: BAR_INSET,
+    backgroundColor: theme.colors.accent,
   },
-  emptyContainer: { height: "auto", minHeight: FOOTER_HEIGHT },
-  cancelButton: {
-    width: OVERLAY_BUTTON_SIZE,
-    height: OVERLAY_BUTTON_SIZE,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: "rgba(0, 0, 0, 0.15)",
+  // Mirrors `actions` when input selection is supported so meter and timer stay centered
+  // across every state without shifting when the chooser hides during upload or retry.
+  leading: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    justifyContent: "flex-start",
+    gap: theme.spacing[2],
+    width: DICTATION_BUTTON_SIZE * 2 + theme.spacing[2],
   },
-  centerContainer: {
+  center: {
     flex: 1,
-    flexDirection: "column",
+    flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: theme.spacing[2],
   },
-  meterRow: {
+  // Room for both buttons in every state, so the timer stays centered on the same point.
+  actions: {
     flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: theme.spacing[4],
-  },
-  timerText: {
-    fontSize: theme.fontSize.lg,
-    fontWeight: theme.fontWeight.semibold,
-    fontVariant: ["tabular-nums"],
-  },
-  transcriptText: {
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
-    textAlign: "center",
-    paddingHorizontal: theme.spacing[2],
-    opacity: 0.9,
-  },
-  actionButtonsContainer: {
-    flexDirection: "row",
-    alignItems: "center",
+    justifyContent: "flex-end",
     gap: theme.spacing[2],
-  },
-  actionButton: {
-    width: OVERLAY_BUTTON_SIZE,
-    height: OVERLAY_BUTTON_SIZE,
-    borderRadius: theme.borderRadius.full,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  loadingContainer: {
-    width: OVERLAY_BUTTON_SIZE,
-    height: OVERLAY_BUTTON_SIZE,
-    alignItems: "center",
-    justifyContent: "center",
+    width: DICTATION_BUTTON_SIZE * 2 + theme.spacing[2],
   },
 }));
-
-const OVERLAY_ACCEPT_BUTTON_BG = { backgroundColor: "rgba(255, 255, 255, 0.25)" };

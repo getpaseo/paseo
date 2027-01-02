@@ -124,6 +124,41 @@ describe("projectTimelineRows", () => {
     ]);
   });
 
+  test("keeps a streamed reply whole in batch projection across earlier subagent updates even when the subagent updates again later", () => {
+    const child = (status: "running" | "completed"): AgentTimelineRow["item"] => ({
+      type: "tool_call",
+      callId: "sub-1",
+      name: "Sub-agent",
+      status,
+      error: null,
+      detail: { type: "sub_agent", subAgentType: "Sub-agent", log: "", actions: [] },
+    });
+    const rows: AgentTimelineRow[] = [
+      { seq: 1, turnId: "t", timestamp: "2026-02-13T00:00:00.000Z", item: child("running") },
+      {
+        seq: 2,
+        turnId: "t",
+        timestamp: "2026-02-13T00:00:00.100Z",
+        item: { type: "assistant_message", text: "```ts\nconst x = ", messageId: "msg-1" },
+      },
+      { seq: 3, turnId: "t", timestamp: "2026-02-13T00:00:00.200Z", item: child("completed") },
+      {
+        seq: 4,
+        turnId: "t",
+        timestamp: "2026-02-13T00:00:00.300Z",
+        item: { type: "assistant_message", text: "1;\n```", messageId: "msg-1" },
+      },
+      { seq: 5, turnId: "t", timestamp: "2026-02-13T00:00:00.400Z", item: child("running") },
+    ];
+
+    const projected = projectTimelineRows({ rows, mode: "projected" });
+
+    expect(projected.map((entry) => entry.item)).toMatchObject([
+      child("running"),
+      { type: "assistant_message", text: "```ts\nconst x = 1;\n```", messageId: "msg-1" },
+    ]);
+  });
+
   test("keeps adjacent assistant chunks with different message ids separate in projected mode", () => {
     const rows: AgentTimelineRow[] = [
       {
@@ -484,7 +519,7 @@ describe("selectProjectedTimelinePage", () => {
     ).toEqual([25, 26]);
   });
 
-  test("whole-turn tails close interleaved source coverage without changing forward catch-up", async () => {
+  test("whole-turn tails partition by row start without chasing interleaved updates while keeping forward catch-up", async () => {
     const rows: AgentTimelineRow[] = [
       {
         seq: 1,
@@ -510,9 +545,9 @@ describe("selectProjectedTimelinePage", () => {
     expect(
       await selectProjectedTimelinePage({ rows, direction: "tail", limit: 1, wholeTurns: true }),
     ).toMatchObject({
-      startSeq: 1,
+      startSeq: 3,
       endSeq: 5,
-      hasOlder: false,
+      hasOlder: true,
       hasNewer: false,
     });
     expect(
@@ -755,7 +790,7 @@ describe("selectProjectedTimelinePage", () => {
     expect(anchoredPage.hasOlder).toBe(false);
   });
 
-  test("tail page includes a wide tool when its completion is the newest seq", async () => {
+  test("tail page partitions by row start instead of pulling a wide tool across history (#12909)", async () => {
     const rows: AgentTimelineRow[] = [
       toolRow(1, "running"),
       ...Array.from({ length: 499 }, (_, index) => ({
@@ -768,7 +803,20 @@ describe("selectProjectedTimelinePage", () => {
 
     const page = await selectProjectedTimelinePage({ rows, direction: "tail", limit: 100 });
 
-    expect(page.entries.some((entry) => entry.item.type === "tool_call")).toBe(true);
+    expect(page.entries).toHaveLength(100);
+    expect(page.entries.some((entry) => entry.item.type === "tool_call")).toBe(false);
+    expect(page.startSeq).toBe(401);
     expect(page.endSeq).toBe(501);
+    expect(page.hasOlder).toBe(true);
+
+    const forward = await selectProjectedTimelinePage({
+      rows,
+      direction: "after",
+      cursorSeq: 500,
+      limit: 100,
+    });
+    expect(forward.entries.map((entry) => entry.seqStart)).toEqual([1]);
+    expect(forward.endSeq).toBe(501);
+    expect(forward.hasNewer).toBe(false);
   });
 });

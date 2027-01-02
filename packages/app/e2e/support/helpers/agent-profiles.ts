@@ -3,10 +3,17 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { buildAgentProfileSettingsRoute, buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
+import { answerDialog } from "./dialog";
+import { dragGripAboveTarget } from "./drag-reorder";
 import type { ClientRequestRouteHandle, DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
-import { openSettingsHost, selectSettingsHost } from "./settings";
+import {
+  openCompactSettingsHost,
+  openSettingsHost,
+  openSettingsHostSection,
+  pressSettingsHost,
+} from "./settings";
 
 // ─── Daemon-side seeding ───────────────────────────────────────────────────
 
@@ -207,8 +214,8 @@ export async function openCompactAgentProfileSettings(page: Page): Promise<void>
   await expect(settingsButton).toBeVisible({ timeout: 30_000 });
   await settingsButton.click();
   await expect(page).toHaveURL(/\/settings(?:\?|$)/, { timeout: 30_000 });
-  await page.getByRole("button", { name: "Agent profiles", exact: true }).click();
-  await expectAppRoute(page, buildSettingsHostSectionRoute(serverId, "agent-profiles"));
+  await openCompactSettingsHost(page, serverId);
+  await openSettingsHostSection(page, serverId, "agent-profiles");
   await expect(agentProfileList(page).getByTestId("agent-profiles-card")).toBeVisible({
     timeout: 30_000,
   });
@@ -217,7 +224,7 @@ export async function openCompactAgentProfileSettings(page: Page): Promise<void>
 export async function expectNoAgentProfiles(page: Page): Promise<void> {
   const card = agentProfileList(page).getByTestId("agent-profiles-card");
   await expect(card.getByTestId("agent-profiles-empty")).toBeVisible();
-  await expect(card.getByRole("button", { name: "New profile", exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: "New agent profile", exact: true })).toBeVisible();
 }
 
 // ─── Settings: the profile list ────────────────────────────────────────────
@@ -286,6 +293,24 @@ async function openRowActionMenu(page: Page, name: string): Promise<void> {
   const trigger = row.locator('[data-testid^="agent-profile-menu-"]');
   await expect(trigger).toBeVisible({ timeout: 15_000 });
   await trigger.click();
+}
+
+export function agentProfileDragHandle(page: Page, name: string): Locator {
+  return agentProfileList(page).getByRole("button", { name: `Reorder ${name}`, exact: true });
+}
+
+export async function dragAgentProfileAbove(
+  page: Page,
+  name: string,
+  targetName: string,
+): Promise<void> {
+  await dragGripAboveTarget(
+    page,
+    agentProfileRow(page, name),
+    agentProfileDragHandle(page, name),
+    agentProfileRow(page, targetName),
+    "Both agent profile rows must be on screen to drag.",
+  );
 }
 
 export async function moveAgentProfileUp(page: Page, name: string): Promise<void> {
@@ -430,6 +455,29 @@ export async function expectAgentProfileBesideList(
   );
 }
 
+/** The list's header with nothing open: its title, what it is for, and a labelled New action. */
+export async function expectAgentProfileListHeader(page: Page): Promise<void> {
+  await expect(listHeaderTitle(page)).toHaveText("Agent profiles");
+  await expect(agentProfileDescription(page)).toBeVisible();
+  await expect(agentProfileAddButton(page)).toHaveText("New agent profile");
+}
+
+/** Beside an open profile the header is one line, and its New action keeps only the glyph. */
+export async function expectAgentProfileListStrip(page: Page): Promise<void> {
+  await expect(listHeaderTitle(page)).toHaveText("Agent profiles");
+  await expect(agentProfileDescription(page)).toHaveCount(0);
+  await expect(agentProfileAddButton(page)).toHaveText("");
+  await expect(agentProfileAddButton(page)).toHaveAccessibleName("New agent profile");
+}
+
+function listHeaderTitle(page: Page): Locator {
+  return page.getByTestId("settings-detail-header-title").filter({ visible: true });
+}
+
+function agentProfileDescription(page: Page): Locator {
+  return page.getByText("Save agent settings that you can pick quickly").filter({ visible: true });
+}
+
 export async function expectAgentProfilePageAlone(
   page: Page,
   profile: { id: string; name: string },
@@ -543,7 +591,7 @@ export async function createAgentProfileFromEmptyState(
 ): Promise<void> {
   await agentProfileList(page)
     .getByTestId("agent-profiles-card")
-    .getByRole("button", { name: "New profile", exact: true })
+    .getByRole("button", { name: "New agent profile", exact: true })
     .click();
   await expect(editSurface(page)).toBeVisible({ timeout: 30_000 });
   await fillAgentProfileForm(page, draft);
@@ -612,21 +660,6 @@ async function chooseFromPageMenu(page: Page, item: "duplicate" | "remove"): Pro
 /** Duplicates from the open page when it holds no unsaved changes, so nothing is asked. */
 export async function duplicateOpenAgentProfile(page: Page): Promise<void> {
   await chooseFromPageMenu(page, "duplicate");
-}
-
-/** Answers the one question `ask` raises and resolves with what it said. */
-async function answerDialog(
-  page: Page,
-  decision: "accept" | "dismiss",
-  ask: () => Promise<unknown>,
-): Promise<string> {
-  const asked = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    await dialog[decision]();
-    return message;
-  });
-  await ask();
-  return asked;
 }
 
 /** Answers the page's Remove question and resolves with what it asked. */
@@ -717,7 +750,7 @@ export async function switchSettingsHostWithConfirm(
   serverId: string,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  await answerDiscardQuestion(page, decision, () => selectSettingsHost(page, serverId));
+  await answerDiscardQuestion(page, decision, () => pressSettingsHost(page, serverId));
 }
 
 export async function pressAgentProfileBackWithConfirm(

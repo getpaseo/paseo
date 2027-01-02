@@ -1,5 +1,6 @@
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveNodeExecPath } from "./runtime-paths";
+import { resolveNodeExecPath, resolvePackagedNodeEntrypointRunnerPath } from "./runtime-paths";
 
 const mocks = vi.hoisted(() => ({
   existsSync: vi.fn(),
@@ -67,6 +68,18 @@ describe("runtime-paths", () => {
   it("uses the macOS Plugin Helper executable for packaged daemon node launches", () => {
     expect(resolveNodeExecPath()).toBe(
       "/Applications/Paseo.app/Contents/Frameworks/Paseo Helper (Plugin).app/Contents/MacOS/Paseo Helper (Plugin)",
+    );
+  });
+
+  it("resolves the unpacked node entrypoint runner with an explicit .mjs extension", () => {
+    expect(resolvePackagedNodeEntrypointRunnerPath()).toBe(
+      path.join(
+        "/Applications/Paseo.app/Contents/Resources",
+        "app.asar.unpacked",
+        "dist",
+        "daemon",
+        "node-entrypoint-runner.mjs",
+      ),
     );
   });
 });

@@ -79,10 +79,10 @@ my-plugin/
 | 字段           | 是否必填 | 行为                                                                                                                                |
 | -------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `id`           | 是       | 默认的安装 ID。                                                                                                                     |
-| `name`         | 否       | 注册表、网站、**设置 → 插件** 中的插件行以及插件设置页标题使用的非空显示名称。没有 `name` 时显示插件 ID。                           |
+| `name`         | 否       | 注册表、网站、**插件** 中的插件行以及插件设置页标题使用的非空显示名称。没有 `name` 时显示插件 ID。                                  |
 | `icon`         | 否       | 插件包内 PNG 文件的相对路径。                                                                                                       |
 | `media`        | 否       | 默认（英文）包内图片或视频路径的数组，或 HTTPS URL。请在 **设置 → 语言 → English** 下截取截图。空数组是有效的。                     |
-| `description`  | 否       | 在 **设置 → 插件** 中显示在插件名称下方的非空摘要。                                                                                 |
+| `description`  | 否       | 在 **插件** 中显示在插件名称下方的非空摘要。                                                                                        |
 | `translations` | 否       | 其他语言的 `name`、`description` 和 `media`，由注册表读取，Paseo 会忽略它。见[其他语言](/docs/plugins/publishing#other-languages)。 |
 | `requirements` | 否       | 支持的 Paseo 版本，见下文。                                                                                                         |
 | `build`        | 否       | 准备命令，见 CLI 参考。                                                                                                             |
@@ -107,7 +107,7 @@ my-plugin/
 
 `paseo plugin init` 会写入 `>=` 加当前 CLI 版本，并为类型检查固定匹配的 SDK。采用更新的 API 时，请提高最低版本。当某个之后的版本不兼容时，请添加上限；只有下限并不能保证免受将来破坏性变更的影响。
 
-daemon 会在安装、运行准备命令或加载插件之前检查自己的版本，并在启动、启用和重新加载时再次检查。被拒绝的更新会保留已安装的修订。每个已连接的应用在执行客户端代码之前会检查自己的版本，并在 **设置 → 插件** 中显示不兼容。兼容的 daemon 并不能让较旧的应用变得兼容。没有客户端入口的插件不要求已连接的应用匹配。
+daemon 会在安装、运行准备命令或加载插件之前检查自己的版本，并在启动、启用和重新加载时再次检查。被拒绝的更新会保留已安装的修订。每个已连接的应用在执行客户端代码之前会检查自己的版本，并在 **插件** 中显示不兼容。兼容的 daemon 并不能让较旧的应用变得兼容。没有客户端入口的插件不要求已连接的应用匹配。
 
 例如：`Plugin "review" requires Paseo >=0.8.0. Your daemon is 0.7.2.` 请使用兼容的插件修订，或更新提示中的运行时。0.8 之前的版本不理解这个 manifest 字段，也无法显示这条新的诊断信息。
 
@@ -234,16 +234,18 @@ Paseo 为客户端代码提供以下模块：
 
 ### 跨平台规则 {#cross-platform-rules}
 
-客户端代码通过 React Native Web 在 iOS、Android 和浏览器中运行。在浏览器中正常、在手机上崩溃的组件是最常见的插件 bug。规则如下：
+客户端代码运行在 iOS、Android、浏览器和 Electron（React Native Web），以及原生 GPUI 桌面客户端（macOS、Linux 和 Windows）上。假设存在 DOM 全局对象的组件会在手机和原生桌面客户端上崩溃。规则如下：
 
-| 应该                                                                                                                                 | 不应该                                                                     |
-| ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| 使用 `react-native` 中的 `View`、`Text`、`Pressable`、`TextInput`，以及 `@getpaseo/plugin/client/ui` 中的 `ScrollView` 和 `FlatList` | 使用 `<div>`、`<span>`、`<button>` 或任何 HTML 元素                        |
-| 使用由 `theme.colors` 和 `layout.compact` 构建的 `style` 对象                                                                        | 使用 `className`、CSS 字符串或写死的颜色                                   |
-| 使用 `onPress`                                                                                                                       | 使用 `onClick`、`onMouseEnter` 或其他 DOM 处理函数                         |
-| 使用 `Linking`、`Clipboard` 之类的 React Native API                                                                                  | 在组件中使用 `window`、`document`、`localStorage`、`navigator`、`location` |
+| 应该                                                                                                                                                                | 不应该                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| 使用 `react-native` 中的 `View`、`Text`、`Pressable`、`TextInput`，以及 `@getpaseo/plugin/client/ui` 中的 `ScrollView`、`FlatList`、`ContextMenu` 和 `DropdownMenu` | 使用 `<div>`、`<span>`、`<button>` 或任何 HTML 元素                        |
+| 使用由 `theme.colors` 和 `layout.compact` 构建的 `style` 对象                                                                                                       | 使用 `className`、CSS 字符串或写死的颜色                                   |
+| 使用 `onPress` 以及 `ContextMenu`、`DropdownMenu` 等宿主原语                                                                                                        | 使用 `onClick`、`onMouseEnter` 或手写的 `Platform.OS === "web"` 菜单       |
+| 使用 `Linking`、`copyText` 和宿主 UI 原语                                                                                                                           | 在组件中使用 `window`、`document`、`localStorage`、`navigator`、`location` |
 
-脚手架的 `tsconfig.json` 省略了 DOM 库。请让跨平台组件远离 DOM 全局对象；不要添加 `/// <reference lib="dom" />`，也不要在 `lib` 中加入 `"DOM"`。`layout.platform` 携带与 React Native 的 `Platform.OS` 相同的值，用于渲染决策。桌面（Electron）应用报告 `"web"`。
+脚手架的 `tsconfig.json` 省略了 DOM 库。请让跨平台组件远离 DOM 全局对象；不要添加 `/// <reference lib="dom" />`，也不要在 `lib` 中加入 `"DOM"`。
+
+`layout.platform` 报告 `"ios"`、`"android"` 或 `"web"`（涵盖浏览器、Electron 和原生 GPUI 桌面客户端）。React Native 的 `Platform.OS` 则报告底层运行时：`"ios"`、`"android"`、`"web"`（浏览器和 Electron），或在原生 GPUI 桌面客户端上为 `"macos"`、`"linux"`、`"windows"`。由于原生桌面端上的 `Platform.OS` 不是 `"web"`，请使用 `layout.compact` 处理响应式布局，并使用 `ContextMenu`、`DropdownMenu` 等宿主原语，而不要通过 `Platform.OS === "web"` 分支判断桌面端。
 
 ### 未捕获的错误 {#uncaught-errors}
 
@@ -379,8 +381,10 @@ Paseo 刷新 Agent 的方式是关闭它当前的 Provider 会话，再用当前
 
 使用 `@getpaseo/plugin/server/acp` 中的 `runAcpProvider()` 适配一个基于命令的 ACP。使用转换器钩子处理厂商特有的行为。参见[适配 ACP Agent](/docs/plugins/providers#adapt-an-acp-agent)。
 
-在 `discover` 和 `configure` 中，调用 `context.request(method, params)` 发送 ACP 扩展请求。
+在 `discover`、`configure`、`request` 和 `steer` 中，调用 `context.request(method, params)` 发送 ACP 扩展请求。
 Promise 返回 JSON 值，或以 Agent 的 JSON-RPC 错误拒绝。
+`request`、`steer` 和 `error` 钩子参见[处理 Agent 扩展](/docs/plugins/providers#handle-agent-extensions)。
+`error(error, context)` 还会收到 Agent 的 JSON-RPC `context.code` 和 `context.data`。
 
 在 `toolCall` 中，通过 `context.mcpServerNames` 识别 Paseo 打开 ACP 会话时提供的服务器。
 兼容旧版 SDK 或处理直接在 agent 中配置的服务器时，可以回退到空列表。`toolCall.content` 包含调用的 ACP `content` 块，
@@ -1047,6 +1051,8 @@ export default function contribute(server: PluginServerContext) {
 - `{ type: "workspace", workspaceId: string }` 打开该工作区。
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` 携带 URL 参数打开插件界面。
 
+在多人共用的主机上，`open` 目标还决定谁会收到通知。带 `agent` 或 `workspace` 目标的通知只会发给能打开该目标的人。带 `screen` 目标或没有目标的通知，不会发给只能访问部分项目、工作区或文件夹的人。
+
 去重和速率限制按作用域计算。带 `agent` 目标的通知计入该 Agent，其他通知计入你的插件。两个 Agent 可以发送相同的 `key`，一个 Agent 的突发发送也不会限制另一个 Agent。所有带 `agent` 目标的通知还共用一个总上限：突发容量 60，每秒补充 1 个。
 
 `server.notifications.send()` 会解析为以下结果之一：
@@ -1243,7 +1249,7 @@ const sandbox: PluginLaunchWrap = ["/usr/local/bin/sandbox-run", "--profile", "a
 - 第一个返回包装的钩子选定包装。后面的钩子，无论属于同一插件还是之后的插件，可以省略 `wrap` 或返回相同的值。返回不同的值会让操作失败。
 - 包装不会被保存。每次启动都会重新询问钩子。
 - 不支持 `wrap` 的旧主机会拒绝该字段，操作失败，而不是不加包装地运行。
-- 要让启动包装插件在启动失败或运行时崩溃时也保持 fail-closed，请在 **设置 → 插件** 中或使用 `paseo plugin require <id>` 将其设为[必需插件](#required-plugins)。
+- 要让启动包装插件在启动失败或运行时崩溃时也保持 fail-closed，请在 **插件** 中该插件的页面上或使用 `paseo plugin require <id>` 将其设为[必需插件](#required-plugins)。
 
 下面各钩子的章节说明其包装覆盖的范围。
 
@@ -1801,7 +1807,7 @@ server.addHook("agent.turn.before", async ({ agent, turnId }) => {
 
 ### agent.turn.after {#agentturnafter}
 
-实时轮次完成、失败或取消后触发，收到 `{ agent, turnId, outcome }`。`outcome.kind` 为 `completed`、`failed` 或 `canceled`。载荷不含历史。请从 Agent 的时间线读取本轮：`refetch({ direction: "tail", limit: 1, wholeTurns: true })` 会完整返回最近一轮，见下面的示例。只保留 `turnId` 等于 `event.turnId` 的条目：如果在读取前已有新一轮开始（例如另一个插件发送的后续消息），最近一轮就不再是本轮。此时过滤后的列表为空；`event.turnId` 为 `null` 时也为空。基于旧版 SDK 构建、仍读取 `event.timeline` 的插件只会拿到空数组。
+实时轮次完成、失败或取消后触发，收到 `{ agent, turnId, outcome }`。`outcome.kind` 为 `completed`、`failed` 或 `canceled`。载荷不含历史。下面的示例用 `refetch({ direction: "tail", limit: 1, wholeTurns: true })` 读取最近的输出。每页时间线都有大小上限（最多 200 条记录和 512 KiB），因此超长轮次可能跨页；如果需要完整的一轮，请遍历 `agent.timeline.pages({ wholeTurns: true })`，或用每页的 `startCursor` 继续请求 `before` 页，直到读到本轮开头或历史记录末尾。只保留 `turnId` 等于 `event.turnId` 的条目：如果在读取前已有新一轮开始（例如另一个插件发送的后续消息），最近一轮就不再是本轮。此时过滤后的列表为空；`event.turnId` 为 `null` 时也为空。基于旧版 SDK 构建、仍读取 `event.timeline` 的插件只会拿到空数组。
 
 #### 在轮次结束时发送后续消息 {#send-a-follow-up-when-a-turn-ends}
 
@@ -2508,6 +2514,114 @@ export function Overseer() {
 
 弹窗的子元素保留插件的运行时 context。`usePaseo`、`useRpc`、`useWorkspace` 和 `useAgent` 在其中都可以使用。
 
+### ContextMenu 与 DropdownMenu {#contextmenu-and-dropdownmenu}
+
+从 `@getpaseo/plugin/client/ui` 导入 `ContextMenu` 和 `DropdownMenu`，无需编写平台分支即可在浏览器、Electron、原生 GPUI 桌面客户端、iOS 和 Android 上呈现声明式菜单。
+
+- `ContextMenu` 在宽屏桌面布局中右键打开跟随光标定位的弹出菜单，在紧凑布局中打开底部面板（触摸原生端支持长按）。
+- `DropdownMenu` 在宽屏桌面布局中点击打开锚定到触发元素的弹出菜单，在紧凑布局中打开底部面板。
+
+传入惰性 `items` 构建函数（`() => readonly MenuEntry[]`）。Paseo 只在菜单打开时调用 `items()`，关闭状态的行不会产生任何额外分配。菜单打开期间，Paseo 严格按 `id` 标识行和子菜单，并通过最新条目派发 `onPress`，后台更新不会重置子菜单导航。
+
+在行的 `ContextMenu` 和末尾 `DropdownMenu` 之间共享同一个 `getItems` 构建函数：
+
+```tsx
+import { usePaseo, useWorkspace, type WorkspaceRef } from "@getpaseo/plugin/client";
+import {
+  ContextMenu,
+  DropdownMenu,
+  Icon,
+  useToast,
+  type MenuEntry,
+} from "@getpaseo/plugin/client/ui";
+import { Pressable, Text, View } from "react-native";
+
+function WorkspaceRow({ reference }: { reference: WorkspaceRef }) {
+  const workspace = useWorkspace(reference);
+  const paseo = usePaseo();
+  const toast = useToast();
+  if (!workspace) return null;
+
+  const title = workspace.title ?? workspace.name;
+  const getItems = (): readonly MenuEntry[] => [
+    {
+      kind: "item",
+      id: "pin",
+      title: workspace.pinnedAt ? "Unpin" : "Pin",
+      icon: "Pin",
+      checked: Boolean(workspace.pinnedAt),
+      onPress: async () => {
+        await paseo.workspaces.ref(reference).setPinned(!workspace.pinnedAt);
+      },
+    },
+    {
+      kind: "menu",
+      id: "labels",
+      title: "Labels",
+      icon: "Tag",
+      items: ["Inbox", "Later"].map((label) => ({
+        kind: "item",
+        id: `label-${label}`,
+        title: label,
+        checked: workspace.labels.includes(label),
+        onPress: async () => {
+          const assigned = !workspace.labels.includes(label);
+          await paseo.workspaces.ref(reference).setLabel(label, { assigned });
+          toast.show(assigned ? `Added "${label}"` : `Removed "${label}"`, { variant: "success" });
+        },
+      })),
+    },
+    { kind: "separator", id: "sep-danger" },
+    {
+      kind: "item",
+      id: "archive",
+      title: "Archive",
+      icon: "Archive",
+      tone: "danger",
+      onPress: async () => {
+        const result = await paseo.workspaces.ref(reference).archive();
+        if (!result.archivedAt) {
+          toast.error(result.error ?? `Could not archive "${title}"`);
+        }
+      },
+    },
+  ];
+
+  return (
+    <ContextMenu title={title} items={getItems}>
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        <Text style={{ flex: 1 }}>{title}</Text>
+        <DropdownMenu title={title} items={getItems}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${title}`}>
+            <Icon name="Ellipsis" size={14} />
+          </Pressable>
+        </DropdownMenu>
+      </View>
+    </ContextMenu>
+  );
+}
+```
+
+`ContextMenu` 和 `DropdownMenu` 接受相同的属性：
+
+| 属性       | 类型                         | 是否必填 | 行为                                         |
+| ---------- | ---------------------------- | -------- | -------------------------------------------- |
+| `title`    | `string`                     | 否       | 紧凑底部面板的标题栏文本；宽屏弹出菜单忽略。 |
+| `items`    | `() => readonly MenuEntry[]` | 是       | 仅在菜单打开时调用的惰性构建函数。           |
+| `disabled` | `boolean`                    | 否       | 为 `true` 时禁止打开菜单。                   |
+| `children` | `ReactNode`                  | 是       | 触发元素内容。                               |
+
+每个 `MenuEntry` 是以下四种可辨识联合之一：
+
+| `kind`        | 字段                                                                                                         | 行为                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| `"item"`      | `id`、`title`、`onPress()`，可选 `icon`、`tone`（`"default" \| "danger"`）、`checked`、`disabled`、`visible` | 操作行；`onPress` 抛错或 Promise 拒绝会显示错误提示。 |
+| `"menu"`      | `id`、`title`、`items: readonly MenuEntry[]`，可选 `icon`、`disabled`、`visible`                             | 嵌套子菜单（宽屏展开浮层，紧凑面板切换子页）。        |
+| `"label"`     | `id`、`title`                                                                                                | 非交互分组标题。                                      |
+| `"separator"` | `id`                                                                                                         | 分隔线；首尾及相邻分隔线会自动合并清理。              |
+
+当 `items()` 返回空数组（或过滤后无可见条目）时，菜单不会打开。自定义图标组件和菜单操作在桌面弹出菜单和紧凑底部面板中都保留完整的插件运行时 context（`usePaseo`、`useToast`、`useSettings`、`useRpc`）。
+
 ### 滚动 {#scrolling}
 
 当 React Native 的滚动组件会与 Paseo 的手势冲突时，请从 `@getpaseo/plugin/client/ui` 导入 `ScrollView` 和 `FlatList`。它们接受 React Native 的属性和 ref。
@@ -2903,15 +3017,26 @@ export default function contribute(client: PluginClientContext) {
 
 `render` 接收 `PluginCodeBlockRenderInput`：
 
-| 字段                      | 含义                                                      |
-| ------------------------- | --------------------------------------------------------- |
-| `code`                    | 两行围栏之间的文本。                                      |
-| `language`                | 代码块的语言（小写）。一个渲染器可以处理多种语言。        |
-| `phase`                   | 该代码块仍在写入时为 `"streaming"`，否则为 `"complete"`。 |
-| `context`                 | Markdown 显示在哪里。见下表。                             |
-| `theme`、`host`、`layout` | 与 `PluginScreenProps` 相同。                             |
+| 字段                      | 含义                                                                              |
+| ------------------------- | --------------------------------------------------------------------------------- |
+| `code`                    | 两行围栏之间的文本。                                                              |
+| `language`                | 代码块的语言（小写）。一个渲染器可以处理多种语言。                                |
+| `phase`                   | 该代码块仍在写入时为 `"streaming"`，否则为 `"complete"`。                         |
+| `closed`                  | Markdown 中是否有闭合围栏的那一行。                                               |
+| `messagePhase`            | 代码块所在的消息写完且文本不再继续出现之前为 `"streaming"`，之后为 `"complete"`。 |
+| `context`                 | Markdown 显示在哪里。见下表。                                                     |
+| `theme`、`host`、`layout` | 与 `PluginScreenProps` 相同。                                                     |
 
-`phase` 只针对单个代码块。围栏一闭合，该块就变为 `"complete"`，即使 Agent 仍在写回复的其余部分。
+`phase` 和 `closed` 针对单个代码块，`messagePhase` 针对整条消息：
+
+| 代码块的状态                     | `phase`       | `closed` | `messagePhase` |
+| -------------------------------- | ------------- | -------- | -------------- |
+| 仍在写入                         | `"streaming"` | `false`  | `"streaming"`  |
+| 已闭合，Agent 仍在写它下面的内容 | `"complete"`  | `true`   | `"streaming"`  |
+| 已闭合，消息已写完               | `"complete"`  | `true`   | `"complete"`   |
+| 没有闭合行，消息已写完           | `"complete"`  | `false`  | `"complete"`   |
+
+如果某个操作应当在整条回复之后进行（例如提交表单），请等 `messagePhase` 变为 `"complete"` 再提供它。Paseo 可能会截短很长的消息，此时即使其余内容没有显示，`messagePhase` 也是 `"complete"`。代码块可能被截断时，先检查 `closed` 再处理。在不流式写入的 Markdown（例如文件预览）中，`messagePhase` 始终为 `"complete"`。
 
 `context` 决定你能拿到哪些 ID：
 
@@ -2937,7 +3062,7 @@ render(input) {
 出错时用户仍能看到代码：
 
 - 如果 `render` 返回 `null` 或 `undefined`，或抛出异常，Paseo 会询问下一个渲染器，最后显示普通代码块。
-- 如果你的组件在渲染时抛出异常，Paseo 显示普通代码块。当代码块内容变化或插件重新加载时，会再次尝试你的元素。
+- 如果你的组件在渲染时抛出异常，Paseo 显示普通代码块。当代码块或其消息的阶段变化，或插件重新加载时，会再次尝试你的元素。
 
 你的元素占满 Markdown 列宽，外层没有内边距或卡片。在 Web 和桌面端跨越它复制选区时，复制的是原始代码块。在 iOS 和 Android 上，文本选区会在你的元素处中断。
 
@@ -3046,7 +3171,7 @@ export default function contribute(client: PluginClientContext) {
 
 ## 设置界面 {#settings-screens}
 
-在 `index.client.tsx` 中用 `client.addSettingsScreen({ id, title, icon, Component })` 注册一个组件。之后，该主机 **设置 → 插件** 中你的插件行会显示一个设置按钮（齿轮），点击后打开你的第一个界面。注册多个界面时，设置页面会按注册顺序为每个界面显示一个标签页，使用其 `title` 和 `icon`；只有一个界面时不显示标签页。页面标题显示 manifest 中的 `name`；没有 `name` 时显示插件 ID，且从不包含界面标题。`id` 在同一次安装中唯一；`icon` 可以是任意一种[图标](#icons)形式。注册返回一个幂等的移除函数，插件销毁时会移除剩余的界面。
+在 `index.client.tsx` 中用 `client.addSettingsScreen({ id, title, icon, Component })` 注册一个组件。之后，**插件** 中该插件的页面会内联显示你的第一个界面。注册多个界面时，设置页面会按注册顺序为每个界面显示一个标签页，使用其 `title` 和 `icon`；只有一个界面时不显示标签页。页面标题显示 manifest 中的 `name`；没有 `name` 时显示插件 ID，且从不包含界面标题。`id` 在同一次安装中唯一；`icon` 可以是任意一种[图标](#icons)形式。注册返回一个幂等的移除函数，插件销毁时会移除剩余的界面。
 
 调用 `client.openSettings(id)` 或 Command Center 回调中的 `openSettings(id)` 可以打开你自己的某个界面。即使多台主机安装了同一个插件，每次安装也有各自的值和路由。
 
@@ -3706,6 +3831,7 @@ import { z } from "zod";
 
 const refreshReview = defineRpc({
   name: "review.refresh",
+  permissions: ["workspace.write"],
   input: z.object({ agentId: z.string(), scope: z.string().optional() }),
   output: z.object({ refreshed: z.boolean() }),
 });
@@ -4595,6 +4721,7 @@ import { z } from "zod";
 
 export const greeting = defineRpc({
   name: "greeting.create",
+  permissions: ["workspace.read"],
   input: z.object({ name: z.string() }),
   output: z.object({ message: z.string() }),
 });
@@ -4651,7 +4778,17 @@ export default function contribute(server: PluginServerContext) {
 
 输入和输出在两端都会校验。RPC 名称以小写字母开头，由小写字母、数字、点、连字符或下划线组成。`useRpc()` 返回一个带类型的异步函数。请求状态、缓存和变更请使用 TanStack Query。
 
-后端处理函数以 `{ paseo }` 的形式收到同样的 `PaseoApi`。RPC 和订阅处理函数中的 `context.paseo` 以调用方账户的身份运行，并且只在本次调用内有效：直到 RPC 处理函数返回，或订阅被释放。之后对它或对从它得到的句柄的调用会以 `Caller-scoped context.paseo cannot be used after its handler returned` 失败。后台定时器、webhook 等超出单次调用的工作请使用 `server.paseo`，它以插件自己的服务账户身份运行，并在插件停止时关闭。在插件代码订阅之前，它不会订阅时间线或目录事件。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/providers-and-events)。后端代码可以使用 Node API 以及安装在插件目录中的依赖。
+`defineRpc` 和 `defineSubscription` 接受可选的 `permissions` 字段（`DaemonPermission | readonly DaemonPermission[]`），列出任一权限即可通过校验。省略 `permissions` 会默认要求 `["daemon.manage"]`（仅限所有者）：`collaborator` 账号仍能看到插件界面（只需 `daemon.read`），但每次 RPC 或订阅调用都会被拒绝，除非你显式声明它们拥有的权限（例如 `["workspace.read"]` 或 `["workspace.write"]`）。
+
+在 RPC 或订阅处理函数内，`context` 包含 `{ paseo, account, origin }`：
+
+- `context.paseo` 以调用方的实时权限（与会话上限取交集）运行，并自动标记调用方账户。权限变更或撤销会立即生效，包括订阅进行期间。它只在 RPC 返回或订阅释放之前有效；之后对它或对从它获取的句柄的调用会以 `Caller-scoped context.paseo cannot be used after its handler returned` 失败。
+- `context.account` 是调用方的 `PluginAccount`（`{ id, service, label, permissions, metadata }`）。
+- `context.origin` 是 `PluginCallOrigin`（`{ sessionId?, agentId?, scheduleId?, transport? }`）。
+
+由调用方触发的操作请使用 `context.paseo`。将 `PluginServerContext` 上的 `server.paseo` 留给后台定时器、webhook 或显式需要特权的工作：它以插件自己的 `plugin:<id>` 服务账户（`service: true`）和所有者权限运行，且永远不会标记人类聊天消息归属。
+
+后端代码可以使用 Node API 以及安装在插件目录中的依赖。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/providers-and-events)。
 
 ## 从 daemon 推送事件 {#subscriptions}
 
@@ -4666,6 +4803,7 @@ import { z } from "zod";
 
 export const diffWatch = defineSubscription({
   name: "diff.watch",
+  permissions: ["workspace.read"],
   input: z.object({ cwd: z.string(), from: z.string() }),
   event: z.object({ type: z.literal("changes"), files: z.array(z.string()) }),
 });
@@ -4735,6 +4873,7 @@ RPC 和订阅共用一个名称空间；同一个名称同时注册为 RPC 和�
 ```ts
 export const thumbnail = defineRpc({
   name: "thumbnail.render",
+  permissions: ["workspace.read"],
   input: z.object({ path: z.string(), width: z.number() }),
   output: z.instanceof(Uint8Array),
 });
@@ -4772,6 +4911,7 @@ export function decodeMediaFrame(bytes: Uint8Array) {
 
 export const mediaStream = defineSubscription({
   name: "media.stream",
+  permissions: ["workspace.read"],
   input: z.object({ source: z.string() }),
   event: z.instanceof(Uint8Array),
 });
@@ -4804,7 +4944,7 @@ console.error("Issue refresh failed", error);
 stderr 条目，包括在插件子进程启动之前发生的失败。Paseo 还会捕获初始化、RPC 处理函数、清理以及进程失败
 期间产生的输出。协议通信使用单独的通道，因此 `console.log()` 不会破坏插件 RPC。
 
-打开该插件的 **设置 → 插件 → Logs**，或者通过 daemon CLI 查看同一份最近的日志尾部：
+在 **插件** 中打开该插件，打开它的 **⋯** 菜单（多主机时打开 **主机** 下目标主机行的 **⋯** 菜单）并选择 **日志**，或者通过 daemon CLI 查看同一份最近的日志尾部：
 
 ```bash
 paseo plugin logs my-plugin
@@ -4834,6 +4974,7 @@ import { z } from "zod";
 
 export const searchIssues = defineRpc({
   name: "issues.search",
+  permissions: ["workspace.read"],
   input: z.object({ query: z.string() }),
   output: z.object({
     items: z.array(
@@ -4919,7 +5060,7 @@ Composer 菜单、搜索选择器、选中后的胶囊、草稿状态和提交�
 
 ## 插件来源 {#plugin-sources}
 
-把以下来源标识之一粘贴到 **设置 → 插件** 中，或者传给 `paseo plugin install`。
+打开 **插件** 页面的 **⋯** 菜单并选择 **从来源安装**，把以下来源标识之一粘贴到 **插件来源** 中，或者传给 `paseo plugin install`。
 `paseo plugin add <source>` 和 `paseo plugin install <source>` 互为别名。CLI 从你当前的工作目录解析
 相对目录路径，并把 `~` 展开为你本地的主目录，同时保留任何 `:plugin/path` 后缀。使用 `--host` 时，请使用
 daemon 主机上存在的绝对路径；插件文件在那台主机上读取，CLI 永远不会上传它们。在设置中输入的路径相对于
@@ -5070,13 +5211,15 @@ Git 和 npm 来源，它会删除托管文件。安装时的 `--id` 就是运行
 在安装或重新加载之前运行 `npm run typecheck`。请用 CLI 或设置页面管理插件来源条目；安装语法请参阅
 [插件来源](#plugin-sources)。
 
-daemon 级别的 **启用插件** 开关位于 **设置 → 插件** 下。只有当这个开关和插件自身的启用状态都打开时，已配置的插件才会运行，否则它会保持 `disabled`。
+daemon 级别的 **启用插件** 操作位于 **插件** 页面的 **⋯** 菜单中（多主机时显示为 **启用 `<host>` 上的插件**）。只有当这个开关和插件自身的启用状态都打开时，已配置的插件才会运行，否则它会保持 `disabled`。
 
 这个开关是 `config.json` 中根级的 `pluginsEnabled` 字段。修改后请运行 `paseo reload --json`。启用会启动所有自身 `enabled` 值不为 `false` 的已配置插件；停用会拆除所有插件。不需要重启 daemon。手动编辑的插件来源条目不会被重新加载；这些请使用插件生命周期命令。
 
 ## 必需插件 {#required-plugins}
 
-如果 daemon 不能在缺少某个插件的情况下运行（例如提供启动包装沙盒的插件），可以将该已安装且正在运行的插件设为必需插件。在 **设置 → 插件** 中打开该插件的三点菜单并切换 **必需**，运行 `paseo plugin require <id>`，或在 `config.json` 的 `plugins` 条目中加入 `"required": true`。
+如果 daemon 不能在缺少某个插件的情况下运行（例如提供启动包装沙盒的插件），可以将该已安装且正在运行的插件设为必需插件。在 **插件** 中打开该插件，打开它的 **⋯** 菜单（多主机时打开 **主机** 下目标主机行的 **⋯** 菜单）并选择 **设为必需**，运行 `paseo plugin require <id>`，或在 `config.json` 的 `plugins` 条目中加入 `"required": true`。
+
+如需一步完成安装并设为必需，运行 `paseo plugin install <source> --require`。如果主机不支持必需插件，该命令会在安装任何内容之前就拒绝执行。如果插件已安装但无法设为必需（例如 `pluginsEnabled` 不为 `true`），命令会以代码 `1` 退出，插件保持已安装状态。解决报告的原因后，运行 `paseo plugin require <id>`。
 
 - **启动**：如果 `pluginsEnabled` 不为 `true`，或者任何已启用的必需插件编译、加载或初始化失败，daemon 会拒绝启动。定时任务会等待插件启动完成后再派发。
 - **运行时**：如果正在运行的必需插件意外退出，daemon 会关闭已打开的 Agent 和终端，并以非零退出码停止，且不会自动重启。

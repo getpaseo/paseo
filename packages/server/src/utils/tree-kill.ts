@@ -118,8 +118,15 @@ export function signalProcessTree(child: TreeKillTarget, signal: NodeJS.Signals)
   }
 
   const pid = child.pid;
-  if (typeof pid !== "number" || pid <= 0) {
+  if (typeof pid !== "number") {
+    // Without a pid the child handle is the only way to signal, and the result reports
+    // whether that direct signal was delivered.
     return Promise.resolve(signalDirectChild(child, signal));
+  }
+  if (!Number.isInteger(pid) || pid <= 0) {
+    // Non-positive or fractional pids are never signaled, so report that no signal was
+    // delivered.
+    return Promise.resolve(false);
   }
 
   return new Promise((resolve) => {

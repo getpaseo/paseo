@@ -7,8 +7,7 @@ import {
 import type { NewCustomCommand } from "./custom-command";
 
 /**
- * The Custom command form for one visit to it. Plain data and commands with no React. See
- * docs/forms.md.
+ * The Custom command form for one visit to it. Plain data and commands with no React.
  */
 
 export interface CustomCommandFormHost {

@@ -169,8 +169,10 @@ describe("createAppDeviceKeyStore", () => {
     const own = await store.getOrCreateKeypair("srv_own");
     await store.perDaemon.saveKeypair("srv_own", own);
 
-    await store.migrateSharedKeypair(["srv_saved", "srv_own", "local:placeholder"]);
-    await createAppDeviceKeyStore({ storage }).migrateSharedKeypair(["srv_saved_later"]);
+    await store.migrateSharedKeypair(async () => ["srv_saved", "srv_own", "local:placeholder"]);
+    await createAppDeviceKeyStore({ storage }).migrateSharedKeypair(async () => [
+      "srv_saved_later",
+    ]);
 
     expect(await store.peekPublicKeyB64("srv_saved")).toBe(shared.publicKeyB64);
     expect(await store.peekPublicKeyB64("srv_own")).toBe(own.publicKeyB64);
@@ -187,14 +189,19 @@ describe("createAppDeviceKeyStore", () => {
     const thisLaunch = createAppDeviceKeyStore({ storage: failing.storage });
     const hosts = ["srv_first", "srv_second", "srv_third"];
 
-    await expect(thisLaunch.migrateSharedKeypair(hosts)).rejects.toThrow("disk full");
+    await expect(thisLaunch.migrateSharedKeypair(async () => hosts)).rejects.toThrow("disk full");
     expect(failing.refused()).toBe(1);
     // Every host can sign in this launch, including those after the one that failed.
     for (const serverId of hosts) {
       expect(await thisLaunch.peekPublicKeyB64(serverId)).toBe(shared.publicKeyB64);
     }
     const relaunched = createAppDeviceKeyStore({ storage });
-    await relaunched.migrateSharedKeypair(hosts);
+    let retryGetterCalls = 0;
+    await relaunched.migrateSharedKeypair(async () => {
+      retryGetterCalls += 1;
+      return hosts;
+    });
+    expect(retryGetterCalls).toBe(0);
 
     for (const serverId of hosts) {
       expect(await relaunched.peekPublicKeyB64(serverId)).toBe(shared.publicKeyB64);
@@ -206,12 +213,14 @@ describe("createAppDeviceKeyStore", () => {
     storeSharedKey(items);
     const failing = storageRefusing("srv_second", storage);
     await expect(
-      createAppDeviceKeyStore({ storage: failing.storage }).migrateSharedKeypair(["srv_second"]),
+      createAppDeviceKeyStore({ storage: failing.storage }).migrateSharedKeypair(async () => [
+        "srv_second",
+      ]),
     ).rejects.toThrow("disk full");
     expect(failing.refused()).toBe(1);
 
     const relaunched = createAppDeviceKeyStore({ storage });
-    await relaunched.migrateSharedKeypair(["srv_second", "srv_added_since"]);
+    await relaunched.migrateSharedKeypair(async () => ["srv_second", "srv_added_since"]);
 
     expect(await relaunched.peekPublicKeyB64("srv_added_since")).toBeNull();
   });
@@ -222,13 +231,13 @@ describe("createAppDeviceKeyStore", () => {
     const hosts = ["srv_copied", "srv_pending"];
     const failing = storageRefusing("srv_pending", storage);
     const thisLaunch = createAppDeviceKeyStore({ storage: failing.storage });
-    await expect(thisLaunch.migrateSharedKeypair(hosts)).rejects.toThrow("disk full");
+    await expect(thisLaunch.migrateSharedKeypair(async () => hosts)).rejects.toThrow("disk full");
     expect(failing.refused()).toBe(1);
 
     for (const serverId of hosts) await thisLaunch.deleteKeypair(serverId);
     // Saved again from links with no invitation: the hosts refuse the new keys, so none is saved.
     const relaunched = createAppDeviceKeyStore({ storage });
-    await relaunched.migrateSharedKeypair(hosts);
+    await relaunched.migrateSharedKeypair(async () => hosts);
 
     for (const serverId of hosts) {
       expect(await relaunched.peekPublicKeyB64(serverId)).toBeNull();
@@ -250,9 +259,39 @@ describe("createAppDeviceKeyStore", () => {
       },
     });
 
-    await expect(store.migrateSharedKeypair(["srv_a", "srv_b"])).rejects.toThrow("disk full");
+    await expect(store.migrateSharedKeypair(async () => ["srv_a", "srv_b"])).rejects.toThrow(
+      "disk full",
+    );
 
     expect(await store.peekPublicKeyB64("srv_a")).toBe(shared.publicKeyB64);
     expect(await store.peekPublicKeyB64("srv_b")).toBe(shared.publicKeyB64);
+  });
+
+  it("finishes immediately when migration is already done without calling the host ids getter", async () => {
+    const { items, storage } = inMemoryDeviceKeyStorage();
+    items.set("@paseo:host-device-keypair-migration-v1", "done");
+    const store = createAppDeviceKeyStore({ storage });
+    let getterCalls = 0;
+
+    await expect(
+      store.migrateSharedKeypair(() => {
+        getterCalls += 1;
+        return new Promise<readonly string[]>(() => {});
+      }),
+    ).resolves.toBeUndefined();
+    expect(getterCalls).toBe(0);
+  });
+
+  it("awaits deferred host ids when a shared keypair migration is still needed", async () => {
+    const { items, storage } = inMemoryDeviceKeyStorage();
+    const shared = storeSharedKey(items);
+    const store = createAppDeviceKeyStore({ storage });
+    const deferredHosts = Promise.withResolvers<readonly string[]>();
+
+    const migration = store.migrateSharedKeypair(() => deferredHosts.promise);
+    deferredHosts.resolve(["srv_deferred"]);
+    await migration;
+
+    expect(await store.peekPublicKeyB64("srv_deferred")).toBe(shared.publicKeyB64);
   });
 });

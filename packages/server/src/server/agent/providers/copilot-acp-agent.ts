@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import type { SessionConfigOption } from "@agentclientprotocol/sdk";
+import { methods, type SessionConfigOption } from "@agentclientprotocol/sdk";
 
 import type {
   AgentCapabilityFlags,
@@ -8,6 +8,7 @@ import type {
 } from "../agent-sdk-types.js";
 import {
   checkProviderLaunchAvailable,
+  createProviderEnv,
   resolveProviderLaunch,
   type ProviderRuntimeSettings,
 } from "../provider-launch-config.js";
@@ -15,6 +16,7 @@ import {
   ACPAgentClient,
   type ACPConfigFeatureOption,
   type ACPBeforeModeWriteResult,
+  type ACPProcessSpawner,
   type ACPProviderModeWriteResult,
   type ACPProviderModeWriterContext,
   type ACPToolSnapshot,
@@ -91,6 +93,7 @@ export const COPILOT_MODES: AgentMode[] = [
 interface CopilotACPAgentClientOptions {
   logger: Logger;
   runtimeSettings?: ProviderRuntimeSettings;
+  spawnProcess?: ACPProcessSpawner;
 }
 
 /** `copilot --version` prints `GitHub Copilot CLI <version>.` and a hint; report the version. */
@@ -119,6 +122,7 @@ export class CopilotACPAgentClient extends ACPAgentClient {
       selectInitialModelExplicitly: true,
       beforeModeWriter: beforeCopilotModeWriter,
       capabilities: COPILOT_CAPABILITIES,
+      spawnProcess: options.spawnProcess,
     });
     // Copilot's updater lives in its native binary, so there is no known release source to check.
     this.installation = createCliInstallation({
@@ -142,14 +146,19 @@ export class CopilotACPAgentClient extends ACPAgentClient {
         commandConfig: this.runtimeSettings?.command,
         defaultBinary: "copilot",
       });
-      const availability = await checkProviderLaunchAvailable(launch);
+      const availability = await checkProviderLaunchAvailable({
+        ...launch,
+        env: createProviderEnv({ runtimeSettings: this.runtimeSettings }),
+      });
 
       return {
         diagnostic: formatProviderDiagnostic("Copilot", [
           ...(await buildCommandResolutionDiagnosticRows(launch, {
             knownBinaryNames: ["copilot"],
           })),
-          ...(await buildBinaryDiagnosticRows(launch, availability)),
+          ...(await buildBinaryDiagnosticRows(launch, availability, {
+            versionEnv: this.runtimeSettings?.env,
+          })),
         ]),
       };
     } catch (error) {
@@ -261,11 +270,11 @@ export async function writeCopilotProviderMode(
   if (!requestsAllowAll) {
     return { handled: false };
   }
-  await context.connection.setSessionMode({
+  await context.connection.agent.request(methods.agent.session.setMode, {
     sessionId: context.sessionId,
     modeId: COPILOT_AGENT_MODE_ID,
   });
-  const response = await context.connection.setSessionConfigOption({
+  const response = await context.connection.agent.request(methods.agent.session.setConfigOption, {
     sessionId: context.sessionId,
     configId: COPILOT_ALLOW_ALL_CONFIG_ID,
     value: COPILOT_ALLOW_ALL_ON,
@@ -286,7 +295,7 @@ export async function beforeCopilotModeWriter(
   ) {
     return {};
   }
-  const response = await context.connection.setSessionConfigOption({
+  const response = await context.connection.agent.request(methods.agent.session.setConfigOption, {
     sessionId: context.sessionId,
     configId: COPILOT_ALLOW_ALL_CONFIG_ID,
     value: COPILOT_ALLOW_ALL_OFF,

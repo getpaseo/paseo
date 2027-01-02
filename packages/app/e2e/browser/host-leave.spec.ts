@@ -19,7 +19,11 @@ import { connectHostOwner } from "../support/helpers/host-owner";
 import { joinHostWithInviteLink } from "../support/helpers/host-refusal";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { expectAppRoute } from "../support/helpers/route-assertions";
-import { expectNoHostRefusalSheet, openClientHostSettings } from "../support/helpers/settings";
+import {
+  expectNoHostRefusalSheet,
+  expectNoSettingsHost,
+  openHostConnectionPage,
+} from "../support/helpers/settings";
 
 test("a signed-in device leaves a shared host and gives up its access", async ({ page }) => {
   const daemon = await startIsolatedHostDaemon("leave-host");
@@ -32,7 +36,7 @@ test("a signed-in device leaves a shared host and gives up its access", async ({
         await gotoAppShell(page);
         await openSettings(page);
         await joinHostWithInviteLink(page, await owner.inviteMember("Teammate"));
-        await openClientHostSettings(page, daemon.serverId);
+        await openHostConnectionPage(page, daemon.serverId);
         await expectLeaveHostOffered(page);
         expect(await listAccountDevices(daemon, "Teammate")).toHaveLength(1);
       });
@@ -61,9 +65,9 @@ test("a signed-in device leaves a shared host and gives up its access", async ({
         await confirmHostRemoval(page, "Leave host");
       });
 
-      await test.step("lands on the hosts list with its access revoked", async () => {
-        await expectAppRoute(page, buildSettingsSectionRoute("hosts"));
-        await expect(page.getByTestId(`client-host-row-${daemon.serverId}`)).toHaveCount(0);
+      await test.step("lands on Settings with its access revoked", async () => {
+        await expectAppRoute(page, buildSettingsSectionRoute("general"));
+        await expectNoSettingsHost(page, daemon.serverId);
         await expectNoHostRefusalSheet(page);
         await expect(page.getByText("Host not found", { exact: true })).toHaveCount(0);
         await expectRemoveHostNeverShown(page);

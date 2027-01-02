@@ -1,4 +1,5 @@
 import type { TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
+import { withTimeout } from "../utils/promise-timeout.js";
 import type { CaptureTerminalLinesResult } from "./terminal-capture.js";
 import type {
   TerminalActivityListener,
@@ -17,6 +18,10 @@ import type { DaemonTerminalManager } from "./worker-terminal-manager.js";
 // newer Paseo
 // is not driven at all: the service then refuses terminal requests with
 // TerminalWorkerIncompatibleError instead of serving a partial view.
+
+// The daemon is forced to exit 10 s into a shutdown, and a launch may take longer than that. A
+// worker left starting holds no terminals, and exits on its own when no daemon connects to it.
+const STOP_WAITS_FOR_START_MS = 5_000;
 
 export class TerminalWorkerIncompatibleError extends Error {
   readonly code = "terminal_worker_incompatible";
@@ -64,11 +69,20 @@ export interface TerminalWorkerPoolOptions {
   closeAll: () => Promise<void>;
   /** A draining worker's last terminal exited and the pool let it go. */
   onDrained?: (member: TerminalWorkerPoolMember) => void;
+  /** A start asked for by `launchWorker` failed. */
+  onLaunchFailed?: (error: unknown) => void;
 }
 
-export function createTerminalWorkerPool(
-  options: TerminalWorkerPoolOptions,
-): DaemonTerminalManager {
+export interface TerminalWorkerPool extends DaemonTerminalManager {
+  /**
+   * Starts the current worker ahead of the first terminal, unless one is already running. A
+   * terminal created meanwhile waits for this start. Never rejects: a failure goes to
+   * `onLaunchFailed`, and the next terminal creation tries again.
+   */
+  launchWorker(): Promise<void>;
+}
+
+export function createTerminalWorkerPool(options: TerminalWorkerPoolOptions): TerminalWorkerPool {
   let current = options.current;
   const draining = new Set(options.draining);
   const terminalsChangedListeners = new Set<TerminalsChangedListener>();
@@ -165,10 +179,20 @@ export function createTerminalWorkerPool(
     return starting.then((member) => member.manager);
   }
 
+  // Lets a start under way finish before a stop looks at the workers, within what a stop can
+  // afford.
+  async function settleStart(): Promise<void> {
+    if (!starting) return;
+    // Whoever asked for the start hears how it failed.
+    await withTimeout(starting, STOP_WAITS_FOR_START_MS, "Terminal worker is still starting").catch(
+      () => {},
+    );
+  }
+
   function closeTerminals(): Promise<void> {
     closePromise ??= (async () => {
       for (const member of members()) member.stopRecovery();
-      await starting?.catch(() => {});
+      await settleStart();
       await Promise.all(members().map((member) => member.manager.detach()));
       draining.clear();
       await options.closeAll();
@@ -201,17 +225,20 @@ export function createTerminalWorkerPool(
       return manager.createTerminal(createOptions);
     },
 
+    async launchWorker() {
+      // A newer Paseo's worker holds this home: none of ours may start.
+      if (options.incompatible) return;
+      try {
+        await currentManager();
+      } catch (error) {
+        // Shutdown turning a worker away is not a failed start.
+        if (!closePromise && !detached) options.onLaunchFailed?.(error);
+      }
+    },
+
     registerCwdEnv(registration) {
       cwdEnv.set(registration.cwd, registration.env);
       if (current) current.manager.registerCwdEnv(registration);
-    },
-
-    validateTerminalActivityToken(terminalId, token) {
-      for (const member of members()) {
-        const result = member.manager.validateTerminalActivityToken(terminalId, token);
-        if (result !== "unknown") return result;
-      }
-      return "unknown";
     },
 
     getTerminal(id) {
@@ -265,7 +292,7 @@ export function createTerminalWorkerPool(
     async detach(detachOptions) {
       detached = true;
       for (const member of members()) member.stopRecovery();
-      await starting?.catch(() => {});
+      await settleStart();
       await Promise.all(members().map((member) => member.manager.detach(detachOptions)));
     },
 

@@ -28,6 +28,7 @@ import {
   toggleNoProjectGroup,
   type NoProjectWorkspace,
 } from "../support/helpers/no-project";
+import { openNewWorkspaceComposer } from "../support/helpers/new-workspace";
 import { openArchivedFromPhoneMore } from "../support/helpers/phone-sidebar";
 import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { expectAppRoute } from "../support/helpers/route-assertions";
@@ -43,6 +44,8 @@ import {
   filterSidebarByLabel,
   listOfferedSidebarSorts,
   openMobileAgentSidebar,
+  openProjectContextMenu,
+  openWorkspaceContextMenu,
   openWorkspaceFromSidebar,
   pinWorkspaceFromSidebar,
   readSidebarSortValue,
@@ -67,6 +70,13 @@ import {
   unarchiveResultButton,
   type HeldArchiveAnswers,
 } from "../support/helpers/sidebar-archived";
+import {
+  expectInSidebar,
+  expectNotMounted,
+  largeListProjectRow,
+  largeListWorkspaceRow,
+  seedLargeSidebarList,
+} from "../support/helpers/sidebar-large-list";
 import { withCleanups } from "../support/helpers/sidebar-views";
 import {
   expectDirectoryPresence,
@@ -107,7 +117,7 @@ async function visibleBoundingBox(row: Locator) {
   return box;
 }
 
-// dnd-kit swallows clicks for a moment after release, so a drag is not over until one gets through.
+// The web pointer driver suppresses trailing clicks right after release, so a drag is not over until one gets through.
 async function expectClicksDelivered(page: Page): Promise<void> {
   await expect
     .poll(() =>
@@ -650,6 +660,89 @@ async function runCompactGroupOverflowJourney(page: Page): Promise<void> {
       });
     },
     () => cleanups,
+  );
+}
+
+async function runLongListJourney(page: Page): Promise<void> {
+  const list = await seedLargeSidebarList(64);
+  await withCleanups(
+    async () => {
+      const first = list.projects[0]!;
+      const last = list.projects.at(-1)!;
+      const beforeLast = list.projects.at(-2)!;
+      // High enough on the last screen for its menu to open at the pointer.
+      const nearLast = list.projects.at(-6)!;
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+
+      await test.step("only the groups and rows near the visible part of the list are mounted", async () => {
+        await expectInSidebar(page, first);
+        await expectNotMounted(page, last);
+
+        await scrollLiveList(page, "end");
+        await expectInSidebar(page, last);
+        await expectNotMounted(page, first);
+      });
+
+      await test.step("collapsing the sidebar unmounts every row, and reopening returns to the same place", async () => {
+        await page.keyboard.press("ControlOrMeta+b");
+        await expect(page.locator('[data-testid^="sidebar-workspace-row-"]')).toHaveCount(0);
+        await expect(page.locator('[data-testid^="sidebar-project-row-"]')).toHaveCount(0);
+
+        await page.keyboard.press("ControlOrMeta+b");
+        await expectInSidebar(page, last);
+        await expectNotMounted(page, first);
+      });
+
+      await test.step("groups fold, reveal, and reorder at the far end of the list", async () => {
+        await largeListProjectRow(page, last).click();
+        await expect(largeListWorkspaceRow(page, last)).toHaveCount(0);
+        await largeListProjectRow(page, last).click();
+        await expect(largeListWorkspaceRow(page, last)).toBeInViewport();
+
+        const lastRowId = `sidebar-project-row-${projectEquivalenceViewKey(last.projectKey)}`;
+        const beforeLastRowId = `sidebar-project-row-${projectEquivalenceViewKey(beforeLast.projectKey)}`;
+        await quickDragFirstRowAfterSecond(
+          page,
+          `[data-testid="${lastRowId}"], [data-testid="${beforeLastRowId}"]`,
+          [lastRowId, beforeLastRowId],
+        );
+      });
+
+      await test.step("a row's menu renames it, and the open rename outlives scrolling away", async () => {
+        await openWorkspaceContextMenu(page, nearLast.workspaceId);
+        await page.getByRole("menuitem", { name: "Rename workspace" }).click();
+        const titleField = largeListWorkspaceRow(page, nearLast).getByRole("textbox");
+        await titleField.fill("Renamed at the end");
+        await scrollLiveList(page, "top");
+        await expectInSidebar(page, first);
+        await titleField.press("Enter");
+        await scrollLiveList(page, "end");
+        await expect(largeListWorkspaceRow(page, nearLast)).toContainText("Renamed at the end");
+      });
+
+      await test.step("keyboard navigation opens workspaces whose rows are not mounted", async () => {
+        await openWorkspaceFromSidebar(page, beforeLast.workspaceId);
+        await expectNotMounted(page, first);
+        await page.keyboard.press("Alt+BracketRight");
+        await expect(page).toHaveURL(new RegExp(`/workspace/${first.workspaceId}`));
+        await page.keyboard.press("Alt+BracketLeft");
+        await expect(page).toHaveURL(new RegExp(`/workspace/${beforeLast.workspaceId}`));
+      });
+
+      await test.step("a project's menu and its new workspace button work", async () => {
+        await openProjectContextMenu(page, projectEquivalenceViewKey(nearLast.projectKey));
+        await page.getByRole("menuitem", { name: "Open project settings" }).click();
+        await expect(page).toHaveURL(/\/settings\/hosts\/[^/]+\/projects\//);
+        await page.goBack();
+        await scrollLiveList(page, "end");
+        await openNewWorkspaceComposer(page, {
+          projectKey: last.projectKey,
+          projectDisplayName: last.name,
+        });
+      });
+    },
+    () => [() => list.cleanup()],
   );
 }
 
@@ -1685,6 +1778,16 @@ test.describe("Sidebar ordering, drag-reorder, and compact group overflow", () =
     page,
   }) => {
     await runCompactGroupOverflowJourney(page);
+  });
+});
+
+test.describe("Sidebar with a long list", () => {
+  test.describe.configure({ timeout: 180_000 });
+
+  test("mounts only what is near view while folding, dragging, renaming, menus, and keyboard navigation keep working", async ({
+    page,
+  }) => {
+    await runLongListJourney(page);
   });
 });
 

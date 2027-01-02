@@ -4,7 +4,7 @@ import { useCallback, useMemo, useState, type ReactNode, type Ref } from "react"
 import { View, type AccessibilityState, type ViewProps } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AppearanceText as Text } from "@/appearance/text";
-import { DraggableListHandle } from "@/components/draggable-list";
+import { DragHandle } from "@/dnd";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLinkLabel } from "@/components/ui/external-link";
 import { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -13,6 +13,7 @@ import { isDrawnWithin } from "@/components/ui/pointer-target";
 import { PressRow } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { useRowCornerStyle } from "./row-corners";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
 import { useRowHeaderMenu, type SettingsRowHeaderMenu } from "./row-header-menu";
 import { SettingsRowTitle } from "./row-label";
@@ -29,7 +30,7 @@ const hoveredIconColorMapping = (theme: Theme) => ({ color: theme.colors.foregro
  */
 export type SettingsRowHintStatus = "busy" | "error" | "pending";
 
-/** The grip a row of a `DraggableList` is dragged by. It shows when the row's ⋮ does. */
+/** The grip a row of a `SortableList` is dragged by. It shows when the row's ⋮ does. */
 export interface SettingsRowHandle {
   /** Names the grip for assistive tech. */
   label: string;
@@ -130,10 +131,9 @@ export function SettingsRowHeader({
     () => [styles.chevron, expanded && styles.chevronExpanded],
     [expanded],
   );
-  // A hint can be a sentence, and a one-line label has to be cut somewhere, so those rows give the
-  // room to the label column and cap the summary. A label alone otherwise keeps its one-line width
-  // and the summary truncates in what is left.
-  const labelTakesRoom = Boolean(hint || hintStatus) || oneLine;
+  const cornerStyle = useRowCornerStyle({ rowsBelow: expanded });
+  const pressTargetStyle = useMemo(() => [styles.pressTarget, cornerStyle], [cornerStyle]);
+  const labelTakesRoom = labelNeedsRoom({ hint, hintStatus, oneLine, summary, trailing });
   const showsChevron = !external && !disabled;
   const contentStyle = labelTakesRoom ? styles.contentRow : styles.labelContent;
   const controlSlot = useMemo(
@@ -161,7 +161,7 @@ export function SettingsRowHeader({
       accessibilityState={selection.accessibilityState}
       disabled={disabled}
       onPress={onPress}
-      pressTargetStyle={styles.pressTarget}
+      pressTargetStyle={pressTargetStyle}
       highlightStyle={styles.pressed}
       contentStyle={contentStyle}
       actions={
@@ -217,6 +217,25 @@ export function SettingsRowHeader({
   );
 }
 
+/**
+ * A hint can be a sentence, and a one-line label has to be cut somewhere, so those rows give the
+ * room to the label column and cap the summary. So does a row with nothing beside the label. A label
+ * beside a summary keeps its one-line width and the summary truncates in what is left.
+ */
+function labelNeedsRoom({
+  hint,
+  hintStatus,
+  oneLine,
+  summary,
+  trailing,
+}: Pick<
+  SettingsRowHeaderProps,
+  "hint" | "hintStatus" | "oneLine" | "summary" | "trailing"
+>): boolean {
+  if (hint || hintStatus || oneLine) return true;
+  return !summary && !trailing;
+}
+
 /** Whether the row is pointed at or dragged, and the handlers that track the pointer. */
 export function useRowPointer(dragging = false) {
   const [pointerOver, setPointerOver] = useState(false);
@@ -238,9 +257,9 @@ function RowGrip({ handle, shown }: { handle: SettingsRowHandle | undefined; sho
   const style = useMemo(() => [styles.grip, !shown && styles.gripHidden], [shown]);
   if (!handle) return null;
   return (
-    <DraggableListHandle accessibilityLabel={handle.label} style={style} testID={handle.testID}>
+    <DragHandle accessibilityLabel={handle.label} style={style} testID={handle.testID}>
       <ThemedGripVertical size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
-    </DraggableListHandle>
+    </DragHandle>
   );
 }
 
@@ -305,7 +324,7 @@ function RowTrailing({
   );
 }
 
-/** The line under the label. A hint with a status is always one line. */
+/** The line under the label. A hint with a status is always one line here; see `RowHintLine`. */
 function RowHint({
   hint,
   status,
@@ -328,14 +347,15 @@ function RowHint({
 
 /**
  * The hint with its status mark. The line keeps the hint's own height in every status, so a row
- * does not move when its value arrives or its work starts. A long error is cut to the line; the
- * row's detail says it in full.
+ * does not move when its value arrives or its work starts. A long hint is cut to the line when the
+ * row's detail says it in full; a row with no detail behind it `wraps` instead.
  */
 export function RowHintLine({
   hint,
   status,
   hintStyle,
   flush = false,
+  wraps = false,
 }: {
   hint: string | undefined;
   /** Absent for a line with no mark. */
@@ -343,6 +363,8 @@ export function RowHintLine({
   hintStyle: SettingsRowLayout["hint"];
   /** Drops the space above the line, for a container that spaces its own lines. */
   flush?: boolean;
+  /** Shows the whole hint on as many lines as it needs, with the mark on the first. */
+  wraps?: boolean;
 }) {
   const textStyle = useMemo(
     () => [hintStyle, styles.hintText, status === "error" && styles.hintError],
@@ -360,11 +382,16 @@ export function RowHintLine({
   }
   return (
     <View style={lineStyle}>
-      {status === "busy" ? (
-        <ThemedLoadingSpinner size={14} uniProps={mutedIconColorMapping} />
+      {status ? (
+        <View style={styles.hintMark}>
+          {status === "busy" ? (
+            <ThemedLoadingSpinner size={14} uniProps={mutedIconColorMapping} />
+          ) : (
+            <View style={styles.errorDot} testID="settings-row-error-dot" />
+          )}
+        </View>
       ) : null}
-      {status === "error" ? <View style={styles.errorDot} testID="settings-row-error-dot" /> : null}
-      <Text style={textStyle} numberOfLines={1}>
+      <Text style={textStyle} numberOfLines={wraps ? undefined : 1}>
         {hint}
       </Text>
     </View>
@@ -377,7 +404,9 @@ function HintPlaceholder() {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // At least the add row's slot, so a smaller icon centers above its plus and labels share an edge.
   leading: {
+    minWidth: ICON_SIZE.lg,
     flexShrink: 0,
     marginRight: theme.spacing[3],
     alignItems: "center",
@@ -461,9 +490,18 @@ const styles = StyleSheet.create((theme) => ({
   },
   hintLine: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     gap: theme.spacing[1.5],
     marginTop: theme.spacing[1],
+  },
+  // About one line of hint text tall, so the mark centers on the first line when the hint wraps.
+  // The negative margin takes that height out of the row: the text alone sizes the line, in any
+  // font.
+  hintMark: {
+    height: Math.round(theme.fontSize.sm * 1.2),
+    marginBottom: -Math.round(theme.fontSize.sm * 1.2),
+    justifyContent: "center",
+    flexShrink: 0,
   },
   hintLineFlush: {
     marginTop: 0,

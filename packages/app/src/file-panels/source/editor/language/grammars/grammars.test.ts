@@ -7,7 +7,7 @@ import {
 } from "@getpaseo/highlight/themes";
 import { describe, expect, it, vi } from "vitest";
 import { createCodeMirrorHighlightStyle } from "../../highlight-style";
-import { getLanguageForFile } from "..";
+import { getLanguageForFile } from "../index.web";
 
 // The editor's own style, with each role's name standing in for its color.
 const roleColors = Object.fromEntries(

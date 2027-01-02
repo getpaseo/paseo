@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { type AcpSessionObserverEvent, runAcpProvider } from "@getpaseo/plugin/server/acp";
-import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderConnection,
+  ProviderEvent,
+  ProviderPersistence,
+} from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { antigravityLoadReplayEndsAtResponse, createAntigravityProvider } from "./provider.js";
 import { createAntigravitySubagentObserver, resolveAntigravityAppDataDir } from "./subagents.js";
@@ -12,7 +16,10 @@ import {
   invokeSubagentRecords,
   killSubagentRecords,
   lateNestedChildOfKilledOwner,
+  pendingReadFileRecord,
+  QUOTA_EXHAUSTED_ERROR,
   SAME_POLL_REPLY,
+  subagentErrorNoticeRecord,
   writeKilledOwnerHistory,
   writeTranscript,
 } from "./test/transcript-fixtures.js";
@@ -386,7 +393,7 @@ it("publishes Antigravity skills separately from built-in commands", async () =>
         send({ method: "session/update", params: { sessionId: "native", update: {
           sessionUpdate: "available_commands_update",
           availableCommands: ["goal", "compact", "schedule", "browser", "plan", "grill-me",
-            "teamwork", "learn", "boost", "agy-customizations", "antigravity-guide", "diagnose"]
+            "teamwork", "learn", "boost", "usage", "agy-customizations", "antigravity-guide", "diagnose"]
             .map(name => ({ name, description: name })),
         } } });
       }
@@ -427,6 +434,7 @@ it("publishes Antigravity skills separately from built-in commands", async () =>
           "teamwork",
           "learn",
           "boost",
+          "usage",
         ].map((name) => ({ name, description: name, kind: "command" })),
         ...["agy-customizations", "antigravity-guide", "diagnose"].map((name) => ({
           name,
@@ -439,36 +447,70 @@ it("publishes Antigravity skills separately from built-in commands", async () =>
   }
 });
 
-it.each([true, false])(
-  "loads a saved stream-JSON session with ACP system prompt support %s",
-  async (supportsSystemPrompt) => {
-    const { directory, launch } = await launchAgent(`
-      if (process.argv.includes("--version")) {
-        console.log("1.5.18");
-        process.exit(0);
-      }
-      const { appendFileSync } = require("node:fs");
-      const { createInterface } = require("node:readline");
-      const configOptions = [
-        { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon",
-          options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "gemini-3.8-flash", name: "Gemini 3.8 Flash" }, { value: "gemini-4-neon-high", name: "Gemini 4 Neon High" }] },
-        { id: "thought_level", name: "Thinking", category: "thought_level", type: "select", currentValue: "low",
-          options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
-        { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "accept-edits",
-          options: [{ value: "default", name: "Default" }, { value: "accept-edits", name: "Accept edits" }] },
-      ];
-      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
-      createInterface({ input: process.stdin }).on("line", (line) => {
-        appendFileSync(process.env.CAPTURE, line + "\\n");
-        const { id, method, params } = JSON.parse(line);
-        switch (method) {
-          case "initialize":
-            send({ id, result: { protocolVersion: 1, agentCapabilities: {
-              loadSession: true,
-              _meta: { antigravity: { systemPrompt: { append: ${supportsSystemPrompt} } } },
-            } } });
-            break;
-          case "session/load":
+interface CapturedAcpRequest {
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+async function capturedAcpRequests(
+  capture: string,
+  startLine: number,
+): Promise<CapturedAcpRequest[]> {
+  const text = await readFile(capture, "utf8");
+  return text
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .slice(startLine)
+    .map((line) => JSON.parse(line) as CapturedAcpRequest);
+}
+
+const antigravitySessionAcpScript = ({
+  supportsSystemPrompt,
+  replaySavedHistory = false,
+}: {
+  supportsSystemPrompt: boolean;
+  replaySavedHistory?: boolean;
+}) => `
+  if (process.argv.includes("--version")) {
+    console.log("1.5.18");
+    process.exit(0);
+  }
+  const { appendFileSync } = require("node:fs");
+  const { createInterface } = require("node:readline");
+  const configOptions = [
+    { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon",
+      options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "gemini-3.8-flash", name: "Gemini 3.8 Flash" }, { value: "gemini-4-neon-high", name: "Gemini 4 Neon High" }] },
+    { id: "thought_level", name: "Thinking", category: "thought_level", type: "select", currentValue: "low",
+      options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+    { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "accept-edits",
+      options: [{ value: "default", name: "Default" }, { value: "accept-edits", name: "Accept edits" }] },
+  ];
+  const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+  createInterface({ input: process.stdin }).on("line", (line) => {
+    appendFileSync(process.env.CAPTURE, line + "\\n");
+    const { id, method, params } = JSON.parse(line);
+    switch (method) {
+      case "initialize":
+        send({ id, result: { protocolVersion: 1, agentCapabilities: {
+          loadSession: true,
+          _meta: { antigravity: { systemPrompt: { append: ${supportsSystemPrompt} } } },
+        } } });
+        break;
+      case "session/new":
+        if (process.env.FAIL_NEW === "1") {
+          send({ id, error: { code: -32000, message: "new failed" } });
+        } else {
+          send({ id, result: { sessionId: "created-conversation", configOptions } });
+          send({ method: "session/update", params: { sessionId: "created-conversation", update: {
+            sessionUpdate: "available_commands_update", availableCommands: [] } } });
+        }
+        break;
+      case "session/load":
+        if (params.sessionId === "fail-load") {
+          send({ id, error: { code: -32000, message: "load failed" } });
+        } else {
+          if (${replaySavedHistory}) {
             send({ method: "session/update", params: { sessionId: params.sessionId, update: {
               sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Saved reply" },
             } } });
@@ -476,18 +518,31 @@ it.each([true, false])(
               sessionUpdate: "tool_call", toolCallId: "write", name: "write_file", title: "File notes.txt",
               status: "completed", kind: "edit", rawInput: { Path: "/repo/notes.txt", Content: "hello" },
             } } });
-            send({ id, result: { configOptions } });
-            break;
-          case "session/set_config_option":
-            configOptions.find(option => option.id === params.configId).currentValue = params.value;
-            send({ id, result: { configOptions } });
-            break;
-          case "session/close":
-            send({ id, result: {} });
-            break;
+          }
+          send({ id, result: { configOptions } });
+          if (!${replaySavedHistory}) {
+            send({ method: "session/update", params: { sessionId: params.sessionId, update: {
+              sessionUpdate: "available_commands_update", availableCommands: [] } } });
+          }
         }
-      });
-    `);
+        break;
+      case "session/set_config_option":
+        configOptions.find(option => option.id === params.configId).currentValue = params.value;
+        send({ id, result: { configOptions } });
+        break;
+      case "session/close":
+        send({ id, result: {} });
+        break;
+    }
+  });
+`;
+
+it.each([true, false])(
+  "loads a saved stream-JSON session with ACP system prompt support %s",
+  async (supportsSystemPrompt) => {
+    const { directory, launch } = await launchAgent(
+      antigravitySessionAcpScript({ supportsSystemPrompt, replaySavedHistory: true }),
+    );
     const provider = createAntigravityProvider();
     expect(await provider.status!({ launch })).toMatchObject({ available: true });
     const connection = await provider.connect({
@@ -585,16 +640,192 @@ it.each([true, false])(
       });
       const load = requests.find((request) => request.method === "session/load");
       expect(load.params.sessionId).toBe("saved-conversation");
-      expect(load.params._meta).toEqual(
-        supportsSystemPrompt
-          ? { antigravity: { systemPrompt: { append: "A test system instruction" } } }
-          : undefined,
-      );
+      expect(load.params._meta).toBeUndefined();
     } finally {
       await connection.close();
     }
   },
 );
+
+async function openAntigravitySession(
+  connection: ProviderConnection,
+  events: ProviderEvent[],
+  capture: string,
+  input: {
+    sessionId: string;
+    cwd: string;
+    env?: Record<string, string>;
+    systemPrompt?: string;
+    persistence?: ProviderPersistence;
+  },
+): Promise<{ requests: CapturedAcpRequest[]; settled: ProviderEvent }> {
+  const before = (await capturedAcpRequests(capture, 0)).length;
+  events.length = 0;
+  await connection.send({
+    type: "session.open",
+    requestId: `open-${input.sessionId}`,
+    sessionId: input.sessionId,
+    history: "skip",
+    ...(input.persistence ? { persistence: input.persistence } : {}),
+    config: {
+      cwd: input.cwd,
+      env: input.env ?? {},
+      mcpServers: {},
+      settings: {},
+      persist: true,
+      ...(input.systemPrompt !== undefined ? { systemPrompt: input.systemPrompt } : {}),
+    },
+  });
+  await expect.poll(() => events.find(isSettledEvent), { timeout: 3_000 }).toBeDefined();
+  const settled = events.find(isSettledEvent);
+  if (!settled) throw new Error("ACP session open did not settle");
+  const requests = (await capturedAcpRequests(capture, before)).filter(
+    (captured) => captured.method === "session/new" || captured.method === "session/load",
+  );
+  if (requests.length === 0) throw new Error("ACP session open request was not captured");
+  return { requests, settled };
+}
+
+function onlyOpenRequest(requests: readonly CapturedAcpRequest[]): CapturedAcpRequest {
+  expect(requests).toHaveLength(1);
+  const request = requests[0];
+  if (!request) throw new Error("Expected a single ACP session open request");
+  return request;
+}
+
+it("appends the system prompt only when ACP dispatches session/new", async () => {
+  const { directory, launch } = await launchAgent(
+    antigravitySessionAcpScript({ supportsSystemPrompt: true }),
+  );
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["session.configure", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    const created = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "created",
+      cwd: directory,
+      systemPrompt: "ALPHA",
+    });
+    const createdRequest = onlyOpenRequest(created.requests);
+    expect(createdRequest.method).toBe("session/new");
+    expect(createdRequest.params?._meta).toEqual({
+      antigravity: { systemPrompt: { append: "ALPHA" } },
+    });
+    expect(created.settled).toMatchObject({ type: "session.ready" });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "session.opened",
+        persistence: { version: 1, data: { sessionId: "created-conversation" } },
+      }),
+    );
+
+    const reopenSame = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "reopen-same",
+      cwd: directory,
+      systemPrompt: "ALPHA",
+      persistence: { version: 1, data: { sessionId: "created-conversation" } },
+    });
+    const reopenRequest = onlyOpenRequest(reopenSame.requests);
+    expect(reopenRequest.method).toBe("session/load");
+    expect(reopenRequest.params?.sessionId).toBe("created-conversation");
+    expect(reopenRequest.params?.cwd).toBe(directory);
+    expect(reopenRequest.params?._meta).toBeUndefined();
+
+    const futureVersion = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "future-version",
+      cwd: directory,
+      systemPrompt: "ALPHA",
+      persistence: { version: 2, data: { sessionId: "saved" } },
+    });
+    expect(onlyOpenRequest(futureVersion.requests).method).toBe("session/load");
+    expect(onlyOpenRequest(futureVersion.requests).params?._meta).toBeUndefined();
+
+    const emptyPrompt = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "empty-prompt",
+      cwd: directory,
+      systemPrompt: "",
+    });
+    expect(onlyOpenRequest(emptyPrompt.requests).method).toBe("session/new");
+    expect(onlyOpenRequest(emptyPrompt.requests).params?._meta).toBeUndefined();
+
+    const whitespacePrompt = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "whitespace-prompt",
+      cwd: directory,
+      systemPrompt: "   \n\t  ",
+    });
+    expect(onlyOpenRequest(whitespacePrompt.requests).method).toBe("session/new");
+    expect(onlyOpenRequest(whitespacePrompt.requests).params?._meta).toBeUndefined();
+
+    const missingPrompt = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "missing-prompt",
+      cwd: directory,
+    });
+    expect(onlyOpenRequest(missingPrompt.requests).method).toBe("session/new");
+    expect(onlyOpenRequest(missingPrompt.requests).params?._meta).toBeUndefined();
+
+    const failedNew = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "failed-new",
+      cwd: directory,
+      env: { FAIL_NEW: "1" },
+      systemPrompt: "ALPHA",
+    });
+    expect(failedNew.requests.map((request) => request.method)).toEqual(["session/new"]);
+    expect(failedNew.settled).toMatchObject({ type: "request.failed" });
+    expect(events.some((event) => event.type === "session.opened")).toBe(false);
+
+    const failedLoad = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "failed-load",
+      cwd: directory,
+      systemPrompt: "ALPHA",
+      persistence: { version: 1, data: { sessionId: "fail-load" } },
+    });
+    expect(failedLoad.requests.map((request) => request.method)).toEqual(["session/load"]);
+    expect(failedLoad.settled).toMatchObject({ type: "request.failed" });
+    expect(events.some((event) => event.type === "session.opened")).toBe(false);
+
+    const coldRecovery = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "cold-recovery",
+      cwd: directory,
+      systemPrompt: "ALPHA",
+    });
+    const coldRecoveryRequest = onlyOpenRequest(coldRecovery.requests);
+    expect(coldRecoveryRequest.method).toBe("session/new");
+    expect(coldRecoveryRequest.params?._meta).toEqual({
+      antigravity: { systemPrompt: { append: "ALPHA" } },
+    });
+    expect(coldRecovery.settled).toMatchObject({ type: "session.ready" });
+  } finally {
+    await connection.close();
+  }
+});
+
+it("does not append the system prompt when the agent lacks the append capability", async () => {
+  const { directory, launch } = await launchAgent(
+    antigravitySessionAcpScript({ supportsSystemPrompt: false }),
+  );
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["session.configure", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    const created = await openAntigravitySession(connection, events, launch.env.CAPTURE, {
+      sessionId: "created",
+      cwd: directory,
+      systemPrompt: "ALPHA",
+    });
+    expect(onlyOpenRequest(created.requests).method).toBe("session/new");
+    expect(onlyOpenRequest(created.requests).params?._meta).toBeUndefined();
+  } finally {
+    await connection.close();
+  }
+});
 
 const completedToolCalls = [
   {
@@ -939,7 +1170,8 @@ describe("installation", () => {
     `);
     const installation = createAntigravityProvider().installation!;
     expect(installation.installUrl).toBe("https://antigravity.google/docs/getting-started?tab=cli");
-    expect(installation.update).toBeUndefined();
+    expect(typeof installation.checkForUpdates).toBe("function");
+    expect(typeof installation.update).toBe("function");
     await expect(
       installation.inspect!({ launch: { ...launch, resolved: true }, signal }),
     ).resolves.toEqual({
@@ -6087,6 +6319,369 @@ describe("subagents", () => {
       await harness.observer.onClose?.();
     }
     expect(openedSessionIds(harness.events)).toEqual(["owner-a"]);
+  });
+
+  it("fails a running subagent when Antigravity reports it through a parent error notice", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "quota-child", [pendingReadFileRecord(0)]);
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [
+          ...invokeSubagentRecords(0, "quota-child"),
+          subagentErrorNoticeRecord(2, "quota-child", QUOTA_EXHAUSTED_ERROR),
+        ],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect
+        .poll(() => harness.events.find(turnEvent("quota-child", "failed", "quota-child:turn:1")))
+        .toEqual({
+          type: "session.turn",
+          sessionId: "quota-child",
+          turnId: "quota-child:turn:1",
+          state: "failed",
+          error: { message: QUOTA_EXHAUSTED_ERROR },
+        });
+      const failedToolCall = harness.events.find(
+        (event) =>
+          event.type === "timeline.item" &&
+          event.sessionId === "quota-child" &&
+          event.item.type === "tool_call" &&
+          event.item.callId === "quota-child:call:0:0" &&
+          event.item.status === "failed",
+      );
+      expect(failedToolCall).toMatchObject({
+        type: "timeline.item",
+        item: { status: "failed", error: { message: QUOTA_EXHAUSTED_ERROR } },
+      });
+      expect(harness.events.some(turnEvent("quota-child", "completed"))).toBe(false);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
+  it("replays quota-failed subagents as failed instead of completed", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", [
+      ...invokeSubagentRecords(0, "quota-child"),
+      ...invokeSubagentRecords(2, "unstarted-child"),
+      ...invokeSubagentRecords(4, "fallback-child"),
+      subagentErrorNoticeRecord(6, "quota-child", QUOTA_EXHAUSTED_ERROR),
+      subagentErrorNoticeRecord(7, "unstarted-child", QUOTA_EXHAUSTED_ERROR, {
+        label: "Frontend Auditor (research)",
+      }),
+      subagentErrorNoticeRecord(8, "fallback-child", "   ", { label: "" }),
+    ]);
+    await writeTranscript(appDataDir, "quota-child", [pendingReadFileRecord(0)]);
+    const harness = observeSubagents({ appDataDir, history: "replay" });
+    try {
+      await harness.observer.onReady?.();
+      expect(harness.events.find(turnEvent("quota-child", "failed", "quota-child:turn:1"))).toEqual(
+        {
+          type: "session.turn",
+          sessionId: "quota-child",
+          turnId: "quota-child:turn:1",
+          state: "failed",
+          error: { message: QUOTA_EXHAUSTED_ERROR },
+        },
+      );
+      expect(
+        harness.events.find(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.sessionId === "quota-child" &&
+            event.item.type === "tool_call" &&
+            event.item.callId === "quota-child:call:0:0" &&
+            event.item.status === "failed",
+        ),
+      ).toMatchObject({
+        type: "timeline.item",
+        item: { status: "failed", error: { message: QUOTA_EXHAUSTED_ERROR } },
+      });
+      expect(
+        harness.events.find(turnEvent("unstarted-child", "failed", "unstarted-child:turn:1")),
+      ).toEqual({
+        type: "session.turn",
+        sessionId: "unstarted-child",
+        turnId: "unstarted-child:turn:1",
+        state: "failed",
+        error: { message: QUOTA_EXHAUSTED_ERROR },
+      });
+      expect(
+        harness.events.find(turnEvent("fallback-child", "failed", "fallback-child:turn:1")),
+      ).toEqual({
+        type: "session.turn",
+        sessionId: "fallback-child",
+        turnId: "fallback-child:turn:1",
+        state: "failed",
+        error: { message: "Subagent encountered an error" },
+      });
+      expect(harness.events.some(turnEvent("quota-child", "completed"))).toBe(false);
+      expect(harness.events.some(turnEvent("unstarted-child", "completed"))).toBe(false);
+      expect(harness.events.some(turnEvent("fallback-child", "completed"))).toBe(false);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
+  it("fails the prior turn on a parent error notice before starting a later follow-up turn", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", [
+      ...invokeSubagentRecords(0, "retry-quota-child"),
+      subagentErrorNoticeRecord(2, "retry-quota-child", QUOTA_EXHAUSTED_ERROR),
+      {
+        step_index: 3,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:03Z sender=system content=Subagent retry-quota-child has gone idle.\n</SYSTEM_MESSAGE>",
+      },
+    ]);
+    await writeTranscript(appDataDir, "retry-quota-child", [
+      pendingReadFileRecord(0, "/before-quota.txt"),
+      {
+        step_index: 1,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:02Z sender=agy-root content=Try again after quota reset\n</SYSTEM_MESSAGE>",
+      },
+      {
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Recovered reply",
+      },
+    ]);
+    const harness = observeSubagents({ appDataDir, history: "replay" });
+    try {
+      await harness.observer.onReady?.();
+      const childTurns = harness.events.filter(
+        (event): event is Extract<AcpSessionObserverEvent, { type: "session.turn" }> =>
+          event.type === "session.turn" && event.sessionId === "retry-quota-child",
+      );
+      expect(childTurns).toEqual([
+        {
+          type: "session.turn",
+          sessionId: "retry-quota-child",
+          turnId: "retry-quota-child:turn:1",
+          state: "started",
+        },
+        {
+          type: "session.turn",
+          sessionId: "retry-quota-child",
+          turnId: "retry-quota-child:turn:1",
+          state: "failed",
+          error: { message: QUOTA_EXHAUSTED_ERROR },
+        },
+        {
+          type: "session.turn",
+          sessionId: "retry-quota-child",
+          turnId: "retry-quota-child:turn:2",
+          state: "started",
+        },
+        {
+          type: "session.turn",
+          sessionId: "retry-quota-child",
+          turnId: "retry-quota-child:turn:2",
+          state: "completed",
+        },
+      ]);
+      expect(
+        harness.events.find(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.sessionId === "retry-quota-child" &&
+            event.item.type === "tool_call" &&
+            event.item.callId === "retry-quota-child:call:0:0" &&
+            event.item.status === "failed",
+        ),
+      ).toMatchObject({
+        type: "timeline.item",
+        item: { status: "failed", error: { message: QUOTA_EXHAUSTED_ERROR } },
+      });
+      expect(
+        harness.events.some(timelineAssistantText("retry-quota-child", "Recovered reply")),
+      ).toBe(true);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
+  it("does not let a delayed error notice fail a newer running turn", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "stale-notice-child", [
+      { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Turn 1 reply" },
+      {
+        step_index: 1,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:02Z sender=agy-root content=Start turn 2\n</SYSTEM_MESSAGE>",
+      },
+    ]);
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        invokeSubagentRecords(0, "stale-notice-child"),
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect
+        .poll(() => harness.events.some(userMessageText("stale-notice-child", "Start turn 2")))
+        .toBe(true);
+
+      // Buffer a later follow-up in the child before the delayed Turn 1 error notice arrives.
+      await writeTranscript(
+        appDataDir,
+        "stale-notice-child",
+        [
+          {
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:03Z sender=agy-root content=Extra follow-up\n</SYSTEM_MESSAGE>",
+          },
+          { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "Turn 2 reply" },
+        ],
+        "append",
+      );
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [
+          subagentErrorNoticeRecord(2, "stale-notice-child", "stale quota error", {
+            label: "Worker",
+          }),
+          {
+            step_index: 3,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:04Z sender=system content=Subagent stale-notice-child has gone idle.\n</SYSTEM_MESSAGE>",
+          },
+        ],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-2", state: "completed" });
+      await expect
+        .poll(() =>
+          harness.events.some(
+            turnEvent("stale-notice-child", "completed", "stale-notice-child:turn:1"),
+          ),
+        )
+        .toBe(true);
+      await expect
+        .poll(() =>
+          harness.events.some(timelineAssistantText("stale-notice-child", "Turn 2 reply")),
+        )
+        .toBe(true);
+      expect(harness.events.some(turnEvent("stale-notice-child", "failed"))).toBe(false);
+      expect(
+        harness.events.some(
+          turnEvent("stale-notice-child", "started", "stale-notice-child:turn:2"),
+        ),
+      ).toBe(false);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
+  it("does not falsely fail running, completed, or canceled subagents on unrelated or quoted notices", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "normal-child", [
+      { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Working..." },
+    ]);
+    await writeTranscript(appDataDir, "canceled-child", [
+      { step_index: 0, type: "PLANNER_RESPONSE", status: "CANCELED", thinking: "Interrupted" },
+    ]);
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [
+          ...invokeSubagentRecords(0, "normal-child"),
+          ...invokeSubagentRecords(2, "canceled-child"),
+          {
+            step_index: 4,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system content=Subagent normal-child is still processing.\n</SYSTEM_MESSAGE>",
+          },
+          subagentErrorNoticeRecord(5, "normal-child", "quoted error", {
+            sender: "agy-root",
+            label: "Worker",
+          }),
+          subagentErrorNoticeRecord(6, "other-child", "unrelated child error", {
+            label: "Worker",
+          }),
+          subagentErrorNoticeRecord(7, "canceled-child", "late error after cancel", {
+            timestamp: "2026-12-04T05:00:02Z",
+            label: "Worker",
+          }),
+        ],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect
+        .poll(() =>
+          harness.events.find(turnEvent("canceled-child", "canceled", "canceled-child:turn:1")),
+        )
+        .toBeDefined();
+      await expect
+        .poll(() => harness.events.some(timelineAssistantText("normal-child", "Working...")))
+        .toBe(true);
+      expect(harness.events.some(turnEvent("normal-child", "failed"))).toBe(false);
+      expect(harness.events.some(turnEvent("canceled-child", "failed"))).toBe(false);
+
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [
+          {
+            step_index: 8,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:03Z sender=system content=Subagent normal-child has gone idle.\n</SYSTEM_MESSAGE>",
+          },
+        ],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-2", state: "completed" });
+      await expect
+        .poll(() =>
+          harness.events.find(turnEvent("normal-child", "completed", "normal-child:turn:1")),
+        )
+        .toBeDefined();
+      expect(harness.events.some(turnEvent("normal-child", "failed"))).toBe(false);
+    } finally {
+      await harness.observer.onClose?.();
+    }
   });
 
   it("does not wake a historical child whose ancestor was already killed", async () => {

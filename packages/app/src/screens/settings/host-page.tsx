@@ -62,6 +62,7 @@ import { ICON_SIZE } from "@/styles/theme";
 import type { Theme } from "@/styles/theme";
 import { useProviderIcon } from "@/components/provider-icons";
 import { HostAgentToolsRow } from "./agent-tools-row";
+import { HostDefaultSystemPromptRow } from "./default-system-prompt-row";
 import { RestartRecoveryRow } from "./restart-recovery-card";
 import { IdleRuntimeCleanupRow } from "./idle-runtime-cleanup-card";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
@@ -164,7 +165,8 @@ function HostNotFound() {
   );
 }
 
-function HostStatusBadges({ serverId }: { serverId: string }) {
+/** How the daemon is reached and which version it runs, for the Daemon page's title. */
+export function HostStatusBadges({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const { theme } = useUnistyles();
   const snapshot = useHostRuntimeSnapshot(serverId);
@@ -268,30 +270,30 @@ export function HostConnectionError({
   const alertState = resolveHostConnectionAlert(snapshot, Boolean(fallback));
   if (alertState.kind === "refusal") {
     return (
-      <View style={styles.connectionError}>
+      <SettingsSection>
         <HostRefusalAlert
           serverId={serverId}
           hostName={hostName}
           rejection={alertState.rejection}
           testID="host-connection-error"
         />
-      </View>
+      </SettingsSection>
     );
   }
   if (alertState.kind === "error") {
     return (
-      <View style={styles.connectionError}>
+      <SettingsSection>
         <InlineAlert
           size="sm"
           variant="error"
           title={alertState.message}
           testID="host-connection-error"
         />
-      </View>
+      </SettingsSection>
     );
   }
   if (alertState.kind === "fallback") {
-    return <View style={styles.connectionError}>{fallback}</View>;
+    return <SettingsSection>{fallback}</SettingsSection>;
   }
   return null;
 }
@@ -361,6 +363,8 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config } = useDaemonConfig(serverId);
   const hasConfig = Boolean(config);
+  // COMPAT(defaultSystemPrompt): added in v0.23.0, remove gate after 2027-06-28.
+  const supportsDefaultSystemPrompt = useHostFeature(serverId, "defaultSystemPrompt");
 
   if (!host) {
     return <HostNotFound />;
@@ -373,6 +377,9 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
         <>
           <SettingsSection title={t("settings.host.tools.instructionsTitle")}>
             <SettingsCard>
+              {supportsDefaultSystemPrompt ? (
+                <HostDefaultSystemPromptRow serverId={serverId} />
+              ) : null}
               <AppendSystemPromptRow serverId={serverId} />
             </SettingsCard>
           </SettingsSection>
@@ -500,7 +507,6 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <HostStatusBadges serverId={serverId} />
       <HostOfflineConnectionBanner serverId={serverId} showFallback={!isConnected} />
 
       {isLocalDaemon ? <LocalDaemonSection /> : null}
@@ -885,42 +891,6 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
           disabled={!isConnected}
           accessibilityLabel={t("settings.host.workspaces.archiveAfterMerge.label")}
           testID="host-page-auto-archive-merged-workspaces-switch"
-        />
-      </SettingsRow>
-    </SettingsCard>
-  );
-}
-
-function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
-  const isConnected = useHostRuntimeIsConnected(serverId);
-  const { config, patchConfig } = useDaemonConfig(serverId);
-
-  const handleValueChange = useCallback(
-    (next: boolean) => {
-      void patchConfig({ enableTerminalAgentHooks: next }).catch((error) => {
-        console.error("[HostPage] Failed to update terminal agent hooks", error);
-        Alert.alert(
-          "Unable to update terminal agent hooks",
-          error instanceof Error ? error.message : String(error),
-        );
-      });
-    },
-    [patchConfig],
-  );
-
-  return (
-    <SettingsCard testID="host-page-terminal-agent-hooks-card">
-      <SettingsRow
-        label={t("settings.host.terminalAgents.hooks.label")}
-        hint={t("settings.host.terminalAgents.hooks.description")}
-      >
-        <Switch
-          value={config?.enableTerminalAgentHooks === true}
-          onValueChange={handleValueChange}
-          disabled={!isConnected}
-          accessibilityLabel={t("settings.host.terminalAgents.hooks.label")}
-          testID="host-page-terminal-agent-hooks-switch"
         />
       </SettingsRow>
     </SettingsCard>
@@ -1398,7 +1368,6 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
 }
 
 export function HostTerminalsPage({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
   const host = useHostProfile(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config } = useDaemonConfig(serverId);
@@ -1411,11 +1380,6 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
   return (
     <View>
       <HostOfflineConnectionBanner serverId={serverId} showFallback={!isConnected && hasConfig} />
-      {isConnected || hasConfig ? (
-        <SettingsSection title={t("settings.host.terminalAgents.title")}>
-          <EnableTerminalAgentHooksCard serverId={serverId} />
-        </SettingsSection>
-      ) : null}
       <TerminalProfilesSection serverId={serverId} />
     </View>
   );
@@ -1453,7 +1417,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1],
     flexWrap: "wrap",
-    marginBottom: theme.spacing[6],
   },
   statusDot: {
     width: 6,
@@ -1477,9 +1440,6 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foregroundMuted,
     flexShrink: 1,
-  },
-  connectionError: {
-    marginBottom: theme.spacing[6],
   },
   appendPromptActions: {
     flexDirection: "row",

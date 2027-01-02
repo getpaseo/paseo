@@ -74,6 +74,21 @@ export async function focusWorkspaceRowWithKeyboard(
   await expect(row).toBeFocused();
 }
 
+/** Brings `row` on screen, moving through the list if the row is too far from view to be in the page. */
+export async function scrollSidebarTo(page: Page, row: Locator): Promise<void> {
+  const list = page.getByTestId("sidebar-project-workspace-list-scroll");
+  await expect(async () => {
+    if ((await row.count()) === 0) {
+      await list.evaluate((element) => {
+        const atEnd = element.scrollTop + element.clientHeight >= element.scrollHeight - 1;
+        element.scrollTop = atEnd ? 0 : element.scrollTop + element.clientHeight / 2;
+      });
+    }
+    await expect(row).toBeAttached({ timeout: 250 });
+  }).toPass({ timeout: 30_000, intervals: [0] });
+  await row.scrollIntoViewIfNeeded();
+}
+
 export async function scrollWorkspaceList(page: Page): Promise<void> {
   const list = page.getByTestId("sidebar-project-workspace-list-scroll");
   const before = await list.evaluate((element) => element.scrollTop);
@@ -186,12 +201,10 @@ export async function expectWorkspaceContextMenuActions(
 }
 
 export async function openProjectContextMenu(page: Page, projectViewKey: string): Promise<void> {
+  const rowTestID = `sidebar-project-row-${projectViewKey}`;
   const menuTestID = `sidebar-project-context-menu-${projectViewKey}`;
-  const anchor = await openContextMenuAtRowPoint(
-    page,
-    `sidebar-project-row-${projectViewKey}`,
-    menuTestID,
-  );
+  await scrollSidebarTo(page, page.getByTestId(rowTestID));
+  const anchor = await openContextMenuAtRowPoint(page, rowTestID, menuTestID);
   await expectContextMenuAtPointer(page, menuTestID, anchor);
 }
 
@@ -386,6 +399,33 @@ export async function readSidebarSortValue(page: Page): Promise<string | null> {
 
 export async function openMobileAgentSidebar(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Open menu" }).click();
+}
+
+/**
+ * Opens the drawer and counts the frames it was painted in without `row`, from the first frame
+ * it shows in through the slide.
+ */
+export async function countOpeningFramesWithout(page: Page, rowTestID: string): Promise<number> {
+  const watching = await page.evaluateHandle((rowId) => {
+    const isPainted = (testId: string) =>
+      (document.querySelector(`[data-testid="${testId}"]`)?.getClientRects().length ?? 0) > 0;
+    const frames = { painted: 0, withoutRow: 0 };
+    const finished = new Promise<number>((resolve) => {
+      // A task queued from an animation frame runs once that frame has been painted.
+      const afterPaint = () => {
+        if (isPainted("agent-list-panel")) {
+          frames.painted += 1;
+          if (!isPainted(rowId)) frames.withoutRow += 1;
+        }
+        if (frames.painted === 10) resolve(frames.withoutRow);
+        else requestAnimationFrame(() => setTimeout(afterPaint));
+      };
+      afterPaint();
+    });
+    return { finished };
+  }, rowTestID);
+  await openMobileAgentSidebar(page);
+  return watching.evaluate(({ finished }) => finished);
 }
 
 export async function closeMobileAgentSidebar(page: Page): Promise<void> {

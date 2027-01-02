@@ -30,10 +30,14 @@ interface Telemetry {
   handlePresses: number;
   bodyPresses: number;
   tabPresses: number;
+  sidebarPresses: string[];
   previewRenders: number;
   siblingRenders: number;
   sortableReorders: number;
   sortableOrder: string[];
+  sidebarReorders: number;
+  sidebarOrder: string[];
+  unhandledEscapes: number;
 }
 
 let driver: GpuiDriver;
@@ -83,6 +87,29 @@ async function startTabDrag(from: Point): Promise<void> {
   await driver.request("mouseDown", { ...from });
   await driver.request("mouseMove", { x: from.x + 10, y: from.y, button: "left" });
   await expect.poll(() => hasView("dnd-tab-preview"), { timeout: 5_000 }).toBe(true);
+}
+
+async function dragSortablePointer(
+  from: Point,
+  thresholdY: number,
+  targetY: number,
+): Promise<void> {
+  await driver.request("mouseMove", { ...from });
+  await driver.request("mouseDown", { ...from });
+  await driver.request("mouseMove", { x: from.x, y: thresholdY, button: "left" });
+  // Wait for JS to arm the drag and attach native PointerDrag capture before moving/releasing.
+  await expect.poll(() => hasView("dnd-overlay-preview"), { timeout: 5_000 }).toBe(true);
+  await driver.request("mouseMove", { x: from.x, y: targetY, button: "left" });
+  await expect
+    .poll(
+      async () => {
+        const preview = await boxOf("dnd-overlay-preview");
+        return Math.abs(preview.y - targetY) <= 4;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(true);
+  await driver.request("mouseUp", { x: from.x, y: targetY });
 }
 
 test.skipIf(!endpoint || !dndScene)(
@@ -237,21 +264,20 @@ test.skipIf(!endpoint || !dndScene)(
 test.skipIf(!endpoint || !dndScene)(
   "SortableList DragHandle supports GPUI focus, keyboard lift/move/commit, blur cancel, and mouse reorder",
   async () => {
+    const readLiveRegion = async () => {
+      const [live] = await driver.query("testID", "gpui-sortable-live-region", {
+        exact: true,
+        includeHidden: true,
+      });
+      return live ? await driver.getText(live.tag) : "";
+    };
     const handle1 = await boxOf("sortable-handle-s1");
     const blurBox = await boxOf("sortable-blur-target");
 
     // 1. Focus s1 handle, lift with Space, move down once, commit with Enter -> [s2, s1, s3].
     await driver.clickAt(center(handle1));
     await driver.pressKey("space");
-    await expect
-      .poll(async () => {
-        const [live] = await driver.query("testID", "gpui-sortable-live-region", {
-          exact: true,
-          includeHidden: true,
-        });
-        return live ? await driver.getText(live.tag) : "";
-      })
-      .toContain("Picked up");
+    await expect.poll(readLiveRegion).toContain("Picked up");
     await driver.pressKey("down");
     await driver.pressKey("enter");
     await expect
@@ -264,29 +290,59 @@ test.skipIf(!endpoint || !dndScene)(
     await driver.pressKey("space");
     await driver.pressKey("down");
     await driver.clickAt(center(blurBox));
-    await expect
-      .poll(async () => {
-        const [live] = await driver.query("testID", "gpui-sortable-live-region", {
-          exact: true,
-          includeHidden: true,
-        });
-        return live ? await driver.getText(live.tag) : "";
-      })
-      .toContain("cancelled");
+    await expect.poll(readLiveRegion).toContain("cancelled");
     expect((await readTelemetry()).sortableOrder).toEqual(["s2", "s1", "s3"]);
 
-    // 3. Mouse drag s3 handle upward past s2 -> commits [s3, s2, s1].
+    // 3. Lift s2 handle, move down, press Escape -> cancels reorder without letting Escape
+    //    fall through to KeyboardRoot (second Escape reaches KeyboardRoot).
+    const escapesBefore = (await readTelemetry()).unhandledEscapes;
+    const handle2ForEsc = await boxOf("sortable-handle-s2");
+    await driver.clickAt(center(handle2ForEsc));
+    await driver.pressKey("space");
+    await driver.pressKey("down");
+    await driver.pressKey("escape");
+    await expect.poll(readLiveRegion).toContain("cancelled");
+    expect((await readTelemetry()).sortableOrder).toEqual(["s2", "s1", "s3"]);
+    expect((await readTelemetry()).unhandledEscapes).toBe(escapesBefore);
+    await driver.pressKey("escape");
+    await expect
+      .poll(async () => (await readTelemetry()).unhandledEscapes, { timeout: 5_000 })
+      .toBe(escapesBefore + 1);
+
+    // 4. Mouse drag s3 handle upward past s2 -> commits [s3, s2, s1].
     const handle3 = await boxOf("sortable-handle-s3");
     const topTarget = center(await boxOf("sortable-handle-s2"));
     const from3 = center(handle3);
-    await driver.request("mouseMove", { ...from3 });
-    await driver.request("mouseDown", { ...from3 });
-    await driver.request("mouseMove", { x: from3.x, y: from3.y - 10, button: "left" });
-    await driver.request("mouseMove", { x: from3.x, y: topTarget.y - 4, button: "left" });
-    await driver.request("mouseUp", { x: from3.x, y: topTarget.y - 4 });
+    await dragSortablePointer(from3, from3.y - 10, topTarget.y - 4);
     await expect
       .poll(async () => (await readTelemetry()).sortableOrder, { timeout: 5_000 })
       .toEqual(["s3", "s2", "s1"]);
+  },
+  30_000,
+);
+
+test.skipIf(!endpoint || !dndScene)(
+  "container DragHandle wrapping Pressable supports normal click and pointer drag reorder on GPUI",
+  async () => {
+    const row1 = await boxOf("sidebar-row-sb1");
+    const row3 = await boxOf("sidebar-row-sb3");
+
+    // 1. Plain click on the nested Pressable opens/activates the row without reordering.
+    await driver.clickAt(center(row1));
+    await expect
+      .poll(async () => (await readTelemetry()).sidebarPresses, { timeout: 5_000 })
+      .toEqual(["sb1"]);
+    expect((await readTelemetry()).sidebarOrder).toEqual(["sb1", "sb2", "sb3"]);
+
+    // 2. Dragging the nested Pressable past row 3 reorders [sb2, sb3, sb1] without firing a second press.
+    const from = center(row1);
+    const to = center(row3);
+    await dragSortablePointer(from, from.y + 10, to.y + 4);
+
+    await expect
+      .poll(async () => (await readTelemetry()).sidebarOrder, { timeout: 5_000 })
+      .toEqual(["sb2", "sb3", "sb1"]);
+    expect((await readTelemetry()).sidebarPresses).toEqual(["sb1"]);
   },
   30_000,
 );

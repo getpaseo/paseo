@@ -713,4 +713,14 @@ describe("AcpFormElicitation.parse and respond", () => {
       }),
     ).toEqual({ action: "decline" });
   });
+
+  it("prefers an explicit title option and falls back to schema title when blank", () => {
+    const request = formRequest(
+      { token: { type: "string", title: "API Token" } },
+      { title: "Schema Title", message: "Enter credentials" },
+    );
+
+    expect(AcpFormElicitation.parse(request, { title: "github" })?.request.title).toBe("github");
+    expect(AcpFormElicitation.parse(request, { title: "   " })?.request.title).toBe("Schema Title");
+  });
 });

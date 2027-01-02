@@ -6,6 +6,7 @@ import {
 } from "../support/helpers/daemon-websocket-gate";
 import {
   agentProfileAddButton,
+  agentProfileDragHandle,
   agentProfileList,
   agentProfilePage,
   agentProfilePagePath,
@@ -17,6 +18,7 @@ import {
   closeModelPicker,
   createAgentProfile,
   createAgentProfileFromEmptyState,
+  dragAgentProfileAbove,
   duplicateAgentProfileFromRow,
   duplicateAgentProfileFromRowWithConfirm,
   duplicateOpenAgentProfile,
@@ -26,6 +28,8 @@ import {
   expectAgentProfileBesideList,
   expectAgentProfileForm,
   expectAgentProfileList,
+  expectAgentProfileListHeader,
+  expectAgentProfileListStrip,
   expectAgentProfileNameDraft,
   expectAgentProfileNotesDraft,
   expectAgentProfileOrder,
@@ -178,6 +182,27 @@ test.describe("Agent profiles settings", () => {
           provider: MOCK_PROVIDER_LABEL,
           model: "Five minute stream",
         });
+        await expectAgentProfileOrder(page, ["UI work", "Deep review"]);
+      });
+
+      await test.step("Escape cancels keyboard reorder while keeping desktop Settings open, and keyboard and drag reorder update the list", async () => {
+        const handle = agentProfileDragHandle(page, "Deep review");
+        await handle.focus();
+        await expect(handle).toBeFocused();
+        await page.keyboard.press("Space");
+        await expect(handle).toHaveAttribute("aria-pressed", "true");
+        await page.keyboard.press("ArrowUp");
+        await page.keyboard.press("Escape");
+        await expect(handle).not.toHaveAttribute("aria-pressed", "true");
+        await expect(agentProfileList(page).getByTestId("agent-profiles-card")).toBeVisible();
+        await expectAgentProfileOrder(page, ["UI work", "Deep review"]);
+
+        await page.keyboard.press("Space");
+        await page.keyboard.press("ArrowUp");
+        await page.keyboard.press("Enter");
+        await expectAgentProfileOrder(page, ["Deep review", "UI work"]);
+
+        await dragAgentProfileAbove(page, "UI work", "Deep review");
         await expectAgentProfileOrder(page, ["UI work", "Deep review"]);
       });
 
@@ -355,7 +380,9 @@ test.describe("Agent profiles settings", () => {
       await openAgentProfileSettings(page);
 
       await test.step("narrower and wider windows keep the edited name and save it", async () => {
+        await expectAgentProfileListHeader(page);
         await openAgentProfileEditor(page, "Original profile");
+        await expectAgentProfileListStrip(page);
         await fillAgentProfileName(page, "Draft rename");
 
         await page.setViewportSize({ width: 1000, height: 900 });
@@ -591,10 +618,7 @@ test.describe("Agent profiles settings", () => {
         await expect(page).toHaveURL(originalUrl);
         await expectAgentProfileNameDraft(page, "Host draft");
         await switchSettingsHostWithConfirm(page, otherHost.serverId, "accept");
-        await expectAppRoute(
-          page,
-          buildSettingsHostSectionRoute(otherHost.serverId, "agent-profiles"),
-        );
+        await expectAppRoute(page, buildSettingsHostSectionRoute(otherHost.serverId, "connection"));
         await expect(agentProfilePage(page)).toHaveCount(0);
       });
     } finally {
@@ -627,6 +651,24 @@ test.describe("Agent profiles settings", () => {
       await openAgentRoute(page, workspace);
       await expectComposerVisible(page);
       await openAgentProfileSettingsFromWorkspace(page);
+
+      await test.step("Escape cancels keyboard reorder while keeping desktop Settings open, and a second Escape returns to the workspace", async () => {
+        const handle = agentProfileDragHandle(page, "Deep review");
+        await handle.focus();
+        await expect(handle).toBeFocused();
+        await page.keyboard.press("Space");
+        await expect(handle).toHaveAttribute("aria-pressed", "true");
+        await page.keyboard.press("ArrowUp");
+        await page.keyboard.press("Escape");
+        await expect(handle).not.toHaveAttribute("aria-pressed", "true");
+        await expectAgentProfileList(page);
+        await expectAgentProfileOrder(page, ["UI work", "Deep review"]);
+
+        await page.keyboard.press("Escape");
+        await expectComposerVisible(page);
+        await expect(page).not.toHaveURL(/\/settings(\/|$)/);
+        await openAgentProfileSettingsFromWorkspace(page);
+      });
 
       await test.step("search query persists when opening, switching, and closing a profile", async () => {
         const search = agentProfileSearchInput(page);
@@ -828,7 +870,7 @@ test.describe("Agent profiles settings", () => {
     ]);
 
     try {
-      // Narrow viewport pushes Open project -> Settings -> Agent profiles -> profile onto history.
+      // Narrow viewport pushes Open project -> Settings -> host -> Agent profiles -> profile onto history.
       await page.setViewportSize({ width: 390, height: 844 });
       await openCompactAgentProfileSettings(page);
 
@@ -836,8 +878,8 @@ test.describe("Agent profiles settings", () => {
       const profileUrl = page.url();
       await fillAgentProfileName(page, "Unsaved multi-step edit");
 
-      await test.step("canceling a three-step Back jump keeps the page and its draft", async () => {
-        await browserHistoryJumpWithConfirm(page, -3, "dismiss");
+      await test.step("canceling a four-step Back jump keeps the page and its draft", async () => {
+        await browserHistoryJumpWithConfirm(page, -4, "dismiss");
         await expect(page).toHaveURL(profileUrl, { timeout: 15_000 });
         await expectAgentProfileNameDraft(page, "Unsaved multi-step edit");
       });
@@ -847,13 +889,13 @@ test.describe("Agent profiles settings", () => {
         await expectAgentProfileNameDraft(page, "UI work");
         await fillAgentProfileName(page, "Post-reload draft");
 
-        await browserHistoryJumpWithConfirm(page, -3, "dismiss");
+        await browserHistoryJumpWithConfirm(page, -4, "dismiss");
         await expect(page).toHaveURL(profileUrl, { timeout: 15_000 });
         await expectAgentProfileNameDraft(page, "Post-reload draft");
       });
 
       await test.step("confirming the jump lands directly on the selected destination", async () => {
-        await browserHistoryJumpWithConfirm(page, -3, "accept");
+        await browserHistoryJumpWithConfirm(page, -4, "accept");
         await expect(page).toHaveURL(/\/new(?:\?|$)/, { timeout: 15_000 });
         await expect(agentProfilePage(page)).toHaveCount(0, { timeout: 30_000 });
       });
