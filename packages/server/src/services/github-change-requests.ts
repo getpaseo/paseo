@@ -86,11 +86,11 @@ const checkSchema = z
     }),
   ])
   .transform((check) => {
+    const precedence = githubCheckPrecedence(check);
     if (check.__typename === "CheckRun") {
       const status = check.status === "COMPLETED" ? check.conclusion : "PENDING";
       return {
-        recency: githubCheckRunRecency(check),
-        skipped: check.status === "COMPLETED" && check.conclusion === "SKIPPED",
+        ...precedence,
         check: {
           id: check.id,
           name: check.name,
@@ -100,8 +100,7 @@ const checkSchema = z
       };
     }
     return {
-      recency: parseOptionalTime(check.createdAt),
-      skipped: false,
+      ...precedence,
       check: {
         id: check.id,
         name: check.context,
@@ -111,15 +110,57 @@ const checkSchema = z
     };
   });
 
-/** Orders runs of one check name; the newest run is the one GitHub requires to pass. */
-export function githubCheckRunRecency(run: {
-  startedAt?: string | null;
-  completedAt?: string | null;
-  checkSuite?: { workflowRun?: { databaseId?: number | null } | null } | null;
-}): number {
-  const workflowRunId = run.checkSuite?.workflowRun?.databaseId;
-  if (typeof workflowRunId === "number") return workflowRunId;
-  return parseOptionalTime(run.completedAt ?? run.startedAt);
+export interface GitHubCheckPrecedence {
+  recency: number;
+  skipped: boolean;
+}
+
+/**
+ * Precedence key for a GitHub statusCheckRollup context (`CheckRun` or `StatusContext`).
+ * Within one check name, any real run outranks a `COMPLETED`/`SKIPPED` run, and ties break
+ * by newest workflow run ID (or completion/start/creation timestamp).
+ */
+export function githubCheckPrecedence(
+  context:
+    | {
+        __typename: "CheckRun";
+        status?: string | null;
+        conclusion?: string | null;
+        startedAt?: string | null;
+        completedAt?: string | null;
+        checkSuite?: { workflowRun?: { databaseId?: number | null } | null } | null;
+      }
+    | {
+        __typename: "StatusContext";
+        createdAt?: string | null;
+      },
+): GitHubCheckPrecedence {
+  if (context.__typename === "StatusContext") {
+    return { recency: parseOptionalTime(context.createdAt ?? null), skipped: false };
+  }
+  const workflowRunId = context.checkSuite?.workflowRun?.databaseId;
+  const recency =
+    typeof workflowRunId === "number"
+      ? workflowRunId
+      : parseOptionalTime(context.completedAt ?? context.startedAt ?? null);
+  return {
+    recency,
+    skipped: context.status === "COMPLETED" && context.conclusion === "SKIPPED",
+  };
+}
+
+/**
+ * Reports whether `candidate` supersedes `current` for the same GitHub check name.
+ * A skipped run (for example a draft `synchronize` run racing `ready_for_review`) never
+ * replaces a real run; otherwise the more recent run wins.
+ */
+export function shouldReplaceGitHubCheck(
+  current: GitHubCheckPrecedence | undefined,
+  candidate: GitHubCheckPrecedence,
+): boolean {
+  if (!current) return true;
+  if (current.skipped !== candidate.skipped) return !candidate.skipped;
+  return candidate.recency > current.recency;
 }
 
 function checkState(status: string | null): ChangeRequestSnapshot["checksState"] {
@@ -310,14 +351,7 @@ export async function readGitHubChangeRequests(
             pr.statusCheckRollup.contexts,
             (nodes) => {
               for (const run of z.array(checkSchema).parse(nodes)) {
-                const latest = latestRuns.get(run.check.name);
-                // A newer skipped run (e.g. draft synchronize racing ready_for_review) must not
-                // hide a real run of the same check (#15899).
-                if (
-                  !latest ||
-                  (latest.skipped && !run.skipped) ||
-                  (run.skipped === latest.skipped && run.recency > latest.recency)
-                ) {
+                if (shouldReplaceGitHubCheck(latestRuns.get(run.check.name), run)) {
                   latestRuns.set(run.check.name, run);
                 }
               }
