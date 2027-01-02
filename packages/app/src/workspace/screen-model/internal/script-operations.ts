@@ -27,6 +27,8 @@ export interface ScriptOperationsState {
 /** What the mounted screen knows that scripts depend on. */
 export interface ScriptObservation {
   scripts: readonly WorkspaceScript[];
+  /** Increments when the host's daemon client is replaced; invalidates pending restarts. */
+  clientGeneration?: number;
   terminals: {
     /** The directory the terminal list was requested for. */
     directory: string | null;
@@ -69,15 +71,16 @@ const INITIAL_STATE: ScriptOperationsState = {
 };
 
 /**
- * How long a restart stays pending after the stop request succeeds while waiting for the daemon
- * to report the script stopped. After this window the pending restart expires so a later stop
- * cannot resurrect an auto-start the user no longer asked for.
+ * How long a restart stays pending from the moment Restart is requested while waiting for the
+ * daemon to report the script stopped. After this window the pending restart expires so a later
+ * stop cannot resurrect an auto-start the user no longer asked for.
  */
 const PENDING_RESTART_TTL_MS = 10_000;
 
 interface PendingRestart {
   token: symbol;
-  timer: ReturnType<typeof setTimeout> | null;
+  expiresAt: number;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 function withMember(set: ReadonlySet<string>, member: string): ReadonlySet<string> {
@@ -123,6 +126,7 @@ export function createScriptOperations(
   let isDisposed = false;
   let startsInFlight = 0;
   let stopsInFlight = 0;
+  let observedClientGeneration: number | undefined;
   const pendingRestarts = new Map<string, PendingRestart>();
 
   function update(patch: Partial<ScriptOperationsState>): void {
@@ -130,37 +134,50 @@ export function createScriptOperations(
     subscribers.notify();
   }
 
+  function publishRestarting(): void {
+    const next = new Set(pendingRestarts.keys());
+    if (
+      next.size === state.restarting.size &&
+      Array.from(next).every((scriptName) => state.restarting.has(scriptName))
+    ) {
+      return;
+    }
+    update({ restarting: next });
+  }
+
   function clearPendingRestart(scriptName: string): void {
     const pending = pendingRestarts.get(scriptName);
     if (!pending) {
       return;
     }
-    if (pending.timer !== null) {
-      clearTimeout(pending.timer);
-    }
+    clearTimeout(pending.timer);
     pendingRestarts.delete(scriptName);
-    if (state.restarting.has(scriptName)) {
-      update({ restarting: withoutMember(state.restarting, scriptName) });
-    }
+    publishRestarting();
   }
 
-  function scheduleRestartExpiry(scriptName: string, token: symbol): void {
-    if (isDisposed) {
+  function clearAllPendingRestarts(): void {
+    if (pendingRestarts.size === 0) {
       return;
     }
-    const pending = pendingRestarts.get(scriptName);
-    if (!pending || pending.token !== token) {
-      return;
-    }
-    if (pending.timer !== null) {
+    for (const pending of pendingRestarts.values()) {
       clearTimeout(pending.timer);
     }
-    pending.timer = setTimeout(() => {
-      if (pendingRestarts.get(scriptName)?.token !== token) {
-        return;
+    pendingRestarts.clear();
+    publishRestarting();
+  }
+
+  function pruneExpiredRestarts(now: number): void {
+    let removed = false;
+    for (const [scriptName, pending] of pendingRestarts) {
+      if (pending.expiresAt <= now) {
+        clearTimeout(pending.timer);
+        pendingRestarts.delete(scriptName);
+        removed = true;
       }
-      clearPendingRestart(scriptName);
-    }, PENDING_RESTART_TTL_MS);
+    }
+    if (removed) {
+      publishRestarting();
+    }
   }
 
   function viewTerminal(terminalId: string): void {
@@ -204,9 +221,6 @@ export function createScriptOperations(
         scriptName: script.scriptName,
         terminalId: script.terminalId ?? null,
       });
-      if (restartToken !== undefined) {
-        scheduleRestartExpiry(script.scriptName, restartToken);
-      }
     } catch (error) {
       if (
         restartToken !== undefined &&
@@ -257,6 +271,7 @@ export function createScriptOperations(
   }
 
   function startRestartsThatStopped(scripts: readonly WorkspaceScript[]): void {
+    pruneExpiredRestarts(Date.now());
     for (const script of scripts) {
       if (!pendingRestarts.has(script.scriptName) || script.lifecycle === "running") {
         continue;
@@ -288,12 +303,22 @@ export function createScriptOperations(
         return;
       }
       const existing = pendingRestarts.get(script.scriptName);
-      if (existing && existing.timer !== null) {
+      if (existing) {
         clearTimeout(existing.timer);
       }
       const token = Symbol(script.scriptName);
-      pendingRestarts.set(script.scriptName, { token, timer: null });
-      update({ restarting: withMember(state.restarting, script.scriptName) });
+      const timer = setTimeout(() => {
+        if (pendingRestarts.get(script.scriptName)?.token !== token) {
+          return;
+        }
+        clearPendingRestart(script.scriptName);
+      }, PENDING_RESTART_TTL_MS);
+      pendingRestarts.set(script.scriptName, {
+        token,
+        expiresAt: Date.now() + PENDING_RESTART_TTL_MS,
+        timer,
+      });
+      publishRestarting();
       void runStop(script, token);
     },
     openTunnel(script, providerId) {
@@ -323,6 +348,15 @@ export function createScriptOperations(
       if (isDisposed) {
         return () => {};
       }
+      if (observation.clientGeneration !== undefined) {
+        if (
+          observedClientGeneration !== undefined &&
+          observation.clientGeneration !== observedClientGeneration
+        ) {
+          clearAllPendingRestarts();
+        }
+        observedClientGeneration = observation.clientGeneration;
+      }
       const release = observer.observe(observation);
       pendingCreations.observeTerminalList(observation.terminals);
       clearStaleTunnelErrors(observation.scripts);
@@ -332,15 +366,7 @@ export function createScriptOperations(
     dispose() {
       isDisposed = true;
       observer.clear();
-      for (const pending of pendingRestarts.values()) {
-        if (pending.timer !== null) {
-          clearTimeout(pending.timer);
-        }
-      }
-      pendingRestarts.clear();
-      if (state.restarting.size > 0) {
-        update({ restarting: new Set() });
-      }
+      clearAllPendingRestarts();
     },
   };
 }

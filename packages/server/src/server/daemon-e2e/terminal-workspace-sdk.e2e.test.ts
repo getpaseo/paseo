@@ -334,6 +334,62 @@ test("script status started and stopped by one client reaches every subscribed c
   }
 }, 60_000);
 
+test("concurrent launches from two clients start one terminal and stop reaches it without orphans", async () => {
+  await writeFile(
+    path.join(cwd, "paseo.json"),
+    JSON.stringify({
+      scripts: {
+        sleeper: {
+          type: "script",
+          command: `node -e "require('node:fs').appendFileSync('launches.log', process.pid + '\\n'); setInterval(() => {}, 60000)"`,
+        },
+      },
+    }),
+  );
+  const secondClient = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await secondClient.connect();
+    const opened = await client.openProject(cwd);
+    expect(opened.error).toBeNull();
+    const workspaceId = opened.workspace!.id;
+
+    const [firstResult, secondResult] = await Promise.all([
+      client.startWorkspaceScript(workspaceId, "sleeper"),
+      secondClient.startWorkspaceScript(workspaceId, "sleeper"),
+    ]);
+    const succeeded = [firstResult, secondResult].filter((r) => r.error === null);
+    const rejected = [firstResult, secondResult].filter((r) => r.error !== null);
+    expect(succeeded).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.error).toContain("Script 'sleeper' is already running");
+
+    const terminals = await client.listTerminals(undefined, undefined, { workspaceId });
+    expect(terminals.terminals).toHaveLength(1);
+    expect(terminals.terminals[0]?.id).toBe(succeeded[0]?.terminalId);
+
+    const logFile = path.join(cwd, "launches.log");
+    await expect
+      .poll(
+        async () => {
+          const lines = (await readFile(logFile, "utf8").catch(() => ""))
+            .trim()
+            .split("\n")
+            .filter(Boolean);
+          return lines.length;
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(1);
+    const pid = Number((await readFile(logFile, "utf8")).trim());
+
+    expect((await secondClient.stopWorkspaceScript(workspaceId, "sleeper")).error).toBeNull();
+    await expect.poll(() => isFixtureProcessRunning(pid), { timeout: 15_000 }).toBe(false);
+    expect((await readFile(logFile, "utf8")).trim().split("\n").filter(Boolean)).toHaveLength(1);
+  } finally {
+    await secondClient.close();
+  }
+}, 60_000);
+
 async function observeScriptLifecycles(
   daemonClient: DaemonClient,
   scriptName: string,

@@ -8,6 +8,7 @@ import {
   getWorkspaceScripts,
   isWorkspaceDirectoryMissing,
 } from "@/screens/workspace/workspace-selectors";
+import { useSessionStore } from "@/stores/session-store";
 import { useHasHydratedWorkspaces, useWorkspace } from "@/stores/session-store-hooks";
 import { useWorkspaceScreenModel } from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
@@ -34,15 +35,19 @@ export function useObserveWorkspaceScripts(
 ): void {
   const model = useWorkspaceScreenModel();
   const descriptor = useWorkspace(serverId, workspaceId);
+  const clientGeneration = useSessionStore(
+    (state) => state.sessions[serverId]?.clientGeneration ?? 0,
+  );
   const directory = getWorkspaceDirectory(descriptor);
   const scripts = getWorkspaceScripts(descriptor);
   useEffect(
     () =>
       model.scripts.observe({
         scripts,
+        clientGeneration,
         terminals: { directory, liveIds: liveTerminalIds, listedAt },
       }),
-    [model, scripts, directory, liveTerminalIds, listedAt],
+    [model, scripts, clientGeneration, directory, liveTerminalIds, listedAt],
   );
 }
 

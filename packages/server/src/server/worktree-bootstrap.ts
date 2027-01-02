@@ -15,10 +15,7 @@ import {
 } from "../utils/worktree.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { allocateWorkspaceServicePort } from "./workspace-service-port-allocator.js";
-import type {
-  ScriptLaunchClaim,
-  WorkspaceScriptRuntimeStore,
-} from "./workspace-script-runtime-store.js";
+import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { closeServiceTunnel, type TunnelManager } from "./tunnels/index.js";
 import type { ToolCallDetail } from "./agent/agent-sdk-types.js";
 import {
@@ -379,8 +376,6 @@ export interface SpawnWorkspaceScriptOptions {
   globalServicePorts?: PaseoServicePortAllocation;
   /** Lets plugins wrap or refuse a service's port script; see `command.run.before`. */
   prepareCommand?: PrepareWorktreeLifecycleCommand;
-  /** Existing launch claim held by the caller on `runtimeStore`; omitted for direct spawns. */
-  launchClaim?: ScriptLaunchClaim;
   logger?: Logger;
   onLifecycleChanged?: () => void;
 }
@@ -506,25 +501,13 @@ async function acquireWorkspaceScriptTerminal(params: {
   return { terminal, reusableTerminal };
 }
 
-export async function spawnWorkspaceScript(
+export function spawnWorkspaceScript(
   options: SpawnWorkspaceScriptOptions,
 ): Promise<WorktreeScriptResult> {
-  const launchKey = {
-    workspaceId: options.workspaceId,
-    scriptName: options.scriptName,
-  };
-  const callerOwnsClaim =
-    options.launchClaim !== undefined &&
-    options.runtimeStore.hasLaunchClaim(launchKey, options.launchClaim);
-  const ownClaim = callerOwnsClaim ? null : options.runtimeStore.claimLaunch(launchKey);
-  if (!callerOwnsClaim && !ownClaim) {
-    throw new Error(`Script '${options.scriptName}' is already running`);
-  }
-  try {
-    return await spawnWorkspaceScriptInternal(options);
-  } finally {
-    ownClaim?.release();
-  }
+  return options.runtimeStore.runExclusiveLaunch(
+    { workspaceId: options.workspaceId, scriptName: options.scriptName },
+    () => spawnWorkspaceScriptInternal(options),
+  );
 }
 
 async function spawnWorkspaceScriptInternal(

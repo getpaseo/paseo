@@ -171,44 +171,37 @@ export function createWorkspaceScriptsService(deps: {
 
   async function launchProcess(input: LaunchWorkspaceScriptInput) {
     const available = requireAvailable();
-    const globalServicePorts = await getGlobalServicePorts();
-    const workspace = await getWorkspace(input.workspaceId);
-    await assertAutomationAllowed(workspace.workspaceId);
-    const launchClaim = available.runtimeStore.claimLaunch({
-      workspaceId: workspace.workspaceId,
-      scriptName: input.scriptName,
-    });
-    if (!launchClaim) {
-      throw new Error(`Script '${input.scriptName}' is already running`);
-    }
-    try {
-      const result = await spawnWorkspaceScript({
-        repoRoot: workspace.cwd,
-        workspaceId: workspace.workspaceId,
-        branchName: resolveCurrentBranch(workspace),
-        scriptName: input.scriptName,
-        daemonListenHost: getDaemonTcpHost?.() ?? null,
-        runtimeStore: available.runtimeStore,
-        terminalManager: available.terminalManager,
-        tunnelManager,
-        projectConfigStore,
-        globalServicePorts,
-        prepareCommand: commandRunHook(lifecycle, {
+    return available.runtimeStore.trackLaunch(
+      { workspaceId: input.workspaceId, scriptName: input.scriptName },
+      async () => {
+        const workspace = await getWorkspace(input.workspaceId);
+        await assertAutomationAllowed(workspace.workspaceId);
+        const globalServicePorts = await getGlobalServicePorts();
+        const result = await spawnWorkspaceScript({
+          repoRoot: workspace.cwd,
           workspaceId: workspace.workspaceId,
-          cwd: workspace.cwd,
-          purpose: "port",
-          caller: input.caller,
-        }),
-        launchClaim,
-        logger,
-        onLifecycleChanged: () => {
-          void emitStatusUpdate(workspace.workspaceId, workspace.cwd);
-        },
-      });
-      return { workspace, terminalId: result.terminalId };
-    } finally {
-      launchClaim.release();
-    }
+          branchName: resolveCurrentBranch(workspace),
+          scriptName: input.scriptName,
+          daemonListenHost: getDaemonTcpHost?.() ?? null,
+          runtimeStore: available.runtimeStore,
+          terminalManager: available.terminalManager,
+          tunnelManager,
+          projectConfigStore,
+          globalServicePorts,
+          prepareCommand: commandRunHook(lifecycle, {
+            workspaceId: workspace.workspaceId,
+            cwd: workspace.cwd,
+            purpose: "port",
+            caller: input.caller,
+          }),
+          logger,
+          onLifecycleChanged: () => {
+            void emitStatusUpdate(workspace.workspaceId, workspace.cwd);
+          },
+        });
+        return { workspace, terminalId: result.terminalId };
+      },
+    );
   }
 
   async function launch(input: LaunchWorkspaceScriptInput): Promise<WorkspaceScriptPayload> {

@@ -13,6 +13,7 @@ import type {
   StartWorkspaceScriptRequest,
 } from "../../messages.js";
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
+import type { TerminalSession } from "../../../terminal/terminal.js";
 import type { TunnelTarget } from "@getpaseo/plugin/server";
 import type {
   PersistedProjectRecord,
@@ -22,9 +23,10 @@ import type {
 import { createNoGitWorkspaceRuntimeSnapshot } from "../../test-utils/workspace-git-service-stub.js";
 import { TunnelManager } from "../../tunnels/index.js";
 import { WorkspaceScriptRuntimeStore } from "../../workspace-script-runtime-store.js";
-import type {
-  SpawnWorkspaceScriptOptions,
-  WorktreeScriptResult,
+import {
+  spawnWorkspaceScript as realSpawnWorkspaceScript,
+  type SpawnWorkspaceScriptOptions,
+  type WorktreeScriptResult,
 } from "../../worktree-bootstrap.js";
 import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
@@ -579,56 +581,93 @@ describe("launch concurrency", () => {
     return dir;
   }
 
-  function registeringSpawnImpl(
-    runtimeStore: WorkspaceScriptRuntimeStore,
-    gate: { promise: Promise<void> },
-    onEntered: () => void,
-  ) {
+  function createDeferredTerminalManager(hooks?: {
+    beforeCreateTerminal?: (name: string) => Promise<void>;
+  }) {
     let counter = 0;
-    return async (spawnOptions: SpawnWorkspaceScriptOptions): Promise<WorktreeScriptResult> => {
-      counter += 1;
-      const terminalId = `terminal-${spawnOptions.scriptName}-${counter}`;
-      onEntered();
-      await gate.promise;
-      runtimeStore.set({
-        workspaceId: spawnOptions.workspaceId,
-        scriptName: spawnOptions.scriptName,
-        type: "script",
-        lifecycle: "running",
-        terminalId,
-        exitCode: null,
-        port: null,
-      });
-      spawnOptions.onLifecycleChanged?.();
-      return { scriptName: spawnOptions.scriptName, port: null, terminalId };
-    };
+    const createdNames: string[] = [];
+    const killedTerminalIds: string[] = [];
+    const sessions = new Map<string, { session: TerminalSession; exit: (code: number) => void }>();
+
+    const terminalManager = {
+      async createTerminal(options: { cwd: string; name?: string }): Promise<TerminalSession> {
+        const name = options.name ?? "Terminal";
+        createdNames.push(name);
+        await hooks?.beforeCreateTerminal?.(name);
+        counter += 1;
+        const terminalId = `terminal-${name}-${counter}`;
+        let exitHandler: ((info: { exitCode: number | null }) => void) | null = null;
+        const session = {
+          id: terminalId,
+          name,
+          cwd: options.cwd,
+          send() {},
+          subscribe: () => () => {},
+          onExit(handler: (info: { exitCode: number | null }) => void) {
+            exitHandler = handler;
+            return () => {
+              if (exitHandler === handler) {
+                exitHandler = null;
+              }
+            };
+          },
+          onCommandFinished: () => () => {},
+          hasOutput: () => true,
+          kill() {},
+          async killAndWait() {},
+        } as unknown as TerminalSession;
+        sessions.set(terminalId, {
+          session,
+          exit: (exitCode: number) => {
+            exitHandler?.({ exitCode });
+          },
+        });
+        return session;
+      },
+      getTerminal(id: string) {
+        return sessions.get(id)?.session;
+      },
+      async killTerminalAndWait(id: string) {
+        killedTerminalIds.push(id);
+        const entry = sessions.get(id);
+        sessions.delete(id);
+        entry?.exit(143);
+      },
+    } as unknown as TerminalManager;
+
+    return { terminalManager, createdNames, killedTerminalIds };
   }
 
-  test("rejects a second concurrent launch of the same script across sessions and spawns only one process", async () => {
+  test("rejects a second concurrent launch across sessions through the real spawner and spawns one terminal", async () => {
     const dir = writeScriptsConfig({ app: { command: "npm run app" } });
     const runtimeStore = new WorkspaceScriptRuntimeStore();
     const gate = deferred();
     const firstEntered = deferred();
     const secondEntered = deferred();
     let enteredCount = 0;
-    const workspace = { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord;
-    const spawnImpl = registeringSpawnImpl(runtimeStore, gate, () => {
-      enteredCount += 1;
-      if (enteredCount === 1) {
-        firstEntered.resolve();
-      } else {
-        secondEntered.resolve();
-      }
+    const { terminalManager, createdNames } = createDeferredTerminalManager({
+      beforeCreateTerminal: async () => {
+        enteredCount += 1;
+        if (enteredCount === 1) {
+          firstEntered.resolve();
+        } else {
+          secondEntered.resolve();
+        }
+        await gate.promise;
+      },
     });
+    const workspace = { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord;
     const firstSession = buildService({
       workspace,
       scriptRuntimeStore: runtimeStore,
-      spawnImpl,
+      terminalManager,
+      spawnImpl: realSpawnWorkspaceScript,
     });
     const secondSession = buildService({
       workspace,
       scriptRuntimeStore: runtimeStore,
-      spawnImpl,
+      terminalManager,
+      spawnImpl: realSpawnWorkspaceScript,
     });
 
     const first = firstSession.service.launch({ workspaceId: "ws-1", scriptName: "app" });
@@ -652,11 +691,14 @@ describe("launch concurrency", () => {
     if (!secondResult.ok) {
       expect((secondResult.error as Error).message).toBe("Script 'app' is already running");
     }
-    expect(firstSession.spawnCalls).toHaveLength(1);
-    expect(secondSession.spawnCalls).toHaveLength(0);
+    expect(createdNames).toEqual(["app"]);
+    expect(runtimeStore.get({ workspaceId: "ws-1", scriptName: "app" })).toMatchObject({
+      lifecycle: "running",
+      terminalId: "terminal-app-1",
+    });
   });
 
-  test("launches different scripts concurrently", async () => {
+  test("launches different scripts concurrently through the real spawner", async () => {
     const dir = writeScriptsConfig({
       app: { command: "npm run app" },
       web: { command: "npm run web" },
@@ -665,21 +707,26 @@ describe("launch concurrency", () => {
     const gate = deferred();
     const bothEntered = deferred();
     let enteredCount = 0;
-    const { service, spawnCalls } = buildService({
-      workspace: { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord,
-      scriptRuntimeStore: runtimeStore,
-      spawnImpl: registeringSpawnImpl(runtimeStore, gate, () => {
+    const { terminalManager, createdNames } = createDeferredTerminalManager({
+      beforeCreateTerminal: async () => {
         enteredCount += 1;
         if (enteredCount === 2) {
           bothEntered.resolve();
         }
-      }),
+        await gate.promise;
+      },
+    });
+    const { service } = buildService({
+      workspace: { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord,
+      scriptRuntimeStore: runtimeStore,
+      terminalManager,
+      spawnImpl: realSpawnWorkspaceScript,
     });
 
     const appLaunch = service.launch({ workspaceId: "ws-1", scriptName: "app" });
     const webLaunch = service.launch({ workspaceId: "ws-1", scriptName: "web" });
     await bothEntered.promise;
-    expect(spawnCalls.map((call) => call.scriptName)).toEqual(["app", "web"]);
+    expect(createdNames).toEqual(expect.arrayContaining(["app", "web"]));
 
     gate.resolve();
     await expect(appLaunch).resolves.toMatchObject({ scriptName: "app", lifecycle: "running" });
@@ -687,33 +734,23 @@ describe("launch concurrency", () => {
     expect(runtimeStore.listForWorkspace("ws-1")).toHaveLength(2);
   });
 
-  test("stop from another session during launch waits for the launch and kills its terminal without orphans", async () => {
+  test("stop from another session during config read or terminal creation waits and kills the terminal without orphans", async () => {
     const dir = writeScriptsConfig({ app: { command: "npm run app" } });
     const runtimeStore = new WorkspaceScriptRuntimeStore();
-    const gate = deferred();
-    const entered = deferred();
-    const killedTerminalIds: string[] = [];
-    const terminalManager = {
-      getTerminal: (terminalId: string) => (terminalId === "terminal-app-1" ? {} : undefined),
-      async killTerminalAndWait(terminalId: string) {
-        killedTerminalIds.push(terminalId);
-        runtimeStore.set({
-          workspaceId: "ws-1",
-          scriptName: "app",
-          type: "script",
-          lifecycle: "stopped",
-          terminalId,
-          exitCode: 143,
-          port: null,
-        });
-      },
-    } as unknown as TerminalManager;
+    const portsGate = deferred();
+    const portsEntered = deferred();
+    const { terminalManager, createdNames, killedTerminalIds } = createDeferredTerminalManager();
     const workspace = { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord;
     const launcher = buildService({
       workspace,
       scriptRuntimeStore: runtimeStore,
       terminalManager,
-      spawnImpl: registeringSpawnImpl(runtimeStore, gate, () => entered.resolve()),
+      spawnImpl: realSpawnWorkspaceScript,
+      getGlobalServicePorts: async () => {
+        portsEntered.resolve();
+        await portsGate.promise;
+        return undefined;
+      },
     });
     const stopper = buildService({
       workspace,
@@ -722,7 +759,7 @@ describe("launch concurrency", () => {
     });
 
     const launch = launcher.service.launch({ workspaceId: "ws-1", scriptName: "app" });
-    await entered.promise;
+    await portsEntered.promise;
 
     let stopSettled = false;
     const stop = stopper.service.stop({ workspaceId: "ws-1", scriptName: "app" });
@@ -738,7 +775,7 @@ describe("launch concurrency", () => {
     );
     await new Promise((resolve) => setImmediate(resolve));
     expect(stopSettled).toBe(false);
-    gate.resolve();
+    portsGate.resolve();
 
     await expect(launch).resolves.toMatchObject({
       scriptName: "app",
@@ -753,7 +790,7 @@ describe("launch concurrency", () => {
         terminalId: "terminal-app-1",
       });
     }
-    expect(launcher.spawnCalls).toHaveLength(1);
+    expect(createdNames).toEqual(["app"]);
     expect(killedTerminalIds).toEqual(["terminal-app-1"]);
     expect(runtimeStore.get({ workspaceId: "ws-1", scriptName: "app" })).toMatchObject({
       lifecycle: "stopped",
@@ -761,52 +798,26 @@ describe("launch concurrency", () => {
     });
   });
 
-  test("releases the launch claim after failure and allows sequential launch -> stop -> launch", async () => {
+  test("releases launch tracking after failure and allows sequential launch -> stop -> launch", async () => {
     const dir = writeScriptsConfig({ app: { command: "npm run app" } });
     const runtimeStore = new WorkspaceScriptRuntimeStore();
     const failGate = deferred();
     const failEntered = deferred();
     let shouldFail = true;
-    const killedTerminalIds: string[] = [];
-    const terminalManager = {
-      getTerminal: () => ({}),
-      async killTerminalAndWait(terminalId: string) {
-        killedTerminalIds.push(terminalId);
-        runtimeStore.set({
-          workspaceId: "ws-1",
-          scriptName: "app",
-          type: "script",
-          lifecycle: "stopped",
-          terminalId,
-          exitCode: 0,
-          port: null,
-        });
-      },
-    } as unknown as TerminalManager;
-    let nextTerminal = 0;
-    const { service } = buildService({
-      workspace: { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord,
-      scriptRuntimeStore: runtimeStore,
-      terminalManager,
-      spawnImpl: async (spawnOptions) => {
+    const { terminalManager, killedTerminalIds } = createDeferredTerminalManager({
+      beforeCreateTerminal: async () => {
         if (shouldFail) {
           failEntered.resolve();
           await failGate.promise;
           throw new Error("spawn failed");
         }
-        nextTerminal += 1;
-        const terminalId = `terminal-app-${nextTerminal}`;
-        runtimeStore.set({
-          workspaceId: spawnOptions.workspaceId,
-          scriptName: spawnOptions.scriptName,
-          type: "script",
-          lifecycle: "running",
-          terminalId,
-          exitCode: null,
-          port: null,
-        });
-        return { scriptName: spawnOptions.scriptName, port: null, terminalId };
       },
+    });
+    const { service } = buildService({
+      workspace: { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord,
+      scriptRuntimeStore: runtimeStore,
+      terminalManager,
+      spawnImpl: realSpawnWorkspaceScript,
     });
 
     const failedLaunch = service.launch({ workspaceId: "ws-1", scriptName: "app" });
@@ -839,20 +850,29 @@ describe("launch concurrency", () => {
     expect(killedTerminalIds).toEqual(["terminal-app-1"]);
   });
 
-  test("enforces automation authorization before claiming an in-flight launch", async () => {
+  test("enforces automation authorization before disclosing or claiming an in-flight launch", async () => {
     const dir = writeScriptsConfig({ app: { command: "npm run app" } });
     const runtimeStore = new WorkspaceScriptRuntimeStore();
     const gate = deferred();
     const entered = deferred();
+    const { terminalManager } = createDeferredTerminalManager({
+      beforeCreateTerminal: async () => {
+        entered.resolve();
+        await gate.promise;
+      },
+    });
     const workspace = { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord;
     const authorized = buildService({
       workspace,
       scriptRuntimeStore: runtimeStore,
-      spawnImpl: registeringSpawnImpl(runtimeStore, gate, () => entered.resolve()),
+      terminalManager,
+      spawnImpl: realSpawnWorkspaceScript,
     });
     const blocked = buildService({
       workspace,
       scriptRuntimeStore: runtimeStore,
+      terminalManager,
+      spawnImpl: realSpawnWorkspaceScript,
       automationError: new Error("Automation blocked"),
     });
 

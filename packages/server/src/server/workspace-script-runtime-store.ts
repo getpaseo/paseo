@@ -19,10 +19,6 @@ interface RuntimeEntryKey {
   scriptName: string;
 }
 
-export interface ScriptLaunchClaim {
-  release(): void;
-}
-
 function isRunningService(entry: ScriptRuntimeEntry): entry is RunningServiceRuntimeEntry {
   return (
     entry.type === "service" &&
@@ -46,46 +42,51 @@ export class WorkspaceScriptRuntimeStore {
 
   private readonly entries = new Map<string, ScriptRuntimeEntry>();
   private readonly scriptsByWorkspace = new Map<string, Set<string>>();
-  private readonly inFlightLaunches = new Map<
-    string,
-    { claim: ScriptLaunchClaim; settled: Promise<void> }
-  >();
+  private readonly activeLaunches = new Map<string, Set<Promise<void>>>();
+  private readonly exclusiveLaunches = new Set<string>();
 
-  claimLaunch(key: RuntimeEntryKey): ScriptLaunchClaim | null {
+  async trackLaunch<T>(key: RuntimeEntryKey, task: () => Promise<T>): Promise<T> {
     const entryKey = this.toEntryKey(key);
-    if (this.inFlightLaunches.has(entryKey)) {
-      return null;
-    }
-
     let settle!: () => void;
     const settled = new Promise<void>((resolve) => {
       settle = resolve;
     });
 
-    const claim: ScriptLaunchClaim = {
-      release: () => {
-        if (this.inFlightLaunches.get(entryKey)?.claim !== claim) {
-          return;
-        }
-        this.inFlightLaunches.delete(entryKey);
-        settle();
-      },
-    };
+    const active = this.activeLaunches.get(entryKey) ?? new Set<Promise<void>>();
+    active.add(settled);
+    this.activeLaunches.set(entryKey, active);
 
-    this.inFlightLaunches.set(entryKey, { claim, settled });
-    return claim;
+    try {
+      return await task();
+    } finally {
+      active.delete(settled);
+      if (active.size === 0) {
+        this.activeLaunches.delete(entryKey);
+      }
+      settle();
+    }
   }
 
-  hasLaunchClaim(key: RuntimeEntryKey, claim: ScriptLaunchClaim): boolean {
-    return this.inFlightLaunches.get(this.toEntryKey(key))?.claim === claim;
+  async runExclusiveLaunch<T>(key: RuntimeEntryKey, task: () => Promise<T>): Promise<T> {
+    const entryKey = this.toEntryKey(key);
+    if (this.exclusiveLaunches.has(entryKey)) {
+      throw new Error(`Script '${key.scriptName}' is already running`);
+    }
+
+    this.exclusiveLaunches.add(entryKey);
+    try {
+      return await this.trackLaunch(key, task);
+    } finally {
+      this.exclusiveLaunches.delete(entryKey);
+    }
   }
 
   async waitForLaunch(key: RuntimeEntryKey): Promise<void> {
     const entryKey = this.toEntryKey(key);
-    let pending = this.inFlightLaunches.get(entryKey);
-    while (pending) {
-      await pending.settled;
-      pending = this.inFlightLaunches.get(entryKey);
+    let pending = this.activeLaunches.get(entryKey);
+    while (pending && pending.size > 0) {
+      await Promise.all(pending);
+      pending = this.activeLaunches.get(entryKey);
     }
   }
 
