@@ -49,21 +49,21 @@ export type SubAgentToolCallDetail = Extract<ProviderToolCallDetail, { type: "su
  * Builds a `sub_agent` tool call detail when tool call content collapses to a single
  * session reference, or returns `undefined` when standard tool detail should apply.
  */
-export function resolveSubAgentToolCallDetail(
-  content: readonly unknown[] | null | undefined,
-  fallbackTitle: string,
+export function resolveSubAgentToolCallDetail(input: {
+  content: readonly unknown[] | null | undefined;
+  fallbackTitle: string;
   lookupChild: (
     sessionId: string,
-  ) => { title?: string | null; description?: string | null } | undefined,
-): SubAgentToolCallDetail | undefined {
-  const referencedSessionIds = extractSessionContentIds(content);
-  if (!shouldCollapseToSubAgentDetail(referencedSessionIds, content)) return undefined;
+  ) => { title?: string | null; description?: string | null } | undefined;
+}): SubAgentToolCallDetail | undefined {
+  const referencedSessionIds = extractSessionContentIds(input.content);
+  if (!shouldCollapseToSubAgentDetail(referencedSessionIds, input.content)) return undefined;
   const childSessionId = referencedSessionIds[0]!;
-  const child = lookupChild(childSessionId);
+  const child = input.lookupChild(childSessionId);
   return {
     type: "sub_agent",
     childSessionId,
-    description: child?.title ?? fallbackTitle,
+    description: child?.title ?? input.fallbackTitle,
     ...(child?.description ? { subAgentType: child.description } : {}),
     // COMPAT(subagent-log): required by older app clients before v0.14.1
     log: "",

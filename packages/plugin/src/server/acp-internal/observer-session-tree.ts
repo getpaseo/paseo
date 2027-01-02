@@ -27,9 +27,9 @@ export class ObserverSessionTree {
     this.sessions.set(rootSessionId, { parentSessionId: null, canHaveSubsessions: true });
   }
 
-  admit<Event extends SessionTreeEvent>(event: Event): Event[] {
-    if (event.type === "session.opened") return this.admitOpened(event) as Event[];
-    if (event.type === "session.closed") return this.admitClosed(event) as Event[];
+  admit(event: SessionTreeEvent): SessionTreeEvent[] {
+    if (event.type === "session.opened") return this.admitOpened(event);
+    if (event.type === "session.closed") return this.admitClosed(event);
     if (!this.sessions.has(event.sessionId)) {
       this.onDrop(`${event.type} for session ${event.sessionId}, which is not open`);
       return [];

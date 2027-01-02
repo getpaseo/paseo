@@ -2815,7 +2815,7 @@ class AcpRuntime {
       return;
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-      this.reduceChildToolCall(childSessionId, child, update);
+      this.reduceChildToolCall({ childSessionId, child, update });
       return;
     }
     if (update.sessionUpdate === "plan") {
@@ -2858,7 +2858,11 @@ class AcpRuntime {
     }
     const chunkText = contentBlockToText(update.content);
     if (chunkText.length === 0) return;
-    const id = this.resolveChunkIdIn(child.fallbackChunkIds, kind, update.messageId);
+    const id = this.resolveChunkIdIn({
+      fallbackChunkIds: child.fallbackChunkIds,
+      kind,
+      messageId: update.messageId,
+    });
     const text = `${child.messages.get(id) ?? ""}${chunkText}`;
     child.messages.set(id, text);
     this.emitSubagentEvent({
@@ -2868,11 +2872,12 @@ class AcpRuntime {
     });
   }
 
-  private reduceChildToolCall(
-    childSessionId: string,
-    child: ChildSessionState,
-    update: Extract<SessionUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>,
-  ): void {
+  private reduceChildToolCall(input: {
+    childSessionId: string;
+    child: ChildSessionState;
+    update: Extract<SessionUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>;
+  }): void {
+    const { childSessionId, child, update } = input;
     if (update.status === "completed" || update.status === "failed") {
       this.dropToolPermission(childSessionId, update.toolCallId);
       child.canceledToolCallIds.delete(update.toolCallId);
@@ -3016,14 +3021,15 @@ class AcpRuntime {
   }
 
   private resolveChunkId(kind: FallbackChunkKind, messageId: string | null | undefined): string {
-    return this.resolveChunkIdIn(this.fallbackChunkIds, kind, messageId);
+    return this.resolveChunkIdIn({ fallbackChunkIds: this.fallbackChunkIds, kind, messageId });
   }
 
-  private resolveChunkIdIn(
-    fallbackChunkIds: Map<FallbackChunkKind, string>,
-    kind: FallbackChunkKind,
-    messageId: string | null | undefined,
-  ): string {
+  private resolveChunkIdIn(input: {
+    fallbackChunkIds: Map<FallbackChunkKind, string>;
+    kind: FallbackChunkKind;
+    messageId: string | null | undefined;
+  }): string {
+    const { fallbackChunkIds, kind, messageId } = input;
     if (messageId) {
       fallbackChunkIds.delete(kind);
       // Native IDs identify a message within its chunk kind. Timeline IDs must
@@ -3235,11 +3241,11 @@ class AcpRuntime {
   private toolCallDetail(snapshot: AcpToolCallSnapshot): ProviderToolCallDetail {
     if (snapshot.detail !== undefined) return snapshot.detail;
     if (this.acpSubagentsEnabled && Array.isArray(snapshot.content)) {
-      const subAgentDetail = resolveSubAgentToolCallDetail(
-        snapshot.content,
-        snapshot.title,
-        (childSessionId) => this.subagents.getChild(childSessionId),
-      );
+      const subAgentDetail = resolveSubAgentToolCallDetail({
+        content: snapshot.content,
+        fallbackTitle: snapshot.title,
+        lookupChild: (childSessionId) => this.subagents.getChild(childSessionId),
+      });
       if (subAgentDetail) return subAgentDetail;
     }
     return standardToolCallDetail(snapshot);
@@ -3611,20 +3617,29 @@ class AcpRuntime {
 
   private emitSubagentRow(childSessionId: string | null, row: AcpSubagentRow): void {
     if (childSessionId === null) {
-      const item = this.buildSubagentRowItem(this.messages, this.fallbackChunkIds, row);
+      const item = this.buildSubagentRowItem({
+        messages: this.messages,
+        fallbackChunkIds: this.fallbackChunkIds,
+        row,
+      });
       this.emit({ type: "timeline.item", sessionId: this.options.boundarySessionId, item });
       return;
     }
     const child = this.childSessionState(childSessionId);
-    const item = this.buildSubagentRowItem(child.messages, child.fallbackChunkIds, row);
+    const item = this.buildSubagentRowItem({
+      messages: child.messages,
+      fallbackChunkIds: child.fallbackChunkIds,
+      row,
+    });
     this.emitSubagentEvent({ type: "timeline.item", sessionId: child.routingSessionId, item });
   }
 
-  private buildSubagentRowItem(
-    messages: Map<string, string>,
-    fallbackChunkIds: Map<FallbackChunkKind, string>,
-    row: AcpSubagentRow,
-  ): ProviderTimelineItem {
+  private buildSubagentRowItem(input: {
+    messages: Map<string, string>;
+    fallbackChunkIds: Map<FallbackChunkKind, string>;
+    row: AcpSubagentRow;
+  }): ProviderTimelineItem {
+    const { messages, fallbackChunkIds, row } = input;
     if (row.type === "assistant_message") {
       const id = JSON.stringify(["session_message", row.messageId]);
       const text = `${messages.get(id) ?? ""}${row.text}`;

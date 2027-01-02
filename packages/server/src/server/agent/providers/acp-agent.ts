@@ -5407,11 +5407,11 @@ interface MapToolDetailContext {
 }
 
 function mapToolDetail({ snapshot, terminals, subagents }: ToolSnapshotContext): ToolCallDetail {
-  const subAgentDetail = resolveSubAgentToolCallDetail(
-    snapshot.content,
-    snapshot.title,
-    (childSessionId) => subagents?.getChild(childSessionId),
-  );
+  const subAgentDetail = resolveSubAgentToolCallDetail({
+    content: snapshot.content,
+    fallbackTitle: snapshot.title,
+    lookupChild: (childSessionId) => subagents?.getChild(childSessionId),
+  });
   if (subAgentDetail) return subAgentDetail;
 
   const context: MapToolDetailContext = {

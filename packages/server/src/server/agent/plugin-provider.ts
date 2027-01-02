@@ -2424,11 +2424,12 @@ class PluginAgentSession implements AgentSession {
     };
   }
 
-  private acceptChildUpdated(
-    childSessionId: string,
-    childId: string,
-    event: Extract<ProviderEvent, { type: "session.updated" }>,
-  ): void {
+  private acceptChildUpdated(input: {
+    childSessionId: string;
+    childId: string;
+    event: Extract<ProviderEvent, { type: "session.updated" }>;
+  }): void {
+    const { childSessionId, childId, event } = input;
     if (event.status !== undefined) {
       this.childStatuses.set(childSessionId, event.status);
     }
@@ -2502,7 +2503,7 @@ class PluginAgentSession implements AgentSession {
       return false;
     }
     if (event.type === "session.updated") {
-      this.acceptChildUpdated(childSessionId, childId, event);
+      this.acceptChildUpdated({ childSessionId, childId, event });
       return false;
     }
     if (event.type === "session.turn") {
