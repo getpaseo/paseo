@@ -13,6 +13,8 @@ All Markdown surfaces use one engine, `MarkdownRenderer`. Callers supply Markdow
 
 ## Native selection limits
 
+On iOS, double-tap prose to select a paragraph or list item, then drag the handles to adjust the range. Links, images, code blocks and task checkboxes keep their own tap gestures. This requires a rebuilt native client.
+
 - Selection stops at a Mermaid diagram. A diagram in a list or quote renders outside it until the library has a native block renderer.
 - iOS table cells are not selectable. Android selects within one cell.
 - A raster image at the start of a paragraph becomes a block on native, even with text after it. Only a native library change and a new app build can fix it.
