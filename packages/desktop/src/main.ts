@@ -7,6 +7,7 @@ import log from "electron-log/main";
 
 import { loginShellEnv } from "./login-shell-env.js";
 
+import { createWindowsUpdateHandoff } from "./diagnostics/windows-update-handoff.js";
 import { createBrowserProfileCatalog } from "./features/browser-profile-catalog.js";
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -1184,8 +1185,14 @@ async function runCliPassthroughIfRequested(): Promise<boolean> {
   return true;
 }
 
+const windowsUpdateHandoff =
+  process.platform === "win32" && app.isPackaged
+    ? createWindowsUpdateHandoff(app.getPath("userData"), app.getVersion(), log)
+    : null;
+
 async function bootstrap(): Promise<void> {
   await app.whenReady();
+  windowsUpdateHandoff?.report();
   installAppSessionPermissions(session.defaultSession, {
     trustedOrigin: APP_TRUSTED_ORIGIN,
     externalProtocolPolicy,
@@ -1361,6 +1368,7 @@ const quitLifecycle = createQuitLifecycle({
 // electron-updater forwards this event through Electron's built-in autoUpdater.
 electronAutoUpdater.on("before-quit-for-update", () => {
   log.info("[auto-updater] before-quit-for-update", { currentVersion: app.getVersion() });
+  windowsUpdateHandoff?.record();
   quitLifecycle.handleBeforeQuitForUpdate();
 });
 app.on("before-quit", quitLifecycle.handleBeforeQuit);
