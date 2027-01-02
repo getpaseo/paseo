@@ -271,7 +271,7 @@ export async function readExplorerFileBytes({
   root,
   relativePath,
 }: ReadFileParams): Promise<FileExplorerFileBytes> {
-  const filePath = await resolveScopedPath({ root, relativePath });
+  const filePath = await resolveReadPath({ root, relativePath });
   const handle = await openFileForRead(filePath.resolvedPath);
 
   try {
@@ -337,7 +337,7 @@ export async function streamExplorerFile(
   { root, relativePath }: ReadFileParams,
   consume: (file: FileExplorerFileStream) => Promise<void>,
 ): Promise<void> {
-  const filePath = await resolveScopedPath({ root, relativePath });
+  const filePath = await resolveReadPath({ root, relativePath });
   const handle = await openFileForRead(filePath.resolvedPath);
 
   try {
@@ -443,7 +443,7 @@ export async function getExplorerFileVersion({
 }: ReadFileParams): Promise<ExplorerFileVersion> {
   const cwd = expandUserPath(root);
   try {
-    const filePath = await resolveScopedPath({ root, relativePath });
+    const filePath = await resolveReadPath({ root, relativePath });
     const handle = await openFileForRead(filePath.resolvedPath);
     try {
       const stats = await handle.stat({ bigint: true });
@@ -481,7 +481,7 @@ export async function resolveExplorerFilePath({
   root,
   relativePath,
 }: ReadFileParams): Promise<string> {
-  return (await resolveScopedPath({ root, relativePath })).resolvedPath;
+  return (await resolveReadPath({ root, relativePath })).resolvedPath;
 }
 
 export async function writeExplorerFile({
@@ -601,7 +601,7 @@ export async function getDownloadableFileInfo({ root, relativePath }: ReadFilePa
   mimeType: string;
   size: number;
 }> {
-  const filePath = await resolveScopedPath({ root, relativePath });
+  const filePath = await resolveReadPath({ root, relativePath });
   const handle = await openFileForRead(filePath.resolvedPath);
 
   try {
@@ -877,6 +877,30 @@ async function resolveScopedPath({
     const canonicalPath = await fileSystem.realpath(requestedPath);
     assertWithinWorkspace(canonicalRoot, canonicalPath);
     return { canonicalRoot, requestedPath, resolvedPath: canonicalPath };
+  } catch (error) {
+    if (isMissingEntryError(error)) {
+      return { canonicalRoot, requestedPath, resolvedPath: requestedPath };
+    }
+    throw error;
+  }
+}
+
+/**
+ * Resolves a file to read. The requested path itself must stay inside the
+ * workspace, but a symlink inside the workspace may point at a readable file
+ * outside it: reads follow the link to its canonical target. Listings and
+ * mutations keep using resolveScopedPath, which rejects external targets.
+ */
+async function resolveReadPath({ root, relativePath }: ReadFileParams): Promise<ScopedPath> {
+  const workspacePath = expandUserPath(root);
+  const requestedPath = resolvePathFromBase(workspacePath, relativePath);
+  assertWithinWorkspace(workspacePath, requestedPath);
+  const canonicalRoot = await fs.realpath(workspacePath);
+  if (requestedPath === workspacePath) {
+    return { canonicalRoot, requestedPath, resolvedPath: canonicalRoot };
+  }
+  try {
+    return { canonicalRoot, requestedPath, resolvedPath: await fs.realpath(requestedPath) };
   } catch (error) {
     if (isMissingEntryError(error)) {
       return { canonicalRoot, requestedPath, resolvedPath: requestedPath };
