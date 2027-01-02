@@ -6378,6 +6378,354 @@ describe("subagents", () => {
     }
   });
 
+  it("replays quota-failed subagents as failed instead of completed", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    const quotaError =
+      "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits.";
+    await writeTranscript(appDataDir, "agy-root", [
+      ...invokeSubagentRecords(0, "quota-child"),
+      ...invokeSubagentRecords(2, "unstarted-child"),
+      ...invokeSubagentRecords(4, "fallback-child"),
+      {
+        step_index: 6,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent Backend Rust Auditor (research) with id "quota-child" encountered an error and has either stopped or failed to start execution: ${quotaError}\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 7,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent Frontend Auditor (research) with id "unstarted-child" encountered an error and has either stopped or failed to start execution: ${quotaError}\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 8,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent  with id "fallback-child" encountered an error and has either stopped or failed to start execution:   \n</SYSTEM_MESSAGE>',
+      },
+    ]);
+    await writeTranscript(appDataDir, "quota-child", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "read_file", args: { Path: '"/quota.txt"' } }],
+      },
+    ]);
+    const harness = observeSubagents({ appDataDir, history: "replay" });
+    try {
+      await harness.observer.onReady?.();
+      expect(harness.events.find(turnEvent("quota-child", "failed", "quota-child:turn:1"))).toEqual(
+        {
+          type: "session.turn",
+          sessionId: "quota-child",
+          turnId: "quota-child:turn:1",
+          state: "failed",
+          error: { message: quotaError },
+        },
+      );
+      expect(
+        harness.events.find(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.sessionId === "quota-child" &&
+            event.item.type === "tool_call" &&
+            event.item.callId === "quota-child:call:0:0" &&
+            event.item.status === "failed",
+        ),
+      ).toMatchObject({
+        type: "timeline.item",
+        item: { status: "failed", error: { message: quotaError } },
+      });
+      expect(
+        harness.events.find(turnEvent("unstarted-child", "failed", "unstarted-child:turn:1")),
+      ).toEqual({
+        type: "session.turn",
+        sessionId: "unstarted-child",
+        turnId: "unstarted-child:turn:1",
+        state: "failed",
+        error: { message: quotaError },
+      });
+      expect(
+        harness.events.find(turnEvent("fallback-child", "failed", "fallback-child:turn:1")),
+      ).toEqual({
+        type: "session.turn",
+        sessionId: "fallback-child",
+        turnId: "fallback-child:turn:1",
+        state: "failed",
+        error: { message: "Subagent encountered an error" },
+      });
+      expect(harness.events.some(turnEvent("quota-child", "completed"))).toBe(false);
+      expect(harness.events.some(turnEvent("unstarted-child", "completed"))).toBe(false);
+      expect(harness.events.some(turnEvent("fallback-child", "completed"))).toBe(false);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
+  it("fails the prior turn on a parent error notice before starting a later follow-up turn", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    const quotaError = "RESOURCE_EXHAUSTED (code 429): Individual quota reached.";
+    await writeTranscript(appDataDir, "agy-root", [
+      ...invokeSubagentRecords(0, "retry-quota-child"),
+      {
+        step_index: 2,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent Auditor (research) with id "retry-quota-child" encountered an error and has either stopped or failed to start execution: ${quotaError}\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 3,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:03Z sender=system content=Subagent retry-quota-child has gone idle.\n</SYSTEM_MESSAGE>",
+      },
+    ]);
+    await writeTranscript(appDataDir, "retry-quota-child", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "read_file", args: { Path: '"/before-quota.txt"' } }],
+      },
+      {
+        step_index: 1,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:02Z sender=agy-root content=Try again after quota reset\n</SYSTEM_MESSAGE>",
+      },
+      {
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Recovered reply",
+      },
+    ]);
+    const harness = observeSubagents({ appDataDir, history: "replay" });
+    try {
+      await harness.observer.onReady?.();
+      expect(
+        harness.events.find(turnEvent("retry-quota-child", "failed", "retry-quota-child:turn:1")),
+      ).toEqual({
+        type: "session.turn",
+        sessionId: "retry-quota-child",
+        turnId: "retry-quota-child:turn:1",
+        state: "failed",
+        error: { message: quotaError },
+      });
+      expect(
+        harness.events.find(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.sessionId === "retry-quota-child" &&
+            event.item.type === "tool_call" &&
+            event.item.callId === "retry-quota-child:call:0:0" &&
+            event.item.status === "failed",
+        ),
+      ).toMatchObject({
+        type: "timeline.item",
+        item: { status: "failed", error: { message: quotaError } },
+      });
+      expect(
+        harness.events.find(
+          turnEvent("retry-quota-child", "completed", "retry-quota-child:turn:2"),
+        ),
+      ).toBeDefined();
+      expect(
+        harness.events.some(timelineAssistantText("retry-quota-child", "Recovered reply")),
+      ).toBe(true);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
+  it("does not let a delayed error notice fail a newer running turn", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "stale-notice-child", [
+      { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Turn 1 reply" },
+      {
+        step_index: 1,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:02Z sender=agy-root content=Start turn 2\n</SYSTEM_MESSAGE>",
+      },
+    ]);
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        invokeSubagentRecords(0, "stale-notice-child"),
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect
+        .poll(() => harness.events.some(userMessageText("stale-notice-child", "Start turn 2")))
+        .toBe(true);
+
+      // Buffer a later follow-up in the child before the delayed Turn 1 error notice arrives.
+      await writeTranscript(
+        appDataDir,
+        "stale-notice-child",
+        [
+          {
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:03Z sender=agy-root content=Extra follow-up\n</SYSTEM_MESSAGE>",
+          },
+          { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "Turn 2 reply" },
+        ],
+        "append",
+      );
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [
+          {
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system content=The subagent Worker with id "stale-notice-child" encountered an error and has either stopped or failed to start execution: stale quota error\n</SYSTEM_MESSAGE>',
+          },
+          {
+            step_index: 3,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:04Z sender=system content=Subagent stale-notice-child has gone idle.\n</SYSTEM_MESSAGE>",
+          },
+        ],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-2", state: "completed" });
+      await expect
+        .poll(() =>
+          harness.events.some(
+            turnEvent("stale-notice-child", "completed", "stale-notice-child:turn:1"),
+          ),
+        )
+        .toBe(true);
+      await expect
+        .poll(() =>
+          harness.events.some(timelineAssistantText("stale-notice-child", "Turn 2 reply")),
+        )
+        .toBe(true);
+      expect(harness.events.some(turnEvent("stale-notice-child", "failed"))).toBe(false);
+      expect(
+        harness.events.some(
+          turnEvent("stale-notice-child", "started", "stale-notice-child:turn:2"),
+        ),
+      ).toBe(false);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
+  it("does not falsely fail running, completed, or canceled subagents on unrelated or quoted notices", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "normal-child", [
+      { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Working..." },
+    ]);
+    await writeTranscript(appDataDir, "canceled-child", [
+      { step_index: 0, type: "PLANNER_RESPONSE", status: "CANCELED", thinking: "Interrupted" },
+    ]);
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [
+          ...invokeSubagentRecords(0, "normal-child"),
+          ...invokeSubagentRecords(2, "canceled-child"),
+          {
+            step_index: 4,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system content=Subagent normal-child is still processing.\n</SYSTEM_MESSAGE>",
+          },
+          {
+            step_index: 5,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=agy-root content=The subagent Worker with id "normal-child" encountered an error and has either stopped or failed to start execution: quoted error\n</SYSTEM_MESSAGE>',
+          },
+          {
+            step_index: 6,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:01Z sender=system content=The subagent Worker with id "other-child" encountered an error and has either stopped or failed to start execution: unrelated child error\n</SYSTEM_MESSAGE>',
+          },
+          {
+            step_index: 7,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:02Z sender=system content=The subagent Worker with id "canceled-child" encountered an error and has either stopped or failed to start execution: late error after cancel\n</SYSTEM_MESSAGE>',
+          },
+        ],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect
+        .poll(() =>
+          harness.events.find(turnEvent("canceled-child", "canceled", "canceled-child:turn:1")),
+        )
+        .toBeDefined();
+      await expect
+        .poll(() => harness.events.some(timelineAssistantText("normal-child", "Working...")))
+        .toBe(true);
+      expect(harness.events.some(turnEvent("normal-child", "failed"))).toBe(false);
+      expect(harness.events.some(turnEvent("canceled-child", "failed"))).toBe(false);
+
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [
+          {
+            step_index: 8,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:03Z sender=system content=Subagent normal-child has gone idle.\n</SYSTEM_MESSAGE>",
+          },
+        ],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-2", state: "completed" });
+      await expect
+        .poll(() =>
+          harness.events.find(turnEvent("normal-child", "completed", "normal-child:turn:1")),
+        )
+        .toBeDefined();
+      expect(harness.events.some(turnEvent("normal-child", "failed"))).toBe(false);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+  });
+
   it("does not wake a historical child whose ancestor was already killed", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
     directories.push(directory);

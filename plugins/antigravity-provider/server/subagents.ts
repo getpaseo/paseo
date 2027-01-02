@@ -14,7 +14,6 @@ import {
   extractUserInputText,
   fileUriToLocalPath,
   genericToolStatus,
-  IDLE_NOTICE_RE,
   isIdleFollowUpStep,
   isNonBlankString,
   isSafeSessionId,
@@ -26,6 +25,7 @@ import {
   parseManagedSubagentsList,
   parseRawStep,
   parseRawToolCalls,
+  parseSubagentNotice,
   type RawTranscriptStep,
   type RawTranscriptToolCall,
   resolveAntigravityAppDataDir,
@@ -34,7 +34,7 @@ import {
   stepCompletedTimestamp,
   stripTimestampHeaders,
   SUBAGENT_CREATED_MARKER,
-  SUBAGENT_ERROR_NOTICE_RE,
+  type SubagentNotice,
   trimmedString,
 } from "./subagent-transcript.js";
 import {
@@ -595,7 +595,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
         // A transcript can end between a planner tool call and its GENERIC result (for example
         // an interrupted CLI run). Replay does not poll again once the child stops running, so
         // settle admitted rows before closing the turn.
-        this.cancelPendingToolCalls(child);
+        this.settlePendingToolCalls(child, { status: "canceled" });
         child.pendingToolCalls.length = 0;
       }
       if (child.lifecycle.phase === "running") {
@@ -668,77 +668,64 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     const content = ctx.step.content;
     if (typeof content !== "string") return;
     const sender = SENDER_RE.exec(content)?.[1];
-    const body = sender === "system" ? extractSystemMessageBody(content) : null;
-    // Only a system-authored notice settles a turn; message bodies can quote this phrase.
-    const idleMatch = body ? IDLE_NOTICE_RE.exec(body) : null;
-    if (idleMatch) {
-      await this.settleIdleChild(
-        idleMatch[1]!,
-        ctx.emit,
-        messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at),
-      );
+    if (sender === "system") {
+      // Only a system-authored notice settles a turn; message bodies can quote these phrases.
+      const notice = parseSubagentNotice(extractSystemMessageBody(content));
+      if (notice) {
+        await this.settleChildFromNotice(
+          notice,
+          ctx.emit,
+          messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at),
+        );
+      }
       return;
     }
-    const errorMatch = body ? SUBAGENT_ERROR_NOTICE_RE.exec(body) : null;
-    if (errorMatch) {
-      await this.settleFailedChild(
-        errorMatch[1]!,
-        trimmedString(errorMatch[2]) ?? "Subagent encountered an error",
-        ctx.emit,
-        messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at),
-      );
-      return;
-    }
-    if (!sender || sender === "system") return;
+    if (!sender) return;
     if (await this.handleSentChildMessage(ctx, sender, content)) return;
     this.handleParentMessage(ctx, sender, content);
   }
 
-  private async settleIdleChild(
-    childId: string,
-    emit: boolean,
-    idleTimestamp: number | null,
-  ): Promise<void> {
-    const target = this.children.get(childId);
-    if (!target || !emit || !isOpenChild(target)) return;
-    const crossed = await this.drainChildLines(target, idleTimestamp);
-    if (crossed || target.lifecycle.phase !== "running") return;
-    if (
-      idleTimestamp !== null &&
-      target.lifecycle.wakeTimestamp !== null &&
-      idleTimestamp < target.lifecycle.wakeTimestamp
-    ) {
-      return;
-    }
-    if (target.pendingToolCalls.length > 0) return;
-    this.finishChildTurn(
-      target,
-      plannerTerminalState(target.lifecycle.lastPlannerStatus),
-      target.lifecycle.lastError,
+  private isStaleTurnNotice(child: ChildState, noticeTimestamp: number | null): boolean {
+    return (
+      child.lifecycle.phase === "running" &&
+      noticeTimestamp !== null &&
+      child.lifecycle.wakeTimestamp !== null &&
+      noticeTimestamp < child.lifecycle.wakeTimestamp
     );
   }
 
-  private async settleFailedChild(
-    childId: string,
-    errorMessage: string,
-    emit: boolean,
-    errorTimestamp: number | null,
-  ): Promise<void> {
-    if (!isSafeSessionId(childId)) return;
-    const target = this.children.get(childId);
-    if (!target || !emit || !isOpenChild(target)) return;
-    const crossed = await this.drainChildLines(target, errorTimestamp);
-    if (crossed || target.lifecycle.phase !== "running") return;
-    if (
-      errorTimestamp !== null &&
-      target.lifecycle.wakeTimestamp !== null &&
-      errorTimestamp < target.lifecycle.wakeTimestamp
-    ) {
+  private applyNoticeSettlement(child: ChildState, notice: SubagentNotice): void {
+    if (child.lifecycle.phase !== "running") return;
+    if (notice.kind === "failed") {
+      this.settlePendingToolCalls(child, {
+        status: "failed",
+        errorMessage: notice.errorMessage,
+      });
+      child.pendingToolCalls.length = 0;
+      this.finishChildTurn(child, "failed", notice.errorMessage);
       return;
     }
-    this.failPendingToolCalls(target, errorMessage);
-    target.pendingToolCalls.length = 0;
-    this.finishChildTurn(target, "failed", errorMessage);
+    this.finishChildTurn(
+      child,
+      plannerTerminalState(child.lifecycle.lastPlannerStatus),
+      child.lifecycle.lastError,
+    );
+  }
+
+  private async settleChildFromNotice(
+    notice: SubagentNotice,
+    emit: boolean,
+    noticeTimestamp: number | null,
+  ): Promise<void> {
+    if (!isSafeSessionId(notice.childId)) return;
+    const target = this.children.get(notice.childId);
+    if (!target || !emit || !isOpenChild(target)) return;
+    if (this.isStaleTurnNotice(target, noticeTimestamp)) return;
+    const crossed = await this.drainChildLines(target, noticeTimestamp, notice);
+    if (crossed || target.lifecycle.phase !== "running") return;
+    if (this.isStaleTurnNotice(target, noticeTimestamp)) return;
+    if (notice.kind === "idle" && target.pendingToolCalls.length > 0) return;
+    this.applyNoticeSettlement(target, notice);
   }
 
   /** Returns true when the sender is a child of `owner`, whether or not its turn finished. */
@@ -988,7 +975,11 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       if (!list) return;
       for (const entry of list) {
         if (entry.state === "idle") {
-          await this.settleIdleChild(entry.conversationId, true, listTimestamp);
+          await this.settleChildFromNotice(
+            { kind: "idle", childId: entry.conversationId },
+            true,
+            listTimestamp,
+          );
         }
       }
     }
@@ -1041,10 +1032,14 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   // --- Child transcript draining ---
 
   private async drainChildTranscript(child: ChildState): Promise<void> {
-    await this.drainChildLines(child, null);
+    await this.drainChildLines(child, null, null);
   }
 
-  private async drainChildLines(child: ChildState, idleTimestamp: number | null): Promise<boolean> {
+  private async drainChildLines(
+    child: ChildState,
+    noticeTimestamp: number | null,
+    notice: SubagentNotice | null,
+  ): Promise<boolean> {
     if (!isOpenChild(child) || this.closed) return false;
     let crossed = false;
     let lines = await child.reader.readNewLines();
@@ -1053,16 +1048,10 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
         if (this.closed || !isOpenChild(child)) break;
         const step = parseRawStep(line);
         if (!step) continue;
-        if (isIdleFollowUpStep(step, idleTimestamp, crossed)) {
-          // The idle signal describes the turn before this later follow-up, so close that turn
-          // first and let the follow-up start its own turn instead of completing with the signal.
-          if (child.lifecycle.phase === "running") {
-            this.finishChildTurn(
-              child,
-              plannerTerminalState(child.lifecycle.lastPlannerStatus),
-              child.lifecycle.lastError,
-            );
-          }
+        if (isIdleFollowUpStep(step, noticeTimestamp, crossed)) {
+          // The notice describes the turn before this later follow-up, so settle that turn first
+          // and let the follow-up start its own turn instead of settling with the notice.
+          if (notice) this.applyNoticeSettlement(child, notice);
           crossed = true;
         }
         await this.processStep(child, step, { emit: true });
@@ -1280,7 +1269,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       if (child.lifecycle.phase === "running") {
         this.finishChildTurn(child, "canceled", undefined, options);
       }
-      this.cancelPendingToolCalls(child);
+      this.settlePendingToolCalls(child, { status: "canceled" });
       this.emitEvent({ type: "session.closed", sessionId: child.id }, options);
     }
     child.pendingToolCalls.length = 0;
@@ -1293,8 +1282,11 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     }
   }
 
-  /** Closed children are never polled again, so their running rows need a terminal state here. */
-  private cancelPendingToolCalls(child: ChildState): void {
+  /** Settles running tool call rows when a child stops before its GENERIC results arrive. */
+  private settlePendingToolCalls(
+    child: ChildState,
+    outcome: { status: "canceled" } | { status: "failed"; errorMessage: string },
+  ): void {
     for (const pending of child.pendingToolCalls) {
       if (!pending.emittedRunning) continue;
       // Teardown sets `closed` before this runs on shutdown, so use the close-safe path; it still
@@ -1304,27 +1296,9 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
         buildToolCallItem({
           id: pending.callId,
           name: pending.name,
-          status: "canceled",
+          status: outcome.status,
           detail: mapTranscriptToolDetail(pending.name, pending.args),
-        }),
-        undefined,
-        { allowClosed: true },
-      );
-    }
-  }
-
-  /** Pending rows from a quota/error notice still need a terminal state before the failed turn. */
-  private failPendingToolCalls(child: ChildState, errorMessage: string): void {
-    for (const pending of child.pendingToolCalls) {
-      if (!pending.emittedRunning) continue;
-      this.emitChildItem(
-        child,
-        buildToolCallItem({
-          id: pending.callId,
-          name: pending.name,
-          status: "failed",
-          detail: mapTranscriptToolDetail(pending.name, pending.args),
-          error: { message: errorMessage },
+          ...(outcome.status === "failed" ? { error: { message: outcome.errorMessage } } : {}),
         }),
         undefined,
         { allowClosed: true },
