@@ -51,7 +51,23 @@ interface OtherTarget {
   sentinelValue?: string;
 }
 
-type FieldOutcome = { ok: true; entries: Array<[string, ElicitationContentValue]> } | { ok: false };
+type FieldOutcome =
+  | {
+      ok: true;
+      entries: Array<[string, ElicitationContentValue]>;
+      answer?: string | string[];
+    }
+  | { ok: false };
+
+export type AcpElicitationToolOutput =
+  | {
+      action: "accept";
+      answers: Record<string, string | string[]>;
+    }
+  | {
+      action: "decline" | "cancel";
+      cancelled: true;
+    };
 
 interface ParsedField {
   question: CardQuestion;
@@ -200,7 +216,7 @@ function buildCardOptions(
   options: readonly RawChoiceOption[],
   multiSelect: boolean,
   defaults: ReadonlySet<string>,
-): Array<{ value: string; card: CardOption }> {
+): Array<{ value: string; rawLabel: string; card: CardOption }> {
   const used = new Set<string>();
   return options.map((option, index) => {
     const rawLabel = option.label || option.value;
@@ -218,6 +234,7 @@ function buildCardOptions(
     const description = formatOptionDescription(option.description, defaults.has(option.value));
     return {
       value: option.value,
+      rawLabel,
       card: description ? { label: cardLabel, description } : { label: cardLabel },
     };
   });
@@ -324,7 +341,11 @@ function buildSingleSelectField(input: {
       : undefined;
   const defaults = new Set(defaultValue !== undefined ? [defaultValue] : []);
   const built = buildCardOptions(selectableOptions, false, defaults);
-  const valueByLabel = new Map(built.map((item) => [item.card.label, item.value]));
+  const optionByLabel = new Map(built.map((item) => [item.card.label, item]));
+  const defaultLabel =
+    defaultValue !== undefined
+      ? built.find((item) => item.value === defaultValue)?.rawLabel
+      : undefined;
   const placeholder = nonEmpty(otherPairing?.schema.description);
 
   return {
@@ -341,11 +362,19 @@ function buildSingleSelectField(input: {
     resolve(answer) {
       const trimmed = answer?.trim();
       if (!trimmed) {
-        if (defaultValue !== undefined) return { ok: true, entries: [[key, defaultValue]] };
+        if (defaultValue !== undefined) {
+          return {
+            ok: true,
+            entries: [[key, defaultValue]],
+            answer: defaultLabel ?? defaultValue,
+          };
+        }
         return required ? { ok: false } : { ok: true, entries: [] };
       }
-      const matched = valueByLabel.get(trimmed);
-      if (matched !== undefined) return { ok: true, entries: [[key, matched]] };
+      const matched = optionByLabel.get(trimmed);
+      if (matched !== undefined) {
+        return { ok: true, entries: [[key, matched.value]], answer: matched.rawLabel };
+      }
       if (!other) return { ok: false };
       if (other.sentinelValue !== undefined) {
         return {
@@ -354,9 +383,10 @@ function buildSingleSelectField(input: {
             [key, other.sentinelValue],
             [other.key, trimmed],
           ],
+          answer: trimmed,
         };
       }
-      return { ok: true, entries: [[other.key, trimmed]] };
+      return { ok: true, entries: [[other.key, trimmed]], answer: trimmed };
     },
   };
 }
@@ -384,7 +414,10 @@ function buildMultiSelectField(input: {
     : [];
   const defaultValues = rawDefaults.length > 0 ? rawDefaults : undefined;
   const built = buildCardOptions(selectableOptions, true, new Set(rawDefaults));
-  const valueByLabel = new Map(built.map((item) => [item.card.label, item.value]));
+  const optionByLabel = new Map(built.map((item) => [item.card.label, item]));
+  const defaultLabels = defaultValues?.map(
+    (value) => built.find((item) => item.value === value)?.rawLabel ?? value,
+  );
 
   const minItems = readMinItems(schema);
   const effectiveRequired = required || minItems > 0;
@@ -393,9 +426,9 @@ function buildMultiSelectField(input: {
   const needsNone = !other && !effectiveRequired;
   let noneLabel: string | undefined;
   if (needsNone) {
-    noneLabel = valueByLabel.has(NONE) ? NO_SELECTION : NONE;
+    noneLabel = optionByLabel.has(NONE) ? NO_SELECTION : NONE;
   }
-  const allLabels = [...valueByLabel.keys(), ...(noneLabel ? [noneLabel] : [])];
+  const allLabels = [...optionByLabel.keys(), ...(noneLabel ? [noneLabel] : [])];
   const cardOptions = [
     ...built.map((item) => item.card),
     ...(noneLabel ? [{ label: noneLabel }] : []),
@@ -416,14 +449,22 @@ function buildMultiSelectField(input: {
     resolve(answer) {
       const trimmed = answer?.trim();
       if (!trimmed) {
-        if (defaultValues !== undefined) return { ok: true, entries: [[key, defaultValues]] };
+        if (defaultValues !== undefined) {
+          return {
+            ok: true,
+            entries: [[key, defaultValues]],
+            answer: defaultLabels ?? defaultValues,
+          };
+        }
         return effectiveRequired ? { ok: false } : { ok: true, entries: [] };
       }
       const { selected, custom } = splitMultiSelectAnswer(trimmed, allLabels);
-      const values = selected.flatMap((label) => {
-        const value = valueByLabel.get(label);
-        return value !== undefined ? [value] : [];
+      const matchedOptions = selected.flatMap((label) => {
+        const matched = optionByLabel.get(label);
+        return matched !== undefined ? [matched] : [];
       });
+      const values = matchedOptions.map((matched) => matched.value);
+      const recordedLabels = selected.map((label) => optionByLabel.get(label)?.rawLabel ?? label);
       if (custom !== null) {
         if (!other) return { ok: false };
         if (other.sentinelValue !== undefined) {
@@ -435,17 +476,18 @@ function buildMultiSelectField(input: {
               [key, withSentinel],
               [other.key, custom],
             ],
+            answer: [...recordedLabels, custom],
           };
         }
         const entries: Array<[string, ElicitationContentValue]> = [];
         if (values.length > 0) entries.push([key, values]);
         entries.push([other.key, custom]);
-        return { ok: true, entries };
+        return { ok: true, entries, answer: [...recordedLabels, custom] };
       }
       if (values.length < minItems) return { ok: false };
       if (values.length === 0 && required) return { ok: false };
       if (values.length > 0 || noneLabel !== undefined) {
-        return { ok: true, entries: [[key, values]] };
+        return { ok: true, entries: [[key, values]], answer: recordedLabels };
       }
       return { ok: true, entries: [] };
     },
@@ -479,11 +521,13 @@ function buildBooleanField(input: {
     resolve(answer) {
       const trimmed = answer?.trim();
       if (!trimmed) {
-        if (defaultValue !== undefined) return { ok: true, entries: [[key, defaultValue]] };
+        if (defaultValue !== undefined) {
+          return { ok: true, entries: [[key, defaultValue]], answer: defaultValue ? YES : NO };
+        }
         return required ? { ok: false } : { ok: true, entries: [] };
       }
-      if (trimmed === YES) return { ok: true, entries: [[key, true]] };
-      if (trimmed === NO) return { ok: true, entries: [[key, false]] };
+      if (trimmed === YES) return { ok: true, entries: [[key, true]], answer: YES };
+      if (trimmed === NO) return { ok: true, entries: [[key, false]], answer: NO };
       return { ok: false };
     },
   };
@@ -512,9 +556,11 @@ function buildTextField(input: {
     },
     resolve(answer) {
       if (answer !== undefined && answer.trim().length > 0) {
-        return { ok: true, entries: [[key, answer]] };
+        return { ok: true, entries: [[key, answer]], answer };
       }
-      if (defaultValue !== undefined) return { ok: true, entries: [[key, defaultValue]] };
+      if (defaultValue !== undefined) {
+        return { ok: true, entries: [[key, defaultValue]], answer: defaultValue };
+      }
       return required ? { ok: false } : { ok: true, entries: [] };
     },
   };
@@ -689,19 +735,46 @@ export class AcpFormElicitation {
     );
   }
 
-  respond(response: ProviderPermissionResponse): CreateElicitationResponse {
-    if (response.behavior === "deny") return { action: "decline" };
+  respondWithOutput(response: ProviderPermissionResponse): {
+    response: CreateElicitationResponse;
+    output: AcpElicitationToolOutput;
+  } {
+    if (response.behavior === "deny") {
+      return {
+        response: { action: "decline" },
+        output: { action: "decline", cancelled: true },
+      };
+    }
     const answers = readAnswers(response);
     const entries: Array<[string, ElicitationContentValue]> = [];
+    const recordedAnswers: Array<[string, string | string[]]> = [];
     for (const field of this.fields) {
       const header = field.question.header;
       const raw = Object.hasOwn(answers, header) ? answers[header] : undefined;
       const outcome = field.resolve(typeof raw === "string" ? raw : undefined);
-      if (!outcome.ok) return { action: "decline" };
+      if (!outcome.ok) {
+        return {
+          response: { action: "decline" },
+          output: { action: "decline", cancelled: true },
+        };
+      }
       entries.push(...outcome.entries);
+      if (outcome.answer !== undefined) {
+        recordedAnswers.push([field.question.question, outcome.answer]);
+      }
     }
     // Object.fromEntries defines own data properties, keeping keys like "__proto__" safe.
     const content: Record<string, ElicitationContentValue> = Object.fromEntries(entries);
-    return { action: "accept", content };
+    return {
+      response: { action: "accept", content },
+      output: {
+        action: "accept",
+        answers: Object.fromEntries(recordedAnswers),
+      },
+    };
+  }
+
+  respond(response: ProviderPermissionResponse): CreateElicitationResponse {
+    return this.respondWithOutput(response).response;
   }
 }

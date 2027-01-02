@@ -1469,6 +1469,30 @@ it("advertises form elicitation and bridges Antigravity ask_question into a ques
         events.find((event) => event.type === "session.turn" && event.state === "completed"),
       )
       .toBeDefined();
+    expect(
+      events.find(
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.id === "ask-1" &&
+          event.item.status === "completed",
+      ),
+    ).toMatchObject({
+      type: "timeline.item",
+      item: {
+        type: "tool_call",
+        id: "ask-1",
+        name: "ask_question",
+        status: "completed",
+        detail: {
+          type: "unknown",
+          output: {
+            action: "accept",
+            answers: { "Pick a color:": "Blue" },
+          },
+        },
+      },
+    });
   } finally {
     await connection.close();
   }

@@ -713,4 +713,72 @@ describe("AcpFormElicitation.parse and respond", () => {
       }),
     ).toEqual({ action: "decline" });
   });
+
+  it("records human-readable answers and decline output via respondWithOutput", () => {
+    const form = AcpFormElicitation.parse(
+      formRequest({
+        q1: {
+          type: "string",
+          title: "Pick a color:",
+          oneOf: [
+            { const: "1", title: "Red" },
+            { const: "2", title: "Blue" },
+          ],
+        },
+        q1_other: { type: "string", title: "Other" },
+        q2: {
+          type: "array",
+          title: "Pick scopes:",
+          items: {
+            anyOf: [
+              { const: "a", title: "Check, then upgrade" },
+              { const: "b", title: "Agents, skills, and plugins" },
+            ],
+          },
+        },
+        q2_other: { type: "string", title: "Other" },
+        flag: { type: "boolean", title: "Proceed?" },
+        note: { type: "string", title: "Notes" },
+      }),
+    )!;
+
+    expect(
+      form.respondWithOutput({
+        behavior: "allow",
+        updatedInput: {
+          answers: {
+            "Question 1": "Blue",
+            "Question 2": "Check,then upgrade, Agents,skills,and plugins, extra note",
+            "Question 3": "Yes",
+            "Question 4": "Ship it",
+          },
+        },
+      }),
+    ).toEqual({
+      response: {
+        action: "accept",
+        content: {
+          q1: "2",
+          q2: ["a", "b"],
+          q2_other: "extra note",
+          flag: true,
+          note: "Ship it",
+        },
+      },
+      output: {
+        action: "accept",
+        answers: {
+          "Pick a color:": "Blue",
+          "Pick scopes:": ["Check, then upgrade", "Agents, skills, and plugins", "extra note"],
+          "Proceed?": "Yes",
+          Notes: "Ship it",
+        },
+      },
+    });
+
+    expect(form.respondWithOutput({ behavior: "deny" })).toEqual({
+      response: { action: "decline" },
+      output: { action: "decline", cancelled: true },
+    });
+  });
 });
