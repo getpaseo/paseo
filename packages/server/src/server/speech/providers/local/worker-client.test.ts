@@ -146,6 +146,10 @@ async function waitForMicrotasks(): Promise<void> {
 }
 
 describe("LocalSpeechWorkerClient", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("does not spawn the worker until first local speech use", () => {
     const { workers } = createClient();
 
@@ -239,26 +243,79 @@ describe("LocalSpeechWorkerClient", () => {
     });
   });
 
-  it("closes a late-resolving remote VAD session if closed while connecting", async () => {
-    const { client, workers } = createClient();
-    const provider = new WorkerBackedTurnDetectionProvider(client);
-    const session = provider.createSession({ logger: pino({ level: "silent" }) });
+  it("closes a late-resolving remote VAD session if closed while connecting and lets the idle worker exit", async () => {
+    vi.useFakeTimers();
+    const { client, workers } = createClient({ idleTtlMs: 1000 });
+    try {
+      const provider = new WorkerBackedTurnDetectionProvider(client);
+      const session = provider.createSession({ logger: pino({ level: "silent" }) });
 
-    const connect = session.connect();
-    const createRequest = workers[0].sent[0];
-    expect(createRequest).toMatchObject({ type: "session.create", kind: "vad" });
+      const connect = session.connect();
+      const createRequest = workers[0].sent[0];
+      expect(createRequest).toMatchObject({ type: "session.create", kind: "vad" });
 
-    session.close();
-    expect(workers[0].sent).toHaveLength(1);
+      session.close();
+      session.close();
+      expect(workers[0].sent).toHaveLength(1);
 
-    workers[0].respond(createRequest, { requiredSampleRate: 16000 });
-    await connect;
-    await waitForMicrotasks();
+      workers[0].respond(createRequest, { requiredSampleRate: 16000 });
+      await connect;
 
-    expect(workers[0].sent[1]).toMatchObject({
-      type: "session.close",
-      sessionId: createRequest.sessionId,
-    });
+      expect(workers[0].sent).toHaveLength(2);
+      expect(workers[0].sent[1]).toMatchObject({
+        type: "session.close",
+        sessionId: createRequest.sessionId,
+      });
+
+      // Repeated close() and connect() after close are no-ops.
+      session.close();
+      await session.connect();
+      expect(workers[0].sent).toHaveLength(2);
+
+      workers[0].respond(workers[0].sent[1]);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(workers[0].kills).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(workers[0].kills).toBe(1);
+    } finally {
+      client.shutdown();
+    }
+  });
+
+  it("ignores connect after close and tears down cleanly if connect fails after close", async () => {
+    vi.useFakeTimers();
+    const { client, workers } = createClient({ idleTtlMs: 1000 });
+    try {
+      const provider = new WorkerBackedTurnDetectionProvider(client);
+
+      const preClosed = provider.createSession({ logger: pino({ level: "silent" }) });
+      preClosed.close();
+      const preClosedConnect = preClosed.connect();
+      preClosedConnect.catch(() => {});
+      expect(workers).toHaveLength(0);
+      await preClosedConnect;
+
+      const session = provider.createSession({ logger: pino({ level: "silent" }) });
+      const connect = session.connect();
+      const createRequest = workers[0].sent[0];
+      expect(createRequest).toMatchObject({ type: "session.create", kind: "vad" });
+
+      session.close();
+      workers[0].emitWorkerMessage({
+        type: "response",
+        requestId: createRequest.requestId,
+        ok: false,
+        error: "VAD init failed",
+      });
+      await expect(connect).rejects.toThrow("VAD init failed");
+      expect(workers[0].sent).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(workers[0].kills).toBe(1);
+    } finally {
+      client.shutdown();
+    }
   });
 
   it("forwards STT session audio and transcript events through IPC", async () => {

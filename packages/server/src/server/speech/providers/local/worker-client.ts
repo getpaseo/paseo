@@ -1016,19 +1016,17 @@ export class WorkerBackedTurnDetectionProvider implements TurnDetectionProvider 
   }
 }
 
-class WorkerBackedTranscriptionSession
-  extends EventEmitter
-  implements StreamingTranscriptionSession
-{
+abstract class WorkerBackedSession<
+  TKind extends LocalSpeechSessionKind = LocalSpeechSessionKind,
+> extends EventEmitter {
   public requiredSampleRate = DEFAULT_LOCAL_SAMPLE_RATE;
-  public readonly preferredAutoCommitSeconds = LOCAL_STT_AUTO_COMMIT_SECONDS;
-  private connectedSessionId: string | null = null;
+  protected connectedSessionId: string | null = null;
   private connecting: Promise<void> | null = null;
   private closed = false;
 
   constructor(
-    private readonly client: LocalSpeechWorkerClient,
-    private readonly kind: Extract<LocalSpeechSessionKind, "voiceStt" | "dictationStt">,
+    protected readonly client: LocalSpeechWorkerClient,
+    private readonly kind: TKind,
   ) {
     super();
   }
@@ -1057,6 +1055,22 @@ class WorkerBackedTranscriptionSession
     }
   }
 
+  close(): void {
+    this.closed = true;
+    const sessionId = this.connectedSessionId;
+    this.connectedSessionId = null;
+    if (sessionId) {
+      this.client.closeSession(sessionId);
+    }
+  }
+}
+
+class WorkerBackedTranscriptionSession
+  extends WorkerBackedSession<Extract<LocalSpeechSessionKind, "voiceStt" | "dictationStt">>
+  implements StreamingTranscriptionSession
+{
+  public readonly preferredAutoCommitSeconds = LOCAL_STT_AUTO_COMMIT_SECONDS;
+
   appendPcm16(pcm16le: Buffer): void {
     const sessionId = this.connectedSessionId;
     if (!sessionId) {
@@ -1081,49 +1095,11 @@ class WorkerBackedTranscriptionSession
       this.client.clearSession(sessionId);
     }
   }
-
-  close(): void {
-    this.closed = true;
-    const sessionId = this.connectedSessionId;
-    this.connectedSessionId = null;
-    if (sessionId) {
-      this.client.closeSession(sessionId);
-    }
-  }
 }
 
-class WorkerBackedTurnDetectionSession extends EventEmitter implements TurnDetectionSession {
-  public requiredSampleRate = DEFAULT_LOCAL_SAMPLE_RATE;
-  private connectedSessionId: string | null = null;
-  private connecting: Promise<void> | null = null;
-  private closed = false;
-
-  constructor(private readonly client: LocalSpeechWorkerClient) {
-    super();
-  }
-
-  async connect(): Promise<void> {
-    if (this.closed || this.connectedSessionId) {
-      return;
-    }
-    if (!this.connecting) {
-      this.connecting = this.connectRemoteSession();
-    }
-    await this.connecting;
-  }
-
-  private async connectRemoteSession(): Promise<void> {
-    try {
-      const result = await this.client.createSession("vad", this);
-      if (this.closed) {
-        this.client.closeSession(result.sessionId);
-        return;
-      }
-      this.connectedSessionId = result.sessionId;
-      this.requiredSampleRate = result.requiredSampleRate;
-    } finally {
-      this.connecting = null;
-    }
+class WorkerBackedTurnDetectionSession extends WorkerBackedSession implements TurnDetectionSession {
+  constructor(client: LocalSpeechWorkerClient) {
+    super(client, "vad");
   }
 
   appendPcm16(pcm16le: Buffer): void {
@@ -1146,15 +1122,6 @@ class WorkerBackedTurnDetectionSession extends EventEmitter implements TurnDetec
     const sessionId = this.connectedSessionId;
     if (sessionId) {
       this.client.resetSession(sessionId);
-    }
-  }
-
-  close(): void {
-    this.closed = true;
-    const sessionId = this.connectedSessionId;
-    this.connectedSessionId = null;
-    if (sessionId) {
-      this.client.closeSession(sessionId);
     }
   }
 }
