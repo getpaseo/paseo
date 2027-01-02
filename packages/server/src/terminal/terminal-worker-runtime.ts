@@ -15,6 +15,7 @@ import { access, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { bundledDirectory } from "../runtime-assets/index.js";
 import { ensurePrivateDirectory } from "../server/private-files.js";
 import { listTerminalWorkerRecords, terminalWorkerDirectory } from "./terminal-worker-record.js";
 
@@ -65,7 +66,7 @@ export function resolveTerminalWorkerEntry(input: {
       runtime: null,
     };
   }
-  const bundleDirectory = fileURLToPath(new URL("../terminal-worker/", import.meta.url));
+  const bundleDirectory = bundledDirectory("terminal-worker");
   if (!existsSync(path.join(bundleDirectory, TERMINAL_WORKER_BUNDLE_NAME))) {
     throw new TerminalWorkerRuntimeError(
       `The terminal worker bundle is missing from ${bundleDirectory}; rebuild @getpaseo/server (npm run build).`,

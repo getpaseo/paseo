@@ -1,4 +1,4 @@
-import { copyFile, mkdir, stat } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { Logger } from "pino";
@@ -34,7 +34,7 @@ export async function ensureSileroVadModel(modelsDir: string, logger: Logger): P
 
   const bundledPath = resolveBundledSileroVadModelPath();
   await mkdir(destDir, { recursive: true });
-  await copyFile(bundledPath, destPath);
+  await writeFile(destPath, await readFile(bundledPath));
   logger.info({ destPath }, "Copied Silero VAD model to models directory");
   return destPath;
 }

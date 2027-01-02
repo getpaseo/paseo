@@ -1,22 +1,12 @@
-import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
+import { bundledDirectory } from "../../../runtime-assets/index.js";
 import type { SkillTargets } from "./operations.js";
-
-export function resolveBundledSkillsDir(moduleUrl: string | URL = import.meta.url): string {
-  const moduleDir = path.dirname(fileURLToPath(moduleUrl));
-  const candidates = [
-    path.resolve(moduleDir, "..", "..", "..", "skills"),
-    path.resolve(moduleDir, "..", "..", "..", "..", "..", "..", "skills"),
-  ];
-  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]!;
-}
 
 export function resolveSkillTargets(home: string = os.homedir()): SkillTargets {
   return {
-    sourceDir: resolveBundledSkillsDir(),
+    sourceDir: bundledDirectory("skills"),
     // Append new install roots to the end — transaction backups reference roots
     // by index, so existing positions must remain stable across upgrades.
     installDirs: [

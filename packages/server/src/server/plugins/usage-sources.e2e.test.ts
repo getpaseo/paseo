@@ -26,7 +26,8 @@ import {
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { BuiltinPluginLoader, resolveBuiltinPluginsRoot } from "./builtin/index.js";
+import { onDiskDirectory } from "../../runtime-assets/index.js";
+import { BuiltinPluginLoader } from "./builtin/index.js";
 import { OpenCodeV2AgentClient } from "../agent/providers/opencode/v2/agent.js";
 import { V2Harness } from "../agent/providers/opencode/test-utils/v2-harness.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -69,7 +70,7 @@ async function injectedUsageSources({
   const plugins = path.join(root, "plugins");
   for (const source of ["codex", "claude"] as const) {
     const directory = path.join(plugins, `${source}-usage-source`);
-    await cp(path.join(resolveBuiltinPluginsRoot(), `${source}-usage-source`), directory, {
+    await cp(path.join(onDiskDirectory("builtin-plugins"), `${source}-usage-source`), directory, {
       recursive: true,
     });
     const recordScope = scopeLogPath
@@ -222,12 +223,14 @@ export default function contribute(server) {
 }`,
   );
   const moduleUrl = pathToFileURL(
-    path.join(root, "app.asar", packagePath, "server", "plugins", "builtin", "index.js"),
+    path.join(root, "app.asar", packagePath, "runtime-assets", "internal", "layout.js"),
   );
   const daemon = await createTestPaseoDaemon({
     daemonVersion: "0.9.2",
     pluginsEnabled: false,
-    builtinPlugins: new BuiltinPluginLoader(resolveBuiltinPluginsRoot(moduleUrl), ["listed"]),
+    builtinPlugins: new BuiltinPluginLoader(onDiskDirectory("builtin-plugins", { moduleUrl }), [
+      "listed",
+    ]),
   });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.9.2" });
   try {
@@ -309,7 +312,7 @@ test("built-in sources deduplicate cross-harness accounts and fall back without 
   db.close();
   for (const source of ["codex", "claude"]) {
     const directory = path.join(plugins, `${source}-usage-source`);
-    await cp(path.join(resolveBuiltinPluginsRoot(), `${source}-usage-source`), directory, {
+    await cp(path.join(onDiskDirectory("builtin-plugins"), `${source}-usage-source`), directory, {
       recursive: true,
     });
     // Inject home/env/HTTP at the source boundary; compile and register the real readers.
@@ -703,7 +706,7 @@ test("OpenCode v2 agent resolves Codex opencode.db, OpenCode Go, and MiniMax usa
   // Copy built-in codex, opencode-go, and minimax usage sources with deterministic HTTP injection
   for (const source of ["codex", "opencode-go", "minimax"] as const) {
     const directory = path.join(plugins, `${source}-usage-source`);
-    await cp(path.join(resolveBuiltinPluginsRoot(), `${source}-usage-source`), directory, {
+    await cp(path.join(onDiskDirectory("builtin-plugins"), `${source}-usage-source`), directory, {
       recursive: true,
     });
     if (source === "codex") {

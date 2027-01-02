@@ -142,9 +142,9 @@ export function createRuntimeBoundaryPlugin(
   const linkedDependencyRoots = new Set<string>();
   return {
     name: `paseo-plugin-${target}-runtime-boundary`,
-    setup(buildContext) {
+    async setup(buildContext) {
       const checked = new Set<string>();
-      const imports = createPluginImportReader(pluginDirectory);
+      const imports = await createPluginImportReader(pluginDirectory);
       const resolutions = new Map<string, Promise<ResolveResult>>();
       // Every resolution is a round trip to the esbuild process, and both the source walk and
       // esbuild itself ask for each import. The directory decides the answer, not the file in it.
@@ -348,7 +348,7 @@ function fixHermesInteropLoopBinding(code: string): string {
 }
 
 async function minifyClientBundle(code: string): Promise<string> {
-  const { transform } = loadEsbuild();
+  const { transform } = await loadEsbuild();
   // Minify after the loop-binding rewrite. Whitespace minify rewrites the getter
   // this replace matches, and identifier minify can delete the helper entirely.
   const result = await transform(code, {
@@ -433,7 +433,7 @@ function checkSharedDependencies(inputs: Metafile["inputs"], pluginDirectory: st
 }
 
 async function compileTarget(entryPath: string, target: PluginBuildTarget): Promise<string> {
-  const { build } = loadEsbuild();
+  const { build } = await loadEsbuild();
   // Use native canonical paths throughout: TypeScript expands Windows short names
   // when resolving type references, while the JS realpath implementation retains them.
   const pluginDirectory = realpathSync.native(path.dirname(entryPath));

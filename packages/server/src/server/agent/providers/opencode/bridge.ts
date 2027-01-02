@@ -2,10 +2,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 import type { Logger } from "pino";
 
+import { bundledDirectory } from "../../../../runtime-assets/index.js";
 import { writeFileAtomic } from "../../../atomic-file.js";
 import {
   addModelVisibleStructuredContent,
@@ -185,7 +186,7 @@ export class OpenCodeBridge {
 
   private async materializePlugin(version: 1 | 2 = 1): Promise<string> {
     if (version === 2) return materializeOpenCodeV2Plugin(this.paseoHome);
-    const artifact = await loadOpenCodeBridgePluginArtifact(import.meta.url);
+    const artifact = await loadOpenCodeBridgePluginArtifact();
     const digest = createHash("sha256").update(artifact).digest("hex");
     const destination = path.join(this.paseoHome, "runtime", "opencode", `paseo-${digest}.mjs`);
     await writeFileAtomic(destination, artifact);
@@ -355,12 +356,12 @@ export class OpenCodeBridge {
 }
 
 export async function materializeOpenCodeV2Plugin(paseoHome: string): Promise<string> {
-  const artifact = await loadOpenCodeBridgePluginArtifact(import.meta.url, undefined, 2);
+  const artifact = await loadOpenCodeBridgePluginArtifact({ version: 2 });
   const digest = createHash("sha256").update(artifact).digest("hex");
   // V2 ignores configured file paths; it loads a package directory's server entry point.
   const directory = path.join(paseoHome, "runtime", "opencode", `paseo-v2-${digest}`);
   await writeFileAtomic(path.join(directory, "server.js"), artifact);
-  const state = await readFile(new URL("./v2/state.mjs", import.meta.url));
+  const state = await readFile(path.join(bundledDirectory("opencode-bridge"), "v2", "state.mjs"));
   await writeFileAtomic(path.join(directory, "state.mjs"), state);
   await writeFileAtomic(
     path.join(directory, "package.json"),
@@ -406,21 +407,30 @@ export function decorateOpenCodeV2Env(
 
 type CompileOpenCodeBridgePlugin = (sourcePath: string) => Promise<Uint8Array>;
 
+export interface LoadOpenCodeBridgePluginArtifactOptions {
+  bridgeDir?: string;
+  allowSourceCompile?: boolean;
+  compileSource?: CompileOpenCodeBridgePlugin;
+  version?: 1 | 2;
+}
+
 export async function loadOpenCodeBridgePluginArtifact(
-  moduleUrl: string,
-  compileSource: CompileOpenCodeBridgePlugin = compileOpenCodeBridgePlugin,
-  version: 1 | 2 = 1,
+  options: LoadOpenCodeBridgePluginArtifactOptions = {},
 ): Promise<Uint8Array> {
-  const directory = version === 2 ? "./v2/" : "./";
-  const bundleUrl = new URL(`${directory}bridge-plugin.bundle.mjs`, moduleUrl);
+  const version = options.version ?? 1;
+  const bridgeDir = options.bridgeDir ?? bundledDirectory("opencode-bridge");
+  const allowSourceCompile = options.allowSourceCompile ?? import.meta.url.endsWith(".ts");
+  const compileSource = options.compileSource ?? compileOpenCodeBridgePlugin;
+  const targetDir = version === 2 ? path.join(bridgeDir, "v2") : bridgeDir;
+  const bundlePath = path.join(targetDir, "bridge-plugin.bundle.mjs");
   try {
-    return await readFile(bundleUrl);
+    return await readFile(bundlePath);
   } catch (error) {
-    if (!fileURLToPath(moduleUrl).endsWith(`${path.sep}bridge.ts`)) {
+    if (!allowSourceCompile) {
       throw new Error("Bundled OpenCode bridge plugin artifact is missing", { cause: error });
     }
   }
-  return compileSource(fileURLToPath(new URL(`${directory}bridge-plugin.mjs`, moduleUrl)));
+  return compileSource(path.join(targetDir, "bridge-plugin.mjs"));
 }
 
 async function compileOpenCodeBridgePlugin(sourcePath: string): Promise<Uint8Array> {

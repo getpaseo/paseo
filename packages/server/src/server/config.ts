@@ -1,8 +1,7 @@
 import { configurationEnvironment } from "./config-environment.js";
 import { DEFAULT_DAEMON_PORT } from "./daemon-config-layout.js";
-import { existsSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { bundledDirectory } from "../runtime-assets/index.js";
 import { resolvePaseoNodeEnv } from "./paseo-env.js";
 import { z } from "zod";
 import { expandTilde } from "../utils/path.js";
@@ -52,41 +51,6 @@ export { getMainListenAddress, splitListen } from "./listeners.js";
 
 const DEFAULT_APP_BASE_URL = "https://app.paseo.sh";
 const DEFAULT_TRUSTED_PROXIES = ["loopback"];
-
-interface ResolveBundledWebUiDistDirInput {
-  moduleUrl?: string | URL;
-  resourcesPath?: string;
-}
-
-export function resolveBundledWebUiDistDir(input: ResolveBundledWebUiDistDirInput = {}): string {
-  const moduleUrl = input.moduleUrl ?? import.meta.url;
-  const moduleDir = path.dirname(fileURLToPath(moduleUrl));
-
-  if (path.basename(moduleDir) === "server" && path.basename(path.dirname(moduleDir)) === "src") {
-    return path.resolve(moduleDir, "..", "..", "dist", "server", "web-ui");
-  }
-
-  if (
-    path.basename(moduleDir) === "server" &&
-    path.basename(path.dirname(moduleDir)) === "server" &&
-    path.basename(path.dirname(path.dirname(moduleDir))) === "dist"
-  ) {
-    const appDistDir = input.resourcesPath ? path.join(input.resourcesPath, "app-dist") : null;
-
-    if (appDistDir && existsSync(appDistDir)) {
-      return appDistDir;
-    }
-
-    return path.resolve(moduleDir, "..", "web-ui");
-  }
-
-  return path.resolve(moduleDir, "web-ui");
-}
-
-const processResourcesPath = "resourcesPath" in process ? process.resourcesPath : undefined;
-const BUNDLED_WEB_UI_DIST_DIR = resolveBundledWebUiDistDir({
-  resourcesPath: typeof processResourcesPath === "string" ? processResourcesPath : undefined,
-});
 
 function parseBooleanEnv(value: string | undefined): boolean | undefined {
   if (value === undefined) {
@@ -451,7 +415,7 @@ function resolveWebUiConfig(
   const trimmedDistDir = rawDistDir?.trim();
   const distDir = trimmedDistDir
     ? path.resolve(path.isAbsolute(trimmedDistDir) ? trimmedDistDir : paseoHome, trimmedDistDir)
-    : BUNDLED_WEB_UI_DIST_DIR;
+    : bundledDirectory("web-ui");
   return {
     enabled,
     distDir,

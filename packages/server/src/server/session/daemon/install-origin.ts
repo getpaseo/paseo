@@ -1,11 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
+import { serverPackage } from "../../../runtime-assets/index.js";
 import { isRealpathInsideRoot } from "../../../utils/path.js";
 import { PASEO_CLI_PACKAGE, type NpmGlobalPaseoInstall } from "./npm-global-cli.js";
-
-const PackageJsonSchema = z.object({ name: z.string().optional() }).passthrough();
 
 export interface DaemonInstallOriginRuntime {
   resolveCurrentServerPackageRoot(): string | null;
@@ -74,31 +70,9 @@ function globalNodeModulesPath(globalRootPath: string): string {
 }
 
 function resolveCurrentServerPackageRoot(): string | null {
-  return resolvePackageRootFrom(fileURLToPath(import.meta.url), "@getpaseo/server");
-}
-
-function resolvePackageRootFrom(startPath: string, packageName: string): string | null {
-  let currentDir = path.dirname(startPath);
-
-  while (true) {
-    const packageJsonPath = path.join(currentDir, "package.json");
-    if (existsSync(packageJsonPath)) {
-      try {
-        const packageJson = PackageJsonSchema.parse(
-          JSON.parse(readFileSync(packageJsonPath, "utf8")),
-        );
-        if (packageJson.name === packageName) {
-          return currentDir;
-        }
-      } catch {
-        return null;
-      }
-    }
-
-    const parentDir = path.dirname(currentDir);
-    if (parentDir === currentDir) {
-      return null;
-    }
-    currentDir = parentDir;
+  try {
+    return serverPackage().root;
+  } catch {
+    return null;
   }
 }

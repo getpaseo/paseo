@@ -1,10 +1,21 @@
 import { readFileSync, realpathSync } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import type { ImportKind } from "esbuild";
 import type { Node, NamedImportBindings, NamedExportBindings } from "typescript";
 
-const nodeRequire = createRequire(import.meta.url);
+let typescriptPromise: Promise<typeof import("typescript")> | null = null;
+
+function loadTypeScript(): Promise<typeof import("typescript")> {
+  if (!typescriptPromise) {
+    typescriptPromise = import("typescript")
+      .then((mod) => mod.default ?? mod)
+      .catch((error) => {
+        typescriptPromise = null;
+        throw error;
+      });
+  }
+  return typescriptPromise;
+}
 
 export type PluginImportKind = ImportKind | "type-reference";
 
@@ -16,8 +27,8 @@ interface ModuleImport {
 
 // Keep the TypeScript compiler off daemon startup. esbuild erases these edges, so
 // ownership validation needs the original syntax and declaration-aware resolution.
-export function createPluginImportReader(directory: string) {
-  const ts = nodeRequire("typescript") as typeof import("typescript");
+export async function createPluginImportReader(directory: string) {
+  const ts = await loadTypeScript();
   const configFile = ts.findConfigFile(directory, ts.sys.fileExists);
   const config = configFile
     ? ts.getParsedCommandLineOfConfigFile(

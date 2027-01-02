@@ -254,10 +254,10 @@ test("server manifest trace inputs retain terminal worker, ghostty wasm, and Ope
       "packages/server/dist/server/terminal/ghostty-vt/wasm/ghostty-vt.wasm",
       "packages/server/dist/server/terminal/ghostty-vt/wasm/ghostty-callbacks.wasm",
       "packages/server/dist/server/server/internal-process/internal/ts-extension-loader.mjs",
-      "packages/server/dist/server/server/speech/providers/local/sherpa/assets/silero_vad.onnx",
-      "packages/server/dist/server/server/agent/providers/opencode/bridge-plugin.bundle.mjs",
-      "packages/server/dist/server/server/agent/providers/opencode/v2/bridge-plugin.bundle.mjs",
-      "packages/server/dist/server/server/agent/providers/opencode/v2/state.mjs",
+      "packages/server/dist/server/speech/silero_vad.onnx",
+      "packages/server/dist/server/opencode-bridge/bridge-plugin.bundle.mjs",
+      "packages/server/dist/server/opencode-bridge/v2/bridge-plugin.bundle.mjs",
+      "packages/server/dist/server/opencode-bridge/v2/state.mjs",
       "packages/server/.env.example",
     ];
     for (const rel of expectedFiles) {
