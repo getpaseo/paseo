@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import type React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SPACING } from "@/styles/theme";
-import { PageLayout } from "./index";
+import { PageLayout as PreloadedPageLayout } from "./index";
+
+// Warm Vite's transform cache at file load so per-platform vi.resetModules() stays fast.
+void PreloadedPageLayout;
 
 const platform = vi.hoisted(() => ({ os: "ios" }));
 
@@ -46,11 +49,10 @@ vi.mock("@/components/headers/back-header", () => ({ BackHeader: () => null }));
 vi.mock("@/components/headers/menu-header", () => ({ MenuHeader: () => null }));
 vi.mock("@/components/ui/press-highlight", () => ({ PressHighlight: () => null }));
 
-beforeEach(() => {
-  platform.os = "ios";
-});
-
-function renderLayout() {
+async function renderLayoutFor(os: "ios" | "android" | "web") {
+  platform.os = os;
+  vi.resetModules();
+  const { PageLayout } = await import("./index");
   return renderToStaticMarkup(
     <PageLayout>
       <span>Settings fields</span>
@@ -59,18 +61,20 @@ function renderLayout() {
 }
 
 describe("PageLayout keyboard-aware scrolling", () => {
-  it("uses KeyboardAwareScrollView with bottomOffset on iOS", () => {
-    expect(renderLayout()).toContain(`data-scroll="keyboard-aware" data-offset="${SPACING[4]}"`);
-    expect(renderLayout()).toContain("Settings fields");
+  it("uses KeyboardAwareScrollView with bottomOffset on iOS", async () => {
+    const html = await renderLayoutFor("ios");
+    expect(html).toContain(`data-scroll="keyboard-aware" data-offset="${SPACING[4]}"`);
+    expect(html).toContain("Settings fields");
   });
 
-  it("uses KeyboardAwareScrollView with bottomOffset on Android", () => {
-    platform.os = "android";
-    expect(renderLayout()).toContain(`data-scroll="keyboard-aware" data-offset="${SPACING[4]}"`);
+  it("uses KeyboardAwareScrollView with bottomOffset on Android", async () => {
+    const html = await renderLayoutFor("android");
+    expect(html).toContain(`data-scroll="keyboard-aware" data-offset="${SPACING[4]}"`);
   });
 
-  it("uses plain ScrollView on web", () => {
-    platform.os = "web";
-    expect(renderLayout()).toContain('data-scroll="plain"');
+  it("uses plain ScrollView on web", async () => {
+    const html = await renderLayoutFor("web");
+    expect(html).toContain('data-scroll="plain"');
+    expect(html).not.toContain("data-offset=");
   });
 });
