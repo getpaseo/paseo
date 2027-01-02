@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -10,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { serializeRelayConnectionUri } from "@getpaseo/protocol/daemon-endpoints";
 import { afterEach, expect, test, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { runLocalPaseo } from "../../tests/helpers/local-cli.js";
 import { connectToDaemon } from "./client.js";
 
 const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -245,14 +245,20 @@ test("always bypasses proxy for loopback endpoints even when NO_PROXY is empty",
   } catch {
     // Runners without IPv6 loopback still prove the connection never reaches the proxy.
   }
-  await expect(
-    connectToDaemon({
-      target: { kind: "endpoint", host: `ws://[::1]:${ipv6Probe?.port ?? 1}` },
-      timeout: 5_000,
-    }),
-  ).rejects.toMatchObject({
-    code: "DAEMON_UNREACHABLE",
-  });
+  for (const host of [
+    `ws://[::1]:${ipv6Probe?.port ?? 1}`,
+    "ws://127.0.0.2:1",
+    "ws://[::ffff:127.0.0.1]:1",
+  ]) {
+    await expect(
+      connectToDaemon({
+        target: { kind: "endpoint", host },
+        timeout: 5_000,
+      }),
+    ).rejects.toMatchObject({
+      code: "DAEMON_UNREACHABLE",
+    });
+  }
 
   expect(ipv4Probe.connections).toEqual(["/ws"]);
   expect(localhostProbe.connections).toEqual(["/ws"]);
@@ -292,47 +298,28 @@ test.skipIf(!existsSync(distEntry))(
     const home = await createIsolatedHome();
     const proxy = await startRejectingConnectProxy();
     const relayHost = syntheticTlsRelayUri("paseo-cli-relay.invalid:443");
+    const proxyEnv = {
+      PASEO_HOME: home,
+      HTTP_PROXY: proxy.url,
+      HTTPS_PROXY: proxy.url,
+      http_proxy: proxy.url,
+      https_proxy: proxy.url,
+      NO_PROXY: "",
+      no_proxy: "",
+    };
 
-    async function runBuiltCli(host: string) {
-      return await new Promise<{ code: number | null; stdout: string; stderr: string }>(
-        (resolve, reject) => {
-          const child = spawn(
-            process.execPath,
-            [distEntry, "--host", host, "daemon", "status", "--json"],
-            {
-              env: {
-                ...process.env,
-                PASEO_HOME: home,
-                HTTP_PROXY: proxy.url,
-                HTTPS_PROXY: proxy.url,
-                http_proxy: proxy.url,
-                https_proxy: proxy.url,
-                NO_PROXY: "",
-                no_proxy: "",
-              },
-              stdio: ["ignore", "pipe", "pipe"],
-            },
-          );
-          let stdout = "";
-          let stderr = "";
-          child.stdout.on("data", (chunk: Buffer) => {
-            stdout += chunk.toString();
-          });
-          child.stderr.on("data", (chunk: Buffer) => {
-            stderr += chunk.toString();
-          });
-          child.on("error", reject);
-          child.on("close", (code) => resolve({ code, stdout, stderr }));
-        },
-      );
-    }
-
-    const wssResult = await runBuiltCli("wss://paseo-cli-wss.invalid:443");
-    expect(wssResult.code).toBe(1);
+    const wssResult = await runLocalPaseo(
+      ["--host", "wss://paseo-cli-wss.invalid:443", "daemon", "status", "--json"],
+      proxyEnv,
+    );
+    expect(wssResult.exitCode).toBe(1);
     expect(wssResult.stderr).toContain("502");
 
-    const relayResult = await runBuiltCli(relayHost);
-    expect(relayResult.code).toBe(1);
+    const relayResult = await runLocalPaseo(
+      ["--host", relayHost, "daemon", "status", "--json"],
+      proxyEnv,
+    );
+    expect(relayResult.exitCode).toBe(1);
     expect(relayResult.stderr).toContain("502");
 
     expect(proxy.tunnels).toEqual(["paseo-cli-wss.invalid:443", "paseo-cli-relay.invalid:443"]);

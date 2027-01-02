@@ -50,9 +50,9 @@
       "default": "./dist/server/server/daemon-files.js"
     },
     "./network": {
-      "types": "./dist/server/server/network/index.d.ts",
-      "source": "./src/server/network/index.ts",
-      "default": "./dist/server/server/network/index.js"
+      "types": "./dist/server/server/network/websocket-proxy-agent.d.ts",
+      "source": "./src/server/network/websocket-proxy-agent.ts",
+      "default": "./dist/server/server/network/websocket-proxy-agent.js"
     },
     "./configuration": {
       "types": "./dist/server/server/config.d.ts",

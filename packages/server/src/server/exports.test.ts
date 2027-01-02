@@ -71,6 +71,18 @@ test("daemon-control stays zero-Zod and excludes persisted-config and terminal-w
   ).toEqual([]);
 });
 
+test("network subpath exposes only the stateless WebSocket proxy factory without undici", async () => {
+  const networkExports = await import("@getpaseo/server/network");
+  expect(Object.keys(networkExports)).toEqual(["createWebSocketProxyAgent"]);
+  expect(networkExports.createWebSocketProxyAgent).toBeTypeOf("function");
+
+  const { inputs, externals } = await runtimeGraph("@getpaseo/server/network", {
+    staticOnly: true,
+  });
+  expect(inputs.filter((file) => /\/network\/index\.[jt]s$/.test(file))).toEqual([]);
+  expect(externals).not.toContain("undici");
+});
+
 test("CLI command registration does not load the daemon implementation", async () => {
   const inputs = await runtimeDependencies("../../../cli/src/cli.ts");
   expect(

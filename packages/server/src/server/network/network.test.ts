@@ -9,11 +9,8 @@ import { connect } from "node:net";
 import { afterEach, expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
-import {
-  createWebSocketProxyAgent,
-  initializeEnvironmentProxy,
-  webSocketProxyAgent,
-} from "./index.js";
+import { initializeEnvironmentProxy, webSocketProxyAgent } from "./index.js";
+import { createWebSocketProxyAgent } from "./websocket-proxy-agent.js";
 import { ConnectedHosts } from "../connected-hosts/index.js";
 const original = getGlobalDispatcher();
 const servers: Server[] = [];
@@ -362,7 +359,8 @@ test("createWebSocketProxyAgent isolates environments without mutating global pr
   expect(windows("wss://[2001:db8::1]:443")).toBeUndefined();
   expect(windows("wss://[2001:db8::2]:443")).toBeUndefined();
   expect(windows("wss://[2001:db8::2]:444")).toBeDefined();
-  expect(routed("wss://[::1]:443")).toBeUndefined();
+  for (const loopback of ["wss://[::1]:443", "ws://127.0.0.2:6767", "ws://[::ffff:127.0.0.1]:6767"])
+    expect(routed(loopback)).toBeUndefined();
 
   const socket = new WebSocket("wss://vendor.invalid", {
     agent: routed("wss://vendor.invalid"),
