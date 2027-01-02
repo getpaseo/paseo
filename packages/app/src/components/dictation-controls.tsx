@@ -66,7 +66,12 @@ function formatDeviceLabel(t: TFunction, device: DictationAudioInputDevice): str
   return t(DEVICE_KIND_FALLBACK_KEY[device.kind]);
 }
 
-function getDeviceIcon(kind: DictationAudioInputKind, useMobileBuiltInIcon: boolean) {
+interface DeviceIconOptions {
+  kind: DictationAudioInputKind;
+  useMobileBuiltInIcon: boolean;
+}
+
+function getDeviceIcon({ kind, useMobileBuiltInIcon }: DeviceIconOptions) {
   switch (kind) {
     case "bluetooth":
     case "wired":
@@ -78,20 +83,19 @@ function getDeviceIcon(kind: DictationAudioInputKind, useMobileBuiltInIcon: bool
   }
 }
 
-function renderActiveButtonGlyph(
-  kind: DictationAudioInputKind,
-  switching: boolean,
-  useMobileBuiltInIcon: boolean,
-) {
+function renderActiveButtonGlyph({
+  switching,
+  ...device
+}: DeviceIconOptions & { switching: boolean }) {
   if (switching) {
     return <ThemedLoadingSpinner uniProps={onAccentColorMapping} size="small" />;
   }
-  const Icon = getDeviceIcon(kind, useMobileBuiltInIcon);
+  const Icon = getDeviceIcon(device);
   return <Icon uniProps={onAccentIconMapping} strokeWidth={2} />;
 }
 
-function renderMenuDeviceIcon(kind: DictationAudioInputKind, useMobileBuiltInIcon: boolean) {
-  const Icon = getDeviceIcon(kind, useMobileBuiltInIcon);
+function renderMenuDeviceIcon(device: DeviceIconOptions) {
+  const Icon = getDeviceIcon(device);
   return <Icon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 }
 
@@ -178,7 +182,7 @@ function DictationInputDeviceMenuItem({
 }) {
   const { t } = useTranslation();
   const leading = useMemo(
-    () => renderMenuDeviceIcon(device.kind, useMobileBuiltInIcon),
+    () => renderMenuDeviceIcon({ kind: device.kind, useMobileBuiltInIcon }),
     [device.kind, useMobileBuiltInIcon],
   );
   const handleSelect = useCallback(() => onSelectDevice(device.id), [device.id, onSelectDevice]);
@@ -240,7 +244,7 @@ function DictationInputChooserButton({
   );
   const disconnectedKind = disconnectedPreferredDevice?.kind ?? "builtin";
   const disconnectedIcon = useMemo(
-    () => renderMenuDeviceIcon(disconnectedKind, useMobileBuiltInIcon),
+    () => renderMenuDeviceIcon({ kind: disconnectedKind, useMobileBuiltInIcon }),
     [disconnectedKind, useMobileBuiltInIcon],
   );
 
@@ -254,7 +258,7 @@ function DictationInputChooserButton({
           device: activeLabel,
         })}
       >
-        {renderActiveButtonGlyph(activeKind, switching, useMobileBuiltInIcon)}
+        {renderActiveButtonGlyph({ kind: activeKind, switching, useMobileBuiltInIcon })}
       </DictationButton>
 
       <DropdownMenu
