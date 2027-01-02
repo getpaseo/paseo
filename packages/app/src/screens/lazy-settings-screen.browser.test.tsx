@@ -19,6 +19,11 @@ import { i18n } from "@/i18n/i18next";
 import type { SettingsView } from "@/navigation/settings-navigation";
 import { RouteLocationProvider } from "@/navigation/route-location";
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
+import {
+  createDeferredLoader,
+  MultiFiberRenderWorkload,
+  startFrameStream,
+} from "@/panels/lazy-panel.browser-support";
 import { RetainedChatContent } from "@/panels/retained-chat-content.web";
 import { createLazySettingsScreen, type LoadSettingsScreen } from "@/screens/lazy-settings-screen";
 import type { SettingsScreenProps } from "@/screens/settings-screen";
@@ -99,6 +104,8 @@ function HostRoute() {
 describe("LazySettingsScreen recovery", () => {
   let root: Root;
   let host: HTMLDivElement;
+  const beforeUnmount: (() => void)[] = [];
+  const afterUnmount: (() => void)[] = [];
 
   beforeEach(() => {
     vi.stubGlobal("React", React);
@@ -109,7 +116,14 @@ describe("LazySettingsScreen recovery", () => {
   });
 
   afterEach(() => {
+    while (beforeUnmount.length > 0) {
+      beforeUnmount.pop()?.();
+    }
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     act(() => root.unmount());
+    while (afterUnmount.length > 0) {
+      afterUnmount.pop()?.();
+    }
     host.remove();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -253,33 +267,15 @@ describe("LazySettingsScreen recovery", () => {
     const agentId = "agent-streaming";
     const store = useSessionStore.getState();
     store.initializeSession(serverId, null);
+    afterUnmount.push(() => store.clearSession(serverId));
 
-    let resolveChunk!: (screen: ComponentType<SettingsScreenProps>) => void;
-    const SettingsScreen = createLazySettingsScreen(
-      () =>
-        new Promise<ComponentType<SettingsScreenProps>>((resolve) => {
-          resolveChunk = resolve;
-        }),
-    );
-
-    function burnRenderMs(durationMs: number) {
-      const start = performance.now();
-      while (performance.now() - start < durationMs) {
-        // Mirror multi-section mount cost so React 19 concurrent RetryLane slices yield at 5 ms.
-      }
-    }
-
-    function BusySettingsSection({ index }: { index: number }) {
-      burnRenderMs(2);
-      return <View testID={`settings-section-${index}`} />;
-    }
+    const deferred = createDeferredLoader<SettingsScreenProps>();
+    const SettingsScreen = createLazySettingsScreen(deferred.load);
 
     function RealisticSettingsScreen({ view }: SettingsScreenProps) {
       return (
         <View>
-          {Array.from({ length: 12 }, (_, index) => (
-            <BusySettingsSection key={index} index={index} />
-          ))}
+          <MultiFiberRenderWorkload />
           <Text testID="loaded-settings-screen">{view.kind}</Text>
         </View>
       );
@@ -322,39 +318,36 @@ describe("LazySettingsScreen recovery", () => {
     root.render(<AppHarness />);
     await expect.element(page.getByTestId("chat-head-count")).toHaveTextContent("0");
 
-    let streaming = true;
-    let rafId = 0;
-    let seq = 0;
-    const publishStreamTick = () => {
-      if (!streaming) return;
-      seq += 1;
-      const item: StreamItem = {
-        id: `msg-${seq}`,
-        kind: "assistant_message",
-        text: `chunk ${seq}`,
-        timestamp: new Date(),
-      };
-      useSessionStore.getState().setAgentStreamState(serverId, agentId, {
-        head: [item],
-        tail: [item],
-      });
-      rafId = requestAnimationFrame(publishStreamTick);
-    };
-    rafId = requestAnimationFrame(publishStreamTick);
+    beforeUnmount.push(
+      startFrameStream((seq) => {
+        const item: StreamItem = {
+          id: `msg-${seq}`,
+          kind: "assistant_message",
+          text: `chunk ${seq}`,
+          timestamp: new Date(),
+        };
+        useSessionStore.getState().setAgentStreamState(serverId, agentId, {
+          head: [item],
+          tail: [item],
+        });
+      }),
+    );
 
-    try {
-      await page.getByRole("button", { name: "Open Settings" }).click();
-      await expect.element(page.getByTestId("settings-screen-loading")).toBeVisible();
-      resolveChunk(RealisticSettingsScreen);
-      await expect
-        .element(page.getByTestId("loaded-settings-screen"), { timeout: 1500 })
-        .toHaveTextContent("section");
-    } finally {
-      streaming = false;
-      cancelAnimationFrame(rafId);
-      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-      act(() => root.render(null));
-      store.clearSession(serverId);
-    }
+    const readHeadId = () =>
+      useSessionStore.getState().sessions[serverId]?.agentStreamHead.get(agentId)?.[0]?.id ?? null;
+
+    await page.getByRole("button", { name: "Open Settings" }).click();
+    await expect.element(page.getByTestId("settings-screen-loading")).toBeVisible();
+    const resolveChunk = await deferred.started;
+
+    const headIdAtLoading = readHeadId();
+    await expect.poll(readHeadId).not.toBe(headIdAtLoading);
+    const headIdBeforeResolve = readHeadId();
+
+    resolveChunk(RealisticSettingsScreen);
+    await expect
+      .element(page.getByTestId("loaded-settings-screen"), { timeout: 1500 })
+      .toHaveTextContent("section");
+    await expect.poll(readHeadId).not.toBe(headIdBeforeResolve);
   });
 });

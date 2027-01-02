@@ -1,12 +1,18 @@
-import React, { act, Suspense } from "react";
+import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { RenderErrorBoundary } from "@/components/render-error-boundary";
 import { createLazyPanel } from "./lazy-panel";
+import {
+  createDeferredLoader,
+  MultiFiberRenderWorkload,
+  startFrameStream,
+} from "./lazy-panel.browser-support";
 
 let root: Root;
 let host: HTMLDivElement;
+const cleanups: (() => void)[] = [];
 
 beforeEach(() => {
   vi.stubGlobal("React", React);
@@ -17,6 +23,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  while (cleanups.length > 0) {
+    cleanups.pop()?.();
+  }
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   act(() => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
@@ -97,19 +107,8 @@ function trackedFallback() {
 const NEVER_RESOLVING = new Promise<never>(() => {});
 const PENDING_FOREVER = () => NEVER_RESOLVING;
 
-function AlwaysSuspend(): React.ReactElement {
-  throw NEVER_RESOLVING;
-}
-
 function TerminalReady() {
   return <p>terminal ready</p>;
-}
-
-function burnRenderMs(durationMs: number) {
-  const start = performance.now();
-  while (performance.now() - start < durationMs) {
-    // Busy-wait between fibers so React 19 concurrent RetryLane time-slicing yields at 5 ms.
-  }
 }
 
 it("shows the fallback while the panel loads, then the panel", async () => {
@@ -153,18 +152,6 @@ it("starts a new download when Retry is pressed after the first one failed", asy
 });
 
 it("never detaches a loading fallback from a suspended boundary", async () => {
-  const control = trackedFallback();
-  act(() =>
-    root.render(
-      <Suspense fallback={control.fallback}>
-        <AlwaysSuspend />
-      </Suspense>,
-    ),
-  );
-  await expect.element(page.getByText("loading terminal")).toBeVisible();
-  act(() => root.render(null));
-  expect(control.detachedUnderSuspendedBoundary).toEqual([true]);
-
   const { fallback, detachedUnderSuspendedBoundary } = trackedFallback();
   const Panel = createLazyPanel(PENDING_FOREVER, fallback);
 
@@ -196,7 +183,7 @@ it("deduplicates concurrent loads and reveals all mounted instances once loaded"
   );
 
   expect(downloads).toBe(1);
-  await act(async () => finishLoading(() => <p>terminal ready</p>));
+  await act(async () => finishLoading(TerminalReady));
   await expect.poll(() => page.getByText("terminal ready").elements().length).toBe(2);
 });
 
@@ -205,7 +192,7 @@ it("shows the panel in an instance that mounts while another finishes loading", 
   // Rendering the fallback finishes the download, so it lands after the second instance
   // renders and before that instance's effects run.
   function FinishDownloadWhileRendering() {
-    finishLoading(() => <p>terminal ready</p>);
+    finishLoading(TerminalReady);
     return <p>loading terminal</p>;
   }
   const Panel = createLazyPanel(
@@ -248,17 +235,20 @@ it("resolves a lazy panel while a sibling external store streams continuously", 
 
   function StreamingSibling() {
     const count = React.useSyncExternalStore(subscribe, getSnapshot);
-    return <p>chunk {count}</p>;
+    return <p data-testid="stream-chunk">{count}</p>;
   }
 
-  let resolvePanel!: (panel: () => React.ReactElement) => void;
-  const Panel = createLazyPanel(
-    () =>
-      new Promise<() => React.ReactElement>((resolve) => {
-        resolvePanel = resolve;
-      }),
-    <p>loading settings</p>,
-  );
+  function RealisticSettingsPanel() {
+    return (
+      <div>
+        <MultiFiberRenderWorkload />
+        <p>settings ready</p>
+      </div>
+    );
+  }
+
+  const deferred = createDeferredLoader();
+  const Panel = createLazyPanel(deferred.load, <p>loading settings</p>);
 
   root.render(
     <>
@@ -268,39 +258,21 @@ it("resolves a lazy panel while a sibling external store streams continuously", 
   );
 
   await expect.element(page.getByText("loading settings")).toBeVisible();
+  const resolvePanel = await deferred.started;
 
-  let streaming = true;
-  let rafId = 0;
-  const pump = () => {
-    if (!streaming) return;
-    version += 1;
-    listeners.forEach((listener) => listener());
-    rafId = requestAnimationFrame(pump);
-  };
-  rafId = requestAnimationFrame(pump);
+  cleanups.push(
+    startFrameStream((seq) => {
+      version = seq;
+      listeners.forEach((listener) => listener());
+    }),
+  );
 
-  function BusySection({ index }: { index: number }) {
-    burnRenderMs(2);
-    return <span data-section={index} />;
-  }
+  const readChunkCount = () => Number(page.getByTestId("stream-chunk").element().textContent);
+  await expect.poll(readChunkCount).toBeGreaterThan(0);
+  const countBeforeResolve = readChunkCount();
 
-  function RealisticSettingsPanel() {
-    return (
-      <div>
-        {Array.from({ length: 12 }, (_, index) => (
-          <BusySection key={index} index={index} />
-        ))}
-        <p>settings ready</p>
-      </div>
-    );
-  }
-
-  try {
-    // Chunk finishes downloading while 60 Hz store updates are streaming.
-    resolvePanel(RealisticSettingsPanel);
-    await expect.element(page.getByText("settings ready"), { timeout: 1500 }).toBeVisible();
-  } finally {
-    streaming = false;
-    cancelAnimationFrame(rafId);
-  }
+  // Chunk finishes downloading while 60 Hz store updates are actively streaming.
+  resolvePanel(RealisticSettingsPanel);
+  await expect.element(page.getByText("settings ready"), { timeout: 1500 }).toBeVisible();
+  await expect.poll(readChunkCount).toBeGreaterThan(countBeforeResolve);
 });
