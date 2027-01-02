@@ -12,6 +12,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { page, userEvent } from "vitest/browser";
 
 import { showAllArchivedAgents } from "@/archived-agents";
+import { ToastProvider } from "@/contexts/toast-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { queryClient } from "@/data/query-client";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -318,7 +319,7 @@ function mountCommandCenter(screen?: ReactNode, options: { compactBottomSheet?: 
             <CoreRegistriesProvider>
               <CommandCenterProvider>
                 {screen}
-                {commandCenter}
+                <ToastProvider>{commandCenter}</ToastProvider>
               </CommandCenterProvider>
             </CoreRegistriesProvider>
           </QueryClientProvider>
@@ -592,6 +593,7 @@ describe("CommandCenter jank-free search", () => {
             ],
           ]),
         );
+        return { failedAgentCount: 2 };
       },
     });
     setHostRuntimeState(SERVER_ID, {
@@ -649,6 +651,14 @@ describe("CommandCenter jank-free search", () => {
     const unarchiveBtn = populatedView.getByTestId(`command-center-unarchive-${SERVER_ID}:arch-1`);
     await userEvent.click(unarchiveBtn);
     await waitFor(() => expect(restoredIds).toEqual(["arch-1"]));
+    const warning = await populatedView.findByTestId("app-toast");
+    expect(warning.textContent).toBe("Workspace restored. 2 agents couldn't be restored.");
+    await expect.element(warning).toBeVisible();
+    // A global toast behind the modal can have visible CSS and still be fully covered.
+    await waitFor(() => {
+      const { x, y, width, height } = warning.getBoundingClientRect();
+      expect(warning.contains(document.elementFromPoint(x + width / 2, y + height / 2))).toBe(true);
+    });
     expect(populatedView.getByTestId("command-center-panel")).toBeTruthy();
     expect(getLastWorkspaceSelection()).toEqual(selectionBefore);
     await waitFor(() =>

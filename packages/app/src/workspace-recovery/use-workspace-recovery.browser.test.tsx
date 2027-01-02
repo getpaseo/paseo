@@ -2,7 +2,9 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ToastApi } from "@/components/toast-host";
+import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
@@ -20,8 +22,10 @@ let root: Root | null = null;
 let runtimeStore: HostRuntimeStore | null = null;
 let recovery: WorkspaceRecoveryController | null = null;
 
-/** A host where every workspace is archived, and unarchiving one fails. */
-function archivedWorkspacesClient(): DaemonClient {
+/** A host where every workspace is archived. */
+function archivedWorkspacesClient(
+  restoreWorkspace: DaemonClient["restoreWorkspace"],
+): DaemonClient {
   return createConnectedHostClient({
     serverId: SERVER_ID,
     features: { workspaceRecovery: true },
@@ -33,9 +37,7 @@ function archivedWorkspacesClient(): DaemonClient {
         action: "unarchive",
         branch: null,
       }),
-      restoreWorkspace: async () => {
-        throw new Error("could not unarchive");
-      },
+      restoreWorkspace,
     },
   });
 }
@@ -45,13 +47,14 @@ function Harness({ workspace }: { workspace: WorkspaceRef }) {
   return null;
 }
 
-function render(store: HostRuntimeStore, workspace: WorkspaceRef) {
+function render(store: HostRuntimeStore, workspace: WorkspaceRef, toast?: ToastApi) {
+  const harness = <Harness workspace={workspace} />;
   root ??= createRoot(document.createElement("div"));
   act(() =>
     root?.render(
       <HostRuntimeStoreProvider store={store}>
         <QueryClientProvider client={queryClient}>
-          <Harness workspace={workspace} />
+          {toast ? <ToastApiProvider api={toast}>{harness}</ToastApiProvider> : harness}
         </QueryClientProvider>
       </HostRuntimeStoreProvider>,
     ),
@@ -77,9 +80,39 @@ afterEach(() => {
   recovery = null;
 });
 
-describe("useWorkspaceRecovery rebound to another workspace", () => {
+describe("useWorkspaceRecovery", () => {
+  it.each([{ result: undefined }, { result: { failedAgentCount: 1 } }])(
+    "keeps workspace recovery successful and warns only for unrestored agents (%j)",
+    async ({ result }) => {
+      const client = archivedWorkspacesClient(async () => result);
+      const store = await connectHostRuntime({ serverId: SERVER_ID, client });
+      runtimeStore = store;
+      const toast = {
+        show: vi.fn<ToastApi["show"]>(() => () => {}),
+        copied: vi.fn(),
+        error: vi.fn(),
+      };
+      render(store, WORKSPACE_A, toast);
+      await untilPhase("ready");
+      act(() => recovery?.unarchive());
+      await untilPhase("unarchiving");
+      await untilPhase("ready");
+      expect(toast.error).not.toHaveBeenCalled();
+      if (result) {
+        expect(toast.show).toHaveBeenCalledExactlyOnceWith(
+          "Workspace restored. 1 agent couldn't be restored.",
+          { variant: "warning" },
+        );
+      } else {
+        expect(toast.show).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("shows one workspace's unarchive failure only on that workspace", async () => {
-    const client = archivedWorkspacesClient();
+    const client = archivedWorkspacesClient(async () => {
+      throw new Error("could not unarchive");
+    });
     const store = await connectHostRuntime({ serverId: SERVER_ID, client });
     runtimeStore = store;
 

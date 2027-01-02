@@ -24,6 +24,7 @@ import {
 } from "../../../utils/worktree.js";
 import type { PluginWorktreeManagerRuntime } from "../../plugins/runtime.js";
 import type { DaemonCaller } from "../../authorization/index.js";
+import type { WorkspaceAgentRecoveryResult } from "../../workspace-archive-service.js";
 import type { PluginWorktreeRestoreTarget } from "@getpaseo/plugin/server";
 import { WorktreeRequestError, toWorktreeRequestError } from "../../worktree-errors.js";
 import {
@@ -55,12 +56,17 @@ export type WorkspaceRecoveryState =
       message: string;
     };
 
+interface WorkspaceRecoveryResult extends WorkspaceAgentRecoveryResult {
+  workspaceId: string;
+  action: WorkspaceRecoveryAction;
+}
+
 export interface WorkspaceRecoveryService {
   inspect(workspaceId: string): Promise<WorkspaceRecoveryState>;
   restore(
     workspaceId: string,
     options?: { caller?: DaemonCaller },
-  ): Promise<{ workspaceId: string; action: WorkspaceRecoveryAction }>;
+  ): Promise<WorkspaceRecoveryResult>;
 }
 
 type RecoveryPlan =
@@ -88,7 +94,10 @@ export function createWorkspaceRecoveryService(deps: {
   getWorkspace: (workspaceId: string) => Promise<PersistedWorkspaceRecord | null>;
   getProject: (projectId: string) => Promise<PersistedProjectRecord | null>;
   isDirectory: (path: string) => Promise<boolean>;
-  unarchiveWorkspace: (workspace: PersistedWorkspaceRecord) => Promise<void>;
+  unarchiveWorkspace: (
+    workspace: PersistedWorkspaceRecord,
+  ) => Promise<WorkspaceAgentRecoveryResult | void>;
+  getPendingAgentRecovery?: (workspaceId: string) => WorkspaceAgentRecoveryResult | undefined;
   waitForDeferredPublication?: (workspaceId: string) => Promise<boolean>;
   isCheckoutUntrusted?: (checkoutPath: string) => Promise<boolean>;
   syncCheckoutWorktreeManager?: (input: {
@@ -171,12 +180,14 @@ export function createWorkspaceRecoveryService(deps: {
   async function restore(
     workspaceId: string,
     options?: { caller?: DaemonCaller },
-  ): Promise<{ workspaceId: string; action: WorkspaceRecoveryAction }> {
+  ): Promise<WorkspaceRecoveryResult> {
+    // An import can be unarchiving this workspace outside the explicit restore lane.
+    const pending = deps.getPendingAgentRecovery?.(workspaceId);
     const waited = (await deps.waitForDeferredPublication?.(workspaceId)) ?? false;
     if (waited) {
       const settled = await deps.getWorkspace(workspaceId);
       if (settled && !settled.archivedAt) {
-        return { workspaceId, action: "unarchive" };
+        return { workspaceId, action: "unarchive", ...pending };
       }
     }
     const resolved = await resolveRecovery(workspaceId);
@@ -204,7 +215,7 @@ export function createWorkspaceRecoveryService(deps: {
           : withoutManager;
       }
     }
-    await deps.unarchiveWorkspace(workspaceToUnarchive);
+    const agentRecovery = await deps.unarchiveWorkspace(workspaceToUnarchive);
     if (recreated) {
       await deps.syncCheckoutWorktreeManager?.({
         worktreeRoot: recreated.worktreePath,
@@ -212,7 +223,7 @@ export function createWorkspaceRecoveryService(deps: {
         excludeWorkspaceId: workspaceId,
       });
     }
-    return { workspaceId, action: resolved.kind };
+    return { workspaceId, action: resolved.kind, ...agentRecovery };
   }
 
   async function recreateArchivedWorktree(

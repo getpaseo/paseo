@@ -4,6 +4,7 @@ import {
   textFieldsMatchClass,
   tokenizeQuery,
 } from "@getpaseo/protocol/search/text-match";
+import type { unarchiveWorkspace } from "@/archived-workspaces";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import type { CommandCenterContribution, CommandCenterIcon } from "./contributions";
 import type { CommandCenterListMetrics } from "./list-metrics";
@@ -103,7 +104,7 @@ export interface CommandCenterWorkspaceResult {
   /** Opens the workspace on this agent's tab. */
   openAgent(agentId: string): void;
   /** Restores an archived workspace without opening it. Present for archived rows. */
-  unarchive?(): Promise<void>;
+  unarchive?(): ReturnType<typeof unarchiveWorkspace>;
 }
 
 export interface CommandCenterFileResult {
