@@ -1,42 +1,19 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hashDaemonPassword } from "@getpaseo/server/auth";
 import { startDaemonInstance, readDaemonInstance } from "@getpaseo/server/daemon-control";
 import { describe, expect, test } from "vitest";
+import { getAvailablePort } from "../../../tests/helpers/network.js";
 import { connectToDaemon } from "../../utils/client.js";
 
 const repo = fileURLToPath(new URL("../../../../..", import.meta.url));
 const cli = path.join(repo, "packages/cli/dist/index.js");
 
-// Reserved ports come from below every OS's ephemeral range (Linux starts at
-// 32768, macOS and Windows at 49152). A port from port 0 is ephemeral, and the
-// OS may give it to another process between the reservation and the daemon's
-// listen. A port from this range is never handed out that way.
-const reservedPorts = { first: 20_000, count: 12_000 };
-const claimedPorts = new Set<number>();
-
-async function port() {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const value = reservedPorts.first + Math.floor(Math.random() * reservedPorts.count);
-    if (claimedPorts.has(value)) continue;
-    claimedPorts.add(value);
-    if (await isFree(value)) return value;
-  }
-  throw new Error("No free test port");
-}
-
-function isFree(value: number) {
-  return new Promise<boolean>((resolve) => {
-    const server = net.createServer();
-    server.once("error", () => resolve(false));
-    server.listen(value, "127.0.0.1", () => server.close(() => resolve(true)));
-  });
-}
+const port = () => getAvailablePort();
 
 // Vitest's global `expect.poll` loses track of the active test inside `describe.concurrent`.
 async function pollUntil<T>(
