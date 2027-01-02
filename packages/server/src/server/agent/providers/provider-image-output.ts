@@ -65,6 +65,19 @@ function getImageExtension(mimeType: string): string {
       return "bmp";
     case "image/tiff":
       return "tiff";
+    case "audio/wav":
+    case "audio/x-wav":
+      return "wav";
+    case "audio/mpeg":
+      return "mp3";
+    case "audio/ogg":
+      return "ogg";
+    case "audio/mp4":
+      return "m4a";
+    case "audio/webm":
+      return "webm";
+    case "application/pdf":
+      return "pdf";
     default:
       return "bin";
   }

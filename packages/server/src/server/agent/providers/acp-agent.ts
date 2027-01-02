@@ -15,6 +15,7 @@ import { once } from "node:events";
 import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import { homedir } from "node:os";
+import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
@@ -142,6 +143,7 @@ import {
   type ResolvedProviderLaunch,
 } from "../provider-launch-config.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
+import { materializeProviderImage } from "./provider-image-output.js";
 import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "./provider-runner.js";
 import { resolveResumeProcessCwd } from "./resume-process-cwd.js";
 import {
@@ -2191,6 +2193,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private agentCapabilities: ACPAgentCapabilities | null = null;
   private sessionId: string | null = null;
   private readonly earlySessionUpdates: SessionNotification[] = [];
+  private pendingAttachments?: Promise<void>;
   private currentMode: string | null = null;
   private availableModes: AgentMode[];
   private sessionModeState: SessionStateResponse["modes"] = null;
@@ -2362,6 +2365,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
             mcpServers: this.acpMcpServers(),
           }),
         );
+        if (this.pendingAttachments) await this.pendingAttachments;
         this.deliverTranslatedEvents(this.flushPendingUserMessage());
         this.replayingHistory = false;
         this.historyPending = this.persistedHistory.length > 0;
@@ -2491,14 +2495,16 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         messageId,
         prompt: toACPContentBlocks(prompt),
       })
-      .then((response) => {
+      .then(async (response) => {
+        if (this.pendingAttachments) await this.pendingAttachments;
         if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
           return;
         }
         this.handlePromptResponse(response, turnId);
         return;
       })
-      .catch((error) => {
+      .catch(async (error) => {
+        if (this.pendingAttachments) await this.pendingAttachments;
         if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
           return;
         }
@@ -3416,6 +3422,39 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
+    // ACP dispatches notifications without waiting for previous handlers. Keep text
+    // synchronous unless an earlier attachment still has to reach the timeline.
+    const update = params.update;
+    const content = update.sessionUpdate === "agent_message_chunk" ? update.content : null;
+    if (!this.pendingAttachments && (!content || content.type === "text")) {
+      this.emitSessionUpdate(params);
+      return;
+    }
+    const previous = this.pendingAttachments;
+    const turn = this.activeForegroundTurnId;
+    const deliver = async () => {
+      if (previous) await previous;
+      const rendered = content && content.type !== "text" ? await assistantContent(content) : null;
+      if (this.closed || turn !== this.activeForegroundTurnId) return;
+      if (rendered !== null && update.sessionUpdate === "agent_message_chunk") {
+        this.emitSessionUpdate({
+          ...params,
+          update: { ...update, content: { type: "text", text: rendered } },
+        });
+      } else {
+        this.emitSessionUpdate(params);
+      }
+    };
+    const pending = deliver();
+    this.pendingAttachments = pending;
+    try {
+      await pending;
+    } finally {
+      if (this.pendingAttachments === pending) this.pendingAttachments = undefined;
+    }
+  }
+
+  private emitSessionUpdate(params: SessionNotification): void {
     const events = this.translateSessionUpdate(params.update);
     this.logger.trace(
       {
@@ -4631,6 +4670,38 @@ function extractPromptText(prompt: AgentPromptInput): string {
     )
     .map((block) => block.text)
     .join("");
+}
+
+function resourceReference(uri: string, title?: string): string {
+  if (/^\s*data:/i.test(uri)) return "[Inline resource]";
+  const label = (title || uri).replace(/[\r\n]/g, " ").replace(/[\\[\]`*_<>!]/g, "\\$&");
+  if (/^https?:\/\//i.test(uri) && URL.canParse(uri)) {
+    const url = new URL(uri).href.replace(/\(/g, "%28").replace(/\)/g, "%29");
+    return `[${label}](${url})`;
+  }
+  return title ? `${label} · ${resourceReference(uri)}` : label;
+}
+
+async function assistantContent(content: Exclude<ContentBlock, { type: "text" }>): Promise<string> {
+  if (content.type === "resource_link") {
+    return `\n\n${resourceReference(content.uri, content.title || content.name)}\n\n`;
+  }
+  const payload = content.type === "resource" ? content.resource : content;
+  if ("text" in payload) {
+    return `\n\n${resourceReference(payload.uri)}\n\n${payload.text}\n\n`;
+  }
+  const data = "blob" in payload ? payload.blob : payload.data;
+  const mimeType = payload.mimeType ?? "application/octet-stream";
+  const source = "uri" in payload && payload.uri ? ` · ${resourceReference(payload.uri)}` : "";
+  if (!data.trim()) return `\n\n[Empty ACP ${content.type} attachment]${source}\n\n`;
+  try {
+    const file = await materializeProviderImage({ data, mimeType });
+    const url = pathToFileURL(file.path).href.replace(/\(/g, "%28").replace(/\)/g, "%29");
+    const label = { image: "![Image]", audio: "[Audio]", resource: "[Resource]" }[content.type];
+    return `\n\n${label}(${url})${source}\n\n`;
+  } catch {
+    return `\n\n[Unable to save ACP ${content.type} attachment]${source}\n\n`;
+  }
 }
 
 function contentBlockToText(content: ContentBlock): string {

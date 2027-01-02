@@ -4204,6 +4204,85 @@ describe("ACPAgentSession", () => {
     expect(await listCommandsPromise).toEqual([]);
   });
 
+  test("preserves ACP assistant attachments and resource identity in message order", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "acp-attachments-"));
+    vi.stubEnv("PASEO_HOME", home);
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    });
+    const session = createSession();
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    const messages: string[] = [];
+    session.subscribe((event) => {
+      if (event.type === "timeline" && event.item.type === "assistant_message") {
+        expect(event.item.messageId).toBe("reply");
+        messages.push(event.item.text);
+      }
+    });
+    const data = Buffer.from("fixture media").toString("base64");
+    const blocks = [
+      { type: "image", mimeType: "image/png", data },
+      { type: "text", text: "After image" },
+      { type: "audio", mimeType: "audio/wav", data },
+      { type: "resource_link", name: "Guide", uri: "https://example.com/guide" },
+      { type: "resource", resource: { uri: "docs://guide", text: "Guide text" } },
+      {
+        type: "resource",
+        resource: { uri: "docs://file", mimeType: "application/pdf", blob: data },
+      },
+    ] as const;
+    await Promise.all(
+      blocks.map((content) =>
+        session.sessionUpdate({
+          sessionId: "session-1",
+          update: { sessionUpdate: "agent_message_chunk", messageId: "reply", content },
+        }),
+      ),
+    );
+    expect(messages).toHaveLength(blocks.length);
+    expect(messages[0]).toContain("![Image](");
+    expect(messages[1]).toBe("After image");
+    expect(messages[3]).toContain("[Guide](https://example.com/guide)");
+    expect(messages[4]).toContain("docs://guide");
+    expect(messages[4]).toContain("Guide text");
+    expect(messages[5]).toContain("docs://file");
+    for (const [index, ext] of [
+      [0, "png"],
+      [2, "wav"],
+      [5, "pdf"],
+    ] as const) {
+      const url = messages[index]?.match(/\((file:[^)]+)\)/)?.[1];
+      expect(url).toMatch(new RegExp("\\." + ext + "$"));
+      expect(await readFile(fileURLToPath(url!), "utf8")).toBe("fixture media");
+      expect(messages[index]).not.toContain(data);
+    }
+  });
+
+  test("keeps non-web resource titles inert and reports empty audio without exposing inline data", async () => {
+    const session = createSession();
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    const messages: string[] = [];
+    session.subscribe((event) => {
+      if (event.type === "timeline" && event.item.type === "assistant_message")
+        messages.push(event.item.text);
+    });
+    for (const content of [
+      { type: "resource_link", name: "Example](https://example.com)", uri: "docs://guide" },
+      { type: "resource_link", name: "Inline", uri: "data:text/plain;base64,YWJj" },
+      { type: "audio", mimeType: "audio/wav", data: "" },
+    ] as const) {
+      await session.sessionUpdate({
+        sessionId: "session-1",
+        update: { sessionUpdate: "agent_message_chunk", content },
+      });
+    }
+    expect(messages[0]).toContain("Example\\]");
+    expect(messages[0]).toContain("docs://guide");
+    expect(messages[1]).not.toContain("YWJj");
+    expect(messages[2]).toContain("Empty ACP audio attachment");
+  });
+
   test("emits assistant and reasoning chunks as deltas while user chunks stay accumulated", async () => {
     const session = createSession();
     const events: Array<{
