@@ -73,6 +73,7 @@ function registry(
         composers: () => [],
         openSettings: () => {},
         playAudio: async () => {},
+        recordAudio: async () => {},
         workspaceLayout: () => {
           throw new Error("Layouts are not used here");
         },

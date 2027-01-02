@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
+import { microphoneOwners } from "@/audio/microphone-owners";
 import { createElectronOutputMute } from "@/audio/output-mute.electron";
 import { createDeferred } from "@/test-utils/deferred";
 import {
   createDictationStoreHarness,
   dictationStatusOf,
+  dictationTarget,
+  openComposer,
   whenDictationStatus,
 } from "@/test-utils/dictation-store-harness";
 import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
@@ -62,6 +65,49 @@ describe("dictation with the browser's microphone", () => {
     expect(dictationStatusOf(store, "B")).toBe("recording");
     expect(daemon.chunks).toEqual([]);
     await store.cancel("B");
+  });
+
+  it("stops a plugin recording on start and gives the microphone back however dictation ends", async () => {
+    const { store, mic, input } = createWebHarness(
+      createFakeDictationDaemon({
+        finishDictationStream: async (dictationId) => ({ dictationId, text: "hello" }),
+      }),
+    );
+    const pluginCanRecord = () => {
+      const claim = microphoneOwners.claimForPlugin(async () => undefined);
+      claim?.release();
+      return claim !== null;
+    };
+
+    // 1. Dictation takes the microphone from a running plugin recording; cancel gives it back.
+    let pluginStops = 0;
+    expect(
+      microphoneOwners.claimForPlugin(async () => {
+        pluginStops += 1;
+      }),
+    ).not.toBeNull();
+    await store.start(input("A"));
+    expect(pluginStops).toBe(1);
+    expect(pluginCanRecord()).toBe(false);
+    await store.cancel("A");
+    expect(pluginCanRecord()).toBe(true);
+
+    // 2. The microphone goes away while dictating (e.g. USB unplug).
+    await store.start(input("A"));
+    expect(pluginCanRecord()).toBe(false);
+    mic.endLatestTrack();
+    await vi.waitFor(() => expect(pluginCanRecord()).toBe(true));
+
+    // 3. Dictation keeps the microphone after its composer closes, until it is finished.
+    const composer = openComposer(store, dictationTarget("B"));
+    await store.start(input("B"));
+    mic.deliverPcmFrame();
+    composer.close();
+    expect(dictationStatusOf(store, "B")).toBe("recording");
+    expect(pluginCanRecord()).toBe(false);
+    await store.confirm("B", { autoSend: false });
+    expect(pluginCanRecord()).toBe(true);
+    await whenDictationStatus(store, "B", "idle");
   });
 
   it("awaits async Electron unmute IPC before track.stop() and bounds stalls so teardown never hangs", async () => {
