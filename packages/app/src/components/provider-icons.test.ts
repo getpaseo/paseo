@@ -4,6 +4,7 @@ import Bot from "lucide-react-native/icons/bot";
 import PackagePlus from "lucide-react-native/icons/package-plus";
 import { SvgXml } from "react-native-svg";
 import { afterEach, describe, expect, it } from "vitest";
+import { DeepSeekIcon } from "@/components/icons/deepseek-icon";
 import { providerSnapshotIcons, replaceProviderSnapshotIcons } from "@/data/provider-icons";
 import { useProviderIcon, useProviderIcons, type ProviderIconComponent } from "./provider-icons";
 
@@ -25,6 +26,25 @@ describe("useProviderIcon", () => {
       expect(Icon).not.toBe(Bot);
       expect(Icon).not.toBe(PackagePlus);
       expect(typeof Icon).toBe("function");
+    },
+  );
+
+  it.each(["dsh", "dsh-acp", "deepseek-harness", "deepseek-harness-acp"])(
+    "shows the DeepSeek mark for %s unless the host supplies its own SVG",
+    (provider) => {
+      const { result } = renderHook(() => useProviderIcon(provider, "dsh-host"));
+      expect(result.current).toBe(DeepSeekIcon);
+
+      const svg = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>';
+      act(() => replaceProviderSnapshotIcons("dsh-host", [{ provider, iconSvg: svg }]));
+      expect(renderIcon(result.current)).toMatchObject({ type: SvgXml, props: { xml: svg } });
+    },
+  );
+
+  it.each(["dsh-custom", "deepseek", "deepseek-harness-acp-other", "my-dsh"])(
+    "keeps the generic icon for %s",
+    (provider) => {
+      expect(renderHook(() => useProviderIcon(provider)).result.current).toBe(Bot);
     },
   );
 

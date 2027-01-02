@@ -11,6 +11,8 @@ export type ProviderIconName =
 
 const BUILTIN_PROVIDER_IDS = new Set(BUILTIN_PROVIDER_ICON_NAMES);
 const KNOWN_PROVIDER_IDS = new Set(KNOWN_PROVIDER_ICON_NAMES);
+const DSH_ICON_ALIASES = new Set(["dsh-acp", "deepseek-harness", "deepseek-harness-acp"]);
+
 export function resolveProviderIconName(provider: string, iconSvg?: string): ProviderIconName {
   if (iconSvg) {
     return { kind: "svg", svg: iconSvg };
@@ -20,6 +22,9 @@ export function resolveProviderIconName(provider: string, iconSvg?: string): Pro
   }
   if (KNOWN_PROVIDER_IDS.has(provider)) {
     return { kind: "catalog", id: provider };
+  }
+  if (DSH_ICON_ALIASES.has(provider)) {
+    return { kind: "builtin", id: "dsh" };
   }
   return { kind: "bot" };
 }
