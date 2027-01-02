@@ -592,10 +592,11 @@ describe("PiRpcAgentSession", () => {
             }),
           },
         ],
-        undefined,
-        2 * 1024 * 1024,
-        async () => {
-          throw new Error("read failed");
+        {
+          hydrationByteBudget: 2 * 1024 * 1024,
+          readChildSession: async () => {
+            throw new Error("read failed");
+          },
         },
       ),
     });
