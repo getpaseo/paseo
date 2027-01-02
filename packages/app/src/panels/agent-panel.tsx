@@ -120,7 +120,7 @@ import { WorkspaceDraftComposer } from "@/composer/draft/workspace-tab";
 import { type DraftConversation, useDraftTimeline } from "@/composer/draft/timeline";
 import { AgentTracks } from "@/panels/agent-tracks";
 import { OverlayDismissalScope } from "@/components/ui/overlay-dismissal";
-import { ParentAgentCallout, useParentAgentId } from "@/subagents/parent";
+import { ParentAgentCallout, useParentAgentId, useParentAgentServerId } from "@/subagents/parent";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
 import {
@@ -1315,6 +1315,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   );
   const hasAgentComposer = showsComposer && hasActiveComposer && !draft;
   const parentAgentId = useParentAgentId(serverId, agentId);
+  // The parent's own host: another host when the subagent was spawned from one.
+  const parentServerId = useParentAgentServerId(serverId, agentId);
   // With a composer the parent is a pill above it; without one, the box takes the composer's place.
   const parentPillAgentId = showsComposer ? parentAgentId : null;
   const rawAgentInputDraft = useLiveAgentInputDraft(buildDraftStoreKey({ serverId, agentId }));
@@ -1368,7 +1370,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     ],
   );
   const parentCallout = parentAgentId ? (
-    <ParentAgentCallout serverId={serverId} parentAgentId={parentAgentId} />
+    <ParentAgentCallout serverId={parentServerId} parentAgentId={parentAgentId} />
   ) : null;
   const agentComposerSection = showsComposer ? (
     <RenderProfile id={`AgentComposerSection:${agentId}`}>
@@ -1457,7 +1459,11 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         </RenderProfile>
       ) : null}
       {showsTrack && !draft ? (
-        <AgentTracks agentId={agentId} parentAgentId={parentPillAgentId} />
+        <AgentTracks
+          agentId={agentId}
+          parentServerId={parentServerId}
+          parentAgentId={parentPillAgentId}
+        />
       ) : null}
     </View>
   );

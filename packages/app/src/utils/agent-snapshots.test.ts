@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { PARENT_AGENT_ID_LABEL, PARENT_SERVER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { isControlActive, readSelectOption } from "@/agent-controls/option-controls";
 import { normalizeAgentSnapshot, projectAgentSnapshot } from "./agent-snapshots";
 
@@ -128,6 +128,22 @@ describe("normalizeAgentSnapshot", () => {
 
     expect(agent.parentAgentId).toBe("parent-1");
     expect(agent.labels).toEqual(labels);
+  });
+
+  it("keeps the full parent address when the parent runs on another host", () => {
+    const agent = normalizeAgentSnapshot(
+      createSnapshot({
+        labels: {
+          [PARENT_AGENT_ID_LABEL]: "parent-1",
+          [PARENT_SERVER_ID_LABEL]: "server-2",
+        },
+      }),
+      "server-1",
+    );
+
+    expect(agent.parentAddress).toEqual({ serverId: "server-2", agentId: "parent-1" });
+    // Workspace features read the same-host projection, which a parent on another host leaves empty.
+    expect(agent.parentAgentId).toBeNull();
   });
 
   it("trims whitespace around the parent label", () => {

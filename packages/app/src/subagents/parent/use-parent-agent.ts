@@ -19,7 +19,20 @@ export function useParentAgentId(serverId: string, agentId: string): string | nu
   return useSessionStore((state) => {
     const session = state.sessions[serverId];
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-    return agent?.parentAgentId ?? null;
+    // The address carries a cross-host parent; the flat field only ever names one on this host.
+    return agent?.parentAddress?.agentId ?? agent?.parentAgentId ?? null;
+  });
+}
+
+/**
+ * The host the parent lives on, which is another host for a cross-host subagent. Falls back to the
+ * agent's own host, so a caller that has a parent always has a host to resolve it on.
+ */
+export function useParentAgentServerId(serverId: string, agentId: string): string {
+  return useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+    return agent?.parentAddress?.serverId ?? serverId;
   });
 }
 
