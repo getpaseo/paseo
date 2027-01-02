@@ -24347,6 +24347,140 @@ async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) 
   };
 }
 
+test("updateAgentMetadata publishes a live rename and merged labels in one write", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  await manager.setLabels(agentId, { surface: "mobile", role: "worker" });
+  const before = manager.getAgent(agentId)!;
+  const changes: unknown[] = [];
+  const stop = storage.onRecordChange(({ next }) => {
+    const live = manager.getAgent(agentId)!;
+    changes.push([
+      next?.title,
+      next?.labels,
+      live.labels,
+      next?.updatedAt,
+      live.updatedAt.toISOString(),
+    ]);
+  });
+  const states: unknown[] = [];
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") {
+        states.push([storage.peekSync(agentId)?.title, event.agent.labels]);
+      }
+    },
+    { agentId, replayState: false },
+  );
+
+  await manager.updateAgentMetadata(agentId, { title: "  Renamed  ", labels: { role: "lead" } });
+  stop();
+  unsubscribe();
+
+  const labels = { surface: "mobile", role: "lead" };
+  const updatedAt = manager.getAgent(agentId)!.updatedAt;
+  expect(updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
+  expect(changes).toEqual([
+    ["Renamed", labels, labels, updatedAt.toISOString(), updatedAt.toISOString()],
+  ]);
+  expect(states).toEqual([["Renamed", labels]]);
+});
+
+test.each(["internal", "without storage"])(
+  "updateAgentMetadata merges live labels during a rename (%s)",
+  async (mode) => {
+    const cwd = mkdtempSync(join(tmpdir(), "agent-memory-rename-"));
+    const internal = mode === "internal";
+    const storage = internal ? new AgentStorage(join(cwd, "agents"), logger) : undefined;
+    const manager = new AgentManager({
+      clients: { codex: new TestAgentClient() },
+      registry: storage,
+      logger,
+    });
+    try {
+      const { id } = await manager.createAgent({ provider: "codex", cwd, internal }, undefined, {
+        workspaceId: undefined,
+        labels: { surface: "mobile" },
+      });
+      const before = manager.getAgent(id)!;
+      await manager.updateAgentMetadata(id, { title: "Renamed", labels: { role: "lead" } });
+      const after = manager.getAgent(id)!;
+      expect(after.labels).toEqual({ surface: "mobile", role: "lead" });
+      expect(after.updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
+      if (storage) {
+        expect(await storage.get(id)).toBeNull();
+      }
+    } finally {
+      await manager.flushForShutdown();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a rejected label write leaves no rename for the next queued update", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  await manager.setTitle(agentId, "Original");
+  const before = manager.getAgent(agentId)!;
+  const stored = await storage.get(agentId);
+  storage.testDatabase.write((sql) =>
+    sql.exec(`CREATE TRIGGER reject_label BEFORE UPDATE ON agents
+      WHEN json_extract(NEW.record_json, '$.labels.role') = 'rejected'
+      BEGIN SELECT RAISE(ABORT, 'label rejected'); END`),
+  );
+  const changes: unknown[] = [];
+  const stop = storage.onRecordChange(({ next }) => changes.push([next?.title, next?.labels]));
+  const rename = () =>
+    manager.updateAgentMetadata(agentId, {
+      title: "Rejected",
+      labels: { role: "rejected" },
+    });
+  await expect(rename()).rejects.toThrow("label rejected");
+  expect(manager.getAgent(agentId)?.updatedAt).toEqual(before.updatedAt);
+  expect(manager.getAgent(agentId)?.labels).toEqual(before.labels);
+  expect(await storage.get(agentId)).toEqual(stored);
+  expect(changes).toEqual([]);
+
+  const rejected = rename();
+  const queued = manager.updateAgentMetadata(agentId, { labels: { surface: "mobile" } });
+  await Promise.all([expect(rejected).rejects.toThrow("label rejected"), queued]);
+  stop();
+
+  expect(changes).toEqual([["Original", { surface: "mobile" }]]);
+  expect(manager.getAgent(agentId)?.labels).toEqual({ surface: "mobile" });
+  expect((await storage.get(agentId))?.title).toBe("Original");
+});
+
+test("a canceled deletion allows a combined rename and labels to be retried", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  const before = manager.getAgent(agentId)!;
+  storage.beginDelete(agentId);
+  await expect(
+    manager.updateAgentMetadata(agentId, { title: "Rejected", labels: { stale: "yes" } }),
+  ).rejects.toThrow("being deleted");
+  expect(manager.getAgent(agentId)?.updatedAt).toEqual(before.updatedAt);
+  expect(manager.getAgent(agentId)?.labels).toEqual(before.labels);
+  storage.abandonDelete(agentId);
+  await manager.updateAgentMetadata(agentId, { title: "Accepted", labels: { fresh: "yes" } });
+  expect(manager.getAgent(agentId)?.labels).toEqual({ fresh: "yes" });
+  expect((await storage.get(agentId))?.title).toBe("Accepted");
+});
+
+test("overlapping label update and combined rename preserve both labels", async () => {
+  const { manager, storage, agentId } = await createPersistenceHarness();
+  const labelUpdate = manager.setLabels(agentId, { surface: "mobile" });
+  const combinedUpdate = manager.updateAgentMetadata(agentId, {
+    title: "Renamed",
+    labels: { role: "lead" },
+  });
+  await Promise.all([labelUpdate, combinedUpdate]);
+
+  const expectedLabels = { surface: "mobile", role: "lead" };
+  expect(manager.getAgent(agentId)?.labels).toEqual(expectedLabels);
+  expect(await storage.get(agentId)).toMatchObject({
+    title: "Renamed",
+    labels: expectedLabels,
+  });
+});
+
 test("answering a permission stores the agent once", async () => {
   const { manager, storage, agentId, session, writesDuring } = await createPersistenceHarness();
   const request: AgentPermissionRequest = {
