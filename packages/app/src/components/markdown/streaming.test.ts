@@ -13,6 +13,7 @@ import {
   createStreamingMarkdownStabilizer,
   unsplitMarkdown,
   PENDING_MARKDOWN_LINK,
+  splitLongCompletedMarkdown,
   stabilizeStreamingMarkdown,
   type StreamingMarkdownParser,
   type StreamingMarkdownPart,
@@ -219,6 +220,15 @@ describe("streaming Markdown split", () => {
     expect(split("Other.\n\nText.\n").head).toEqual(["Other.\n\n"]);
     expect(split("[a]: /b\n\nOther.\n").head).toEqual([]);
     expect(split("Fresh.\n\nText.\n").head).toEqual(["Fresh.\n\n"]);
+  });
+  it("splits long completed documents along top-level block boundaries while preserving definitions and HTML", () => {
+    expect(splitLongCompletedMarkdown("Short paragraph.")).toEqual(["Short paragraph."]);
+    const reply = longReply(20);
+    const chunks = splitLongCompletedMarkdown(reply);
+    expect(chunks.length).toBeGreaterThan(2);
+    expect(chunks.join("")).toBe(reply);
+    const withDefinition = `${reply}\n\n[ref]: https://example.com\n`;
+    expect(splitLongCompletedMarkdown(withDefinition)).toEqual([withDefinition]);
   });
 });
 
