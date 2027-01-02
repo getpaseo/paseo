@@ -161,6 +161,33 @@ class FakeProbeSocket extends EventEmitter {
   }
 }
 
+function createQueuedConnector(sockets: FakeProbeSocket[]): () => FakeProbeSocket {
+  let index = 0;
+  return () => {
+    const socket = sockets[index];
+    index += 1;
+    if (!socket) {
+      throw new Error(`Unexpected probe connection #${index}`);
+    }
+    return socket;
+  };
+}
+
+function failNextRunningServicesLookup(
+  runtimeStore: WorkspaceScriptRuntimeStore,
+  error: Error,
+): void {
+  const realListRunningServices = runtimeStore.listRunningServices.bind(runtimeStore);
+  runtimeStore.listRunningServices = () => {
+    runtimeStore.listRunningServices = realListRunningServices;
+    throw error;
+  };
+}
+
+async function settlePollTurn(): Promise<void> {
+  await scheduler.yield();
+}
+
 async function captureUnhandledRejections(
   run: (unhandledRejections: unknown[]) => Promise<void>,
 ): Promise<void> {
@@ -644,16 +671,6 @@ describe("ScriptHealthMonitor", () => {
       port: healthy.port,
     });
 
-    const realListRunningServices = runtimeStore.listRunningServices.bind(runtimeStore);
-    let shouldFail = false;
-    runtimeStore.listRunningServices = () => {
-      if (shouldFail) {
-        shouldFail = false;
-        throw new Error("store lookup failed");
-      }
-      return realListRunningServices();
-    };
-
     const warn = vi.fn();
     const onChange = vi.fn<(workspaceId: string, services: ScriptHealthEntry[]) => void>();
     const monitor = new ScriptHealthMonitor({
@@ -667,9 +684,9 @@ describe("ScriptHealthMonitor", () => {
 
     await captureUnhandledRejections(async (unhandledRejections) => {
       try {
-        // Seed state before enabling the failing poll lookup.
+        // Seed state before failing the next poll lookup.
         monitor.start();
-        shouldFail = true;
+        failNextRunningServicesLookup(runtimeStore, new Error("store lookup failed"));
 
         await advancePoll(1_000);
         expect(unhandledRejections).toEqual([]);
@@ -752,16 +769,12 @@ describe("ScriptHealthMonitor", () => {
       port: 4123,
     });
 
-    const sockets: FakeProbeSocket[] = [];
+    const socket = new FakeProbeSocket();
     const onChange = vi.fn<(workspaceId: string, services: ScriptHealthEntry[]) => void>();
     const monitor = new ScriptHealthMonitor({
       runtimeStore,
       onChange,
-      connectToService: () => {
-        const socket = new FakeProbeSocket();
-        sockets.push(socket);
-        return socket;
-      },
+      connectToService: createQueuedConnector([socket]),
       pollIntervalMs: 1_000,
       probeTimeoutMs: 100,
       graceMs: 0,
@@ -773,17 +786,16 @@ describe("ScriptHealthMonitor", () => {
       expect(monitor.getHealthForScript("workspace-a", "api")).toBe("pending");
 
       vi.advanceTimersByTime(1_000);
-      expect(sockets).toHaveLength(1);
-      expect(sockets[0].destroyed).toBe(false);
+      expect(socket.destroyed).toBe(false);
 
       // Stopping must destroy the in-flight probe socket and discard the settled poll result.
       monitor.stop();
-      expect(sockets[0].destroyed).toBe(true);
+      expect(socket.destroyed).toBe(true);
 
       // Drain microtasks from the cancelled probe and simulate any late connect event.
-      await scheduler.yield();
-      sockets[0].emit("connect");
-      await scheduler.yield();
+      await settlePollTurn();
+      socket.emit("connect");
+      await settlePollTurn();
 
       expect(onChange).not.toHaveBeenCalled();
       expect(monitor.getHealthForScript("workspace-a", "api")).toBe("pending");
@@ -833,26 +845,18 @@ describe("ScriptHealthMonitor", () => {
     });
 
     const warn = vi.fn();
-    let shouldFailProbe = true;
-    const sockets: FakeProbeSocket[] = [];
+    const failingSocket = new FakeProbeSocket({
+      onSetTimeout: () => {
+        throw new Error("probe rejected");
+      },
+    });
+    const recoverySocket = new FakeProbeSocket();
     const onChange = vi.fn<(workspaceId: string, services: ScriptHealthEntry[]) => void>();
     const monitor = new ScriptHealthMonitor({
       runtimeStore,
       onChange,
       logger: { warn },
-      connectToService: () => {
-        const failThisProbe = shouldFailProbe;
-        shouldFailProbe = false;
-        const socket = new FakeProbeSocket({
-          onSetTimeout: failThisProbe
-            ? () => {
-                throw new Error("probe rejected");
-              }
-            : undefined,
-        });
-        sockets.push(socket);
-        return socket;
-      },
+      connectToService: createQueuedConnector([failingSocket, recoverySocket]),
       pollIntervalMs: 1_000,
       graceMs: 0,
     });
@@ -861,7 +865,7 @@ describe("ScriptHealthMonitor", () => {
       try {
         monitor.start();
         vi.advanceTimersByTime(1_000);
-        await scheduler.yield();
+        await settlePollTurn();
 
         expect(unhandledRejections).toEqual([]);
         expect(warn).toHaveBeenCalledTimes(1);
@@ -869,9 +873,8 @@ describe("ScriptHealthMonitor", () => {
         expect(monitor.getHealthForScript("workspace-a", "api")).toBe("pending");
 
         vi.advanceTimersByTime(1_000);
-        expect(sockets).toHaveLength(2);
-        sockets[1].emit("connect");
-        await scheduler.yield();
+        recoverySocket.emit("connect");
+        await settlePollTurn();
 
         expect(unhandledRejections).toEqual([]);
         expect(monitor.getHealthForScript("workspace-a", "api")).toBe("healthy");
@@ -892,16 +895,13 @@ describe("ScriptHealthMonitor", () => {
       port: 4123,
     });
 
-    const sockets: FakeProbeSocket[] = [];
+    const firstRunSocket = new FakeProbeSocket();
+    const secondRunSocket = new FakeProbeSocket();
     const onChange = vi.fn<(workspaceId: string, services: ScriptHealthEntry[]) => void>();
     const monitor = new ScriptHealthMonitor({
       runtimeStore,
       onChange,
-      connectToService: () => {
-        const socket = new FakeProbeSocket();
-        sockets.push(socket);
-        return socket;
-      },
+      connectToService: createQueuedConnector([firstRunSocket, secondRunSocket]),
       pollIntervalMs: 1_000,
       graceMs: 0,
       failuresBeforeStopped: 1,
@@ -910,24 +910,22 @@ describe("ScriptHealthMonitor", () => {
     try {
       monitor.start();
       vi.advanceTimersByTime(1_000);
-      expect(sockets).toHaveLength(1);
 
       // Stop cancels run 1's probe (resolving false on microtasks), then start() restores intervalHandle
       // before run 1's post-await continuation executes.
       monitor.stop();
-      expect(sockets[0].destroyed).toBe(true);
+      expect(firstRunSocket.destroyed).toBe(true);
       monitor.start();
 
       // Run 1's stale continuation must be ignored by the generation check even though intervalHandle is set.
-      await scheduler.yield();
+      await settlePollTurn();
       expect(monitor.getHealthForScript("workspace-a", "api")).toBe("pending");
       expect(onChange).not.toHaveBeenCalled();
 
       // Run 2 polls cleanly and publishes healthy state.
       vi.advanceTimersByTime(1_000);
-      expect(sockets).toHaveLength(2);
-      sockets[1].emit("connect");
-      await scheduler.yield();
+      secondRunSocket.emit("connect");
+      await settlePollTurn();
 
       expect(monitor.getHealthForScript("workspace-a", "api")).toBe("healthy");
       expect(onChange).toHaveBeenCalledTimes(1);
