@@ -11,6 +11,7 @@ import {
 } from "../utils/change-request-checkout.js";
 import { execCommand } from "../utils/spawn.js";
 import {
+  bufferOrStringToString,
   createForgeCliPathResolver,
   createForgeCliRunner,
   ForgeAuthenticationError,
@@ -1255,10 +1256,26 @@ function isTeaApiIncludeCommand(args: string[]): boolean {
   return args[0] === "api" && (args.includes("-i") || args.includes("--include"));
 }
 
-function createTeaHttpAuthError(response: { body: string }): TeaAuthenticationError {
-  return new TeaAuthenticationError({
-    stderr: response.body || "Gitea API returned HTTP 401",
-  });
+function extractErrorStreams(error: unknown): { stdout: string; stderr: string } | null {
+  if (!error || typeof error !== "object") {
+    return null;
+  }
+  const record = error as { stdout?: unknown; stderr?: unknown };
+  const stdout = bufferOrStringToString(record.stdout);
+  const stderr = bufferOrStringToString(record.stderr);
+  return stdout || stderr ? { stdout, stderr } : null;
+}
+
+function throwIfTeaHttpAuthFailure(args: string[], stdout: string, stderr: string): void {
+  if (!isTeaApiIncludeCommand(args)) {
+    return;
+  }
+  const response = parseTeaHttpStreams(stdout, stderr);
+  if (response.status === 401) {
+    throw new TeaAuthenticationError({
+      stderr: response.body || "Gitea API returned HTTP 401",
+    });
+  }
 }
 
 export function createGiteaService(options: CreateGiteaServiceOptions = {}): ForgeService {
@@ -1287,23 +1304,25 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     runOptions: TeaCommandRunnerOptions,
   ): Promise<TeaCommandResult> {
     try {
-      return await runWithResolvedCliPath({
+      const result = await runWithResolvedCliPath({
         resolvePath: resolveTea,
         createMissingError: () => new TeaCliMissingError(),
         run: (teaPath) => runner(args, { ...runOptions, executablePath: teaPath }),
       });
+      throwIfTeaHttpAuthFailure(args, result.stdout, result.stderr);
+      return result;
     } catch (error) {
-      const normalized = teaCliRunner.normalizeError(error, {
+      if (error instanceof TeaAuthenticationError || error instanceof TeaCliMissingError) {
+        throw error;
+      }
+      const streams = extractErrorStreams(error);
+      if (streams) {
+        throwIfTeaHttpAuthFailure(args, streams.stdout, streams.stderr);
+      }
+      throw teaCliRunner.normalizeError(error, {
         args: redactTeaArgs(args),
         cwd: runOptions.cwd,
       });
-      if (normalized instanceof TeaCommandError && isTeaApiIncludeCommand(args)) {
-        const response = parseTeaHttpStreams(normalized.stdout ?? "", normalized.stderr);
-        if (response.status === 401) {
-          throw createTeaHttpAuthError(response);
-        }
-      }
-      throw normalized;
     }
   }
 
@@ -1340,7 +1359,6 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     });
     const response = parseTeaHttpStreams(result.stdout, result.stderr);
     if (response.status === 429) pauseStatusHost(host, response.headers);
-    if (response.status === 401) throw createTeaHttpAuthError(response);
     if (response.status !== null && (response.status < 200 || response.status >= 300)) {
       throw new TeaCommandError({
         args: readArgs,

@@ -589,6 +589,31 @@ describe("createGiteaService getReferenceRepository", () => {
   });
 });
 
+function makeStatusApiResponder(options: {
+  repo?: string;
+  pulls: unknown[];
+  tasks?: unknown[];
+  headersOnStderr?: boolean;
+}): Responder {
+  const repo = options.repo ?? "repos/example-user/sample-repo";
+  const tasks = options.tasks ?? [];
+  const json = (body: unknown): TeaCommandResult =>
+    options.headersOnStderr
+      ? { stdout: JSON.stringify(body), stderr: "HTTP/1.1 200 OK\r\n\r\n" }
+      : ok(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify(body)}`);
+  return (args) => {
+    const endpoint = args.at(-1);
+    if (endpoint === `${repo}/pulls?state=open&limit=50&page=1`) return json(options.pulls);
+    if (endpoint?.startsWith(`${repo}/commits/`)) {
+      return json({ state: "", statuses: [], total_count: 0 });
+    }
+    if (endpoint === `${repo}/actions/tasks?limit=50&page=1`) {
+      return json({ total_count: tasks.length, workflow_runs: tasks });
+    }
+    throw new Error(`unexpected call: ${args.join(" ")}`);
+  };
+}
+
 describe("createGiteaService", () => {
   it("shares Actions tasks across concurrent open PR status polls", async () => {
     const repo = "repos/example-user/sample-repo";
@@ -608,18 +633,7 @@ describe("createGiteaService", () => {
       head_sha: pull.head.sha,
       status: "success",
     }));
-    const { service, calls } = makeService((args) => {
-      const endpoint = args.at(-1);
-      const json = (body: unknown) => ok(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify(body)}`);
-      if (endpoint === `${repo}/pulls?state=open&limit=50&page=1`) return json(pulls);
-      if (endpoint?.startsWith(`${repo}/commits/`)) {
-        return json({ state: "", statuses: [], total_count: 0 });
-      }
-      if (endpoint === `${repo}/actions/tasks?limit=50&page=1`) {
-        return json({ total_count: tasks.length, workflow_runs: tasks });
-      }
-      throw new Error(`unexpected call: ${args.join(" ")}`);
-    });
+    const { service, calls } = makeService(makeStatusApiResponder({ repo, pulls, tasks }));
 
     const statuses = await Promise.all(
       pulls.map((pull) =>
@@ -708,41 +722,51 @@ describe("createGiteaService", () => {
     }
   });
 
-  it("classifies non-zero tea api HTTP 401 errors as TeaAuthenticationError for both stderr and stdout headers", async () => {
+  it("classifies non-zero tea api HTTP 401 errors as TeaAuthenticationError without retaining raw headers", async () => {
     const input = {
       cwd: "/repo",
       headRef: "feat/nonzero-auth",
       remoteUrl: "https://gitea.example.org/example-user/sample-repo.git",
     };
 
-    const stderrAuth = makeService(() => {
-      throw Object.assign(new Error("Command failed: tea api -i"), {
-        code: 1,
+    const authCases = [
+      {
+        label: "headers on stderr with JSON body and cookie",
         stdout: '{"message":"Unauthorized"}',
-        stderr: "HTTP/1.1 401 Unauthorized\r\n\r\n",
-      });
-    }).service;
-    await expect(stderrAuth.getCurrentPullRequestStatus(input)).rejects.toMatchObject({
-      name: "TeaAuthenticationError",
-      kind: "auth-failure",
-    });
-
-    const stdoutOnlyAuth = makeService(() => {
-      throw Object.assign(new Error("Command failed: tea api -i"), {
-        code: 1,
-        stdout: 'HTTP/1.1 401 Unauthorized\r\n\r\n{"message":"Unauthorized"}',
+        stderr: "HTTP/1.1 401 Unauthorized\r\nSet-Cookie: session=secret\r\n\r\n",
+        expectedStderr: '{"message":"Unauthorized"}',
+      },
+      {
+        label: "headers on stderr with empty body and cookie",
+        stdout: "",
+        stderr: "HTTP/1.1 401 Unauthorized\r\nSet-Cookie: session=secret\r\n\r\n",
+        expectedStderr: "Gitea API returned HTTP 401",
+      },
+      {
+        label: "headers on stdout only",
+        stdout:
+          'HTTP/1.1 401 Unauthorized\r\nSet-Cookie: session=secret\r\n\r\n{"message":"Unauthorized"}',
         stderr: "",
+        expectedStderr: '{"message":"Unauthorized"}',
+      },
+    ] as const;
+
+    for (const testCase of authCases) {
+      const { service } = makeService(() => {
+        throw Object.assign(new Error("Command failed: tea api -i"), {
+          code: 1,
+          stdout: testCase.stdout,
+          stderr: testCase.stderr,
+        });
       });
-    }).service;
-    const stdoutError = await stdoutOnlyAuth
-      .getCurrentPullRequestStatus(input)
-      .catch((err: unknown) => err);
-    expect(stdoutError).toBeInstanceOf(TeaAuthenticationError);
-    expect(stdoutError).toMatchObject({
-      name: "TeaAuthenticationError",
-      kind: "auth-failure",
-      stderr: '{"message":"Unauthorized"}',
-    });
+      const error = await service.getCurrentPullRequestStatus(input).catch((err: unknown) => err);
+      expect(error, testCase.label).toBeInstanceOf(TeaAuthenticationError);
+      expect(error, testCase.label).toMatchObject({
+        name: "TeaAuthenticationError",
+        kind: "auth-failure",
+        stderr: testCase.expectedStderr,
+      });
+    }
 
     const nonAuthWith401InBody = makeService(() => {
       throw Object.assign(new Error("Command failed: tea api -i"), {
@@ -760,7 +784,6 @@ describe("createGiteaService", () => {
   });
 
   it("does not misclassify HTTP 200 PR payloads mentioning 401 or unauthorized as auth failures", async () => {
-    const repo = "repos/example-user/sample-repo";
     const headSha = "9".repeat(40);
     const pull = currentPullRequestApi({
       number: 42,
@@ -772,21 +795,7 @@ describe("createGiteaService", () => {
     pull.body = "Repro:\nHTTP/1.1 401 Unauthorized\nnot logged in / invalid token";
 
     for (const headersOnStderr of [false, true]) {
-      const json = (body: unknown): TeaCommandResult =>
-        headersOnStderr
-          ? { stdout: JSON.stringify(body), stderr: "HTTP/1.1 200 OK\r\n\r\n" }
-          : ok(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify(body)}`);
-      const { service } = makeService((args) => {
-        const endpoint = args.at(-1);
-        if (endpoint === `${repo}/pulls?state=open&limit=50&page=1`) return json([pull]);
-        if (endpoint?.startsWith(`${repo}/commits/`)) {
-          return json({ state: "", statuses: [], total_count: 0 });
-        }
-        if (endpoint === `${repo}/actions/tasks?limit=50&page=1`) {
-          return json({ total_count: 0, workflow_runs: [] });
-        }
-        throw new Error(`unexpected call: ${args.join(" ")}`);
-      });
+      const { service } = makeService(makeStatusApiResponder({ pulls: [pull], headersOnStderr }));
 
       const status = await service.getCurrentPullRequestStatus({
         cwd: "/repo",
