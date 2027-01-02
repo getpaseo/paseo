@@ -4,7 +4,11 @@ import type {
   AgentProvider,
   ProviderSnapshotEntry,
 } from "@getpaseo/protocol/agent-types";
-import type { ScheduleCadence, ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import type {
+  ScheduleCadence,
+  ScheduleSessionPolicy,
+  ScheduleSummary,
+} from "@getpaseo/protocol/schedule/types";
 import type { FormPreferences } from "@/create-agent-preferences/preferences";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import {
@@ -38,6 +42,7 @@ export interface ScheduleFormDisplay {
 export interface ScheduleFormHost {
   serverId: string;
   label: string;
+  supportsScheduleSessionReuse?: boolean;
   supportsWorkspaceMultiplicity?: boolean;
 }
 
@@ -107,6 +112,8 @@ export interface ScheduleFormState {
   modeOptions: AgentMode[];
   availableThinkingOptions: NonNullable<AgentModelDefinition["thinkingOptions"]>;
   archiveOnFinish: boolean;
+  sessionPolicy: ScheduleSessionPolicy;
+  submitSessionPolicy: ScheduleSessionPolicy | undefined;
   isolation: "local" | "worktree";
   effectiveIsolation: "local" | "worktree";
   submitArchiveOnFinish: boolean | undefined;
@@ -137,6 +144,7 @@ export interface ScheduleFormModel {
   setMaxRuns: (value: string) => void;
   setCadence: (value: ScheduleCadence) => void;
   setIsolation: (value: "local" | "worktree") => void;
+  setSessionPolicy: (value: ScheduleSessionPolicy) => void;
   setArchiveOnFinish: (value: boolean) => void;
   setSubmitError: (value: string | null) => void;
 }
@@ -543,6 +551,7 @@ function resolveDisclosure(state: ScheduleFormState): ScheduleDisclosureState {
     showIsolationField: hasProject && state.canUseWorktreeIsolation,
     showArchiveOnFinishField:
       hasProject &&
+      (state.submitSessionPolicy === undefined || state.submitSessionPolicy === "fresh") &&
       selectedHostSupportsWorkspaceMultiplicity({
         hosts: state.hosts,
         selectedServerId: state.selectedServerId,
@@ -628,6 +637,14 @@ function updateDerivedState(input: {
     availableThinkingOptions,
     canUseWorktreeIsolation,
     effectiveIsolation,
+    submitSessionPolicy:
+      input.state.targetKind === "new-agent" &&
+      input.hosts.some(
+        (host) =>
+          host.serverId === input.state.selectedServerId && host.supportsScheduleSessionReuse,
+      )
+        ? input.state.sessionPolicy
+        : undefined,
     submitArchiveOnFinish: canSubmitWorkspaceLifecycleOptions
       ? input.state.archiveOnFinish
       : undefined,
@@ -635,6 +652,13 @@ function updateDerivedState(input: {
   };
   const disclosure = resolveDisclosure(nextState);
   return { ...nextState, disclosure, canSubmit: resolveCanSubmit({ ...nextState, disclosure }) };
+}
+
+function initialScheduleLifecycle(config: ReturnType<typeof newAgentConfig>) {
+  return {
+    archiveOnFinish: config?.archiveOnFinish ?? true,
+    sessionPolicy: config?.sessionPolicy ?? "fresh",
+  } as const;
 }
 
 function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
@@ -687,7 +711,8 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
     modelSelectorProviders: [],
     modeOptions: [],
     availableThinkingOptions: [],
-    archiveOnFinish: config?.archiveOnFinish ?? true,
+    ...initialScheduleLifecycle(config),
+    submitSessionPolicy: undefined,
     isolation: resolveInitialIsolation({ config, preferences: snapshot.defaults.preferences }),
     effectiveIsolation: "local",
     submitArchiveOnFinish: undefined,
@@ -1128,6 +1153,9 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
     setIsolation(value) {
       userModified = { ...userModified, isolation: true };
       publish({ ...state, isolation: value });
+    },
+    setSessionPolicy(value) {
+      publish({ ...state, sessionPolicy: value });
     },
     setArchiveOnFinish(value) {
       publish({ ...state, archiveOnFinish: value });

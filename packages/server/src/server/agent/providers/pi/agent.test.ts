@@ -2500,6 +2500,7 @@ describe("PiRpcAgentSession", () => {
     });
     onTestFinished(() => session.close());
 
+    expect(session.getResolvedModelId?.()).toBe("kimi-coding/kimi-k3");
     await expect(session.getRuntimeInfo()).resolves.toMatchObject({
       model: "kimi-coding/kimi-k3",
     });
@@ -2545,6 +2546,7 @@ describe("PiRpcAgentSession", () => {
     });
     onTestFinished(() => session.close());
 
+    expect(session.getResolvedModelId?.()).toBe("openrouter/a");
     await expect(session.getRuntimeInfo()).resolves.toMatchObject({ model: "openrouter/a" });
   });
 

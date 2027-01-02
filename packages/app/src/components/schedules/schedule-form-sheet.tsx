@@ -1,3 +1,4 @@
+import type { ScheduleSessionPolicy } from "@getpaseo/protocol/schedule/types";
 import { useTranslation } from "react-i18next";
 import equal from "fast-deep-equal";
 import {
@@ -121,6 +122,8 @@ function selectScheduleHosts(
     hosts.map((host) => ({
       serverId: host.serverId,
       label: host.label,
+      supportsScheduleSessionReuse:
+        state.sessions[host.serverId]?.serverInfo?.features?.scheduleSessionReuse === true,
       supportsWorkspaceMultiplicity:
         state.sessions[host.serverId]?.serverInfo?.features?.workspaceMultiplicity === true,
     }));
@@ -349,6 +352,7 @@ function OpenScheduleFormSheet({
           modeId: state.selectedMode || null,
           thinkingOptionId: state.selectedThinkingOptionId || null,
           cwd,
+          sessionPolicy: state.submitSessionPolicy,
           ...(state.submitArchiveOnFinish !== undefined
             ? { archiveOnFinish: state.submitArchiveOnFinish }
             : {}),
@@ -371,6 +375,7 @@ function OpenScheduleFormSheet({
           model: state.selectedModel || undefined,
           modeId: state.selectedMode || undefined,
           thinkingOptionId: state.selectedThinkingOptionId || undefined,
+          sessionPolicy: state.submitSessionPolicy,
           ...(state.submitArchiveOnFinish !== undefined
             ? { archiveOnFinish: state.submitArchiveOnFinish }
             : {}),
@@ -813,6 +818,8 @@ function ScheduleTargetFields({
         <ScheduleIsolationField model={model} state={state} size={controlSize} />
       ) : null}
 
+      <ScheduleSessionPolicyField model={model} state={state} size={controlSize} />
+
       {state.disclosure.showArchiveOnFinishField ? (
         <Field label={t("schedules.archive")}>
           <Switch
@@ -824,6 +831,55 @@ function ScheduleTargetFields({
         </Field>
       ) : null}
     </>
+  );
+}
+
+const SCHEDULE_SESSION_OPTIONS: SelectFieldOption<ScheduleSessionPolicy>[] = [
+  {
+    id: "fresh",
+    value: "fresh",
+    label: "New workspace and agent",
+    testID: "schedule-session-fresh",
+  },
+  {
+    id: "shared-workspace",
+    value: "shared-workspace",
+    label: "Same workspace, new agent",
+    testID: "schedule-session-shared-workspace",
+  },
+  {
+    id: "shared-agent",
+    value: "shared-agent",
+    label: "Same workspace and agent",
+    testID: "schedule-session-shared-agent",
+  },
+];
+
+function ScheduleSessionPolicyField({
+  model,
+  state,
+  size,
+}: {
+  model: ScheduleFormModel;
+  state: ScheduleFormState;
+  size: ControlSize;
+}): ReactElement | null {
+  const value = state.submitSessionPolicy;
+  if (!state.disclosure.showModelField || value === undefined) return null;
+  return (
+    <SelectField
+      label="Each run"
+      title="Each run"
+      value={value}
+      selectedDisplay={SCHEDULE_SESSION_OPTIONS.find((option) => option.value === value) ?? null}
+      options={SCHEDULE_SESSION_OPTIONS}
+      onChange={model.setSessionPolicy}
+      placeholder="Choose a session"
+      emptyText="No session options"
+      searchable={false}
+      size={size}
+      triggerTestID="schedule-session-policy-trigger"
+    />
   );
 }
 

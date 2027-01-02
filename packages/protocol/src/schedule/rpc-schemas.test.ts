@@ -17,6 +17,7 @@ describe("schedule RPC schemas", () => {
             thinkingOptionId: "think-hard",
             archiveOnFinish: false,
             isolation: "worktree",
+            sessionPolicy: "shared-agent",
           },
         },
       }),
@@ -33,6 +34,7 @@ describe("schedule RPC schemas", () => {
           thinkingOptionId: "think-hard",
           archiveOnFinish: false,
           isolation: "worktree",
+          sessionPolicy: "shared-agent",
         },
       },
     });
@@ -48,6 +50,7 @@ describe("schedule RPC schemas", () => {
           thinkingOptionId: "think-hard",
           archiveOnFinish: false,
           isolation: "worktree",
+          sessionPolicy: "shared-workspace",
         },
       }),
     ).toEqual({
@@ -58,6 +61,7 @@ describe("schedule RPC schemas", () => {
         thinkingOptionId: "think-hard",
         archiveOnFinish: false,
         isolation: "worktree",
+        sessionPolicy: "shared-workspace",
       },
     });
   });
