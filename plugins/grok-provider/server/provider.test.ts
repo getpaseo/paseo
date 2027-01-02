@@ -1679,8 +1679,6 @@ describe("Grok Build MCP form elicitation", () => {
     ["non-object requestedSchema", elicit({ requestedSchema: "invalid" })],
     ["missing serverName", elicit({ serverName: undefined })],
     ["missing message", elicit({ message: undefined })],
-    ["non-string sessionId", elicit({ sessionId: 42 })],
-    ["mismatched sessionId", elicit({ sessionId: "child-session" })],
     [
       "unsupported number field",
       elicit({
@@ -1703,6 +1701,53 @@ describe("Grok Build MCP form elicitation", () => {
     await expect(session.answer({ behavior: "deny" })).resolves.toEqual({
       outcome: "decline",
     });
+  });
+});
+
+describe("Grok Build requests that name another session", () => {
+  it.each([
+    [
+      "_x.ai/mcp/elicit",
+      {
+        serverName: "linear",
+        message: "Provide Linear credentials",
+        mode: "form",
+        requestedSchema: { type: "object", properties: { token: { type: "string" } } },
+      },
+      { outcome: "decline" },
+    ],
+    [
+      "_x.ai/ask_user_question",
+      {
+        toolCallId: "call-ask",
+        questions: [{ question: "Continue?", options: [{ label: "Yes" }] }],
+      },
+      { outcome: "cancelled" },
+    ],
+    [
+      "_x.ai/exit_plan_mode",
+      { toolCallId: "call-plan", planContent: "# Plan" },
+      { outcome: "abandoned" },
+    ],
+  ])("refuses %s without showing it", async (method, params, refusal) => {
+    const session = await connect({
+      asks: [
+        { method, params: { ...params, sessionId: "child-session" } },
+        { method, params: { ...params, sessionId: 42 } },
+      ],
+    });
+    await session.open();
+    await session.prompt();
+
+    const log = await readLog(session.directory);
+    expect(log.find((entry) => entry.id === "ask-0")?.result).toEqual(refusal);
+    expect(log.find((entry) => entry.id === "ask-1")?.result).toEqual(refusal);
+    expect(session.events.some((event) => event.type === "session.permission")).toBe(false);
+    expect(
+      session.events.some(
+        (event) => event.type === "timeline.item" && event.item.type === "tool_call",
+      ),
+    ).toBe(false);
   });
 });
 

@@ -13572,7 +13572,7 @@ describe("ACP promptFormElicitation", () => {
     expect(permissionRequests(active.events)).toEqual([]);
   });
 
-  it("declines after turn end and cancels after Stop when the handler awaits before prompting", async () => {
+  it("cancels when the turn ends or stops while the handler is still working", async () => {
     async function openGatedElicitation(
       turnId: string,
       harness: ConnectorHarnessOptions = holdPrompts,
@@ -13603,7 +13603,7 @@ describe("ACP promptFormElicitation", () => {
     await turnEnded(ended.events, "acp:m-1");
     ended.release();
 
-    await expect(ended.reply).resolves.toEqual({ action: "decline" });
+    await expect(ended.reply).resolves.toEqual({ action: "cancel" });
     expect(permissionRequests(ended.events)).toEqual([]);
 
     const stopped = await openGatedElicitation("m-2", {
@@ -13626,97 +13626,200 @@ describe("ACP promptFormElicitation", () => {
     expect(permissionRequests(stopped.events)).toEqual([]);
   });
 
-  it("cancels a delayed form when session.close is awaiting the peer reply", async () => {
+  it("admits no new question once session.close has started", async () => {
     const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
     const closeRequested = Promise.withResolvers<void>();
     let finishClose: (() => void) | undefined;
-    const session = await openExtensionSession({
+    const lateAsker: AcpTransformer = {
+      async request(request, context) {
+        if (request.method !== "_vendor/ask_late") return { handled: false };
+        entered.resolve();
+        await gate.promise;
+        const permission = await context.promptPermission({
+          name: "vendor_question",
+          kind: "question",
+          title: "Continue?",
+        });
+        const form = await context.promptFormElicitation({
+          message: "Late form",
+          requestedSchema: richSchema,
+        });
+        return { handled: true, result: { permission: permission.behavior, form: form.action } };
+      },
+    };
+    const { connection, events, agent } = await openExtensionSession({
       harness: {
         handleRequest(instance, request) {
           if (request.method === "session/prompt") return true;
-          if (request.method === "session/close") {
-            finishClose = () => instance.respond(request, {});
-            closeRequested.resolve();
-            return true;
-          }
-          return false;
+          if (request.method !== "session/close") return false;
+          finishClose = () => instance.respond(request, {});
+          closeRequested.resolve();
+          return true;
+        },
+      },
+      transformers: [lateAsker],
+    });
+    await sendPrompt(connection, "m-1");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+    const delayed = agent().request("_vendor/ask_late", {});
+    await entered.promise;
+
+    await connection.send({ type: "session.close", requestId: "close-1", sessionId: "session-1" });
+    await closeRequested.promise;
+    gate.resolve();
+
+    await expect(delayed).resolves.toEqual({ permission: "deny", form: "cancel" });
+    await expect(
+      agent().request("session/request_permission", {
+        sessionId: "connector-session",
+        toolCall: { toolCallId: "call-1", title: "Run command" },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      }),
+    ).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+    await expect(
+      agent().request("elicitation/create", {
+        sessionId: "connector-session",
+        mode: "form",
+        message: "Standard form",
+        requestedSchema: richSchema,
+      }),
+    ).resolves.toEqual({ action: "cancel" });
+    expect(permissionRequests(events)).toEqual([]);
+    finishClose?.();
+  });
+
+  // Writes with `fs` because closing fd 1 under `process.stdout` would leave that stream broken.
+  const pipeClosingAgent = `const fs = require("node:fs");
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => fs.writeSync(1, JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+lines.on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize") send({ id, result: { protocolVersion: params.protocolVersion } });
+  else if (method === "session/new") send({ id, result: { sessionId: "native-pipe" } });
+  else if (method === "session/cancel") send({ id: "ask", method: "_vendor/ask_after_pipe" });
+  else if (method === "session/prompt") {
+    const update = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "on it" } };
+    send({ method: "session/update", params: { sessionId: "native-pipe", update } });
+  } else if (method === "_vendor/close_pipe") fs.closeSync(1);
+});
+`;
+
+  /** An agent process that stays alive after closing its output pipe on `_vendor/close_pipe`. */
+  async function openPipeClosingSession(transformer: AcpTransformer, acpOptions?: AcpOptions) {
+    const executable = await fakeAcp(pipeClosingAgent);
+    const connection = await runAcpProvider({
+      id: "pipe-closing",
+      label: "Pipe Closing",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+      acpOptions,
+    }).connect({ versions: [1], capabilities: EXTENSION_HOST_CAPABILITIES });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    onTestFinished(() => connection.close());
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    return { connection, events };
+  }
+
+  // On Windows, closing a child's stdout does not reach the parent until the child exits.
+  it.skipIf(process.platform === "win32")(
+    "asks nothing after the agent closes its pipe and before it exits",
+    async () => {
+      const answers: unknown[] = [];
+      const { connection, events } = await openPipeClosingSession({
+        async request(request, context) {
+          if (request.method !== "_vendor/ask_after_pipe") return { handled: false };
+          await context.request("_vendor/close_pipe", {}).catch(() => undefined);
+          answers.push(
+            await context.promptPermission({
+              name: "vendor_question",
+              kind: "question",
+              title: "Continue?",
+            }),
+            await context.promptFormElicitation({
+              message: "After the pipe",
+              requestedSchema: richSchema,
+            }),
+          );
+          return { handled: true, result: {} };
+        },
+      });
+
+      // Stop while idle reaches the agent, which asks with no turn to end.
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-1",
+        sessionId: "session-1",
+      });
+
+      await expect.poll(() => answers).toEqual([{ behavior: "deny" }, { action: "cancel" }]);
+      expect(permissionRequests(events)).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each<[string, AcpOptions | undefined]>([
+    ["without deferred turns", undefined],
+    ["that steers pending prompts", { deferTurnOnRunningTools: { steerPendingPrompt: true } }],
+  ])(
+    "fails an in-flight steer when the pipe closes before the agent exits, for a provider %s",
+    async (_label, acpOptions) => {
+      const { connection, events } = await openPipeClosingSession(
+        {
+          async steer(_prompt, context) {
+            await context.request("_vendor/close_pipe", {}).catch(() => undefined);
+            return "pass";
+          },
+        },
+        acpOptions,
+      );
+      await sendPrompt(connection, "m-1");
+      await waitForEvent(
+        events,
+        (event) => event.type === "timeline.item" && event.item.type === "assistant_message",
+      );
+
+      await sendPrompt(connection, "m-2", "steer");
+
+      const result = await waitForEvent(
+        events,
+        (event) => event.type === "session.prompt_result" && event.clientMessageId === "m-2",
+      );
+      expect(result).toMatchObject({ result: { type: "failed" } });
+    },
+  );
+
+  it("gives request handlers the native session id once the agent has opened the session", async () => {
+    const seen: Array<string | undefined> = [];
+    let duringOpen: Promise<unknown> | undefined;
+    const { agent } = await openExtensionSession({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method !== "session/new") return false;
+          duringOpen = instance.request("_vendor/whoami", {});
+          void duringOpen.then(() =>
+            instance.respond(request, { sessionId: "connector-session", configOptions: [] }),
+          );
+          return true;
         },
       },
       transformers: [
         {
-          ...formElicitingTransformer({
-            onEnter: entered.resolve,
-            beforePrompt: () => gate.promise,
-          }).transformer,
-          async steer() {
-            return "pass";
+          async request(request, context) {
+            if (request.method !== "_vendor/whoami") return { handled: false };
+            seen.push(context.nativeSessionId);
+            return { handled: true, result: {} };
           },
         },
       ],
     });
-    await sendPrompt(session.connection, "m-close");
-    await waitForEvent(session.events, (event) => event.type === "session.turn");
 
-    const reply = session.agent().request("_vendor/elicit", {
-      message: "Closing form",
-      requestedSchema: richSchema,
-    });
-    await entered.promise;
+    await duringOpen;
+    await agent().request("_vendor/whoami", {});
 
-    await session.connection.send({
-      type: "session.close",
-      requestId: "close-1",
-      sessionId: "session-1",
-    });
-    await closeRequested.promise;
-    gate.resolve();
-
-    await expect(reply).resolves.toEqual({ action: "cancel" });
-    expect(permissionRequests(session.events)).toEqual([]);
-
-    await sendPrompt(session.connection, "m-steer-while-closing", "steer");
-    await waitForEvent(
-      session.events,
-      (event) =>
-        event.type === "session.prompt_result" &&
-        event.clientMessageId === "m-steer-while-closing" &&
-        event.result.type === "failed",
-    );
-    finishClose?.();
-  });
-
-  it("declines a form tagged for another nativeSessionId and accepts matching or omitted ids", async () => {
-    const { connection, events, agent } = await openExtensionSession({
-      harness: holdPrompts,
-      transformers: [formElicitingTransformer().transformer],
-    });
-    await sendPrompt(connection, "m-owner");
-    await waitForEvent(events, (event) => event.type === "session.turn");
-
-    await expect(
-      agent().request("_vendor/elicit", {
-        nativeSessionId: "child-session",
-        message: "Subagent form",
-        requestedSchema: richSchema,
-      }),
-    ).resolves.toEqual({ action: "decline" });
-    expect(permissionRequests(events)).toEqual([]);
-
-    const matched = agent().request("_vendor/elicit", {
-      nativeSessionId: "connector-session",
-      message: "Root form",
-      requestedSchema: richSchema,
-    });
-    await waitForEvent(events, (event) => event.type === "session.permission");
-    const [permission] = permissionRequests(events);
-    await connection.send({
-      type: "session.permission",
-      sessionId: "session-1",
-      permissionId: permission.id,
-      response: { behavior: "deny" },
-    });
-    await expect(matched).resolves.toEqual({ action: "decline" });
+    expect(seen).toEqual([undefined, "connector-session"]);
   });
 });
 

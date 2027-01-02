@@ -83,15 +83,44 @@ type ExtensionAnswer = (
   context: AcpRequestContext,
 ) => Promise<Extract<AcpRequestResult, { handled: true }>["result"]>;
 
+interface ExtensionRequest {
+  answer: ExtensionAnswer;
+  /** The reply when the request names another session. */
+  refusal: { outcome: string };
+}
+
+const question: ExtensionRequest = {
+  answer: askGrokQuestions,
+  refusal: { outcome: "cancelled" },
+};
+const planApproval: ExtensionRequest = {
+  answer: approveGrokPlan,
+  refusal: { outcome: "abandoned" },
+};
+const elicitation: ExtensionRequest = {
+  answer: elicitGrokMcpForm,
+  refusal: { outcome: "decline" },
+};
+
 // What Grok asks the client, under either spelling of its extension prefix.
-const extensionRequests = new Map<string, ExtensionAnswer>([
-  ["_x.ai/ask_user_question", askGrokQuestions],
-  ["x.ai/ask_user_question", askGrokQuestions],
-  ["_x.ai/exit_plan_mode", approveGrokPlan],
-  ["x.ai/exit_plan_mode", approveGrokPlan],
-  ["_x.ai/mcp/elicit", elicitGrokMcpForm],
-  ["x.ai/mcp/elicit", elicitGrokMcpForm],
+const extensionRequests = new Map<string, ExtensionRequest>([
+  ["_x.ai/ask_user_question", question],
+  ["x.ai/ask_user_question", question],
+  ["_x.ai/exit_plan_mode", planApproval],
+  ["x.ai/exit_plan_mode", planApproval],
+  ["_x.ai/mcp/elicit", elicitation],
+  ["x.ai/mcp/elicit", elicitation],
 ]);
+
+const requestOwnerSchema = z.object({ sessionId: z.string().optional() });
+
+// Another session's request, such as a subagent's, must not be asked in this one.
+function namesThisSession(params: unknown, context: AcpRequestContext): boolean {
+  const owner = requestOwnerSchema.safeParse(params);
+  if (!owner.success) return false;
+  const { sessionId } = owner.data;
+  return sessionId === undefined || sessionId === context.nativeSessionId;
+}
 
 // Grok answers extension requests with the payload under a second `result`.
 const extensionResultSchema = z.object({ result: z.json() });
@@ -176,9 +205,10 @@ function createGrokTransformer() {
       return "handled";
     },
     async request({ method, params }, context) {
-      const answer = extensionRequests.get(method);
-      if (!answer) return { handled: false };
-      return { handled: true, result: await answer(params, context) };
+      const extension = extensionRequests.get(method);
+      if (!extension) return { handled: false };
+      if (!namesThisSession(params, context)) return { handled: true, result: extension.refusal };
+      return { handled: true, result: await extension.answer(params, context) };
     },
     steer: steerGrokPrompt,
     notification(notification, context) {

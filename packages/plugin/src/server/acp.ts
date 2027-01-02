@@ -215,8 +215,6 @@ export interface AcpFormElicitationRequest {
   message: string;
   requestedSchema: Readonly<Record<string, JsonValue>>;
   title?: string;
-  /** When provided, declines unless it matches this session's native ACP session ID. */
-  readonly nativeSessionId?: string;
 }
 
 export type AcpFormElicitationResult =
@@ -225,6 +223,8 @@ export type AcpFormElicitationResult =
   | { action: "cancel" };
 
 export interface AcpRequestContext extends AcpContext {
+  /** The agent's own id for this session. Absent until the agent has opened it. */
+  readonly nativeSessionId?: string;
   /**
    * Asks the user and resolves with their answer. Resolves `{ behavior: "deny" }` without an
    * answer when the turn ends or is stopped, the session closes, or the agent disconnects.
@@ -237,9 +237,8 @@ export interface AcpRequestContext extends AcpContext {
   /**
    * Shows an MCP form elicitation on the question card and resolves with the user's answer.
    * Resolves `{ action: "cancel" }` when the turn ends or is stopped, the session closes, or the
-   * agent disconnects. Declines at once when no active turn can show the form (including when the
-   * turn that was running as the request arrived has already ended) or when `requestedSchema` is
-   * unsupported.
+   * agent disconnects, including when that happens before this is called. Declines at once when no
+   * turn was running as the request arrived or when `requestedSchema` is unsupported.
    */
   promptFormElicitation(request: AcpFormElicitationRequest): Promise<AcpFormElicitationResult>;
   /** Publishes an update to the session. */

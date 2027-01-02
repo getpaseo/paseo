@@ -831,11 +831,13 @@ export const vendorExtensions: AcpTransformer = {
 - `request` answers a request from the agent. The first transformer that returns `handled: true`
   wins, and the agent gets "method not found" when none does. `promptPermission` resolves
   `{ behavior: "deny" }` when the turn stops, the session closes, or the agent disconnects.
-  `promptFormElicitation` shows an MCP form schema on the question card during an active turn,
-  resolves `{ action: "accept", content }` with validated answers, `{ action: "decline" }` when
-  denied, unsupported, outside an active turn, or tagged for a different `nativeSessionId`, and
-  `{ action: "cancel" }` when the turn ends or is stopped, the session closes, or the agent
-  disconnects.
+  `promptFormElicitation({ message, requestedSchema, title? })` shows an MCP form schema on the
+  question card. It resolves `{ action: "accept", content }` with validated answers,
+  `{ action: "decline" }` when the user denies, the schema is unsupported, or no turn was running as
+  the request arrived, and `{ action: "cancel" }` when the turn ends or is stopped, the session
+  closes, or the agent disconnects. `context.nativeSessionId` is the agent's own id for the session,
+  absent until the agent has opened it. Compare it with the session id in a request before you ask
+  the user, so that another session's request is not shown in this one.
 - `steer` delivers a follow-up into the running turn. Return `"steered"` once the agent has
   accepted it. Implementing the hook advertises `prompt.steer`.
 - `notification` can return `usage` and `metrics` updates as well as commands, config, timeline

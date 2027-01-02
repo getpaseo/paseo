@@ -891,6 +891,7 @@ class AcpRuntime {
   private lastLoadHistoryAt = 0;
   private lastPartialWireAt = 0;
   private closing = false;
+  private closingSession = false;
   private closePromise: Promise<void> | null = null;
   private activeInterrupt: Promise<InterruptResult> | null = null;
   private activeRetirement: Promise<InterruptResult> | null = null;
@@ -1093,7 +1094,6 @@ class AcpRuntime {
       ),
     );
     void this.connection.closed.then(() => {
-      this.transportClosed = true;
       if (child) {
         // The pipe can close and reject pending RPCs before the child emits "close".
         this.hadWorkAtTransportClose = this.hasPendingWork();
@@ -1131,14 +1131,17 @@ class AcpRuntime {
     if (!this.isOpen) void this.close().catch(() => undefined);
   };
 
-  private closingSession = false;
-  private transportClosed = false;
-
   private isShuttingDown(): boolean {
-    if (this.closing || this.closingSession || this.transportClosed || this.processFailed) {
-      return true;
-    }
+    if (this.closing || this.processFailed) return true;
     return this.options.signal?.aborted === true;
+  }
+
+  /**
+   * Whether the user can no longer be asked anything. Wider than `isShuttingDown`, which promises
+   * that teardown itself will settle pending prompts: a closing session or a closed pipe does not.
+   */
+  private isInteractionClosed(): boolean {
+    return this.isShuttingDown() || this.closingSession || this.connection.signal.aborted;
   }
 
   isUsable(): boolean {
@@ -1439,7 +1442,7 @@ class AcpRuntime {
   }
 
   async prompt(input: Extract<ProviderInput, { type: "session.prompt" }>): Promise<void> {
-    if (this.isShuttingDown() || this.activeRetirement) {
+    if (this.closing || this.processFailed || this.activeRetirement) {
       throw new Error("ACP session is closed");
     }
     if (input.prompt.delivery === "steer") {
@@ -1463,7 +1466,7 @@ class AcpRuntime {
         }
       }
       await active.settled;
-      if (this.isShuttingDown() || this.activeRetirement) {
+      if (this.closing || this.processFailed || this.activeRetirement) {
         throw new Error("ACP session is closed");
       }
     }
@@ -1911,7 +1914,7 @@ class AcpRuntime {
   }
 
   private canAskUser(): boolean {
-    if (!this.isOpen || this.isShuttingDown()) return false;
+    if (!this.isOpen || this.isInteractionClosed()) return false;
     return !this.activePrompt?.cancelling;
   }
 
@@ -1946,26 +1949,18 @@ class AcpRuntime {
     };
   }
 
-  private matchesNativeSession(sessionId: string): boolean {
-    return this.nativeSessionId.length > 0 && sessionId === this.nativeSessionId;
-  }
-
   private promptFormElicitationForRequest(captured: {
     turn: ActivePrompt | null;
     stops: number;
   }): AcpRequestContext["promptFormElicitation"] {
     return (request) => {
       const wasStopped = this.stopCount !== captured.stops;
-      if (this.isShuttingDown() || this.activePrompt?.cancelling || wasStopped) {
+      const turnEnded = captured.turn !== null && this.activePrompt !== captured.turn;
+      const expired = wasStopped || turnEnded;
+      if (expired || this.isInteractionClosed() || this.activePrompt?.cancelling) {
         return Promise.resolve({ action: "cancel" });
       }
-      if (!this.isOpen || !captured.turn || this.activePrompt !== captured.turn) {
-        return Promise.resolve({ action: "decline" });
-      }
-      if (
-        request.nativeSessionId !== undefined &&
-        !this.matchesNativeSession(request.nativeSessionId)
-      ) {
+      if (!this.isOpen || !captured.turn) {
         return Promise.resolve({ action: "decline" });
       }
       return this.promptForm(
@@ -1991,6 +1986,7 @@ class AcpRuntime {
     const request = { method, params: jsonValue(params ?? null) };
     const context: AcpRequestContext = {
       sessionId: this.options.boundarySessionId,
+      nativeSessionId: this.nativeSessionId || undefined,
       request: this.request,
       config: this.publishingConfigAccess(),
       promptPermission,
@@ -2426,7 +2422,7 @@ class AcpRuntime {
   }
 
   private isPermissionRequestCancelled(isRootSession: boolean, signal?: AbortSignal): boolean {
-    if (this.closing || this.processFailed || signal?.aborted) return true;
+    if (this.isInteractionClosed() || signal?.aborted) return true;
     return isRootSession && this.activePrompt?.cancelling === true;
   }
 
@@ -3517,6 +3513,7 @@ class AcpRuntime {
     const active = this.steerableTurn();
     if (
       !active ||
+      this.connection.signal.aborted ||
       !this.options.options.acpOptions?.deferTurnOnRunningTools ||
       (!active.deferred && (!this.steerPendingPrompt || active.wirePromptsInFlight === 0))
     ) {
