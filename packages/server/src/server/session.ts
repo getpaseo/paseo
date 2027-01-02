@@ -9990,6 +9990,18 @@ export class Session {
       const entries = selectedTimeline.entries.filter((entry) =>
         this.supportsTimelineItem(entry.item, source),
       );
+      const turnIds = new Set<string>();
+      const messageIds = new Set<string>();
+      entries.forEach((entry) => {
+        if (entry.turnId) turnIds.add(entry.turnId);
+        if (entry.item.type === "assistant_message" && entry.item.messageId)
+          messageIds.add(entry.item.messageId);
+      });
+      const turnTimings = await this.agentStorage.getTurnTimings({
+        agentId: msg.agentId,
+        turnIds,
+        messageIds,
+      });
 
       const response: SessionOutboundMessage = {
         type: "fetch_agent_timeline_response",
@@ -10014,6 +10026,7 @@ export class Session {
             : {}),
           activeSegmentStartSeq: fetchedControlTimeline.activeSegmentStartSeq,
           totalCount: fetchedControlTimeline.totalCount,
+          turnTimings,
           entries: entries.map((entry) => {
             const payloadEntry = {
               // A row keeps the provider that wrote it; older rows have none.
