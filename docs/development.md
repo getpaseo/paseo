@@ -23,6 +23,22 @@ In Paseo-managed worktrees, use the injected service environment rather than har
 - Leave `webContents.setBackgroundThrottling(false)` off. The macOS compositor watchdog (`packages/desktop/src/window/compositor-watchdog/index.ts`) restarts the GPU process on stalls without pinning ProMotion displays at 120 Hz.
 - On Wayland/ChromeOS, `showWindowWhenReady` (`packages/desktop/src/window/show-when-ready.ts`) works around `ready-to-show` never firing on hidden windows.
 
+### Open a workspace by path
+
+Desktop integrations can also select an exact remote worktree with
+`paseo://h/<server-id>/open-workspace?path=<absolute-remote-path>`. Use the daemon's
+stable `srv_...` ID and URL-encode the canonical absolute POSIX path. Paseo opens an existing workspace
+whose recorded directory exactly matches the path. If none exists, Paseo asks before
+registering the path as a project. This action never creates an agent. The link contains no
+connection endpoint or credential. When the server ID is not saved, Paseo opens
+the Remote SSH flow and applies the pending path only if the connection the user
+approves reports that exact server ID.
+
+On macOS, packaged builds with this handler list `open-workspace-v1` in the
+`PaseoDesktopCapabilities` string array in the app's `Contents/Info.plist`.
+Clients can check the target bundle before opening a workspace. Older and
+custom builds may omit the declaration, so offer manual SSH setup in that case.
+
 ## Worktree scripts and `paseo.json`
 
 Lifecycle commands (`worktree.setup`, `worktree.teardown`) run in `bash` on macOS/Linux and PowerShell `-NoProfile` on Windows. Use `node ./scripts/<name>.mjs` instead of POSIX syntax or `.sh` scripts.

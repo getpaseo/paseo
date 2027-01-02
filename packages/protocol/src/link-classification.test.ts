@@ -31,6 +31,12 @@ describe("link classification", () => {
       url: "paseo://settings/general",
       target: { kind: "route", route: "/settings/general" },
     });
+    const workspaceLink = "paseo://h/srv_1/open-workspace?path=%2Frepo%2Fmy+worktree";
+    expect(classifyLink(workspaceLink)).toEqual({
+      kind: "internal",
+      url: workspaceLink,
+      target: { kind: "workspace-path", target: { serverId: "srv_1", path: "/repo/my worktree" } },
+    });
   });
 
   it("blocks unroutable or sensitive paseo:// URLs without falling through to external-protocol", () => {
@@ -40,6 +46,8 @@ describe("link classification", () => {
       "paseo://pair#connect=secret",
       "paseo://agent/abc",
       "paseo://unknown",
+      "paseo://h/srv_1/open-workspace?path=%2Frepo&endpoint=example.com",
+      "paseo://h/srv_1/open-workspace?path=%2Frepo%2F..%2Fother",
       "PASEO://settings/not-a-section",
     ]) {
       expect(classifyLink(candidate), `expected unroutable-internal for ${candidate}`).toEqual({

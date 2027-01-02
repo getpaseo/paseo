@@ -133,7 +133,10 @@ export function createAddHostFlow(deps: { beginLinkPairing: () => LinkPairing })
   return {
     store,
     open(options: AddHostOptions = {}) {
-      store.setState({ session: createSession(options) });
+      store.getState().session?.close();
+      const session = createSession(options);
+      store.setState({ session });
+      return session.close;
     },
     /** Ends the session without telling its consumer, for when the flow itself goes away. */
     dispose() {

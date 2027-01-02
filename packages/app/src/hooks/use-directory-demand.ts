@@ -8,11 +8,14 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
  * restores straight into a workspace or agent route has nothing else asking the host for
  * workspaces and agents. Without demand the route waits on hydration that never starts.
  */
-export function useDirectoryDemand(serverId: string | null | undefined): void {
+export function useDirectoryDemand(
+  serverId: string | null | undefined,
+  onWorkspaceReadError?: () => void,
+): void {
   useEffect(() => {
     if (!serverId) return;
-    return getHostRuntimeStore().acquireDirectoryDemand(serverId);
-  }, [serverId]);
+    return getHostRuntimeStore().acquireDirectoryDemand(serverId, onWorkspaceReadError);
+  }, [onWorkspaceReadError, serverId]);
 }
 
 /**

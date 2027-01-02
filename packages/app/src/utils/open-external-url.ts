@@ -34,7 +34,11 @@ export function createLinkOpener(deps: LinkOpenerDeps): (url: string) => Promise
     }
 
     if (classified.kind === "internal") {
-      deps.openInternalLink(classified.target);
+      if (classified.target.kind === "workspace-path") {
+        await deps.getDesktopOpenUrl()?.(classified.url);
+      } else {
+        deps.openInternalLink(classified.target);
+      }
       return;
     }
 
