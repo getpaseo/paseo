@@ -326,6 +326,10 @@ export const en = {
       relayFileTooLarge:
         "{{fileName}} is over the {{size}} relay upload limit. Use a direct or Tailscale connection for larger uploads.",
     },
+    modelChange: {
+      switched: "Switched to {{model}}",
+      defaultModel: "Switched to the default model",
+    },
     providerSwitch: {
       switchingNextMessage: "Switching to {{provider}} on next message",
       switchingAfterTurn: "Will switch to {{provider}} after this turn",

@@ -335,6 +335,10 @@ export const ru: TranslationResources = {
       relayFileTooLarge:
         "Файл {{fileName}} превышает лимит загрузки через relay ({{size}}). Для загрузки файлов большего размера используйте прямое подключение или Tailscale.",
     },
+    modelChange: {
+      switched: "Модель изменена на {{model}}",
+      defaultModel: "Выбрана модель по умолчанию",
+    },
     providerSwitch: {
       switchingNextMessage: "Переключение на {{provider}} в следующем сообщении",
       switchingAfterTurn: "Переключение на {{provider}} после этого хода",

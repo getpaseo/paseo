@@ -179,7 +179,7 @@ function staysVisibleWhenCollapsed(item: StreamItem): boolean {
   const source = turnSource(item);
   if (source.kind === "compaction" || source.kind === "provider_switch") return true;
   if (source.kind === "notification") {
-    return source.level === "error" || source.level === "warning";
+    return Boolean(source.modelChange) || source.level === "error" || source.level === "warning";
   }
   return isPlanToolCall(source);
 }

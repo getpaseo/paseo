@@ -332,6 +332,10 @@ export const fr: TranslationResources = {
       relayFileTooLarge:
         "{{fileName}} dépasse la limite d’envoi de {{size}} du relais. Utilisez une connexion directe ou Tailscale pour envoyer des fichiers plus volumineux.",
     },
+    modelChange: {
+      switched: "Modèle remplacé par {{model}}",
+      defaultModel: "Modèle par défaut sélectionné",
+    },
     providerSwitch: {
       switchingNextMessage: "Passage à {{provider}} au prochain message",
       switchingAfterTurn: "Passage à {{provider}} après ce tour",

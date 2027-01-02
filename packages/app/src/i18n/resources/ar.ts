@@ -336,6 +336,10 @@ export const ar: TranslationResources = {
       relayFileTooLarge:
         "يتجاوز {{fileName}} حد الرفع عبر الترحيل البالغ {{size}}. استخدم اتصالاً مباشرًا أو Tailscale لرفع ملفات أكبر.",
     },
+    modelChange: {
+      switched: "تم التبديل إلى {{model}}",
+      defaultModel: "تم التبديل إلى النموذج الافتراضي",
+    },
     providerSwitch: {
       switchingNextMessage: "التبديل إلى {{provider}} في الرسالة التالية",
       switchingAfterTurn: "سيتم التبديل إلى {{provider}} بعد هذا الدور",

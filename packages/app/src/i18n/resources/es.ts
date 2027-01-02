@@ -331,6 +331,10 @@ export const es: TranslationResources = {
       relayFileTooLarge:
         "{{fileName}} supera el límite de subida de {{size}} del relay. Usa una conexión directa o Tailscale para subir archivos más grandes.",
     },
+    modelChange: {
+      switched: "Se cambió a {{model}}",
+      defaultModel: "Se cambió al modelo predeterminado",
+    },
     providerSwitch: {
       switchingNextMessage: "Cambiando a {{provider}} en el próximo mensaje",
       switchingAfterTurn: "Se cambiará a {{provider}} después de este turno",

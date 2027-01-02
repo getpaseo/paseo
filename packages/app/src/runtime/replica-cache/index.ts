@@ -153,6 +153,7 @@ type StoredTimelineItem = StoredTimelineItemBase &
       }
     | {
         kind: "notification";
+        modelChange?: { model: string | null };
         sourceType: "error" | "notification";
         level: "info" | "warning" | "error";
         message: string;
@@ -332,6 +333,9 @@ const TIMELINE_ITEM_CHECKS: Record<
   todo_list: (item) =>
     typeof item.provider === "string" && Array.isArray(item.items) && isRecord(item.activity),
   notification: (item) =>
+    (item.modelChange === undefined ||
+      (isRecord(item.modelChange) &&
+        (item.modelChange.model === null || typeof item.modelChange.model === "string"))) &&
     typeof item.message === "string" &&
     (item.sourceType === "error" || item.sourceType === "notification") &&
     (item.level === "info" || item.level === "warning" || item.level === "error"),
@@ -697,6 +701,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         sourceType: item.sourceType,
         level: item.level,
         message: item.message,
+        ...(item.modelChange ? { modelChange: item.modelChange } : {}),
       };
     case "compaction":
       return {
@@ -830,6 +835,7 @@ function deserializeBuiltinTimelineItem(
         sourceType: item.sourceType,
         level: item.level,
         message: item.message,
+        ...(item.modelChange ? { modelChange: item.modelChange } : {}),
       };
     case "compaction":
       return {
