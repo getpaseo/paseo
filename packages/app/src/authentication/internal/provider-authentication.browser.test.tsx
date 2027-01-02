@@ -5,6 +5,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AuthAttempt, AuthSource } from "@getpaseo/protocol/authentication";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "@/i18n/i18next";
+import { ja } from "@/i18n/resources/ja";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import {
@@ -402,5 +404,68 @@ describe("ProviderAuthentication reconnect lifecycle", () => {
     });
     expect(document.body.textContent).toContain("Approve this sign-in.");
     expect(findButton("Cancel sign-in")).toBeDefined();
+  });
+
+  it("localizes provider account controls, disconnect/revoke confirmations, and update notice", async () => {
+    const previousLanguage = i18n.language;
+    const originalConfirm = globalThis.confirm;
+    const confirmPrompts: string[] = [];
+    globalThis.confirm = (message?: string) => {
+      confirmPrompts.push(message ?? "");
+      return false;
+    };
+
+    try {
+      await i18n.changeLanguage("ja");
+      await AsyncStorage.clear();
+
+      const connection = createHostConnection();
+      const attempt: AuthAttempt = {
+        ...WAITING_ATTEMPT,
+        prompt: undefined,
+        step: { message: "Approve this sign-in.", actions: [{ type: "future_action" }] },
+      };
+      const { client } = createAuthClient({ connection, attempt });
+      const store = await connectHostRuntime({ serverId: SERVER_ID, client });
+      runtimeStore = store;
+
+      mount(store, <ProviderAuthentication serverId={SERVER_ID} entry={ENTRY} />);
+
+      const jaAuth = ja.settings.providers.authentication;
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain(
+          jaAuth.connectedAccount.replace("{{account}}", "alice@example.com"),
+        );
+        expect(findButton(jaAuth.disconnect).getAttribute("aria-disabled")).not.toBe("true");
+      });
+
+      await act(async () => {
+        findButton(jaAuth.disconnect).click();
+      });
+      await vi.waitFor(() => {
+        expect(confirmPrompts).toHaveLength(1);
+      });
+      expect(confirmPrompts[0]).toBe(`${jaAuth.disconnectTitle}\n\n${jaAuth.disconnectMessage}`);
+
+      await act(async () => {
+        findButton(jaAuth.revoke).click();
+      });
+      await vi.waitFor(() => {
+        expect(confirmPrompts).toHaveLength(2);
+      });
+      expect(confirmPrompts[1]).toBe(`${jaAuth.revokeTitle}\n\n${jaAuth.revokeMessage}`);
+
+      await act(async () => {
+        findButton(jaAuth.signIn).click();
+      });
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain(jaAuth.updateApp);
+      });
+      expect(findButton(jaAuth.cancelSignIn)).toBeDefined();
+    } finally {
+      unmount();
+      globalThis.confirm = originalConfirm;
+      await i18n.changeLanguage(previousLanguage);
+    }
   });
 });
