@@ -260,9 +260,11 @@ type StructuredReplicaUpsert =
 // the app received workspaces with no project: the daemon left them out of those responses but
 // still advanced the cursor past them, so catching up from it would never send them. Version 4 was
 // written before asleep agents persisted modes, controls, options, and runtimeInfo (and before the
-// daemon persisted asleep modes and capabilities). Rejecting them revalidates directory contents
-// once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 5;
+// daemon persisted asleep modes and capabilities). Version 5 was written before agents persisted
+// pendingPermissions, so catching up from it would omit unchanged waiting agents and lose their
+// pending permission alerts. Rejecting them revalidates directory contents once without evicting
+// cached rows or timelines.
+const DIRECTORY_CHECKPOINT_VERSION = 6;
 
 const PROJECT_KINDS = new Set<string>(["git", "non_git", "directory"]);
 const WORKSPACE_KINDS = new Set<string>(["directory", "local_checkout", "checkout", "worktree"]);
@@ -422,15 +424,22 @@ function isStoredAgentSnapshotEnvelope(s: Record<string, unknown>): boolean {
   );
 }
 
+function isStoredPendingPermission(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.provider === "string" &&
+    typeof value.name === "string" &&
+    typeof value.kind === "string"
+  );
+}
+
 function isStoredAgentSnapshotCollections(s: Record<string, unknown>): boolean {
   return (
     isRecord(s.capabilities) &&
     Array.isArray(s.availableModes) &&
     Array.isArray(s.pendingPermissions) &&
-    s.pendingPermissions.every(isRecord) &&
-    // Require the marker so rows written before pending permissions were cached invalidate the
-    // agent cursor and refetch from the daemon.
-    s.pendingPermissionsCached === true &&
+    s.pendingPermissions.every(isStoredPendingPermission) &&
     isRecord(s.labels) &&
     // Require metadata so older rows invalidate the agent cursor and refetch from the daemon.
     isRecord(s.metadata) &&
@@ -931,7 +940,6 @@ function serializeAgent(agent: Agent): StoredAgent {
     currentModeId: agent.currentModeId,
     availableModes: agent.availableModes,
     pendingPermissions: agent.pendingPermissions,
-    pendingPermissionsCached: true as const,
     persistence: null,
     ...(agent.runtimeInfo !== undefined ? { runtimeInfo: agent.runtimeInfo } : {}),
     ...(agent.lastError ? { lastError: agent.lastError } : {}),

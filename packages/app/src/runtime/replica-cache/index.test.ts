@@ -899,6 +899,10 @@ describe("ReplicaCache", () => {
       "before asleep agents persisted modes, controls, options, and runtimeInfo",
       (checkpoint: DirectoryCheckpoint): unknown => ({ version: 4, cursors: checkpoint }),
     ],
+    [
+      "before agents persisted pendingPermissions",
+      (checkpoint: DirectoryCheckpoint): unknown => ({ version: 5, cursors: checkpoint }),
+    ],
   ])(
     "rejects checkpoints written %s without discarding cached rows or timelines",
     async (_era, legacyPayload) => {
@@ -2336,7 +2340,7 @@ it("restores agent metadata for plugins when the directory cache reopens", async
   expect(restored.checkpoint).toEqual(baseline.checkpoint);
 });
 
-it("retains an agent's pending permission across reload and invalidates rows written without it", async () => {
+it("retains an agent's pending permissions across reload and preserves forward-compatible fields", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);
   const checkpoint: DirectoryCheckpoint = {
@@ -2357,25 +2361,27 @@ it("retains an agent's pending permission across reload and invalidates rows wri
   commitDirectory(writer, SERVER_ID, baseline);
   await writer.flush();
 
-  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  const reader = createCache(storage);
+  const restored = await reader.readDirectory(SERVER_ID);
   expect(restored.agents.get("agent-1")?.pendingPermissions).toEqual([request]);
+  expect((await reader.readAgent(SERVER_ID, "agent-1"))?.pendingPermissions).toEqual([request]);
   expect(restored.checkpoint).toEqual(checkpoint);
 
-  // Simulate a row written before pending permissions were cached: the cursor must be
-  // invalidated so the daemon resends the agent with its pending permission.
+  // Extra fields added by a newer build must not break deserialization.
   const key = `${SERVER_ID}:agent:agent-1`;
   const row = storage.rows.get(key)!;
-  const legacyPayload = JSON.parse(row.payload) as { snapshot: Record<string, unknown> };
-  delete legacyPayload.snapshot.pendingPermissionsCached;
-  legacyPayload.snapshot.pendingPermissions = [];
-  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+  const extendedPayload = JSON.parse(row.payload) as {
+    snapshot: { pendingPermissions: Array<Record<string, unknown>> };
+  };
+  extendedPayload.snapshot.pendingPermissions[0].futurePermissionField = "v2";
+  storage.rows.set(key, { ...row, payload: JSON.stringify(extendedPayload) });
 
-  const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
-  expect(afterLegacy.agents.size).toBe(0);
-  expect(afterLegacy.checkpoint).toEqual({
-    projects: checkpoint.projects,
-    workspaces: checkpoint.workspaces,
+  const restoredExtended = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restoredExtended.agents.get("agent-1")?.pendingPermissions[0]).toMatchObject({
+    ...request,
+    futurePermissionField: "v2",
   });
+  expect(restoredExtended.checkpoint).toEqual(checkpoint);
 });
 
 it("discards the agent cursor when a pre-metadata agent row is restored", async () => {
@@ -2557,6 +2563,24 @@ describe("ReplicaCache asleep agent metadata", () => {
       "non-array availableModes",
       (snapshot: Record<string, unknown>) => {
         snapshot.availableModes = "not-an-array";
+      },
+    ],
+    [
+      "non-array pendingPermissions",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.pendingPermissions = "not-an-array";
+      },
+    ],
+    [
+      "non-record pendingPermissions entry",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.pendingPermissions = ["not-a-record"];
+      },
+    ],
+    [
+      "pendingPermissions entry missing required fields",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.pendingPermissions = [{ id: "permission-1", provider: "codex" }];
       },
     ],
     [
