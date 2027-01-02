@@ -1,5 +1,6 @@
 import type { SessionOutboundMessage, WSOutboundMessage } from "../messages.js";
 import type { ProcessMemoryDiagnostics } from "../process-diagnostics.js";
+import type { EventLoopDelaySnapshot } from "./event-loop-delay.js";
 
 export interface WebSocketRuntimeCounters {
   connectedAwaitingHello: number;
@@ -61,11 +62,7 @@ export interface WebSocketRuntimeDiagnosticSnapshot<
     activeSockets: number;
     pendingConnections: number;
   };
-  eventLoopDelay: {
-    p50Ms: number;
-    p99Ms: number;
-    maxMs: number;
-  } | null;
+  eventLoopDelay: EventLoopDelaySnapshot | null;
   uptimeSeconds: number;
   memory: ProcessMemoryDiagnostics;
   runtime: TRuntime;

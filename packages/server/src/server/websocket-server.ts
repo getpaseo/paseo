@@ -1539,12 +1539,6 @@ export class VoiceAssistantWebSocketServer {
     (interval as unknown as { unref?: () => void }).unref?.();
   }
 
-  // Main-loop stall visibility: terminal frames and agent traffic share one event
-  // loop, so delay percentiles here are the ground truth for "the daemon is busy".
-  private snapshotEventLoopDelay(): { p50Ms: number; p99Ms: number; maxMs: number } | null {
-    return this.eventLoopDelayMonitor?.snapshot() ?? null;
-  }
-
   private verifyWsUpgrade(
     req: IncomingMessage,
     allowedOrigins: Set<string>,
@@ -5561,7 +5555,9 @@ export class VoiceAssistantWebSocketServer {
       outboundAgentStreamAgentsTop: runtimeMetrics.outboundAgentStreamAgentsTop,
       outboundBinaryFrameTypesTop: runtimeMetrics.outboundBinaryFrameTypesTop,
       bufferedAmount: runtimeMetrics.bufferedAmount,
-      eventLoopDelay: this.snapshotEventLoopDelay(),
+      // Main-loop stall visibility: terminal frames and agent traffic share one event
+      // loop, so delay percentiles here are the ground truth for "the daemon is busy".
+      eventLoopDelay: this.eventLoopDelayMonitor?.snapshot() ?? null,
       uptimeSeconds: getProcessUptimeSeconds(),
       memory: getProcessMemoryDiagnostics(),
       runtime: sessionMetrics,

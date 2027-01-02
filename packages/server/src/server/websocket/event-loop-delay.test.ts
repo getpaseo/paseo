@@ -10,7 +10,6 @@ const MS = 1e6;
 /** A histogram like monitorEventLoopDelay's: values are the sampling interval plus lateness. */
 class FakeHistogram implements DelayHistogram {
   enabled = false;
-  resets = 0;
   samplesNs: number[] = [];
 
   enable(): boolean {
@@ -22,7 +21,6 @@ class FakeHistogram implements DelayHistogram {
     return true;
   }
   reset(): void {
-    this.resets += 1;
     this.samplesNs = [];
   }
   percentile(percentile: number): number {
@@ -68,17 +66,16 @@ test("reports how late samples ran, not the sampling interval", () => {
   expect(monitor.snapshot()).toEqual({ p50Ms: 2, p99Ms: 3, maxMs: 3 });
 });
 
-test("a late sample shows up in p99 and max", () => {
+test("reports distinct p50, p99, and max when a single spike exceeds p99", () => {
   const { monitor, histogram } = startMonitor();
-  histogram.record([1, 1, 1, 1, 400]);
-  expect(monitor.snapshot()).toEqual({ p50Ms: 1, p99Ms: 400, maxMs: 400 });
+  histogram.record([...Array<number>(197).fill(1), 50, 50, 400]);
+  expect(monitor.snapshot()).toEqual({ p50Ms: 1, p99Ms: 50, maxMs: 400 });
 });
 
 test("each snapshot covers only the samples since the previous one", () => {
   const { monitor, histogram } = startMonitor();
   histogram.record([250]);
   expect(monitor.snapshot()).toEqual({ p50Ms: 250, p99Ms: 250, maxMs: 250 });
-  expect(histogram.resets).toBe(1);
   histogram.record([2]);
   expect(monitor.snapshot()).toEqual({ p50Ms: 2, p99Ms: 2, maxMs: 2 });
 });
