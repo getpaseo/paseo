@@ -18,7 +18,8 @@ import {
   HEADER_INNER_HEIGHT_MOBILE,
   useIsCompactFormFactor,
 } from "@/constants/layout";
-import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
+import { useSidebarSurface, useSidebarSurfaceStyles } from "@/components/sidebar-surface";
+import { isWeb } from "@/constants/platform";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { PressRow } from "@/components/ui/press-row";
@@ -72,11 +73,13 @@ export function SidebarHeaderRow({
   rowRef,
 }: SidebarHeaderRowProps) {
   const isCompact = useIsCompactFormFactor();
+  const surface = useSidebarSurface();
   const surfaceStyles = useSidebarSurfaceStyles();
   const [isHovered, setIsHovered] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
-  const isHighlighted = isHovered || isActive;
+  const useCssWebHover = isWeb && !shortcutKeys && trailing == null;
+  const isHighlighted = (!useCssWebHover && isHovered) || isActive;
   const iconSize = ROW_ICON_SIZES[variant];
 
   let right = trailing ?? null;
@@ -109,9 +112,10 @@ export function SidebarHeaderRow({
           styles.row,
           variant === "compact" && styles.rowCompact,
           isHighlighted && surfaceStyles.hover,
+          useCssWebHover && styles.rowWebFeedback(isActive, surface === "surface0"),
         ]}
-        onPointerEnter={handlePointerEnter}
-        onPointerLeave={handlePointerLeave}
+        onPointerEnter={useCssWebHover ? undefined : handlePointerEnter}
+        onPointerLeave={useCssWebHover ? undefined : handlePointerLeave}
         onPress={onPress}
         hitSlop={SIDEBAR_ITEM_HIT_SLOP}
         pressTestID={testID}
@@ -131,6 +135,7 @@ export function SidebarHeaderRow({
           label={label}
           iconSize={iconSize}
           isHighlighted={isHighlighted}
+          inheritWebColor={useCssWebHover}
         />
       </PressRow>
     </View>
@@ -146,24 +151,34 @@ export function SidebarRowLabel({
   label,
   iconSize = "sm",
   isHighlighted,
+  inheritWebColor = false,
 }: {
   icon: SidebarRowIcon | null;
   label: string;
   iconSize?: DensityIconSizes;
   isHighlighted: boolean;
+  inheritWebColor?: boolean;
 }) {
+  const themeColor = isHighlighted ? "foreground" : "foregroundMuted";
   return (
     <>
       {icon ? (
         <DensityIcon
           icon={icon}
           size={iconSize}
-          color={isHighlighted ? "foreground" : "foregroundMuted"}
+          color={inheritWebColor ? "currentColor" : themeColor}
         />
       ) : (
         <View style={styles.iconSpacer(iconSize)} />
       )}
-      <Text style={[styles.label, isHighlighted && styles.labelHighlighted]}>{label}</Text>
+      <Text
+        style={[
+          styles.label,
+          inheritWebColor ? styles.inheritWebColor : isHighlighted && styles.labelHighlighted,
+        ]}
+      >
+        {label}
+      </Text>
     </>
   );
 }
@@ -215,6 +230,20 @@ const styles = StyleSheet.create((theme) => {
       minHeight: SIDEBAR_ONE_LINE_ROW_HEIGHT,
       borderRadius: theme.borderRadius.lg,
     },
+    rowWebFeedback: (isActive: boolean, isOverlay: boolean) => ({
+      _web: {
+        color: isActive ? theme.colors.foreground : theme.colors.foregroundMuted,
+        _hover: {
+          backgroundColor: isOverlay ? theme.colors.surfaceHover : theme.colors.surfaceSidebarHover,
+          color: theme.colors.foreground,
+        },
+        _active: {
+          backgroundColor: isOverlay
+            ? theme.colors.surfaceSelected
+            : theme.colors.surfaceSidebarSelected,
+        },
+      },
+    }),
     // The press target follows the row's corners, so the fill and the Android ripple do too.
     pressTarget: {
       borderRadius: theme.borderRadius.lg,
@@ -248,6 +277,7 @@ const styles = StyleSheet.create((theme) => {
       fontWeight: theme.fontWeight.normal,
       color: theme.colors.foregroundMuted,
     },
+    inheritWebColor: { _web: { color: "inherit" } },
     labelHighlighted: {
       color: theme.colors.foreground,
     },
