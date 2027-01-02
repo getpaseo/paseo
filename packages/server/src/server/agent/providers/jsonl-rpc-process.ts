@@ -139,10 +139,14 @@ export class JsonlRpcProcess {
     });
     this.child.on("exit", (code, signal) => {
       this.exited = true;
+      const pid = this.child.pid ?? "unknown";
+      const pidNote = this.options.launch.wrap
+        ? `wrapper pid ${pid}; provider pid may differ`
+        : `pid ${pid}`;
       const error =
         this.streamFailure ??
         new Error(
-          `${this.diagnosticName} process exited with code ${code ?? "null"} and signal ${signal ?? "null"}\n${this.stderrBuffer}`.trim(),
+          `${this.diagnosticName} process exited with code ${code ?? "null"} and signal ${signal ?? "null"} (${pidNote})\n${this.stderrBuffer}`.trim(),
         );
       const exit = { code, signal, error, stopTimedOut: this.stopTimedOut };
       for (const subscriber of this.exitSubscribers) {

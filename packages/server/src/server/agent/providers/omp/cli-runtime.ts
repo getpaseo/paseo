@@ -1,4 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
 
@@ -13,6 +15,7 @@ import {
   type OmpIntegrationExtensionFile,
 } from "./integration-extension.js";
 import { establishOmpProtocol } from "./protocol-session.js";
+import { resolveOmpDiagnosticPaths } from "./provider-config.js";
 import {
   buildOmpLaunch,
   type OmpRuntime,
@@ -56,6 +59,14 @@ import {
 const DEFAULT_OMP_COMMAND: [string, ...string[]] = [process.env.OMP_COMMAND ?? "omp"];
 const DEFAULT_COMMANDS_RPC_NAME = "get_available_commands";
 
+function resolveOmpLogDir(env: Record<string, string>): string | undefined {
+  try {
+    return join(resolveOmpDiagnosticPaths(env, env.HOME || homedir()).configRoot, "logs");
+  } catch {
+    return undefined;
+  }
+}
+
 export interface OmpCliRuntimeOptions {
   logger: Logger;
   runtimeSettings?: ProviderRuntimeSettings;
@@ -98,7 +109,13 @@ export class OmpCliRuntime implements OmpRuntime {
         requestTimeoutMs: this.options.requestTimeoutMs,
       });
       input.signal?.throwIfAborted();
-      return new OmpCliRuntimeSession(process, this.commandsRpcName, env, integrationExtension);
+      return new OmpCliRuntimeSession(
+        process,
+        this.commandsRpcName,
+        env,
+        integrationExtension,
+        this.options.logger,
+      );
     } catch (error) {
       const startupError = error instanceof Error ? error : new Error(String(error));
       await process.close(startupError);
@@ -163,6 +180,7 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     private readonly commandsRpcName: "get_available_commands",
     private readonly launchEnvironment: Record<string, string>,
     private readonly integrationExtension: OmpIntegrationExtensionFile,
+    private readonly logger: Logger,
   ) {
     process.onMessage((message) => {
       const event = parseOmpRuntimeEvent(message);
@@ -171,12 +189,23 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
       }
     });
     process.onExit(({ error, stopTimedOut }) => {
+      if (!this.process.closed.aborted) {
+        this.logOmpLogHint();
+      }
       this.emit({
         type: "process_exit",
         error: error.message,
         ...(stopTimedOut ? { stopTimedOut } : {}),
       });
     });
+  }
+
+  private logOmpLogHint(): void {
+    const logDir = resolveOmpLogDir(this.launchEnvironment);
+    if (!logDir) return;
+    this.logger.warn(
+      `OMP RPC process exited; OMP file logs: ${join(logDir, "omp.<YYYY-MM-DD>.<pid>.log")}`,
+    );
   }
 
   get environment(): Record<string, string> {

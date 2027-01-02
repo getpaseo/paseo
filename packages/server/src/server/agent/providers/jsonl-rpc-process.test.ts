@@ -94,15 +94,17 @@ interface StartProcessOptions {
   defaultRequestTimeoutMs?: number;
   gracefulSignalScope?: "tree" | "process";
   source?: string;
+  wrap?: readonly [string, ...string[]];
 }
 
-function createInMemoryChildProcess(): InMemoryChildProcess {
+function createInMemoryChildProcess(pid?: number): InMemoryChildProcess {
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
     stdout: new PassThrough(),
     stderr: new PassThrough(),
     exitCode: null,
     signalCode: null,
+    ...(pid !== undefined ? { pid } : {}),
   }) as InMemoryChildProcess;
   child.kill = ((signal?: NodeJS.Signals | number) => {
     queueMicrotask(() => child.emit("exit", null, signal ?? null));
@@ -119,6 +121,7 @@ function startProcess(options: StartProcessOptions = {}): JsonlRpcProcess {
       args: ["-e", options.source ?? CHILD_SOURCE, "--", "resolved-arg"],
       cwd: process.cwd(),
       env: { JSONL_RPC_TEST_VALUE: "resolved-env" },
+      ...(options.wrap ? { wrap: options.wrap } : {}),
     },
     logger: pino({ level: "silent" }),
     defaultRequestTimeoutMs: options.defaultRequestTimeoutMs,
@@ -260,7 +263,56 @@ describe("JsonlRpcProcess", () => {
       code: 7,
       signal: null,
       error: expect.objectContaining({
-        message: expect.stringContaining("child exploded"),
+        message: expect.stringMatching(
+          /^JSONL RPC process exited with code 7 and signal null \(pid \d+\)\nchild exploded$/,
+        ),
+      }),
+    });
+  });
+
+  test("includes the child pid in the exit error", async () => {
+    const child = createInMemoryChildProcess(4242);
+    const transport = startProcess({ child });
+    const exit = nextExit(transport);
+
+    child.emit("exit", 1, null);
+
+    await expect(exit).resolves.toMatchObject({
+      code: 1,
+      signal: null,
+      error: expect.objectContaining({
+        message: "JSONL RPC process exited with code 1 and signal null (pid 4242)",
+      }),
+    });
+  });
+
+  test("marks the pid as the wrapper's when the launch is wrapped", async () => {
+    const child = createInMemoryChildProcess(5151);
+    const transport = startProcess({ child, wrap: ["/usr/bin/env", "wrapper"] });
+    const exit = nextExit(transport);
+
+    child.emit("exit", null, "SIGKILL");
+
+    await expect(exit).resolves.toMatchObject({
+      code: null,
+      signal: "SIGKILL",
+      error: expect.objectContaining({
+        message:
+          "JSONL RPC process exited with code null and signal SIGKILL (wrapper pid 5151; provider pid may differ)",
+      }),
+    });
+  });
+
+  test("reports an unknown pid when the child never exposed one", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+    const exit = nextExit(transport);
+
+    child.emit("exit", 1, null);
+
+    await expect(exit).resolves.toMatchObject({
+      error: expect.objectContaining({
+        message: "JSONL RPC process exited with code 1 and signal null (pid unknown)",
       }),
     });
   });
