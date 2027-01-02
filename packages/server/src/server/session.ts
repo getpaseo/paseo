@@ -159,7 +159,7 @@ import {
   resolveManagedWorkspaceScope,
   resolveManagedWorkspaceScopeAsync,
 } from "../utils/managed-workspace.js";
-import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
+import { getLocalParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { applyRecordPatch } from "./record-patch.js";
 import type {
   WorkspaceGitRuntimeSnapshot,
@@ -207,6 +207,7 @@ import {
   cancelAgentRunCommand,
   closeAgentCommand,
   detachAgentCommand,
+  setAgentParentCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
 import {
@@ -1030,6 +1031,7 @@ export class Session {
   private readonly sessionLogger: pino.Logger;
   private readonly paseoHome: string;
   private readonly projectIconStore: ProjectIconStore;
+  private readonly serverId: string | undefined;
   private readonly projectIcons: ProjectIconReader;
   private readonly worktreesRoot: string | undefined;
   private readonly daemonState: DaemonStateGuard;
@@ -1228,6 +1230,7 @@ export class Session {
     this.onWorkspaceRecovered = onWorkspaceRecovered ?? null;
     this.pushNotifications = pushNotifications;
     this.paseoHome = paseoHome;
+    this.serverId = serverId;
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
     this.ownsAgentQueue = !options.agentQueue;
@@ -1754,6 +1757,7 @@ export class Session {
       lifecycle: this.commandLifecycle,
     });
     this.workspaceDirectory = new WorkspaceDirectory({
+      localServerId: this.serverId,
       getArchivingAt: (workspaceId) => this.workspaceArchiveOperations.getArchivingAt(workspaceId),
       logger: this.sessionLogger,
       projectRegistry: this.projectRegistry,
@@ -3321,6 +3325,7 @@ export class Session {
 
   private createScopeResolver(): SessionScopeResolver {
     return createDaemonScopeResolver({
+      localServerId: this.serverId,
       authorization: this.authorization,
       paseoHome: this.paseoHome,
       projectRegistry: this.projectRegistry,
@@ -4131,6 +4136,13 @@ export class Session {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+      case "agent.parent.set.request":
+        return this.handleSetAgentParentRequest(
+          msg.agentId,
+          msg.parentAgentId,
+          msg.parentServerId,
+          msg.requestId,
+        );
       default:
         return undefined;
     }
@@ -4984,6 +4996,83 @@ export class Session {
       this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to detach agent");
       this.emit({
         type: "agent.detach.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: message,
+        },
+      });
+    }
+  }
+
+  private async handleSetAgentParentRequest(
+    agentId: string,
+    parentAgentId: string,
+    parentServerId: string | undefined,
+    requestId: string,
+  ): Promise<void> {
+    this.sessionLogger.info(
+      { agentId, parentAgentId, parentServerId, requestId },
+      "Setting agent parent",
+    );
+
+    try {
+      const result = await setAgentParentCommand(
+        { agentManager: this.agentManager },
+        {
+          agentId,
+          parentAgentId,
+          ...(parentServerId !== undefined ? { parentServerId } : {}),
+        },
+      );
+      const affectedWorkspaceIds = new Set<string>();
+
+      if (result.record.workspaceId) {
+        affectedWorkspaceIds.add(result.record.workspaceId);
+      }
+
+      if (
+        result.previousParentAgentId &&
+        (!result.previousParentServerId || result.previousParentServerId === this.serverId)
+      ) {
+        const previousRootWorkspaceId = await this.resolveDelegationRootWorkspaceId(
+          result.previousParentAgentId,
+        );
+        if (previousRootWorkspaceId) {
+          affectedWorkspaceIds.add(previousRootWorkspaceId);
+        }
+      }
+
+      const isLocalParent = !result.parentServerId || result.parentServerId === this.serverId;
+      if (isLocalParent) {
+        const nextRootWorkspaceId = await this.resolveDelegationRootWorkspaceId(
+          result.parentAgentId,
+        );
+        if (nextRootWorkspaceId) {
+          affectedWorkspaceIds.add(nextRootWorkspaceId);
+        }
+      }
+
+      await this.workspaceUpdates.emitForWorkspaceIds(affectedWorkspaceIds);
+
+      this.emit({
+        type: "agent.parent.set.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: true,
+          error: null,
+        },
+      });
+    } catch (error) {
+      const message = getErrorMessageOr(error, "Failed to set agent parent");
+      this.sessionLogger.error(
+        { err: error, agentId, parentAgentId, parentServerId, requestId },
+        "Failed to set agent parent",
+      );
+      this.emit({
+        type: "agent.parent.set.response",
         payload: {
           requestId,
           agentId,
@@ -7470,7 +7559,7 @@ export class Session {
         return null;
       }
 
-      const parentAgentId = getParentAgentIdFromLabels(source.labels);
+      const parentAgentId = getLocalParentAgentIdFromLabels(source.labels, this.serverId);
       if (!parentAgentId) {
         return source.workspaceId ?? null;
       }
@@ -9849,7 +9938,9 @@ export class Session {
       const candidates = agents
         .filter((agent) => !agent.archivedAt && !agent.background)
         .filter((agent) => agent.workspaceId === workspace.workspaceId)
-        .filter((agent) => resolveWorkspaceRootAgent(agent, agentsById)?.id === agent.id)
+        .filter(
+          (agent) => resolveWorkspaceRootAgent(agent, agentsById, this.serverId)?.id === agent.id,
+        )
         .filter(
           (agent) =>
             agent.status === "idle" || agent.status === "closed" || agent.status === "error",

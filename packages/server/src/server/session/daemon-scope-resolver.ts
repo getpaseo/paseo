@@ -25,6 +25,7 @@ function toScopeTarget(record: PersistedWorkspaceRecord): WorkspaceScopeTarget {
 /** Answers what an authorization's scope covers, from this daemon's projects, workspaces and agents. */
 export function createDaemonScopeResolver(deps: {
   authorization: SessionAuthorization;
+  localServerId?: string;
   paseoHome: string;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
@@ -36,6 +37,7 @@ export function createDaemonScopeResolver(deps: {
   const { authorization, projectRegistry, workspaceRegistry, agentManager, agentStorage } = deps;
   return createSessionScopeResolver({
     authorization,
+    localServerId: deps.localServerId,
     isAttachmentFile: (filePath) => isAttachmentFile(deps.paseoHome, filePath),
     listProjects: async () =>
       (await projectRegistry.list()).map((project) => ({

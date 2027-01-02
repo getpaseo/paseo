@@ -20,7 +20,7 @@ import {
   getWorkspaceStateBucketPriority,
   type WorkspaceStateBucket,
 } from "@getpaseo/protocol/agent-state-bucket";
-import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
+import { getLocalParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { expandUserPath, isSameOrDescendantPath } from "./path-utils.js";
 import { CursorError } from "./pagination/cursor.js";
 import { SortablePager } from "./pagination/sortable-pager.js";
@@ -118,6 +118,7 @@ export type ProviderSubagentWorkspaceActivity = Pick<
 >;
 
 export interface WorkspaceDirectoryDeps {
+  localServerId?: string;
   logger: pino.Logger;
   projectRegistry: {
     list(): Promise<PersistedProjectRecord[]>;
@@ -653,7 +654,10 @@ export class WorkspaceDirectory {
         this.deps.isProviderVisibleToClient(agent.provider),
     );
     const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
-    const resolveRoot = createWorkspaceRootResolver((id) => activeAgentsById.get(id));
+    const resolveRoot = createWorkspaceRootResolver(
+      (id) => activeAgentsById.get(id),
+      this.deps.localServerId,
+    );
     const statusHolders = new Map<string, WorkspaceStatusHolder>(
       input.records.map((workspace) => [
         workspace.workspaceId,
@@ -1739,21 +1743,23 @@ export function projectWorkspaceDescriptorRecord(input: {
 export function resolveWorkspaceRootAgent(
   agent: AgentSnapshotPayload,
   activeAgentsById: ReadonlyMap<string, AgentSnapshotPayload>,
+  localServerId?: string,
 ): AgentSnapshotPayload | null {
-  return walkWorkspaceParents(agent, (id) => activeAgentsById.get(id));
+  return walkWorkspaceParents(agent, (id) => activeAgentsById.get(id), localServerId);
 }
 
 type LookupAgent = (id: string) => AgentSnapshotPayload | undefined;
 
 // Each resolver belongs to one active-agent snapshot.
-export function createWorkspaceRootResolver(lookup: LookupAgent) {
+export function createWorkspaceRootResolver(lookup: LookupAgent, localServerId?: string) {
   const roots = new Map<string, AgentSnapshotPayload | null>();
-  return (agent: AgentSnapshotPayload) => walkWorkspaceParents(agent, lookup, roots);
+  return (agent: AgentSnapshotPayload) => walkWorkspaceParents(agent, lookup, localServerId, roots);
 }
 
 function walkWorkspaceParents(
   agent: AgentSnapshotPayload,
   lookup: LookupAgent,
+  localServerId?: string,
   roots?: Map<string, AgentSnapshotPayload | null>,
 ): AgentSnapshotPayload | null {
   let seen: Set<string> | undefined;
@@ -1766,7 +1772,7 @@ function walkWorkspaceParents(
       root = cached;
       break;
     }
-    const parentAgentId = getParentAgentIdFromLabels(current.labels);
+    const parentAgentId = getLocalParentAgentIdFromLabels(current.labels, localServerId);
     if (!parentAgentId) {
       root = current;
       break;

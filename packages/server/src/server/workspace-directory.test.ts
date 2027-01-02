@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { TestAgentStorage as AgentStorage } from "./test-utils/agent-storage.js";
 import { AgentDirectory } from "./agent/directory.js";
 import { describe, expect, test } from "vitest";
-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { PARENT_AGENT_ID_LABEL, PARENT_SERVER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { validateWSOutboundMessage } from "@getpaseo/protocol/validation/ws-outbound";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import type { CurrentPullRequestStatus, PullRequestCheck } from "../services/forge-service.js";
@@ -2105,6 +2105,23 @@ function ancestryAgent(id: string, parent?: string) {
     labels: parent ? { [PARENT_AGENT_ID_LABEL]: parent } : {},
   });
 }
+
+test.each(["same-id", "parent"])(
+  "a remote parent named %s leaves its child a local workspace root",
+  (parentId) => {
+    const child = ancestryAgent("same-id", parentId);
+    child.labels[PARENT_SERVER_ID_LABEL] = "remote";
+    const parent = ancestryAgent("parent");
+    const local = ancestryAgent("local-child", parent.id);
+    local.labels[PARENT_SERVER_ID_LABEL] = "here";
+    const descendant = ancestryAgent("descendant", child.id);
+    const agents = new Map([child, parent, local, descendant].map((agent) => [agent.id, agent]));
+    const resolve = createWorkspaceRootResolver((id) => agents.get(id), "here");
+    expect(resolve(descendant)).toBe(child);
+    expect(resolve(child)).toBe(child);
+    expect(resolve(local)).toBe(parent);
+  },
+);
 
 test("memoized workspace ancestry keeps cycles unresolved", () => {
   const first = ancestryAgent("first", "second");
