@@ -79,6 +79,7 @@ const ARCHIVED_AT_MS_SQL = millisecondsSql(secondsSql("archived_at"));
 const TITLE_LOWER_SQL = "LOWER(COALESCE(title, ''))";
 const REQUIRES_ATTENTION_INT_SQL =
   "CASE WHEN json_extract(record_json, '$.requiresAttention') = 1 THEN 1 ELSE 0 END";
+const MAX_STATUS_PRIORITY = 4;
 const STATUS_PRIORITY_SQL =
   "CASE " +
   "WHEN json_extract(record_json, '$.requiresAttention') = 1 " +
@@ -87,7 +88,7 @@ const STATUS_PRIORITY_SQL =
   "AND json_extract(record_json, '$.attentionReason') = 'error' THEN 1 " +
   "WHEN last_status = 'running' THEN 2 " +
   "WHEN last_status = 'initializing' THEN 3 " +
-  "ELSE 4 END";
+  `ELSE ${MAX_STATUS_PRIORITY} END`;
 const ATTENTION_STATUS_RANK_SQL =
   "CASE last_status " +
   "WHEN 'running' THEN 0 " +
@@ -656,6 +657,54 @@ function formatOrderBy(terms: readonly OrderTerm[]): string {
   ].join(", ");
 }
 
+function buildIdOrderedBranch(
+  conditions: readonly string[],
+  params: readonly SqlValue[],
+  afterId?: string,
+): PrefixSeekBranch {
+  return {
+    conditions: afterId === undefined ? [...conditions] : [...conditions, "id > ?"],
+    params: afterId === undefined ? [...params] : [...params, afterId],
+    orderBy: formatOrderBy([]),
+  };
+}
+
+function buildPageBranches(
+  terms: readonly OrderTerm[],
+  after: AgentQueryPosition | undefined,
+  fixedLeadingTerms: number,
+  filter: AgentQueryFilter,
+): PrefixSeekBranch[] {
+  // Reversing idx_agents_status_priority also reverses id, forcing SQLite to sort each tie.
+  // Seek each priority separately unless an archive, workspace or attention filter
+  // can use a more selective index.
+  if (
+    terms.length === 1 &&
+    terms[0]!.expr === STATUS_PRIORITY_SQL &&
+    terms[0]!.direction === "desc" &&
+    filter.archived === "include" &&
+    filter.workspaceIds === undefined &&
+    filter.requiresAttention === undefined
+  ) {
+    const branches: PrefixSeekBranch[] = [];
+    const afterPriority = Number(after?.values[0] ?? MAX_STATUS_PRIORITY);
+    for (let priority = MAX_STATUS_PRIORITY; priority >= 0; priority--) {
+      if (priority > afterPriority) continue;
+      branches.push(
+        buildIdOrderedBranch(
+          [`${STATUS_PRIORITY_SQL} = ?`],
+          [priority],
+          after && priority === afterPriority ? after.id : undefined,
+        ),
+      );
+    }
+    return branches;
+  }
+
+  if (after) return buildPrefixSeekBranches(terms, after, fixedLeadingTerms);
+  return [{ conditions: [], params: [], orderBy: formatOrderBy(terms.slice(fixedLeadingTerms)) }];
+}
+
 /**
  * Splits a strict lexicographic keyset seek `(e_0, ..., e_{m-1}, id) > (v_0, ..., v_{m-1}, lastId)`
  * into disjoint equality-prefix branches ordered from tightest (`e_0 = v_0 AND ... AND id > lastId`)
@@ -676,9 +725,7 @@ function buildPrefixSeekBranches(
       params.push(after.values[i]!);
     }
     if (branch === terms.length) {
-      conditions.push("id > ?");
-      params.push(after.id);
-      branches.push({ conditions, params, orderBy: "id ASC" });
+      branches.push(buildIdOrderedBranch(conditions, params, after.id));
     } else {
       const term = terms[branch]!;
       const strictOp = term.direction === "asc" ? ">" : "<";
@@ -765,19 +812,14 @@ export class AgentStorageTable {
       }
     }
 
-    const fixedLeadingTerms = fixedAttentionTerm ? 1 : 0;
+    const branches = buildPageBranches(
+      terms,
+      effectiveAfter,
+      fixedAttentionTerm ? 1 : 0,
+      query.filter,
+    );
     const rawRows = this.database.read((sql) => {
-      if (!effectiveAfter) {
-        const orderBy = formatOrderBy(terms.slice(fixedLeadingTerms));
-        return sql.all<QueryRawRow>(
-          `${selectClause}${where.conditions.join(" AND ")} ORDER BY ${orderBy} LIMIT ?`,
-          ...where.params,
-          query.limit,
-        );
-      }
-
       const collected: QueryRawRow[] = [];
-      const branches = buildPrefixSeekBranches(terms, effectiveAfter, fixedLeadingTerms);
       for (const branch of branches) {
         const remaining = query.limit - collected.length;
         if (remaining <= 0) break;
