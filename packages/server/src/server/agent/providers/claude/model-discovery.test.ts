@@ -6,6 +6,7 @@ import path from "node:path";
 import type { SDKControlInitializeResponse } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createTempDir } from "../../../../test-utils/temp-dir.js";
 import {
   CLAUDE_DISCOVERY_WAIT_MS,
   type ClaudeDiscoveryResult,
@@ -238,14 +239,14 @@ describe("discoverClaudeModels", () => {
       (input, context) => {
         expect(input.options).toMatchObject({
           pathToClaudeCodeExecutable: "/claude",
-          env: { CLAUDE_CONFIG_DIR: "/provider-config" },
+          env: { CLAUDE_CONFIG_DIR: "/provider-config", CLAUDE_CODE_SAFE_MODE: "1" },
           persistSession: false,
           tools: [],
-          mcpServers: {},
-          strictMcpConfig: true,
           settingSources: ["user"],
           settings: { disableAllHooks: true },
         });
+        expect(input.options.strictMcpConfig).toBeUndefined();
+        expect(input.options.mcpServers).toBeUndefined();
         expect(context.runtimeSettings).toEqual({
           env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" },
         });
@@ -523,5 +524,83 @@ describe("discoverClaudeModels", () => {
 
     await killExitingClaudeModelDiscoveries();
     await expect(pathExists(safeCwd)).resolves.toBe(false);
+  });
+
+  it("discovers models with CLAUDE_CODE_SAFE_MODE=1 without passing --strict-mcp-config", async () => {
+    const tempDir = await createTempDir("paseo-fake-claude-discovery-");
+    const fakeClaude = path.join(tempDir, "fake-claude.mjs");
+    await fs.writeFile(
+      fakeClaude,
+      [
+        'import { createInterface } from "node:readline";',
+        'if (process.argv.includes("--strict-mcp-config")) {',
+        '  process.stderr.write("You cannot use --strict-mcp-config when an enterprise MCP config is present\\n", () => process.exit(1));',
+        '} else if (process.env.CLAUDE_CODE_SAFE_MODE !== "1") {',
+        '  process.stderr.write("Expected CLAUDE_CODE_SAFE_MODE=1\\n", () => process.exit(1));',
+        "} else {",
+        "  const lines = createInterface({ input: process.stdin });",
+        '  lines.on("line", (line) => {',
+        "    const message = JSON.parse(line);",
+        '    if (message.type !== "control_request") return;',
+        "    process.stdout.write(",
+        "      `${JSON.stringify({",
+        '        type: "control_response",',
+        "        response: {",
+        '          subtype: "success",',
+        "          request_id: message.request_id,",
+        "          response: {",
+        '            claude_code_version: "2.1.358",',
+        '            account: { apiProvider: "firstParty" },',
+        '            models: [{ value: "sonnet", resolvedModel: "claude-sonnet-4-6", displayName: "Sonnet", description: "" }],',
+        "          },",
+        "        },",
+        "      })}\\n`,",
+        "    );",
+        "  });",
+        '  lines.on("close", () => process.exit(0));',
+        "}",
+      ].join("\n"),
+    );
+
+    const discovery = await discoverClaudeModels({
+      resolveBinary: async () => fakeClaude,
+      env: { ...process.env, CLAUDE_CODE_SAFE_MODE: undefined },
+    });
+    expect(discovery).toEqual({
+      claudeCodeVersion: "2.1.358",
+      apiProvider: "firstParty",
+      models: [
+        {
+          value: "sonnet",
+          resolvedModel: "claude-sonnet-4-6",
+          displayName: "Sonnet",
+          description: "",
+        },
+      ],
+    });
+  });
+
+  it("attaches child stderr to the thrown error when discovery fails", async () => {
+    const tempDir = await createTempDir("paseo-fake-claude-stderr-");
+    const fakeClaude = path.join(tempDir, "fake-claude.mjs");
+    await fs.writeFile(
+      fakeClaude,
+      [
+        'process.stderr.write("  fatal discovery startup failure  \\n", () => process.exit(1));',
+      ].join("\n"),
+    );
+
+    let caught: unknown;
+    try {
+      await discoverClaudeModels({
+        resolveBinary: async () => fakeClaude,
+        env: process.env,
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught).toMatchObject({ stderr: "fatal discovery startup failure" });
   });
 });

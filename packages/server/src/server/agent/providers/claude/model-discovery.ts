@@ -186,6 +186,7 @@ export async function discoverClaudeModels(
   let query: DiscoveryQuery | undefined;
   let child: ChildProcess | undefined;
   let discoveryCwd: string | undefined;
+  let stderr = "";
   try {
     signal.throwIfAborted();
     const binary = await raceProviderRefreshAbort(signal, options.resolveBinary());
@@ -201,13 +202,16 @@ export async function discoverClaudeModels(
         options: {
           pathToClaudeCodeExecutable: binary,
           cwd: discoveryCwd,
-          env: options.env,
+          // Safe mode skips user, plugin, and enterprise managed MCP servers without
+          // --strict-mcp-config, which Claude Code refuses when managed-mcp.json exists.
+          env: { ...options.env, CLAUDE_CODE_SAFE_MODE: "1" },
           persistSession: false,
           tools: [],
-          mcpServers: {},
-          strictMcpConfig: true,
           settingSources: ["user"],
           settings: { disableAllHooks: true },
+          stderr: (chunk) => {
+            stderr += chunk;
+          },
           // No abortController: the SDK kills the process when it aborts, and the end of
           // the wait must not.
         },
@@ -225,6 +229,12 @@ export async function discoverClaudeModels(
     );
     const rawInit = await raceProviderRefreshAbort(signal, query.initializationResult());
     return parseClaudeInitializationResult(rawInit);
+  } catch (error) {
+    const trimmedStderr = stderr.trim();
+    if (trimmedStderr && error instanceof Error && !options.signal?.aborted) {
+      Object.assign(error, { stderr: trimmedStderr });
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
     endInput();
