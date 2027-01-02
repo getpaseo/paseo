@@ -454,6 +454,18 @@ describe("voice runtime", () => {
     expect(played.slice(replyStart).filter((type) => type === CUE_MIME_TYPE)).toEqual([]);
   });
 
+  it("ends a queued thinking tone without cutting a plugin's own sound", async () => {
+    const voice = await startSpokenReply();
+    const pluginSound = voice.playPluginSound();
+    await vi.advanceTimersByTimeAsync(THINKING_TONE_MIN_SILENCE_MS);
+
+    await voice.speak("one");
+    await voice.endSound();
+
+    await expect(pluginSound).resolves.toBe(0.1);
+    expect(voice.log).toEqual(["play plugin sound", "play sentence"]);
+  });
+
   it("returns to listening after assistant playback once the turn is complete", async () => {
     const adapter = createSessionAdapter();
     const { runtime, engine } = createRuntime();

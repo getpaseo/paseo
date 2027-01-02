@@ -28,14 +28,12 @@ const BUDS: AudioInputDevice = {
 
 /** A native module as each generation of the app binary exposes it, recording what JS calls. */
 function createFakeNativeModule(generation: "legacy" | "dictation" | "input-selection") {
-  const log: string[] = [];
+  // Raw arguments, because Expo also rejects an extra `undefined`.
+  const calls: Array<{ name: string; args: unknown[] }> = [];
   const listeners = new Map<string, (ev: unknown) => void>();
-  const record = (name: string, args: unknown[]) => {
-    log.push(`${name}(${args.map((arg) => JSON.stringify(arg)).join(", ")})`);
-  };
   const nativeModule: AudioInputNativeModule = {
     toggleRecording(...args) {
-      record("toggleRecording", args);
+      calls.push({ name: "toggleRecording", args });
       return true;
     },
     addListener(eventName: string, listener: (ev: unknown) => void) {
@@ -49,7 +47,7 @@ function createFakeNativeModule(generation: "legacy" | "dictation" | "input-sele
   };
   if (generation !== "legacy") {
     nativeModule.startDictation = (...args) => {
-      record("startDictation", args);
+      calls.push({ name: "startDictation", args });
       return true;
     };
   }
@@ -63,13 +61,13 @@ function createFakeNativeModule(generation: "legacy" | "dictation" | "input-sele
       isDefault: false,
     });
     nativeModule.switchDictationInput = async (...args) => {
-      record("switchDictationInput", args);
+      calls.push({ name: "switchDictationInput", args });
       return { activeDevice: BUDS, switching: false, fallbackReason: null };
     };
   }
   return {
     nativeModule,
-    log,
+    calls,
     listenerCount: () => listeners.size,
     emit: (eventName: string, event: unknown) => listeners.get(eventName)?.(event),
   };
@@ -77,7 +75,7 @@ function createFakeNativeModule(generation: "legacy" | "dictation" | "input-sele
 
 describe("OTA-safe dictation input device bindings", () => {
   it("reports unsupported and safely falls back on older binaries / iOS", async () => {
-    const { nativeModule, log, listenerCount } = createFakeNativeModule("dictation");
+    const { nativeModule, calls, listenerCount } = createFakeNativeModule("dictation");
 
     expect(isInputDeviceSelectionSupportedOn(nativeModule)).toBe(false);
     expect(getInputDevicesOn(nativeModule)).toEqual([]);
@@ -97,7 +95,7 @@ describe("OTA-safe dictation input device bindings", () => {
 
     // Critical: older 0-arg native startDictation() must be called with 0 arguments.
     expect(startDictationOn(nativeModule, BUDS.id)).toBe(true);
-    expect(log).toEqual(["startDictation()"]);
+    expect(calls).toStrictEqual([{ name: "startDictation", args: [] }]);
 
     // Listener registration is a safe no-op when unsupported.
     const sub = addExpoTwoWayAudioEventListenerOn<
@@ -109,14 +107,14 @@ describe("OTA-safe dictation input device bindings", () => {
   });
 
   it("falls back to toggleRecording(true) when startDictation is absent", () => {
-    const { nativeModule, log } = createFakeNativeModule("legacy");
+    const { nativeModule, calls } = createFakeNativeModule("legacy");
 
     expect(startDictationOn(nativeModule, BUDS.id)).toBe(true);
-    expect(log).toEqual(["toggleRecording(true)"]);
+    expect(calls).toStrictEqual([{ name: "toggleRecording", args: [true] }]);
   });
 
   it("forwards device queries, startDictation(deviceId), switchDictationInput, and events when supported", async () => {
-    const { nativeModule, log, listenerCount, emit } = createFakeNativeModule("input-selection");
+    const { nativeModule, calls, listenerCount, emit } = createFakeNativeModule("input-selection");
 
     expect(isInputDeviceSelectionSupportedOn(nativeModule)).toBe(true);
     expect(getInputDevicesOn(nativeModule)).toEqual([PHONE, BUDS]);
@@ -135,10 +133,10 @@ describe("OTA-safe dictation input device bindings", () => {
       switching: false,
       fallbackReason: null,
     });
-    expect(log).toEqual([
-      `startDictation("${BUDS.id}")`,
-      "startDictation(null)",
-      `switchDictationInput("${BUDS.id}")`,
+    expect(calls).toStrictEqual([
+      { name: "startDictation", args: [BUDS.id] },
+      { name: "startDictation", args: [null] },
+      { name: "switchDictationInput", args: [BUDS.id] },
     ]);
 
     const seenDevices: AudioInputDevice[][] = [];
