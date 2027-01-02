@@ -5,6 +5,7 @@ import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import type { HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
 import { toErrorMessage } from "@/utils/error-messages";
+import type { DesktopDiagnosticCollectionResult } from "./desktop-diagnostic-report";
 
 interface DiagnosticEntry {
   label: string;
@@ -40,17 +41,21 @@ export function formatAppDiagnosticHeader(input: {
   ]);
 }
 
-export async function collectAppDiagnosticSections(input: {
+export interface CollectAppDiagnosticSectionsInput {
   appVersion: string | null;
   platform: string;
   isDesktopApp: boolean;
   hostCount: number;
-  collectDesktopSections: (() => Promise<{ sections: string[]; status: "done" | "failed" }>) | null;
+  collectDesktopSections: (() => Promise<DesktopDiagnosticCollectionResult>) | null;
   onClientStart?: () => void;
   onClientDone?: () => void;
   onDesktopStart?: () => void;
-  onDesktopDone?: (status: "done" | "failed") => void;
-}): Promise<string[]> {
+  onDesktopDone?: (status: DesktopDiagnosticCollectionResult["status"]) => void;
+}
+
+export async function collectAppDiagnosticSections(
+  input: CollectAppDiagnosticSectionsInput,
+): Promise<string[]> {
   input.onClientStart?.();
   const sections = [
     formatAppDiagnosticHeader({
