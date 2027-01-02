@@ -9,6 +9,7 @@ import type { AgentStorage } from "../agent/agent-storage.js";
 import { curateAgentActivity } from "../agent/activity-curator.js";
 import { ensureAgentLoaded, type AgentLoaderManager } from "../agent/agent-loading.js";
 import {
+  AgentTurnBusyError,
   startAgentRun,
   takeOverOnceAccepted,
   type AgentRunController,
@@ -725,6 +726,12 @@ export class ScheduleService {
     if (this.runningScheduleIds.has(id)) {
       throw new ScheduleStateConflictError(`Schedule ${id} is already running`);
     }
+    if (
+      schedule.target.type === "agent" &&
+      this.agentManager.hasInFlightRun(schedule.target.agentId)
+    ) {
+      throw new ScheduleStateConflictError(`Agent ${schedule.target.agentId} is running`);
+    }
     await this.runSchedule(schedule, this.now(), { manual: true });
     return this.inspect(id);
   }
@@ -916,6 +923,23 @@ export class ScheduleService {
           manual,
         });
       } catch (error) {
+        if (error instanceof AgentTurnBusyError) {
+          await this.store.update(schedule.id, (current) => {
+            const run = current.runs.find((item) => item.id === runId);
+            return {
+              ...current,
+              runs: current.runs.filter((item) => item.id !== runId),
+              ...(!manual &&
+              current.status === "active" &&
+              run &&
+              current.nextRunAt === scheduleWithRun.nextRunAt
+                ? { nextRunAt: run.scheduledFor }
+                : {}),
+            };
+          });
+          if (manual) throw new ScheduleStateConflictError(error.message);
+          return;
+        }
         await this.finishRun({
           scheduleId: schedule.id,
           runId,
@@ -942,7 +966,9 @@ export class ScheduleService {
         schedule.status !== "active" ||
         !schedule.nextRunAt ||
         shouldCompleteSchedule(schedule, now) ||
-        new Date(schedule.nextRunAt).getTime() > now.getTime()
+        new Date(schedule.nextRunAt).getTime() > now.getTime() ||
+        (schedule.target.type === "agent" &&
+          this.agentManager.hasInFlightRun(schedule.target.agentId))
       ) {
         return schedule;
       }
@@ -1099,14 +1125,14 @@ export class ScheduleService {
         caller,
         logger: this.logger,
       });
-      if (this.agentManager.hasInFlightRun(agent.id)) {
-        throw new Error(`Agent ${agent.id} already has an active run`);
-      }
       const result = await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
-        replaceRunning: true,
-        activeTurnBehavior: "steer",
+        idleOnly: true,
+        replaceRunning: false,
         caller,
       });
+      if (result.disposition === "turn_started") {
+        await result.started;
+      }
       void takeOverOnceAccepted({
         prompt: wrappedPrompt,
         result,

@@ -40,7 +40,8 @@ import {
   type ScheduleServiceOptions,
 } from "./service.js";
 import { ScheduleStore } from "./store.js";
-import { ForegroundPromptStart } from "../agent/agent-run-state.js";
+import { AgentRunState } from "../agent/agent-run-state.js";
+import { StaleProviderSessionError } from "../agent/stale-provider-session-error.js";
 import type {
   CreateScheduleInput,
   ScheduleExecutionResult,
@@ -357,6 +358,483 @@ describe("ScheduleService", () => {
     // ENOTEMPTY races when AgentManager flushes a snapshot mid-cleanup.
     await agentStorage.flush();
     await rm(tempDir, { recursive: true, force: true });
+  });
+
+  test("keeps a busy one-shot due across ticks and advances stale slots on restart", async () => {
+    const agentId = "11111111-1111-4111-8111-111111111111";
+    await agentStorage.upsert(
+      buildAgentRecord({ id: agentId, cwd: tempDir, iso: now.toISOString() }),
+    );
+    const manager = new AgentManager({ logger: createTestLogger(), registry: agentStorage });
+    let busy = true;
+    vi.spyOn(manager, "hasInFlightRun").mockImplementation(() => busy);
+    const runner = vi.fn(async () => ({ agentId, output: "delivered" }));
+    const options = {
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner,
+    };
+    const service = createScheduleService(options);
+    const created = await service.create({
+      prompt: "Reminder",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId },
+      maxRuns: 1,
+    });
+    await service.tick();
+    now = new Date("2026-01-01T00:03:00.000Z");
+    await service.tick();
+    expect(await service.inspect(created.id)).toMatchObject({
+      status: "active",
+      nextRunAt: created.nextRunAt,
+      runs: [],
+    });
+    expect(runner).not.toHaveBeenCalled();
+    const restarted = createScheduleService(options);
+    await restarted.start();
+    onTestFinished(() => restarted.stop());
+    expect((await restarted.inspect(created.id)).nextRunAt).toBe("2026-01-01T00:04:00.000Z");
+    busy = false;
+    await restarted.tick();
+    expect(runner).not.toHaveBeenCalled();
+    now = new Date("2026-01-01T00:04:00.000Z");
+    await restarted.tick();
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(await restarted.inspect(created.id)).toMatchObject({
+      status: "completed",
+      nextRunAt: null,
+      runs: [{ status: "succeeded", output: "delivered" }],
+    });
+  });
+
+  test("delivers a busy heartbeat after the active turn without interruption", async () => {
+    let release!: () => void;
+    let started!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const turnStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const prompts: AgentPromptInput[] = [];
+    const interrupt = vi.fn();
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      registry: agentStorage,
+      clients: createTestAgentClients({
+        onStartTurn: (prompt) => {
+          prompts.push(prompt);
+          if (prompt === "work") started();
+        },
+        beforeTurnComplete: async (prompt) => {
+          if (prompt === "work") await blocked;
+        },
+        onInterrupt: interrupt,
+      }),
+    });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    await agentStorage.flush();
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    const schedule = await service.create({
+      prompt: "Reminder",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: agent.id },
+      maxRuns: 1,
+    });
+    const turn = manager.runAgent(agent.id, "work");
+    try {
+      await turnStarted;
+      await service.tick();
+      expect((await service.inspect(schedule.id)).runs).toEqual([]);
+      expect(prompts).toEqual(["work"]);
+    } finally {
+      release();
+      await turn;
+    }
+    await service.tick();
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toEqual(expect.stringContaining("Reminder"));
+    expect(interrupt).not.toHaveBeenCalled();
+    expect((await service.inspect(schedule.id)).runs[0]).toMatchObject({ status: "succeeded" });
+  });
+
+  test("retries when the agent becomes busy between claim and admission", async () => {
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    await agentStorage.flush();
+    const hasRun = vi.spyOn(manager, "hasInFlightRun");
+    let admissionBusy = false;
+    hasRun.mockImplementation(() => admissionBusy);
+    vi.spyOn(manager, "reloadStalePluginSession").mockImplementation(async () => {
+      admissionBusy = true;
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    const created = await service.create({
+      prompt: "Reminder",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: agent.id },
+      maxRuns: 1,
+    });
+    await service.tick();
+    expect(await service.inspect(created.id)).toMatchObject({
+      status: "active",
+      nextRunAt: created.nextRunAt,
+      runs: [],
+    });
+    hasRun.mockRestore();
+    vi.mocked(manager.reloadStalePluginSession).mockRestore();
+    await service.tick();
+    expect(await service.inspect(created.id)).toMatchObject({
+      status: "completed",
+      runs: [{ status: "succeeded" }],
+    });
+  });
+
+  test("retries a busy error after runtime collection defers stream admission", async () => {
+    let releaseStream!: () => void;
+    let streamWaiting!: () => void;
+    let releaseTurn!: () => void;
+    let turnStarted!: () => void;
+    const streamGate = new Promise<void>((resolve) => {
+      releaseStream = resolve;
+    });
+    const waiting = new Promise<void>((resolve) => {
+      streamWaiting = resolve;
+    });
+    const turnGate = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      turnStarted = resolve;
+    });
+    const prompts: AgentPromptInput[] = [];
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      registry: agentStorage,
+      clients: createTestAgentClients({
+        onStartTurn: (prompt) => {
+          prompts.push(prompt);
+          if (prompt === "work") turnStarted();
+        },
+        beforeTurnComplete: async (prompt) => {
+          if (prompt === "work") await turnGate;
+        },
+      }),
+    });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    await agentStorage.flush();
+    const collecting = (manager as unknown as { collectingRuntimes: Set<string> })
+      .collectingRuntimes;
+    vi.spyOn(manager, "reloadStalePluginSession").mockImplementationOnce(async () => {
+      collecting.add(agent.id);
+    });
+    const waitForClose = manager.waitForAgentClose.bind(manager);
+    vi.spyOn(manager, "waitForAgentClose").mockImplementation(async (agentId) => {
+      if (!collecting.has(agentId)) return waitForClose(agentId);
+      streamWaiting();
+      await streamGate;
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    const schedule = await service.create({
+      prompt: "Reminder",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: agent.id },
+      maxRuns: 1,
+    });
+    const tick = service.tick();
+    await waiting;
+    collecting.delete(agent.id);
+    const turn = manager.runAgent(agent.id, "work");
+    try {
+      await started;
+      releaseStream();
+      await tick;
+      expect(await service.inspect(schedule.id)).toMatchObject({
+        status: "active",
+        nextRunAt: schedule.nextRunAt,
+        runs: [],
+      });
+      expect(prompts).toEqual(["work"]);
+    } finally {
+      collecting.delete(agent.id);
+      releaseStream();
+      releaseTurn();
+      await turn;
+    }
+    await service.tick();
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toEqual(expect.stringContaining("Reminder"));
+    expect((await service.inspect(schedule.id)).runs[0]).toMatchObject({ status: "succeeded" });
+  });
+
+  test("retries a one-shot when a stale start is followed by a busy retry", async () => {
+    let releaseWork!: () => void;
+    let workStarted!: () => void;
+    const workGate = new Promise<void>((resolve) => {
+      releaseWork = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      workStarted = resolve;
+    });
+    const prompts: AgentPromptInput[] = [];
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      registry: agentStorage,
+      clients: createTestAgentClients({
+        onStartTurn: (prompt) => {
+          prompts.push(prompt);
+          if (prompt === "work") workStarted();
+        },
+        beforeTurnComplete: async (prompt) => {
+          if (prompt === "work") await workGate;
+        },
+      }),
+    });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    await agentStorage.flush();
+    const state = new AgentRunState();
+    async function* staleStream(
+      run: ReturnType<AgentRunState["createPendingRun"]>,
+    ): AsyncGenerator<AgentStreamEvent> {
+      state.settleForegroundStart(run, { status: "failed", error: "stale", stale: true });
+      run.settled = true;
+      run.resolveSettled();
+      throw new StaleProviderSessionError("test");
+      yield;
+    }
+    vi.spyOn(manager, "streamAgent").mockImplementationOnce((_id, _prompt, _options, start) => {
+      const run = state.createPendingRun(agent.id);
+      start!.bind(run);
+      return staleStream(run);
+    });
+    let work: Promise<unknown> = Promise.resolve();
+    vi.spyOn(manager, "reloadAgentSession").mockImplementationOnce(async () => {
+      work = manager.runAgent(agent.id, "work");
+      await started;
+      return manager.getAgent(agent.id)!;
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    const schedule = await service.create({
+      prompt: "Reminder",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: agent.id },
+      maxRuns: 1,
+    });
+    try {
+      await service.tick();
+      expect(await service.inspect(schedule.id)).toMatchObject({
+        status: "active",
+        nextRunAt: schedule.nextRunAt,
+        runs: [],
+      });
+      expect(prompts).toEqual(["work"]);
+    } finally {
+      releaseWork();
+      await work;
+    }
+    await service.tick();
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toEqual(expect.stringContaining("Reminder"));
+    expect(await service.inspect(schedule.id)).toMatchObject({
+      status: "completed",
+      runs: [{ status: "succeeded" }],
+    });
+  });
+
+  test("keeps a slow start running beyond 120 seconds and records one success", async () => {
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    await agentStorage.flush();
+    const state = new AgentRunState();
+    let streamReady!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      streamReady = resolve;
+    });
+    async function* slowStream(
+      run: ReturnType<AgentRunState["createPendingRun"]>,
+    ): AsyncGenerator<AgentStreamEvent> {
+      streamReady();
+      await new Promise<void>((resolve) => setTimeout(resolve, 121_000));
+      state.settleForegroundStart(run, { status: "started", turnId: "turn" });
+      yield { type: "turn_completed", provider: "claude", turnId: "turn" } as AgentStreamEvent;
+    }
+    const stream = vi
+      .spyOn(manager, "streamAgent")
+      .mockImplementationOnce((_id, _prompt, _options, start) => {
+        const run = state.createPendingRun(agent.id);
+        start!.bind(run);
+        return slowStream(run);
+      });
+    vi.spyOn(manager, "waitForAgentEvent").mockResolvedValue({
+      status: "idle",
+      permission: null,
+      lastMessage: "done",
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    const schedule = await service.create({
+      prompt: "Reminder",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: agent.id },
+      maxRuns: 1,
+    });
+    vi.useFakeTimers();
+    try {
+      const tick = service.tick();
+      await ready;
+      await vi.advanceTimersByTimeAsync(120_001);
+      expect(await service.inspect(schedule.id)).toMatchObject({
+        status: "active",
+        runs: [{ status: "running" }],
+      });
+      await service.tick();
+      expect(stream).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(999);
+      await tick;
+      expect(await service.inspect(schedule.id)).toMatchObject({
+        status: "completed",
+        runs: [{ status: "succeeded" }],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("busy recurring slots coalesce and pending schedules respect pause, delete, and manual run", async () => {
+    const agentId = "22222222-2222-4222-8222-222222222222";
+    await agentStorage.upsert(
+      buildAgentRecord({ id: agentId, cwd: tempDir, iso: now.toISOString() }),
+    );
+    const manager = new AgentManager({ logger: createTestLogger(), registry: agentStorage });
+    let busy = true;
+    vi.spyOn(manager, "hasInFlightRun").mockImplementation(() => busy);
+    const runner = vi.fn(async () => ({ agentId, output: "delivered" }));
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner,
+    });
+    await service.start();
+    onTestFinished(() => service.stop());
+    const input = {
+      prompt: "Reminder",
+      cadence: { type: "every" as const, everyMs: 60_000 },
+      target: { type: "agent" as const, agentId },
+    };
+    const recurring = await service.create(input);
+    const paused = await service.create(input);
+    const deleted = await service.create(input);
+    await service.tick();
+    await expect(service.runOnce(recurring.id)).rejects.toThrow("is running");
+    await service.pause(paused.id);
+    await service.delete(deleted.id);
+    now = new Date("2026-01-01T00:05:00.000Z");
+    await service.tick();
+    expect(runner).not.toHaveBeenCalled();
+    busy = false;
+    await service.tick();
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(await service.inspect(recurring.id)).toMatchObject({
+      status: "active",
+      nextRunAt: "2026-01-01T00:06:00.000Z",
+      runs: [{ status: "succeeded" }],
+    });
+    expect(await service.inspect(paused.id)).toMatchObject({ status: "paused", runs: [] });
+    await expect(service.inspect(deleted.id)).rejects.toThrow("not found");
+  });
+
+  test("a pending busy heartbeat is removed from live heartbeats when its target is archived", async () => {
+    const agentId = "33333333-3333-4333-8333-333333333333";
+    await agentStorage.upsert(
+      buildAgentRecord({ id: agentId, cwd: tempDir, iso: now.toISOString() }),
+    );
+    const manager = new AgentManager({ logger: createTestLogger(), registry: agentStorage });
+    vi.spyOn(manager, "hasInFlightRun").mockReturnValue(true);
+    const runner = vi.fn(async () => ({ agentId, output: "delivered" }));
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner,
+    });
+    const schedule = await service.create({
+      prompt: "Reminder",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId },
+      maxRuns: 1,
+    });
+    await service.tick();
+    expect((await service.listLiveAgentHeartbeats()).map((item) => item.id)).toContain(schedule.id);
+    await service.completeForAgent(agentId);
+    await service.tick();
+    expect((await service.listLiveAgentHeartbeats()).map((item) => item.id)).not.toContain(
+      schedule.id,
+    );
+    expect(await service.inspect(schedule.id)).toMatchObject({ status: "completed", runs: [] });
+    expect(runner).not.toHaveBeenCalled();
   });
 
   test("ticks due schedules and records run history on disk", async () => {
@@ -996,7 +1474,7 @@ describe("ScheduleService", () => {
     );
   });
 
-  test("delivers agent-target schedules through the steer-or-interrupt path", async () => {
+  test("starts agent-target schedules without steering or interruption", async () => {
     const manager = new AgentManager({
       logger: createTestLogger(),
       clients: createTestAgentClients(),
@@ -1024,6 +1502,7 @@ describe("ScheduleService", () => {
     manager.setPendingResumes(recovery);
     onTestFinished(() => recovery.close());
     const steerOrReplace = vi.spyOn(manager, "steerOrReplaceActiveTurn");
+    const streamAgent = vi.spyOn(manager, "streamAgent");
     const service = createScheduleService({
       paseoHome: tempDir,
       logger: createTestLogger(),
@@ -1045,24 +1524,15 @@ describe("ScheduleService", () => {
     recovery.resumePending();
     await recovery.waitForResume(agent.id, new AbortController().signal);
     expect(resumed).toEqual([]);
-    expect(steerOrReplace).toHaveBeenCalledTimes(1);
-    expect(steerOrReplace.mock.calls[0]).toEqual([
+    expect(steerOrReplace).not.toHaveBeenCalled();
+    expect(streamAgent).toHaveBeenCalledWith(
       agent.id,
       expect.stringContaining(`Schedule fired (id=${schedule.id}, run=`),
-      {
-        caller: {
-          account: {
-            id: "schedule",
-            service: true,
-            label: "Schedule",
-            permissions: [],
-            metadata: {},
-          },
-          origin: { scheduleId: schedule.id },
-        },
-      },
-      expect.any(ForegroundPromptStart),
-    ]);
+      expect.objectContaining({
+        caller: expect.objectContaining({ origin: { scheduleId: schedule.id } }),
+      }),
+      expect.anything(),
+    );
   });
 
   test("titles scheduled new agents from the schedule prompt", async () => {

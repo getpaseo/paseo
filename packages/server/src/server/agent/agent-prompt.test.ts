@@ -8,11 +8,12 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import {
   AgentModeUnavailableError,
+  AgentTurnBusyError,
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
 } from "./agent-prompt.js";
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
-import { ForegroundPromptStart } from "./agent-run-state.js";
+import { AgentRunState, ForegroundPromptStart } from "./agent-run-state.js";
 import type {
   AgentClient,
   AgentMode,
@@ -494,4 +495,18 @@ test("a provider's refusal of an unlisted session mode reaches delivery as Agent
     await agentManager.closeAgent(snapshot.id);
     rmSync(workdir, { recursive: true, force: true });
   }
+});
+
+test("a busy retry rejects the prompt start after an earlier stale run was bound", async () => {
+  const state = new AgentRunState();
+  const run = state.createPendingRun("agent");
+  const start = new ForegroundPromptStart("agent");
+  start.bind(run);
+  state.settleForegroundStart(run, { status: "failed", error: "stale", stale: true });
+  run.settled = true;
+  run.resolveSettled();
+  await Promise.resolve();
+  const busy = new AgentTurnBusyError("busy");
+  start.end(busy);
+  await expect(start.started).rejects.toBe(busy);
 });

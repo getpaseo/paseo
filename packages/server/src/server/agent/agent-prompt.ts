@@ -333,6 +333,7 @@ async function startAgentRunInner(
   );
   options?.onDispatch?.("turn_started");
   void (async () => {
+    let unboundBusyError: AgentTurnBusyError | undefined;
     try {
       try {
         await drainAgentRunIterator(iterator);
@@ -355,6 +356,7 @@ async function startAgentRunInner(
         "agent.session.iterator.drained",
       );
     } catch (error) {
+      if (error instanceof AgentTurnBusyError) unboundBusyError = error;
       logger.trace(
         {
           agentId,
@@ -366,7 +368,7 @@ async function startAgentRunInner(
       );
       logger.error({ err: error, agentId }, "Agent stream failed");
     } finally {
-      promptStart.end();
+      promptStart.end(unboundBusyError);
     }
   })();
   return { disposition: "turn_started", started: promptStart.started };
