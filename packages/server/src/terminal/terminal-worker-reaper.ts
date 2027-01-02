@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import treeKill from "tree-kill";
+import { killProcessTree } from "../utils/tree-kill.js";
 import { writtenDuringThisBoot } from "../server/pid-lock.js";
 import { connectTerminalWorker } from "./terminal-worker-client.js";
 import { pruneTerminalWorkerRuntimes } from "./terminal-worker-runtime.js";
@@ -592,9 +592,7 @@ async function requestWorkerShutdown(
 
 function forceKillWorker(pid: number): Promise<void> {
   if (process.platform === "win32") {
-    return new Promise((resolve) => {
-      treeKill(pid, "SIGKILL", () => resolve());
-    });
+    return killProcessTree(pid, "SIGKILL").catch(() => undefined);
   }
   signalIgnoringMissing(pid, "SIGKILL");
   return Promise.resolve();

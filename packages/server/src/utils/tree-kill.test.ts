@@ -3,7 +3,12 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { signalProcessTree, terminateWithTreeKill } from "./tree-kill.js";
+import {
+  killProcessTree,
+  signalProcessTree,
+  terminateWithTreeKill,
+  type KillProcessTreeDeps,
+} from "./tree-kill.js";
 
 const pollIntervalMs = 50;
 
@@ -264,4 +269,117 @@ describe("signalProcessTree", () => {
     );
     expect(signals).toEqual([]);
   });
+});
+
+type ExecFile = NonNullable<KillProcessTreeDeps["execFile"]>;
+
+describe("killProcessTree on Windows", () => {
+  test.each([
+    {
+      label: "configured SystemRoot",
+      env: { SystemRoot: "D:\\Windows" },
+      expectedPath: "D:\\Windows\\System32\\taskkill.exe",
+    },
+    {
+      label: "unset or blank SystemRoot fallback",
+      env: { SystemRoot: "   ", SYSTEMROOT: "" },
+      expectedPath: "C:\\Windows\\System32\\taskkill.exe",
+    },
+  ])(
+    "runs System32 taskkill.exe with windowsHide and timeout ($label)",
+    async ({ env, expectedPath }) => {
+      const calls: Parameters<ExecFile>[] = [];
+      const execFile: ExecFile = (...args) => {
+        calls.push(args);
+        args[3](null);
+      };
+
+      await killProcessTree(4242, "SIGKILL", {
+        platform: "win32",
+        env,
+        execFile,
+      });
+
+      expect(calls).toEqual([
+        [
+          expectedPath,
+          ["/pid", "4242", "/T", "/F"],
+          { windowsHide: true, timeout: 5_000 },
+          expect.any(Function),
+        ],
+      ]);
+    },
+  );
+
+  test("treats taskkill exit code 128 as already exited", async () => {
+    const notFound = Object.assign(new Error("process not found"), { code: 128 });
+    const execFile: ExecFile = (_file, _args, _options, callback) => {
+      callback(notFound);
+    };
+
+    await expect(
+      killProcessTree(4242, "SIGKILL", { platform: "win32", execFile }),
+    ).resolves.toBeUndefined();
+  });
+
+  test("rejects when timed-out taskkill reports code 128 with killed true", async () => {
+    const timedOut = Object.assign(new Error("taskkill timed out"), { code: 128, killed: true });
+    const execFile: ExecFile = (_file, _args, _options, callback) => {
+      callback(timedOut);
+    };
+
+    await expect(killProcessTree(4242, "SIGKILL", { platform: "win32", execFile })).rejects.toBe(
+      timedOut,
+    );
+  });
+
+  test("rejects when taskkill fails so callers can fall back to the direct child", async () => {
+    const failure = new Error("taskkill failed");
+    const execFile: ExecFile = (_file, _args, _options, callback) => {
+      callback(failure);
+    };
+
+    await expect(killProcessTree(4242, "SIGKILL", { platform: "win32", execFile })).rejects.toBe(
+      failure,
+    );
+  });
+
+  test.each([Number.NaN, 0, -1, 1.5])(
+    "rejects invalid pid %s without spawning taskkill",
+    async (invalidPid) => {
+      const calls: Parameters<ExecFile>[] = [];
+      const execFile: ExecFile = (...args) => {
+        calls.push(args);
+        args[3](null);
+      };
+
+      await expect(
+        killProcessTree(invalidPid, "SIGKILL", { platform: "win32", execFile }),
+      ).rejects.toThrow(`Invalid pid: ${invalidPid}`);
+      expect(calls).toEqual([]);
+    },
+  );
+});
+
+describe("killProcessTree on POSIX", () => {
+  test.runIf(process.platform !== "win32")(
+    "terminates the target process and its descendants",
+    async () => {
+      tempDir = await mkdtemp(join(tmpdir(), "paseo-server-tree-kill-"));
+      const childPidPath = join(tempDir, "descendant.pid");
+
+      ownerProcess = spawnOwnerWithDescendant({
+        childPidPath,
+        detachedDescendant: false,
+      });
+      expect(ownerProcess.pid).toBeTypeOf("number");
+      await waitForFixtureReady(childPidPath);
+
+      await killProcessTree(ownerProcess.pid as number, "SIGKILL");
+
+      await expectOwnerAndDescendantStopped(
+        "owner or descendant survived killProcessTree on POSIX",
+      );
+    },
+  );
 });
