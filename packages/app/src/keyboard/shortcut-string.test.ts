@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import { formatShortcut } from "@/utils/format-shortcut";
 import {
   comboStringToShortcutKeys,
+  heldModifiersFromEvent,
   keyComboToString,
   keyboardEventToComboString,
   parseShortcutString,
+  resolveModifiers,
   SHORTCUT_KEY_NAMES,
 } from "./shortcut-string";
 
@@ -127,10 +129,72 @@ describe("comboStringToShortcutKeys", () => {
   it("keeps explicit Cmd distinct from Ctrl on non-mac platforms", () => {
     expect(comboStringToShortcutKeys("Cmd+[")).toEqual(["meta", "["]);
     expect(comboStringToShortcutKeys("Ctrl+[")).toEqual(["ctrl", "["]);
-    expect(formatShortcut(comboStringToShortcutKeys("Cmd+["), "non-mac")).toBe("Win+[");
-    expect(formatShortcut(comboStringToShortcutKeys("Ctrl+["), "non-mac")).toBe("Ctrl+[");
+    expect(comboStringToShortcutKeys("Mod+[")).toEqual(["mod", "["]);
+    expect(comboStringToShortcutKeys("Ctrl+Cmd+K")).toEqual(["ctrl", "meta", "K"]);
+  });
+
+  it("round-trips Meta, Ctrl, and Mod from capture through resolution and held-modifier previews", () => {
+    const cases = [
+      {
+        event: keyboardEvent({ key: "[", code: "BracketLeft", metaKey: true }),
+        serialized: "Cmd+[",
+        nonMacModifiers: { ctrl: false, meta: true },
+        macModifiers: { ctrl: false, meta: true },
+        nonMacLabel: "Win+[",
+        macLabel: "⌘[",
+      },
+      {
+        event: keyboardEvent({ key: "[", code: "BracketLeft", ctrlKey: true }),
+        serialized: "Ctrl+[",
+        nonMacModifiers: { ctrl: true, meta: false },
+        macModifiers: { ctrl: true, meta: false },
+        nonMacLabel: "Ctrl+[",
+        macLabel: "⌃[",
+      },
+      {
+        event: keyboardEvent({ key: "k", code: "KeyK", ctrlKey: true, metaKey: true }),
+        serialized: "Ctrl+Cmd+K",
+        nonMacModifiers: { ctrl: true, meta: true },
+        macModifiers: { ctrl: true, meta: true },
+        nonMacLabel: "Ctrl+Win+K",
+        macLabel: "⌃⌘K",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const captured = keyboardEventToComboString(testCase.event);
+      expect(captured).toBe(testCase.serialized);
+      const parsed = parseShortcutString(testCase.serialized);
+      expect(keyComboToString(parsed)).toBe(testCase.serialized);
+      expect(resolveModifiers(parsed, false)).toEqual(testCase.nonMacModifiers);
+      expect(resolveModifiers(parsed, true)).toEqual(testCase.macModifiers);
+      expect(formatShortcut(comboStringToShortcutKeys(testCase.serialized), "non-mac")).toBe(
+        testCase.nonMacLabel,
+      );
+      expect(formatShortcut(comboStringToShortcutKeys(testCase.serialized), "mac")).toBe(
+        testCase.macLabel,
+      );
+    }
+
+    const modParsed = parseShortcutString("Mod+[");
+    expect(keyComboToString(modParsed)).toBe("Mod+[");
+    expect(resolveModifiers(modParsed, false)).toEqual({ ctrl: true, meta: false });
+    expect(resolveModifiers(modParsed, true)).toEqual({ ctrl: false, meta: true });
     expect(formatShortcut(comboStringToShortcutKeys("Mod+["), "non-mac")).toBe("Ctrl+[");
-    expect(formatShortcut(comboStringToShortcutKeys("Cmd+["), "mac")).toBe("⌘[");
+    expect(formatShortcut(comboStringToShortcutKeys("Mod+["), "mac")).toBe("⌘[");
+
+    const heldMeta = heldModifiersFromEvent(
+      keyboardEvent({ key: "Meta", code: "MetaLeft", metaKey: true }),
+    );
+    const heldCtrl = heldModifiersFromEvent(
+      keyboardEvent({ key: "Control", code: "ControlLeft", ctrlKey: true }),
+    );
+    expect(heldMeta).toBe("Cmd");
+    expect(heldCtrl).toBe("Ctrl");
+    expect(formatShortcut(comboStringToShortcutKeys("Cmd"), "non-mac")).toBe("Win");
+    expect(formatShortcut(comboStringToShortcutKeys("Ctrl"), "non-mac")).toBe("Ctrl");
+    expect(formatShortcut(comboStringToShortcutKeys("Cmd"), "mac")).toBe("⌘");
+    expect(formatShortcut(comboStringToShortcutKeys("Ctrl"), "mac")).toBe("⌃");
   });
 
   it("drops the Shift that a shifted character already implies", () => {
