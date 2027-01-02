@@ -337,10 +337,30 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
 
     const session = await peer.createSession();
     const events: AgentStreamEvent[] = [];
-    // Re-trigger via a child update to observe live state — pre-response events ran before subscribe.
+    // Original session/new child and grandchild announcements must flush on first subscribe.
     session.subscribe((event) => events.push(event));
 
     expect(await session.canStopRuntime()).toBe(false);
+    expect(subagentEvents(events).map((e) => e.event)).toEqual([
+      {
+        type: "upsert",
+        id: "child-1",
+        parentSubagentId: null,
+        title: "Child",
+        cwd: peer.dir,
+        status: "running",
+        subtitle: null,
+      },
+      {
+        type: "upsert",
+        id: "grand-1",
+        parentSubagentId: "child-1",
+        title: "Grand",
+        cwd: peer.dir,
+        status: "running",
+        subtitle: null,
+      },
+    ]);
 
     // Trigger metadata update on grandchild via real parent; rejected reparents must not have moved it.
     await session.sessionUpdate({
@@ -361,14 +381,12 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     });
 
     const upserts = subagentEvents(events).map((e) => e.event);
-    expect(upserts).toEqual([
-      {
-        type: "upsert",
-        id: "grand-1",
-        parentSubagentId: "child-1",
-        description: "nested",
-      },
-    ]);
+    expect(upserts.at(-1)).toEqual({
+      type: "upsert",
+      id: "grand-1",
+      parentSubagentId: "child-1",
+      description: "nested",
+    });
   });
 
   test("inherits child cwd for terminal/create, ignores relative paths, and rejects unknown sessionId", async () => {
@@ -1019,6 +1037,53 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     expect(session.getPendingPermissions()).toEqual([]);
   });
 
+  test("flushes chunked background reply when finalized by a participant-only session_message with no follow-up frame", async () => {
+    const peer = await setupPeer({ sessionId: "root-1" });
+    const session = await peer.createSession();
+    const events = collectEvents(session);
+
+    await session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "subagent_update",
+        sessionId: "c1",
+        title: "Scout",
+        state: { state: "idle", stopReason: "end_turn" },
+      } as never,
+    });
+
+    // Chunks arrive first, then participant-only upsert closes the message outside any turn.
+    await session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "session_message_chunk",
+        messageId: "bg-reply",
+        content: { type: "text", text: "Background " },
+      } as never,
+    });
+    await session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "session_message_chunk",
+        messageId: "bg-reply",
+        content: { type: "text", text: "done" },
+      } as never,
+    });
+    await session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "session_message",
+        messageId: "bg-reply",
+        senderSessionId: "c1",
+        recipientSessionId: "root-1",
+      } as never,
+    });
+
+    expect(timelineEvents(events).map((e) => e.item)).toEqual([
+      { type: "notification", level: "info", message: "From Scout:\nBackground done" },
+    ]);
+  });
+
   test("handles bare post-load live update arriving before first subscribe", async () => {
     const peer = await setupPeer({
       loadSession: true,
@@ -1035,17 +1100,6 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
           },
         },
       ],
-      afterLoad: [
-        {
-          kind: "update",
-          sessionId: "root-1",
-          update: {
-            sessionUpdate: "subagent_update",
-            sessionId: "c1",
-            state: { state: "idle", stopReason: "end_turn" },
-          },
-        },
-      ],
     });
 
     const session = await peer.resumeSession({
@@ -1054,8 +1108,15 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
       nativeHandle: "root-1",
     });
 
-    // Wait briefly for the post-load bare idle frame to be processed before subscribing.
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    // Deterministically process the bare post-load idle frame before subscribing.
+    await session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "subagent_update",
+        sessionId: "c1",
+        state: { state: "idle", stopReason: "end_turn" },
+      } as never,
+    });
 
     const events = collectEvents(session);
     expect(subagentEvents(events)).toEqual([
@@ -1073,7 +1134,7 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     ]);
   });
 
-  test("crash-reload transitions previously running SQLite child to State unknown via live post-load upsert", async () => {
+  test("reconciles a child left running in shared timeline storage to State unknown via live post-load upsert", async () => {
     const logger = createTestLogger();
     const peer = await setupPeer({
       loadSession: true,
@@ -1106,6 +1167,14 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
       logger,
       timeline: new AgentTimeline(backend),
     });
+    const closeAll = async () => {
+      const closures: Promise<void>[] = [];
+      for (const a of firstManager.listAgents()) closures.push(firstManager.closeAgent(a.id));
+      for (const a of nextManager.listAgents()) closures.push(nextManager.closeAgent(a.id));
+      await Promise.allSettled(closures);
+      await storage.flush().catch(() => undefined);
+    };
+    cleanups.push(closeAll);
 
     const firstSession = await firstManager.createAgent(
       { provider: "acp-subagent-peer", cwd: peer.dir },
@@ -1133,7 +1202,7 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     await storage.flush();
     expect((await firstManager.getProviderSubagent(firstSession.id, "c1"))?.status).toBe("running");
 
-    // Simulate crash-reload on a fresh AgentManager reusing the same persisted timeline.
+    // Simulate reload on a fresh AgentManager reusing the same shared DeferredTimelineBackend.
     await ensureAgentLoaded(firstSession.id, {
       agentManager: nextManager,
       agentStorage: storage,
@@ -1146,10 +1215,5 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
       status: "completed",
       subtitle: "State unknown",
     });
-
-    await Promise.all(nextManager.listAgents().map((a) => nextManager.closeAgent(a.id))).catch(
-      () => undefined,
-    );
-    await storage.flush().catch(() => undefined);
   });
 });

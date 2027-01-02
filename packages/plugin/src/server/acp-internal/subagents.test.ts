@@ -555,6 +555,64 @@ describe("AcpSessionMessageAssembler", () => {
     ]);
   });
 
+  it("retains participant-only headers across interleaved message IDs until content arrives", () => {
+    const assembler = new AcpSessionMessageAssembler();
+
+    // Header A and Header B arrive with no content yet.
+    expect(
+      assembler.apply("root", {
+        sessionUpdate: "session_message",
+        messageId: "A",
+        senderSessionId: "child-1",
+        recipientSessionId: "root",
+      }),
+    ).toEqual([]);
+    expect(
+      assembler.apply("root", {
+        sessionUpdate: "session_message",
+        messageId: "B",
+        senderSessionId: "root",
+        recipientSessionId: "child-2",
+      }),
+    ).toEqual([]);
+    // Chunk for A arrives after B interleaved; A must keep its original participants.
+    expect(
+      assembler.apply("root", {
+        sessionUpdate: "session_message_chunk",
+        messageId: "A",
+        content: { type: "text", text: "Reply from child 1" },
+      }),
+    ).toEqual([]);
+    expect(assembler.hasRenderableActiveMessage("root")).toBe(true);
+
+    // Chunk for B flushes A with direction "incoming" and sender "child-1".
+    const flushedOnB = assembler.apply("root", {
+      sessionUpdate: "session_message_chunk",
+      messageId: "B",
+      content: { type: "text", text: "Prompt to child 2" },
+    });
+    expect(flushedOnB).toEqual([
+      expect.objectContaining({
+        messageId: "A",
+        senderSessionId: "child-1",
+        recipientSessionId: "root",
+        direction: "incoming",
+        text: "Reply from child 1",
+      }),
+    ]);
+
+    const flushedEnd = assembler.flushSession("root");
+    expect(flushedEnd).toEqual([
+      expect.objectContaining({
+        messageId: "B",
+        senderSessionId: "root",
+        recipientSessionId: "child-2",
+        direction: "outgoing",
+        text: "Prompt to child 2",
+      }),
+    ]);
+  });
+
   it("maps messages to locked render intents on child and root timelines", () => {
     const knownChildren = new Set(["c1"]);
     const getChildLabel = (id: string) => (id === "c1" ? "Scout" : undefined);

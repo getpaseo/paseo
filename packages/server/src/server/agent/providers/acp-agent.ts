@@ -24,6 +24,7 @@ import type { ProviderCatalogRefreshMode, ProviderLaunch } from "@getpaseo/plugi
 import {
   AcpSessionMessageAssembler,
   AcpSubagentRegistry,
+  contentBlockToText,
   extractSessionContentIds,
   mapSessionMessageToRenderIntent,
   shouldCollapseToSubAgentDetail,
@@ -35,7 +36,6 @@ import {
   type AcpSubagentUpdateInput,
   type AcpSubagentUpsertPatch,
 } from "@getpaseo/plugin/internal/acp-subagents";
-import type { ProviderSubagentInputEvent } from "../provider-subagents/store.js";
 import { resolveDaemonVersion } from "../../daemon-version.js";
 import { terminateWithTreeKill } from "../../../utils/tree-kill.js";
 import type { ProcessTerminator } from "../../../utils/tree-kill.js";
@@ -2448,10 +2448,11 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
   private readonly canceledToolCallsBySession = new Map<string, Set<string>>();
   private readonly pendingUserMessageBySession = new Map<string, PendingUserMessage>();
   private readonly fallbackAssistantMessageIdBySession = new Map<string, string>();
-  private readonly pendingPostLoadSubagentUpserts = new Map<
-    string,
-    Extract<ProviderSubagentInputEvent, { type: "upsert" }>
-  >();
+  private readonly pendingLiveSubagentEvents: Extract<
+    AgentStreamEvent,
+    { type: "provider_subagent" }
+  >[] = [];
+  private readonly pendingPostLoadReconciliationIds = new Set<string>();
   private readonly terminalEntries = new Map<string, TerminalEntry>();
   private readonly persistedHistory: Array<
     | Extract<AgentStreamEvent, { type: "timeline" }>
@@ -2502,7 +2503,6 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
   private streamFailurePromise: Promise<never> | null = null;
   private historyPending = false;
   private historyRuntimeReleased = false;
-  private replayingHistory = false;
   private bootstrapThreadEventPending = false;
   private readonly interruptGraceMs: number;
   private readonly interruptKillGraceMs: number;
@@ -2633,7 +2633,6 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
 
       const sessionCapabilities = this.agentCapabilities?.sessionCapabilities;
       if (this.agentCapabilities?.loadSession) {
-        this.replayingHistory = true;
         this.subagents.beginLoad(handle.sessionId, this.config.cwd);
         let response: LoadSessionResponse;
         try {
@@ -2645,14 +2644,12 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
             }),
           );
         } catch (error) {
-          this.replayingHistory = false;
           this.subagents.abortLoad();
           this.sessionMessages.reset();
           throw error;
         }
         this.deliverTranslatedEvents(this.flushAllPendingMessages());
         const unconfirmed = this.subagents.endLoad();
-        this.replayingHistory = false;
         this.historyPending = this.persistedHistory.length > 0;
         this.queueOrEmitPostLoadReconciliation(unconfirmed);
         this.applySessionState(response);
@@ -2852,11 +2849,11 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
         sessionId: this.sessionId,
       });
     }
-    if (this.pendingPostLoadSubagentUpserts.size > 0) {
-      const pending = Array.from(this.pendingPostLoadSubagentUpserts.values());
-      this.pendingPostLoadSubagentUpserts.clear();
+    if (this.pendingLiveSubagentEvents.length > 0) {
+      const pending = this.pendingLiveSubagentEvents.splice(0);
+      this.pendingPostLoadReconciliationIds.clear();
       for (const event of pending) {
-        callback({ type: "provider_subagent", provider: this.provider, event });
+        callback(event);
       }
     }
     return () => {
@@ -3683,6 +3680,8 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
 
     this.subscribers.clear();
+    this.pendingLiveSubagentEvents.length = 0;
+    this.pendingPostLoadReconciliationIds.clear();
     this.connection = null;
     this.child = null;
     this.activeForegroundTurnId = null;
@@ -3820,8 +3819,12 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     this.deliverTranslatedEvents(events);
   }
 
+  private get isReplayingHistory(): boolean {
+    return this.subagents.currentPhase === "replaying";
+  }
+
   private deliverTranslatedEvents(events: AgentStreamEvent[]): void {
-    if (this.replayingHistory) {
+    if (this.isReplayingHistory) {
       for (const event of events) {
         if (event.type === "timeline" || event.type === "provider_subagent") {
           this.persistedHistory.push(event);
@@ -3831,8 +3834,45 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
 
     for (const event of events) {
+      if (event.type === "provider_subagent" && this.subscribers.size === 0) {
+        this.bufferPreSubscribeSubagentEvent(event);
+        continue;
+      }
       this.pushEvent(event);
     }
+  }
+
+  private bufferPreSubscribeSubagentEvent(
+    event: Extract<AgentStreamEvent, { type: "provider_subagent" }>,
+  ): void {
+    if (
+      event.event.type === "upsert" &&
+      event.event.status !== undefined &&
+      this.pendingPostLoadReconciliationIds.has(event.event.id)
+    ) {
+      const index = this.pendingLiveSubagentEvents.findIndex(
+        (entry) =>
+          entry.event.type === "upsert" &&
+          entry.event.id === event.event.id &&
+          entry.event.subtitle === "State unknown",
+      );
+      if (index !== -1) {
+        const existing = this.pendingLiveSubagentEvents[index]!;
+        if (existing.event.type === "upsert") {
+          this.pendingLiveSubagentEvents[index] = {
+            ...existing,
+            event: {
+              ...existing.event,
+              ...event.event,
+              type: "upsert",
+            },
+          };
+          this.pendingPostLoadReconciliationIds.delete(event.event.id);
+          return;
+        }
+      }
+    }
+    this.pendingLiveSubagentEvents.push(event);
   }
 
   unknownSessionUpdate(params: unknown): void {
@@ -4377,40 +4417,13 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
 
   private translateSessionUpdate(update: SessionUpdate): AgentStreamEvent[] {
     const rootSessionId = this.sessionId!;
-    if (update.sessionUpdate === "user_message_chunk") {
-      return this.handleUserMessageChunk(rootSessionId, update);
+    const shared = this.translateSharedTimelineUpdate(rootSessionId, update);
+    if (shared !== null) {
+      return shared;
     }
 
     const pendingUserEvents = this.flushPendingUserMessage(rootSessionId);
     switch (update.sessionUpdate) {
-      case "agent_message_chunk": {
-        const item = this.createMessageTimelineItem(rootSessionId, "assistant_message", update);
-        return item ? [...pendingUserEvents, this.wrapTimeline(item)] : pendingUserEvents;
-      }
-      case "agent_thought_chunk": {
-        this.clearFallbackAssistantMessageId(rootSessionId);
-        const item = this.createMessageTimelineItem(rootSessionId, "reasoning", update);
-        return item ? [...pendingUserEvents, this.wrapTimeline(item)] : pendingUserEvents;
-      }
-      case "tool_call":
-        this.clearFallbackAssistantMessageId(rootSessionId);
-        return [
-          ...pendingUserEvents,
-          ...this.handleToolCallUpdate(rootSessionId, update.toolCallId, update, undefined),
-        ];
-      case "tool_call_update":
-        return [
-          ...pendingUserEvents,
-          ...this.handleToolCallUpdate(
-            rootSessionId,
-            update.toolCallId,
-            update,
-            this.getToolCallMap(rootSessionId).get(update.toolCallId),
-          ),
-        ];
-      case "plan":
-        this.clearFallbackAssistantMessageId(rootSessionId);
-        return [...pendingUserEvents, this.wrapTimeline(mapPlanToTimeline(update))];
       case "current_mode_update":
         this.handleCurrentModeUpdate(update);
         return [
@@ -4450,6 +4463,63 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     }
   }
 
+  private translateSharedTimelineUpdate(
+    sessionId: string,
+    update: SessionUpdate,
+  ): AgentStreamEvent[] | null {
+    if (update.sessionUpdate === "user_message_chunk") {
+      return this.handleUserMessageChunk(sessionId, update);
+    }
+
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk": {
+        const pendingUserEvents = this.flushPendingUserMessage(sessionId);
+        const item = this.createMessageTimelineItem(sessionId, "assistant_message", update);
+        return item
+          ? [...pendingUserEvents, this.wrapSessionTimeline(sessionId, item)]
+          : pendingUserEvents;
+      }
+      case "agent_thought_chunk": {
+        const pendingUserEvents = this.flushPendingUserMessage(sessionId);
+        this.clearFallbackAssistantMessageId(sessionId);
+        const item = this.createMessageTimelineItem(sessionId, "reasoning", update);
+        return item
+          ? [...pendingUserEvents, this.wrapSessionTimeline(sessionId, item)]
+          : pendingUserEvents;
+      }
+      case "tool_call": {
+        const pendingUserEvents = this.flushPendingUserMessage(sessionId);
+        this.clearFallbackAssistantMessageId(sessionId);
+        return [
+          ...pendingUserEvents,
+          ...this.handleToolCallUpdate(sessionId, update.toolCallId, update, undefined),
+        ];
+      }
+      case "tool_call_update": {
+        const pendingUserEvents = this.flushPendingUserMessage(sessionId);
+        return [
+          ...pendingUserEvents,
+          ...this.handleToolCallUpdate(
+            sessionId,
+            update.toolCallId,
+            update,
+            this.getToolCallMap(sessionId).get(update.toolCallId),
+          ),
+        ];
+      }
+      case "plan": {
+        const pendingUserEvents = this.flushPendingUserMessage(sessionId);
+        this.clearFallbackAssistantMessageId(sessionId);
+        return [
+          ...pendingUserEvents,
+          this.wrapSessionTimeline(sessionId, mapPlanToTimeline(update)),
+        ];
+      }
+      default:
+        return null;
+    }
+  }
+
   private handleSubagentUpdate(outerSessionId: string, update: AcpSubagentUpdateInput): void {
     const events: AgentStreamEvent[] = [
       ...this.flushPendingMessagesForSession(outerSessionId),
@@ -4475,24 +4545,6 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       events.push(...this.applySubagentStateEffect(effect));
     }
 
-    // If a live state patch arrives before the first subscriber attaches after
-    // session/load, update the queued post-load reconciliation upsert so the
-    // subscriber receives the live state instead of stale "State unknown".
-    if (
-      !this.replayingHistory &&
-      this.subscribers.size === 0 &&
-      result.upsertPatch &&
-      this.pendingPostLoadSubagentUpserts.has(result.child.nativeSessionId) &&
-      (result.kind === "opened" || result.stateChanged)
-    ) {
-      const existing = this.pendingPostLoadSubagentUpserts.get(result.child.nativeSessionId)!;
-      this.pendingPostLoadSubagentUpserts.set(result.child.nativeSessionId, {
-        ...existing,
-        ...result.upsertPatch,
-        type: "upsert",
-      });
-    }
-
     this.deliverTranslatedEvents(events);
   }
 
@@ -4511,14 +4563,13 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     ];
 
     // Outside an active turn or replay window (e.g. parent-only post-idle
-    // replies after a background subagent finishes), no further frame is
-    // guaranteed to flush a complete session_message upsert.
+    // replies or chunked replies ended by a participant-only upsert), no
+    // further frame is guaranteed to flush the assembled message.
     if (
-      !this.replayingHistory &&
+      !this.isReplayingHistory &&
       this.activeForegroundTurnId === null &&
       update.sessionUpdate === "session_message" &&
-      Array.isArray(update.content) &&
-      update.content.length > 0
+      this.sessionMessages.hasRenderableActiveMessage(targetSessionId)
     ) {
       events.push(...this.flushPendingSessionMessages(targetSessionId));
     }
@@ -4531,68 +4582,13 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     update: SessionUpdate,
   ): AgentStreamEvent[] {
     const flushedMessages = this.flushPendingSessionMessages(childSessionId);
-    if (update.sessionUpdate === "user_message_chunk") {
-      return [...flushedMessages, ...this.handleUserMessageChunk(childSessionId, update)];
+    const shared = this.translateSharedTimelineUpdate(childSessionId, update);
+    if (shared !== null) {
+      return [...flushedMessages, ...shared];
     }
-
-    const pendingUserEvents = this.flushPendingUserMessage(childSessionId);
-    switch (update.sessionUpdate) {
-      case "agent_message_chunk": {
-        const item = this.createMessageTimelineItem(childSessionId, "assistant_message", update);
-        return item
-          ? [
-              ...flushedMessages,
-              ...pendingUserEvents,
-              this.wrapSubagentTimeline(childSessionId, item),
-            ]
-          : [...flushedMessages, ...pendingUserEvents];
-      }
-      case "agent_thought_chunk": {
-        this.clearFallbackAssistantMessageId(childSessionId);
-        const item = this.createMessageTimelineItem(childSessionId, "reasoning", update);
-        return item
-          ? [
-              ...flushedMessages,
-              ...pendingUserEvents,
-              this.wrapSubagentTimeline(childSessionId, item),
-            ]
-          : [...flushedMessages, ...pendingUserEvents];
-      }
-      case "tool_call":
-        this.clearFallbackAssistantMessageId(childSessionId);
-        return [
-          ...flushedMessages,
-          ...pendingUserEvents,
-          ...this.handleToolCallUpdate(childSessionId, update.toolCallId, update, undefined),
-        ];
-      case "tool_call_update":
-        return [
-          ...flushedMessages,
-          ...pendingUserEvents,
-          ...this.handleToolCallUpdate(
-            childSessionId,
-            update.toolCallId,
-            update,
-            this.getToolCallMap(childSessionId).get(update.toolCallId),
-          ),
-        ];
-      case "plan":
-        this.clearFallbackAssistantMessageId(childSessionId);
-        return [
-          ...flushedMessages,
-          ...pendingUserEvents,
-          this.wrapSubagentTimeline(childSessionId, mapPlanToTimeline(update)),
-        ];
-      // Child commands, config options, usage, mode, and session info must never
-      // mutate or add cost to the parent session.
-      case "available_commands_update":
-      case "config_option_update":
-      case "usage_update":
-      case "current_mode_update":
-      case "session_info_update":
-      default:
-        return [...flushedMessages, ...pendingUserEvents];
-    }
+    // Child commands, config options, usage, mode, and session info must never
+    // mutate or add cost to the parent session.
+    return [...flushedMessages, ...this.flushPendingUserMessage(childSessionId)];
   }
 
   private applySubagentStateEffect(effect: AcpSubagentStateEffect): AgentStreamEvent[] {
@@ -4638,11 +4634,20 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       return;
     }
     for (const settlement of unconfirmed) {
-      this.pendingPostLoadSubagentUpserts.set(settlement.child.nativeSessionId, {
-        type: "upsert",
-        ...settlement.upsertPatch,
-      });
+      this.pendingPostLoadReconciliationIds.add(settlement.child.nativeSessionId);
+      this.pendingLiveSubagentEvents.push(
+        this.wrapSubagentUpsert(settlement.upsertPatch) as Extract<
+          AgentStreamEvent,
+          { type: "provider_subagent" }
+        >,
+      );
     }
+  }
+
+  private wrapSessionTimeline(sessionId: string, item: AgentTimelineItem): AgentStreamEvent {
+    return sessionId === this.sessionId
+      ? this.wrapTimeline(item)
+      : this.wrapSubagentTimeline(sessionId, item);
   }
 
   private settleActiveSubagentsOnDisconnect(): void {
@@ -5413,25 +5418,6 @@ function extractPromptText(prompt: AgentPromptInput): string {
     )
     .map((block) => block.text)
     .join("");
-}
-
-function contentBlockToText(content: ContentBlock): string {
-  switch (content.type) {
-    case "text":
-      return content.text;
-    case "resource_link":
-      return content.title ?? content.uri;
-    case "resource":
-      return "text" in content.resource
-        ? content.resource.text
-        : `[resource:${content.resource.mimeType ?? "binary"}]`;
-    case "image":
-      return "[image]";
-    case "audio":
-      return "[audio]";
-    default:
-      return "";
-  }
 }
 
 function normalizeACPImportPromptPreview(text: string | null): string | null {

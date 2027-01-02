@@ -881,7 +881,7 @@ export function inferSessionMessageDirection(
   return "unknown";
 }
 
-function contentBlockText(block: unknown): string {
+export function contentBlockToText(block: unknown): string {
   if (!isObjectRecord(block)) return "";
   switch (block.type) {
     case "text":
@@ -907,7 +907,7 @@ function contentBlockText(block: unknown): string {
 }
 
 export function renderSessionMessageContent(content: readonly unknown[]): string {
-  return content.map(contentBlockText).join("");
+  return content.map(contentBlockToText).join("");
 }
 
 export interface AcpSessionMessageAssemblerOptions {
@@ -919,11 +919,13 @@ export interface AcpSessionMessageAssemblerOptions {
  * `session_message_chunk` streams per `(sessionId, messageId)`.
  *
  * Buffers chunks until flushed on a non-matching update, state/turn boundary,
- * or end of replay/turn. Never retypes an already-emitted row.
+ * or end of replay/turn. Retains participant-only headers across interleaved
+ * message IDs until renderable content arrives. Never retypes an emitted row.
  */
 export class AcpSessionMessageAssembler {
   private readonly createMessageId: () => string;
-  private readonly activeBySession = new Map<string, BufferedSessionMessage>();
+  private readonly pendingBySession = new Map<string, Map<string, BufferedSessionMessage>>();
+  private readonly activeMessageIdBySession = new Map<string, string>();
   private readonly emittedBySession = new Map<string, Map<string, EmittedSessionMessageRecord>>();
 
   constructor(options: AcpSessionMessageAssemblerOptions = {}) {
@@ -935,10 +937,9 @@ export class AcpSessionMessageAssembler {
     const hasExplicitId = typeof update.messageId === "string" && update.messageId.length > 0;
     const messageId = hasExplicitId ? update.messageId! : this.createMessageId();
 
-    const active = this.activeBySession.get(targetSessionId);
-    if (active && (!hasExplicitId || active.messageId !== messageId)) {
-      const committed = this.flushSession(targetSessionId);
-      flushed.push(...committed);
+    const activeMessageId = this.activeMessageIdBySession.get(targetSessionId);
+    if (activeMessageId !== undefined && (!hasExplicitId || activeMessageId !== messageId)) {
+      this.flushSingleMessage(targetSessionId, activeMessageId, flushed);
     }
 
     const emittedRecord = hasExplicitId
@@ -950,7 +951,8 @@ export class AcpSessionMessageAssembler {
       return flushed;
     }
 
-    let buffer = this.activeBySession.get(targetSessionId);
+    const sessionPending = this.getOrCreatePendingMap(targetSessionId);
+    let buffer = hasExplicitId ? sessionPending.get(messageId) : undefined;
     if (!buffer) {
       buffer = {
         targetSessionId,
@@ -962,7 +964,7 @@ export class AcpSessionMessageAssembler {
         content: [],
         hasPendingEmit: false,
       };
-      this.activeBySession.set(targetSessionId, buffer);
+      sessionPending.set(messageId, buffer);
     }
 
     if (update.sessionUpdate === "session_message") {
@@ -976,17 +978,73 @@ export class AcpSessionMessageAssembler {
       buffer.hasPendingEmit = true;
     }
 
+    this.activeMessageIdBySession.set(targetSessionId, messageId);
     return flushed;
   }
 
+  hasRenderableActiveMessage(targetSessionId: string): boolean {
+    const activeMessageId = this.activeMessageIdBySession.get(targetSessionId);
+    if (activeMessageId === undefined) return false;
+    const buffer = this.pendingBySession.get(targetSessionId)?.get(activeMessageId);
+    if (!buffer || !buffer.hasPendingEmit) return false;
+    return renderSessionMessageContent(buffer.content).length > 0;
+  }
+
   flushSession(targetSessionId: string): AcpAssembledMessage[] {
-    const buffer = this.activeBySession.get(targetSessionId);
-    if (!buffer) return [];
-    this.activeBySession.delete(targetSessionId);
-    if (!buffer.hasPendingEmit) return [];
+    const sessionPending = this.pendingBySession.get(targetSessionId);
+    if (!sessionPending) return [];
+    const results: AcpAssembledMessage[] = [];
+    for (const messageId of Array.from(sessionPending.keys())) {
+      this.flushSingleMessage(targetSessionId, messageId, results);
+    }
+    return results;
+  }
+
+  flushAll(): AcpAssembledMessage[] {
+    const sessionIds = Array.from(this.pendingBySession.keys());
+    const results: AcpAssembledMessage[] = [];
+    for (const sessionId of sessionIds) {
+      results.push(...this.flushSession(sessionId));
+    }
+    return results;
+  }
+
+  clearSession(targetSessionId: string): void {
+    this.pendingBySession.delete(targetSessionId);
+    this.activeMessageIdBySession.delete(targetSessionId);
+    this.emittedBySession.delete(targetSessionId);
+  }
+
+  reset(): void {
+    this.pendingBySession.clear();
+    this.activeMessageIdBySession.clear();
+    this.emittedBySession.clear();
+  }
+
+  private flushSingleMessage(
+    targetSessionId: string,
+    messageId: string,
+    out: AcpAssembledMessage[],
+  ): void {
+    const sessionPending = this.pendingBySession.get(targetSessionId);
+    const buffer = sessionPending?.get(messageId);
+    if (!sessionPending || !buffer) return;
+
+    if (this.activeMessageIdBySession.get(targetSessionId) === messageId) {
+      this.activeMessageIdBySession.delete(targetSessionId);
+    }
 
     const text = renderSessionMessageContent(buffer.content);
-    if (text.length === 0) return [];
+    if (!buffer.hasPendingEmit || text.length === 0) {
+      // Keep participant-only headers until content arrives so interleaved
+      // messages never drop sender/recipient attribution.
+      return;
+    }
+
+    sessionPending.delete(messageId);
+    if (sessionPending.size === 0) {
+      this.pendingBySession.delete(targetSessionId);
+    }
 
     const direction = inferSessionMessageDirection(
       targetSessionId,
@@ -1005,39 +1063,27 @@ export class AcpSessionMessageAssembler {
       content: [...buffer.content],
     });
 
-    return [
-      {
-        targetSessionId,
-        messageId: buffer.messageId,
-        senderSessionId: buffer.senderSessionId,
-        recipientSessionId: buffer.recipientSessionId,
-        senderMessageId: buffer.senderMessageId,
-        recipientMessageId: buffer.recipientMessageId,
-        content: [...buffer.content],
-        text,
-        direction,
-        lockedDirection: direction,
-      },
-    ];
+    out.push({
+      targetSessionId,
+      messageId: buffer.messageId,
+      senderSessionId: buffer.senderSessionId,
+      recipientSessionId: buffer.recipientSessionId,
+      senderMessageId: buffer.senderMessageId,
+      recipientMessageId: buffer.recipientMessageId,
+      content: [...buffer.content],
+      text,
+      direction,
+      lockedDirection: direction,
+    });
   }
 
-  flushAll(): AcpAssembledMessage[] {
-    const sessionIds = Array.from(this.activeBySession.keys());
-    const results: AcpAssembledMessage[] = [];
-    for (const sessionId of sessionIds) {
-      results.push(...this.flushSession(sessionId));
+  private getOrCreatePendingMap(targetSessionId: string): Map<string, BufferedSessionMessage> {
+    let map = this.pendingBySession.get(targetSessionId);
+    if (!map) {
+      map = new Map();
+      this.pendingBySession.set(targetSessionId, map);
     }
-    return results;
-  }
-
-  clearSession(targetSessionId: string): void {
-    this.activeBySession.delete(targetSessionId);
-    this.emittedBySession.delete(targetSessionId);
-  }
-
-  reset(): void {
-    this.activeBySession.clear();
-    this.emittedBySession.clear();
+    return map;
   }
 
   private applyToEmitted(
@@ -1178,7 +1224,7 @@ export function hasRichNonSessionOutput(content: readonly unknown[] | null | und
     if (!isObjectRecord(item)) continue;
     if (item.type === "session") continue;
     if (item.type === "diff" || item.type === "terminal") return true;
-    if (item.type === "content" && contentBlockText(item.content).length > 0) return true;
+    if (item.type === "content" && contentBlockToText(item.content).length > 0) return true;
   }
   return false;
 }
