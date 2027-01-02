@@ -78,6 +78,23 @@ test("traced daemon closure ships runtime dependencies and OpenCode bridge plugi
       );
       assert.ok(artifact.byteLength > 0, `OpenCode v${version} bridge plugin is empty`);
     }
+
+    for (const requiredAsset of [
+      "packages/server/dist/server/skills/paseo/SKILL.md",
+      "packages/server/dist/server/terminal-worker/terminal-worker.mjs",
+      "packages/server/dist/server/terminal-worker/wasm/ghostty-vt.wasm",
+      "packages/server/dist/server/terminal-worker/wasm/ghostty-callbacks.wasm",
+      "packages/server/dist/server/terminal-worker/shell-integration/zsh/.zshenv",
+      "packages/server/dist/server/terminal/ghostty-vt/wasm/ghostty-vt.wasm",
+      "packages/server/dist/server/terminal/ghostty-vt/wasm/ghostty-callbacks.wasm",
+      "packages/server/dist/server/server/agent/providers/opencode/v2/state.mjs",
+      "packages/server/dist/server/server/speech/providers/local/sherpa/assets/silero_vad.onnx",
+    ]) {
+      assert.ok(
+        existsSync(path.join(outRoot, requiredAsset)),
+        `expected traced daemon closure to include ${requiredAsset}`,
+      );
+    }
   } finally {
     await rm(outRoot, { recursive: true, force: true });
   }
