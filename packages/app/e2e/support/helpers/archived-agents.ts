@@ -17,6 +17,8 @@ import { seedSubagent } from "./subagents";
 const LIST_TITLE = "Archived agents";
 const LIST_TITLE_PATTERN = new RegExp(`^${LIST_TITLE}`);
 const MENU_OPEN_ATTEMPT = { timeout: 2_000 };
+const MENU_REMOUNT_POLL = { timeout: 1_000 };
+const MENU_SETTLE_TIMEOUT = 60_000;
 
 interface ArchivingClient extends IdleAgentSeedClient {
   archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
@@ -71,26 +73,28 @@ function archivedAgentsMenuContent(page: Page): Locator {
  * Opens the workspace header menu and its Archived agents page or flyout, retrying if an initial
  * layout transition or reconnect remounts the header and closes the menu mid-sequence.
  *
- * When `expectedTitles` is provided, keeps retrying until the opened menu lists those agents in
- * order.
+ * When `expectedTitles` is provided, waits for those agents to appear in that open menu and only
+ * reopens the menu if a header remount closes it — never reopening a menu that stayed visible with
+ * stale rows.
  */
 export async function openArchivedAgentsMenu(
   page: Page,
   options?: { expectedTitles?: readonly string[] },
 ): Promise<void> {
   await expect(async () => {
-    await closeHeaderMenu(page, MENU_OPEN_ATTEMPT);
-    await page
-      .getByTestId("workspace-header-menu-trigger")
-      .filter({ visible: true })
-      .click(MENU_OPEN_ATTEMPT);
-    await menuItem(page, LIST_TITLE_PATTERN).click(MENU_OPEN_ATTEMPT);
-    if (options?.expectedTitles) {
-      await expectArchivedAgentsMenu(page, options.expectedTitles, MENU_OPEN_ATTEMPT);
-    } else {
+    if ((await archivedAgentsMenuContent(page).count()) === 0) {
+      await closeHeaderMenu(page, MENU_OPEN_ATTEMPT);
+      await page
+        .getByTestId("workspace-header-menu-trigger")
+        .filter({ visible: true })
+        .click(MENU_OPEN_ATTEMPT);
+      await menuItem(page, LIST_TITLE_PATTERN).click(MENU_OPEN_ATTEMPT);
       await expect(archivedAgentsMenuContent(page).first()).toBeVisible(MENU_OPEN_ATTEMPT);
     }
-  }).toPass({ timeout: 60_000 });
+    if (options?.expectedTitles) {
+      await expectArchivedAgentsMenu(page, options.expectedTitles, MENU_REMOUNT_POLL);
+    }
+  }).toPass({ timeout: MENU_SETTLE_TIMEOUT });
 }
 
 export async function closeHeaderMenu(page: Page, options?: { timeout: number }): Promise<void> {
