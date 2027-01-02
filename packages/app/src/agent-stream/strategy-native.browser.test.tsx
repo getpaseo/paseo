@@ -25,9 +25,13 @@ import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
 import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
 import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
-import { ChatFindSelectionProvider } from "@/agent-stream/chat-find";
+import { ChatFindPendingJumpProvider, ChatFindSelectionProvider } from "@/agent-stream/chat-find";
 import { StreamTopCoverProvider, StreamTopOverlayProvider } from "./top-overlay";
-import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
+import {
+  computeEstimatedNativeListSize,
+  createNativeStreamStrategy,
+  shouldEnableMvcp,
+} from "./strategy-native";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -226,6 +230,8 @@ describe("NativeStreamViewport", () => {
     topOverlayInset?: number;
     topCoverHeight?: number;
     findSelectedMessageId?: string | null;
+    findPendingJumpTarget?: boolean;
+    hasPendingJumpTarget?: boolean;
   }) {
     const viewportRef = options.viewportRef ?? createRef<StreamViewportHandle | null>();
     const rowStyle = options.rowStyle ?? ROW_STYLE;
@@ -237,17 +243,20 @@ describe("NativeStreamViewport", () => {
               <StreamTopOverlayProvider value={options.topOverlayInset ?? 0}>
                 <StreamTopCoverProvider value={options.topCoverHeight ?? 0}>
                   <ChatFindSelectionProvider value={options.findSelectedMessageId ?? null}>
-                    {renderNativeViewport({
-                      strategy: options.strategy,
-                      viewportRef,
-                      agentId: options.agentId,
-                      rows: options.rows,
-                      rowStyle,
-                      onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
-                      onNearBottomChange: options.onNearBottomChange,
-                      onReadingPositionChange: options.onReadingPositionChange,
-                      onRenderRow: options.onRenderRow,
-                    })}
+                    <ChatFindPendingJumpProvider value={options.findPendingJumpTarget ?? false}>
+                      {renderNativeViewport({
+                        strategy: options.strategy,
+                        viewportRef,
+                        agentId: options.agentId,
+                        rows: options.rows,
+                        rowStyle,
+                        hasPendingJumpTarget: options.hasPendingJumpTarget,
+                        onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
+                        onNearBottomChange: options.onNearBottomChange,
+                        onReadingPositionChange: options.onReadingPositionChange,
+                        onRenderRow: options.onRenderRow,
+                      })}
+                    </ChatFindPendingJumpProvider>
                   </ChatFindSelectionProvider>
                 </StreamTopCoverProvider>
               </StreamTopOverlayProvider>
@@ -590,6 +599,7 @@ describe("NativeStreamViewport", () => {
       await act(async () => {
         timeline.handle().scrollToMessage("msg-5");
         triggerScrollDragEvent(timeline.scroller, "onScrollBeginDrag");
+        timeline.scroller.scrollTop = before;
       });
       await passFrames(30);
 
@@ -633,6 +643,7 @@ describe("NativeStreamViewport", () => {
       await act(async () => {
         timeline.handle().scrollToMessage("msg-5");
         triggerScrollDragEvent(timeline.scroller, "onMomentumScrollBegin");
+        timeline.scroller.scrollTop = before;
       });
       await passFrames(30);
 
@@ -1129,6 +1140,39 @@ describe("NativeStreamViewport", () => {
   });
 });
 
+describe("shouldEnableMvcp", () => {
+  it("enables MVCP only when detached with no pending jump target and no active jump settle", () => {
+    expect(
+      shouldEnableMvcp({
+        isEndPinned: false,
+        hasPendingJumpTarget: false,
+        isJumpSettling: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldEnableMvcp({
+        isEndPinned: true,
+        hasPendingJumpTarget: false,
+        isJumpSettling: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldEnableMvcp({
+        isEndPinned: false,
+        hasPendingJumpTarget: true,
+        isJumpSettling: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldEnableMvcp({
+        isEndPinned: false,
+        hasPendingJumpTarget: false,
+        isJumpSettling: true,
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("EndPinnedScrollView", () => {
   it("transitions nativeID from paseo-initial-end-pin to paseo-end-pin and omits it when unpinned", async () => {
     const renderView = (endPinMode: EndPinMode) =>
@@ -1155,5 +1199,98 @@ describe("EndPinnedScrollView", () => {
     renderView("off");
     expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
     expect(host.querySelector("#paseo-end-pin")).toBeNull();
+  });
+});
+
+function readLegendListMvcp(scroller: HTMLElement): unknown {
+  const fiberKey = Object.keys(scroller).find((key) => key.startsWith("__reactFiber$"));
+  if (!fiberKey) throw new Error("Expected React fiber on scroller element");
+  let fiber = (
+    scroller as unknown as Record<
+      string,
+      { return?: unknown; memoizedProps?: Record<string, unknown> }
+    >
+  )[fiberKey];
+  while (fiber) {
+    if (
+      fiber.memoizedProps &&
+      "maintainVisibleContentPosition" in fiber.memoizedProps &&
+      "data" in fiber.memoizedProps
+    ) {
+      return fiber.memoizedProps.maintainVisibleContentPosition;
+    }
+    fiber = fiber.return as typeof fiber;
+  }
+  throw new Error("Expected LegendList maintainVisibleContentPosition prop in fiber tree");
+}
+
+describe("NativeStreamViewport MVCP jump gating", () => {
+  it("disables MVCP when outline or find has a pending jump target and keeps it enabled while detached", async () => {
+    const strategy = createNativeStreamStrategy();
+    const viewportRef = createRef<StreamViewportHandle | null>();
+    const rows = makeRows(ROW_COUNT);
+    const renderWith = (options: {
+      hasPendingJumpTarget?: boolean;
+      findPendingJumpTarget?: boolean;
+    }) =>
+      act(async () => {
+        root.render(
+          <Shell>
+            <View style={FILL}>
+              <StreamTopOverlayProvider value={0}>
+                <StreamTopCoverProvider value={0}>
+                  <ChatFindSelectionProvider value={null}>
+                    <ChatFindPendingJumpProvider value={options.findPendingJumpTarget ?? false}>
+                      {renderNativeViewport({
+                        strategy,
+                        viewportRef,
+                        agentId: "agent-mvcp-gate",
+                        rows,
+                        rowStyle: ESTIMATED_ROW_STYLE,
+                        hasPendingJumpTarget: options.hasPendingJumpTarget,
+                      })}
+                    </ChatFindPendingJumpProvider>
+                  </ChatFindSelectionProvider>
+                </StreamTopCoverProvider>
+              </StreamTopOverlayProvider>
+            </View>
+          </Shell>,
+        );
+      });
+
+    await renderWith({});
+    await waitForCommitsToStop();
+    const scroller = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
+    if (!scroller) throw new Error("Expected agent chat scroll container");
+
+    // End-pinned initially -> MVCP is off.
+    expect(readLegendListMvcp(scroller)).toBe(false);
+
+    // Jump to an older row and let it settle -> detached, MVCP turns back on (manual scroll-up).
+    await act(async () => viewportRef.current?.scrollToMessage("msg-5"));
+    await waitForCommitsToStop();
+    expect(readLegendListMvcp(scroller)).toEqual(
+      expect.objectContaining({ data: true, size: true }),
+    );
+
+    // Outline jump target arrives in timeline -> MVCP disabled synchronously.
+    await renderWith({ hasPendingJumpTarget: true });
+    expect(readLegendListMvcp(scroller)).toBe(false);
+
+    // Target absent during network wait -> MVCP remains enabled.
+    await renderWith({ hasPendingJumpTarget: false });
+    expect(readLegendListMvcp(scroller)).toEqual(
+      expect.objectContaining({ data: true, size: true }),
+    );
+
+    // Chat find jump target arrives in timeline -> MVCP disabled synchronously.
+    await renderWith({ findPendingJumpTarget: true });
+    expect(readLegendListMvcp(scroller)).toBe(false);
+
+    // Cleared -> MVCP enabled again.
+    await renderWith({ findPendingJumpTarget: false });
+    expect(readLegendListMvcp(scroller)).toEqual(
+      expect.objectContaining({ data: true, size: true }),
+    );
   });
 });

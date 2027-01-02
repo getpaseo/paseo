@@ -3,14 +3,24 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { usePaneFindShortcut } from "@/pane-find";
 import { StreamTopCoverProvider } from "@/agent-stream/top-overlay";
-import { ChatFindSelectionProvider, useChatFindSelectedMessageId } from "./selection";
+import {
+  ChatFindPendingJumpProvider,
+  ChatFindSelectionProvider,
+  useChatFindHasPendingJumpTarget,
+  useChatFindSelectedMessageId,
+} from "./selection";
 import { ChatFindSurfaces, MessageFindSurfaces } from "./surface";
 import { createSurfaceViewport } from "./surface-viewport";
 import { useChatFind } from "./use-chat-find";
 import type { ChatFindProps, ChatFindExpansionProps } from "./types";
 
 export { ChatFindRow } from "./surface";
-export { ChatFindSelectionProvider, useChatFindSelectedMessageId };
+export {
+  ChatFindPendingJumpProvider,
+  ChatFindSelectionProvider,
+  useChatFindHasPendingJumpTarget,
+  useChatFindSelectedMessageId,
+};
 
 export function ChatFindExpansion({ messageId, children }: ChatFindExpansionProps) {
   return children(useChatFindSelectedMessageId() === messageId);
@@ -42,7 +52,7 @@ export function ChatFind({
       }),
     [surfaces],
   );
-  const { canOpen, open, selectedItemId, coverHeight, bar } = useChatFind(
+  const { canOpen, open, selectedItemId, hasPendingJumpTarget, coverHeight, bar } = useChatFind(
     { agentId, serverId, epoch, rewindSeq, items, viewportRef },
     viewport,
   );
@@ -51,7 +61,11 @@ export function ChatFind({
     <View style={styles.root}>
       <StreamTopCoverProvider value={coverHeight}>
         <ChatFindSurfaces.Provider value={surfaces}>
-          <ChatFindSelectionProvider value={selectedItemId}>{children}</ChatFindSelectionProvider>
+          <ChatFindSelectionProvider value={selectedItemId}>
+            <ChatFindPendingJumpProvider value={hasPendingJumpTarget}>
+              {children}
+            </ChatFindPendingJumpProvider>
+          </ChatFindSelectionProvider>
         </ChatFindSurfaces.Provider>
       </StreamTopCoverProvider>
       {bar}

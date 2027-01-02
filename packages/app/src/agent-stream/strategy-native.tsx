@@ -26,7 +26,10 @@ import {
   useSyncLayout,
 } from "@legendapp/list/react-native";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { useChatFindSelectedMessageId } from "@/agent-stream/chat-find";
+import {
+  useChatFindHasPendingJumpTarget,
+  useChatFindSelectedMessageId,
+} from "@/agent-stream/chat-find";
 import { useChatColumnRailPadding } from "@/chat-rail";
 import { useNativeSplashHold } from "@/native-splash";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
@@ -209,6 +212,14 @@ export function resolveNativeReplacementIndex(
   return replacementId !== undefined ? rowIndexById.get(replacementId) : undefined;
 }
 
+export function shouldEnableMvcp(input: {
+  isEndPinned: boolean;
+  hasPendingJumpTarget: boolean;
+  isJumpSettling: boolean;
+}): boolean {
+  return !input.isEndPinned && !input.hasPendingJumpTarget && !input.isJumpSettling;
+}
+
 export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometry): {
   width: number;
   height: number;
@@ -264,6 +275,7 @@ function NativeStreamViewport(
     baseListContentContainerStyle,
     bottomOverlayInset = 0,
     bottomControlCover = 0,
+    hasPendingJumpTarget: hasPendingOutlineJumpTarget = false,
     strategy,
     afterPaint,
     resolveEndPinMode,
@@ -447,6 +459,7 @@ function NativeStreamViewport(
       bottomControlCover,
     }),
   );
+  const [isJumpSettling, setIsJumpSettling] = useState(false);
   const [messageJump] = useState(() =>
     createNativeMessageJump({
       getList: () => listRef.current,
@@ -454,6 +467,7 @@ function NativeStreamViewport(
       getGeometry: getPositionGeometry,
       requestFrame: (callback) => requestAnimationFrame(callback),
       cancelFrame: (frameId) => cancelAnimationFrame(frameId),
+      onActiveChange: setIsJumpSettling,
     }),
   );
   useEffect(() => () => messageJump.cancel(), [agentId, messageJump]);
@@ -629,9 +643,16 @@ function NativeStreamViewport(
   }
   const pinsEnd = endPinMode === "following";
   const initialPinsEnd = endPinMode === "initial";
+  const hasPendingFindJumpTarget = useChatFindHasPendingJumpTarget();
+  const hasPendingJumpTarget = hasPendingOutlineJumpTarget || hasPendingFindJumpTarget;
+  const mvcpEnabled = shouldEnableMvcp({
+    isEndPinned,
+    hasPendingJumpTarget,
+    isJumpSettling,
+  });
   const maintainVisibleContentPosition = useMemo(
-    () => (isEndPinned ? false : { data: true, size: true, shouldRestorePosition }),
-    [isEndPinned, shouldRestorePosition],
+    () => (mvcpEnabled ? { data: true, size: true, shouldRestorePosition } : false),
+    [mvcpEnabled, shouldRestorePosition],
   );
   // A new identity re-renders LegendList's scroll component, which is how the pin follows the mode.
   const renderScrollComponent = useCallback(

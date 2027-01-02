@@ -447,3 +447,44 @@ it("counts one match per message from a host that reports no counts", async () =
     model.close();
   }
 });
+
+it("tracks pendingJump only while navigating to an unloaded match and clears it once ready", async () => {
+  const fetch = (() => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  })();
+  const model = new ChatFindModel({
+    async search() {
+      return response([{ seq: 10, role: "assistant" }]);
+    },
+    async load() {
+      await fetch.promise;
+    },
+    async reveal() {
+      return { count: 1, occurrence: 0 };
+    },
+    clear() {},
+  });
+  try {
+    model.updateHistory("epoch", [], null);
+    model.open();
+    model.setQuery("target");
+    await expect
+      .poll(() => model.getSnapshot().pendingJump)
+      .toEqual({
+        epoch: "epoch",
+        seq: 10,
+        role: "assistant",
+      });
+
+    model.updateHistory("epoch", [message(10)], null);
+    fetch.resolve();
+    await expect.poll(() => model.getSnapshot().phase).toBe("ready");
+    expect(model.getSnapshot().pendingJump).toBeNull();
+  } finally {
+    model.close();
+  }
+});

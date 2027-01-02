@@ -1,5 +1,9 @@
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
-import { createPromptJumpSettleController, PROMPT_JUMP_TOP_INSET_PX } from "./prompt-jump-settle";
+import {
+  createPromptJumpSettleController,
+  PROMPT_JUMP_POSITION_TOLERANCE_PX,
+  PROMPT_JUMP_TOP_INSET_PX,
+} from "./prompt-jump-settle";
 import type { ScrollToMessageOptions } from "./strategy";
 
 // Where the timeline's rows are on screen, for jumping to one and for naming the one at the top.
@@ -65,6 +69,15 @@ function distanceIntoView(input: {
   return Math.max(0, top + height - lowest);
 }
 
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "then" in value &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
 /**
  * Scrolls to a message and re-aims every frame until the list has landed on it. The row is found
  * by id each frame, because older history arriving mid-jump moves every index.
@@ -75,9 +88,40 @@ export function createNativeMessageJump(input: {
   getGeometry: () => NativeTimelineGeometry;
   requestFrame: (callback: () => void) => number;
   cancelFrame: (frameId: number) => void;
+  onActiveChange?: (active: boolean) => void;
 }) {
   let options: ScrollToMessageOptions = {};
   let removeAbortListener: (() => void) | null = null;
+  let pendingScroll: PromiseLike<unknown> | null = null;
+  let lastAimedScroll = 0;
+  let scrollToken = 0;
+
+  function clearPendingScroll(): void {
+    scrollToken += 1;
+    pendingScroll = null;
+    lastAimedScroll = 0;
+  }
+
+  function trackPendingScroll(result: unknown, aimedScroll: number): void {
+    clearPendingScroll();
+    if (!isThenable(result)) return;
+    const token = scrollToken;
+    pendingScroll = result;
+    lastAimedScroll = aimedScroll;
+    const onSettled = () => {
+      if (scrollToken !== token) return;
+      pendingScroll = null;
+      lastAimedScroll = 0;
+    };
+    result.then(onSettled, onSettled);
+  }
+
+  function isScrollPending(): boolean {
+    if (pendingScroll === null) return false;
+    const list = input.getList();
+    if (!list) return false;
+    return Math.abs(list.getState().scroll - lastAimedScroll) <= PROMPT_JUMP_POSITION_TOLERANCE_PX;
+  }
 
   function findTarget(messageId: string) {
     const list = input.getList();
@@ -126,26 +170,34 @@ export function createNativeMessageJump(input: {
   function aim(messageId: string, distance: number): void {
     const target = findTarget(messageId);
     if (!target) return;
-    void target.list.scrollToIndex({
+    const aimedScroll = target.state.scroll;
+    const result = target.list.scrollToIndex({
       index: target.index,
       animated: false,
       viewPosition: 0,
       viewOffset: target.rowTop - distance,
     });
+    trackPendingScroll(result, aimedScroll);
   }
 
   const settle = createPromptJumpSettleController({
     viewport: {
       measureDistance: distanceToTarget,
       scrollTowardTarget: aim,
+      isScrollPending,
     },
     requestFrame: input.requestFrame,
     cancelFrame: input.cancelFrame,
+    onActiveChange(active) {
+      if (!active) clearPendingScroll();
+      input.onActiveChange?.(active);
+    },
   });
 
   function cancel(): void {
     removeAbortListener?.();
     removeAbortListener = null;
+    clearPendingScroll();
     if (!settle.isActive()) return;
     settle.cancel();
     void input.getList()?.cancelScroll();
@@ -154,16 +206,33 @@ export function createNativeMessageJump(input: {
   return {
     /** Returns false when no row draws the message. */
     start(messageId: string, nextOptions: ScrollToMessageOptions = {}): boolean {
-      cancel();
+      removeAbortListener?.();
+      removeAbortListener = null;
+      clearPendingScroll();
       const { signal } = nextOptions;
-      if (signal?.aborted) return false;
-      if (!input.getRows().some((row) => getStreamItemMessageId(row) === messageId)) return false;
+      if (signal?.aborted) {
+        cancel();
+        return false;
+      }
+      if (!input.getRows().some((row) => getStreamItemMessageId(row) === messageId)) {
+        cancel();
+        return false;
+      }
       options = nextOptions;
       if (signal) {
         signal.addEventListener("abort", cancel, { once: true });
         removeAbortListener = () => signal.removeEventListener("abort", cancel);
       }
       settle.start(messageId);
+      // Dispatch the first scroll synchronously (after the list's layout effect) so jumps do not
+      // wait a full frame before moving the viewport.
+      const initialDistance = distanceToTarget(messageId);
+      if (
+        initialDistance !== null &&
+        Math.abs(initialDistance) > PROMPT_JUMP_POSITION_TOLERANCE_PX
+      ) {
+        aim(messageId, initialDistance);
+      }
       return true;
     },
     cancel,

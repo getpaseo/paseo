@@ -83,6 +83,16 @@ function createTimeline(initialRows: StreamItem[], geometry: Partial<NativeTimel
   };
 }
 
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 describe("native message jump", () => {
   it("lands the row 8 px from the top, counting the list header the positions leave out", () => {
     const timeline = createTimeline(rows(20));
@@ -238,6 +248,167 @@ describe("native message jump", () => {
     timeline.runToRest();
 
     expect(timeline.screenTop("m10")).toBe(8);
+  });
+
+  it("dispatches the first scrollToIndex synchronously inside start before any rAF runs", () => {
+    const timeline = createTimeline(rows(20));
+
+    timeline.jump.start("m10");
+
+    expect(timeline.screenTop("m10")).toBe(8);
+    expect(timeline.isSettling()).toBe(true);
+  });
+
+  it("does not supersede a deferred scrollToIndex or burn frame budget while scroll has not moved", async () => {
+    const data = rows(20);
+    const frames = createFakeFrames();
+    const insets: NativeTimelineGeometry = {
+      headerHeight: HEADER,
+      topPadding: 0,
+      topClearance: 0,
+      bottomOverlayInset: 0,
+      bottomControlCover: 0,
+    };
+    let scroll = 0;
+    const scrollCalls: number[] = [];
+    const pendingScroll = deferred<void>();
+    const list: NativeTimelineList = {
+      getState: () => ({
+        scroll,
+        scrollLength: VIEWPORT,
+        contentLength: HEADER + data.length * ROW,
+        positionAtIndex: (index) => (index < data.length ? index * ROW : undefined),
+      }),
+      scrollToIndex: ({ index, viewOffset }) => {
+        scrollCalls.push(HEADER + index * ROW - viewOffset);
+        return pendingScroll.promise;
+      },
+      cancelScroll: () => undefined,
+    };
+    const jump = createNativeMessageJump({
+      getList: () => list,
+      getRows: () => data,
+      getGeometry: () => insets,
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+    });
+
+    jump.start("m10");
+    expect(scrollCalls).toHaveLength(1);
+    for (let frame = 0; frame < 30; frame += 1) frames.runNextFrame();
+    expect(scrollCalls).toHaveLength(1);
+    expect(frames.pendingCount()).toBe(1);
+
+    scroll = scrollCalls[0]!;
+    pendingScroll.resolve();
+    await pendingScroll.promise;
+    frames.runNextFrame();
+    frames.runNextFrame();
+
+    expect(frames.pendingCount()).toBe(0);
+    expect(scrollCalls).toHaveLength(1);
+  });
+
+  it("clears pending wait on the next frame once scroll moves even if the promise stays unsettled", () => {
+    const data = rows(20);
+    const frames = createFakeFrames();
+    const insets: NativeTimelineGeometry = {
+      headerHeight: HEADER,
+      topPadding: 0,
+      topClearance: 0,
+      bottomOverlayInset: 0,
+      bottomControlCover: 0,
+    };
+    let scroll = 0;
+    const scrollCalls: number[] = [];
+    const unsettled = deferred<void>();
+    const list: NativeTimelineList = {
+      getState: () => ({
+        scroll,
+        scrollLength: VIEWPORT,
+        contentLength: HEADER + data.length * ROW,
+        positionAtIndex: (index) => (index < data.length ? index * ROW : undefined),
+      }),
+      scrollToIndex: ({ index, viewOffset }) => {
+        const target = HEADER + index * ROW - viewOffset;
+        scrollCalls.push(target);
+        // Move partway on the first call, leaving the promise unsettled.
+        if (scrollCalls.length === 1) scroll = target - 40;
+        else scroll = target;
+        return unsettled.promise;
+      },
+      cancelScroll: () => undefined,
+    };
+    const jump = createNativeMessageJump({
+      getList: () => list,
+      getRows: () => data,
+      getGeometry: () => insets,
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+    });
+
+    jump.start("m10");
+    expect(scrollCalls).toHaveLength(1);
+
+    frames.runNextFrame();
+    expect(scrollCalls).toHaveLength(2);
+    expect(scroll).toBe(HEADER + 10 * ROW - 8);
+  });
+
+  it("ignores stale promise resolution or rejection after cancel or supersede", async () => {
+    const data = rows(20);
+    const frames = createFakeFrames();
+    const insets: NativeTimelineGeometry = {
+      headerHeight: HEADER,
+      topPadding: 0,
+      topClearance: 0,
+      bottomOverlayInset: 0,
+      bottomControlCover: 0,
+    };
+    const scroll = 0;
+    const scrollCalls: number[] = [];
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const list: NativeTimelineList = {
+      getState: () => ({
+        scroll,
+        scrollLength: VIEWPORT,
+        contentLength: HEADER + data.length * ROW,
+        positionAtIndex: (index) => (index < data.length ? index * ROW : undefined),
+      }),
+      scrollToIndex: ({ index, viewOffset }) => {
+        scrollCalls.push(HEADER + index * ROW - viewOffset);
+        return scrollCalls.length === 1 ? first.promise : second.promise;
+      },
+      cancelScroll: () => undefined,
+    };
+    const activeTransitions: boolean[] = [];
+    const jump = createNativeMessageJump({
+      getList: () => list,
+      getRows: () => data,
+      getGeometry: () => insets,
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+      onActiveChange: (active) => activeTransitions.push(active),
+    });
+
+    jump.start("m10");
+    jump.start("m12");
+    expect(activeTransitions).toEqual([true]);
+    expect(scrollCalls).toHaveLength(2);
+
+    first.reject(new Error("superseded"));
+    await first.promise.catch(() => undefined);
+
+    // Second jump must still wait on its own unsettled promise rather than re-aiming.
+    frames.runNextFrame();
+    expect(scrollCalls).toHaveLength(2);
+
+    jump.cancel();
+    expect(activeTransitions).toEqual([true, false]);
+    second.resolve();
+    await second.promise;
+    expect(frames.pendingCount()).toBe(0);
   });
 });
 

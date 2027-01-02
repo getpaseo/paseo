@@ -3,6 +3,11 @@ export interface PromptJumpSettleViewport {
   measureDistance(messageId: string): number | null;
   scrollTowardTarget(messageId: string, distance: number): void;
   /**
+   * True when an earlier scroll request has not moved the viewport yet, so this frame waits
+   * instead of replacing that request or spending the settle frame budget.
+   */
+  isScrollPending?(): boolean;
+  /**
    * True when the scroll cannot go further down, so a target still below it never arrives. Omitted
    * when the measured distance only counts what can still be scrolled.
    */
@@ -17,7 +22,7 @@ export interface PromptJumpSettleController {
   isActive(): boolean;
 }
 
-const POSITION_TOLERANCE_PX = 1;
+export const PROMPT_JUMP_POSITION_TOLERANCE_PX = 1;
 const REQUIRED_STABLE_FRAMES = 2;
 const FRAME_BUDGET = 24;
 export const PROMPT_JUMP_TOP_INSET_PX = 8;
@@ -26,6 +31,7 @@ export function createPromptJumpSettleController(input: {
   viewport: PromptJumpSettleViewport;
   requestFrame: (callback: () => void) => number;
   cancelFrame: (frameId: number) => void;
+  onActiveChange?: (active: boolean) => void;
 }): PromptJumpSettleController {
   let activeMessageId: string | null = null;
   let frameId: number | null = null;
@@ -33,7 +39,8 @@ export function createPromptJumpSettleController(input: {
   let stableFrames = 0;
   let unsubscribeFromUserIntent: (() => void) | null = null;
 
-  function finish(): void {
+  function reset(): boolean {
+    const wasActive = activeMessageId !== null;
     if (frameId !== null) input.cancelFrame(frameId);
     unsubscribeFromUserIntent?.();
     activeMessageId = null;
@@ -41,6 +48,11 @@ export function createPromptJumpSettleController(input: {
     sampledFrames = 0;
     stableFrames = 0;
     unsubscribeFromUserIntent = null;
+    return wasActive;
+  }
+
+  function finish(): void {
+    if (reset()) input.onActiveChange?.(false);
   }
 
   function scheduleNextFrame(): void {
@@ -52,10 +64,15 @@ export function createPromptJumpSettleController(input: {
     const messageId = activeMessageId;
     if (messageId === null) return;
 
+    if (input.viewport.isScrollPending?.()) {
+      scheduleNextFrame();
+      return;
+    }
+
     sampledFrames += 1;
     const distance = input.viewport.measureDistance(messageId);
     if (distance !== null) {
-      if (Math.abs(distance) <= POSITION_TOLERANCE_PX) {
+      if (Math.abs(distance) <= PROMPT_JUMP_POSITION_TOLERANCE_PX) {
         stableFrames += 1;
         if (stableFrames >= REQUIRED_STABLE_FRAMES) {
           finish();
@@ -65,7 +82,7 @@ export function createPromptJumpSettleController(input: {
         stableFrames = 0;
         input.viewport.scrollTowardTarget(messageId, distance);
         const remaining = input.viewport.measureDistance(messageId) ?? 0;
-        if (remaining > POSITION_TOLERANCE_PX && input.viewport.isAtScrollEnd?.()) {
+        if (remaining > PROMPT_JUMP_POSITION_TOLERANCE_PX && input.viewport.isAtScrollEnd?.()) {
           finish();
           return;
         }
@@ -81,9 +98,10 @@ export function createPromptJumpSettleController(input: {
 
   return {
     start(messageId) {
-      finish();
+      const wasActive = reset();
       activeMessageId = messageId;
       unsubscribeFromUserIntent = input.viewport.subscribeToUserIntent?.(finish) ?? null;
+      if (!wasActive) input.onActiveChange?.(true);
       scheduleNextFrame();
     },
     cancel: finish,

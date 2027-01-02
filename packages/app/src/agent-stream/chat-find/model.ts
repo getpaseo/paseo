@@ -39,11 +39,40 @@ function tagged<T>(failure: ChatFindFailure, operation: Promise<T>): Promise<T> 
   });
 }
 
+export interface PendingFindJumpTarget {
+  epoch: string;
+  seq: number;
+  role: Location["role"];
+}
+
+export function resolveFindTarget(
+  items: readonly StreamItem[],
+  target: PendingFindJumpTarget,
+  exact: boolean,
+): Target | null {
+  let before = 0;
+  for (const item of items) {
+    if (item.timelineCursor?.epoch !== target.epoch) continue;
+    const seq = item.timelineCursor.seq;
+    if (seq < target.seq) {
+      before = Math.max(before, seq);
+      continue;
+    }
+    const sameRole = item.kind === `${target.role}_message`;
+    if (sameRole && (!exact || seq === target.seq)) return { id: item.id, seq, before };
+    // A prompt is a hard boundary; never resolve an assistant hit in a later response.
+    if (item.kind === "user_message") return null;
+  }
+  return null;
+}
+
 interface Snapshot {
   open: boolean;
   query: string;
   phase: "idle" | "searching" | "loading" | "ready" | "error";
   selectedItemId: string | null;
+  /** Target being fetched before it lands in the loaded timeline. */
+  pendingJump: PendingFindJumpTarget | null;
   /** Position across the whole chat: the search scope, not the selected message. */
   occurrence: number;
   count: number;
@@ -67,6 +96,7 @@ export class ChatFindModel {
     query: "",
     phase: "idle",
     selectedItemId: null,
+    pendingJump: null,
     occurrence: 0,
     count: 0,
     failure: null,
@@ -111,7 +141,14 @@ export class ChatFindModel {
   };
   readonly close = () => {
     this.cancel();
-    this.publish({ open: false, phase: "idle", selectedItemId: null, count: 0, failure: null });
+    this.publish({
+      open: false,
+      phase: "idle",
+      selectedItemId: null,
+      pendingJump: null,
+      count: 0,
+      failure: null,
+    });
   };
   readonly setQuery = (query: string) => {
     this.cancel();
@@ -125,6 +162,7 @@ export class ChatFindModel {
       query,
       phase: query.trim() ? "searching" : "idle",
       selectedItemId: null,
+      pendingJump: null,
       occurrence: 0,
       count: 0,
       failure: null,
@@ -142,6 +180,7 @@ export class ChatFindModel {
     this.publish({
       phase: "error",
       selectedItemId: null,
+      pendingJump: null,
       // Every operation call site is tagged, so an untagged failure is a bug here
       // rather than a known outcome; `connection` is the least misleading thing to
       // say about one, and its copy already asks the reader to check and retry.
@@ -187,20 +226,12 @@ export class ChatFindModel {
     this.historyListeners.forEach((listener) => listener());
   }
   private target(location: Location, exact: boolean): Target | null {
-    let before = 0;
-    for (const item of this.items) {
-      if (item.timelineCursor?.epoch !== this.resultEpoch) continue;
-      const seq = item.timelineCursor.seq;
-      if (seq < location.seq) {
-        before = Math.max(before, seq);
-        continue;
-      }
-      const sameRole = item.kind === `${location.role}_message`;
-      if (sameRole && (!exact || seq === location.seq)) return { id: item.id, seq, before };
-      // A prompt is a hard boundary; never resolve an assistant hit in a later response.
-      if (item.kind === "user_message") return null;
-    }
-    return null;
+    if (this.resultEpoch === null) return null;
+    return resolveFindTarget(
+      this.items,
+      { epoch: this.resultEpoch, seq: location.seq, role: location.role },
+      exact,
+    );
   }
   private waitForTarget(location: Location, signal: AbortSignal): Promise<Target> {
     return new Promise((resolve, reject) => {
@@ -237,6 +268,7 @@ export class ChatFindModel {
         this.items.some((item) => item.id === cached.id && item.timelineCursor?.seq === cached.seq);
       let target = stillLoaded ? cached : this.target(location, true);
       if (!target) {
+        this.publish({ pendingJump: { epoch, seq: location.seq, role: location.role } });
         await tagged("connection", this.operations.load(epoch, location.seq));
         if (signal.aborted) return;
         target = await this.waitForTarget(location, signal);
@@ -261,14 +293,21 @@ export class ChatFindModel {
       if (signal.aborted) return;
       if (result.count) {
         this.current = index;
-        this.publish({ phase: "ready", ...this.position(location, result) });
+        this.publish({ phase: "ready", pendingJump: null, ...this.position(location, result) });
         return;
       }
       this.locations.splice(index, 1);
+      if (this.state.pendingJump !== null) this.publish({ pendingJump: null });
       if (direction === -1) index--;
     }
     this.operations.clear();
-    this.publish({ phase: "ready", selectedItemId: null, count: 0, occurrence: 0 });
+    this.publish({
+      phase: "ready",
+      selectedItemId: null,
+      pendingJump: null,
+      count: 0,
+      occurrence: 0,
+    });
   }
   private position(location: Location, revealed: { occurrence: number; count: number }) {
     this.inMessage = revealed;

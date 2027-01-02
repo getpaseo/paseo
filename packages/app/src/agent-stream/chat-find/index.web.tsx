@@ -4,7 +4,12 @@ import { findShortcutPlatform, isFindShortcut } from "@/pane-find";
 import { hasActiveOverlay } from "@/keyboard";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { StreamTopCoverProvider } from "@/agent-stream/top-overlay";
-import { ChatFindSelectionProvider, useChatFindSelectedMessageId } from "./selection";
+import {
+  ChatFindPendingJumpProvider,
+  ChatFindSelectionProvider,
+  useChatFindHasPendingJumpTarget,
+  useChatFindSelectedMessageId,
+} from "./selection";
 import { useChatFind } from "./use-chat-find";
 import { createFindViewport } from "./viewport.web";
 import type { ChatFindProps, ChatFindExpansionProps } from "./types";
@@ -20,7 +25,12 @@ const ROOT_STYLE = {
 } as const;
 let nextHighlightId = 0;
 
-export { ChatFindSelectionProvider, useChatFindSelectedMessageId };
+export {
+  ChatFindPendingJumpProvider,
+  ChatFindSelectionProvider,
+  useChatFindHasPendingJumpTarget,
+  useChatFindSelectedMessageId,
+};
 
 export function ChatFindExpansion({ messageId, children }: ChatFindExpansionProps) {
   return children(useChatFindSelectedMessageId() === messageId);
@@ -50,7 +60,7 @@ export function ChatFind({
       }),
     [highlightName],
   );
-  const { canOpen, open, selectedItemId, coverHeight, bar } = useChatFind(
+  const { canOpen, open, selectedItemId, hasPendingJumpTarget, coverHeight, bar } = useChatFind(
     { agentId, serverId, epoch, rewindSeq, items, viewportRef },
     viewport,
   );
@@ -72,7 +82,11 @@ export function ChatFind({
     <div ref={root} tabIndex={-1} style={ROOT_STYLE}>
       <style>{`::highlight(${highlightName}) { background-color: ${styles.highlight.backgroundColor}; color: ${styles.highlight.color}; }`}</style>
       <StreamTopCoverProvider value={coverHeight}>
-        <ChatFindSelectionProvider value={selectedItemId}>{children}</ChatFindSelectionProvider>
+        <ChatFindSelectionProvider value={selectedItemId}>
+          <ChatFindPendingJumpProvider value={hasPendingJumpTarget}>
+            {children}
+          </ChatFindPendingJumpProvider>
+        </ChatFindSelectionProvider>
       </StreamTopCoverProvider>
       {bar}
     </div>

@@ -490,4 +490,63 @@ describe("useChatOutline", () => {
     await act(async () => result.current.jumpToPrompt(2));
     expect(scrollToMessage).toHaveBeenCalledWith("live-prompt");
   });
+
+  it("reports hasPendingJumpTarget only on the commit where the fetched target is present and not yet scrolled", async () => {
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "prompt" }],
+    });
+    const fetch = deferred<void>();
+    runtime.fetchAgentTimeline.mockReturnValue(fetch.promise);
+    const seen: Array<{ hasTarget: boolean; scrolled: number }> = [];
+    const scrollToMessage = vi.fn();
+    const viewportRef = {
+      current: {
+        scrollToBottom: vi.fn(),
+        prepareForViewportChange: vi.fn(),
+        holdRow: vi.fn(),
+        collapseRow: vi.fn(),
+        scrollToMessage,
+      },
+    };
+    const fetchedPrompt = {
+      id: "fetched-prompt",
+      kind: "user_message" as const,
+      text: "prompt",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    };
+    const { result, rerender } = renderHook(
+      ({ tail }) => {
+        const outline = useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError: vi.fn(),
+        });
+        seen.push({
+          hasTarget: outline.hasPendingJumpTarget,
+          scrolled: scrollToMessage.mock.calls.length,
+        });
+        return outline;
+      },
+      { initialProps: { tail: [] as (typeof fetchedPrompt)[] } },
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    seen.length = 0;
+
+    act(() => result.current.jumpToPrompt(1));
+    expect(result.current.hasPendingJumpTarget).toBe(false);
+
+    rerender({ tail: [fetchedPrompt] });
+    expect(seen.some((entry) => entry.hasTarget && entry.scrolled === 0)).toBe(true);
+    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledWith("fetched-prompt"));
+    expect(result.current.hasPendingJumpTarget).toBe(false);
+    await act(async () => fetch.resolve());
+  });
 });

@@ -1438,6 +1438,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       contentMaxWidth,
                       bottomOverlayInset,
                       bottomControlCover: scrollToBottomOffset + SCROLL_TO_BOTTOM_BUTTON_SIZE,
+                      hasPendingJumpTarget: chatOutline.hasPendingJumpTarget,
                     })}
                   </UserMessageExpansionContext.Provider>
                 </ToolCallExpansionContext.Provider>
