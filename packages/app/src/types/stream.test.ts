@@ -512,7 +512,7 @@ function todoTimeline(
 }
 
 function compactionTimeline(
-  status: "loading" | "completed",
+  status: "loading" | "completed" | "cancelled",
   trigger?: "auto" | "manual",
 ): AgentStreamEventPayload {
   return {
@@ -1617,6 +1617,47 @@ describe("stream reducer canonical tool calls", () => {
       state.some((item) => item.kind === "compaction" && item.status === "loading"),
       false,
     );
+  });
+
+  it("removes the loading compaction when a cancelled compaction arrives", () => {
+    const state = hydrateStreamState([
+      {
+        event: compactionTimeline("loading", "auto"),
+        timestamp: new Date("2025-01-01T10:50:00Z"),
+      },
+      {
+        event: compactionTimeline("cancelled", "auto"),
+        timestamp: new Date("2025-01-01T10:50:01Z"),
+      },
+    ]);
+
+    assert.strictEqual(
+      state.some((item) => item.kind === "compaction"),
+      false,
+    );
+  });
+
+  it("ignores a cancelled compaction with no matching loading row", () => {
+    const state = hydrateStreamState([
+      {
+        event: {
+          type: "timeline",
+          provider: "pi",
+          item: { type: "assistant_message", text: "still here" },
+        },
+        timestamp: new Date("2025-01-01T10:50:00Z"),
+      },
+      {
+        event: compactionTimeline("cancelled", "auto"),
+        timestamp: new Date("2025-01-01T10:50:01Z"),
+      },
+    ]);
+
+    assert.strictEqual(
+      state.some((item) => item.kind === "compaction"),
+      false,
+    );
+    assert.strictEqual(state.length, 1);
   });
 
   it("renders Claude TodoWrite as todo_list and suppresses tool call badge", () => {

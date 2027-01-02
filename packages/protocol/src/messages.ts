@@ -1009,7 +1009,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
   }),
   z.object({
     type: z.literal("compaction"),
-    status: z.enum(["loading", "completed"]),
+    status: z.enum(["loading", "completed", "cancelled"]),
     trigger: z.enum(["auto", "manual"]).optional(),
     preTokens: z.number().optional(),
   }),
@@ -9969,6 +9969,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.backgroundAgents]: z.boolean().optional(),
       [CLIENT_CAPS.projectlessWorkspaces]: z.boolean().optional(),
       [CLIENT_CAPS.workspaceArchiveWarnings]: z.boolean().optional(),
+      [CLIENT_CAPS.timelineCompactionCancelled]: z.boolean().optional(),
       [CLIENT_CAPS.browserHost]: BrowserAutomationHostCapabilitySchema.optional(),
       // COMPAT(frameCodecs): added in v0.20.0, keep optional while older clients omit frame codecs.
       [CLIENT_CAPS.frameCodecs]: z.array(z.string().min(1)).optional(),

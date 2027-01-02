@@ -674,7 +674,11 @@ function dropRepeatedCompactionStarts(lanes: TimelineLanes, epoch: string): Time
   const joinedStarts = new Set<number>();
   for (const item of [...lanes.tail, ...lanes.head]) {
     const position = positionInEpoch(item, epoch);
-    if (item.kind === "compaction" && item.status === "completed" && position) {
+    if (
+      item.kind === "compaction" &&
+      (item.status === "completed" || item.status === "cancelled") &&
+      position
+    ) {
       joinedStarts.add(position.anchorSeq);
     }
   }
@@ -720,7 +724,11 @@ export function reconcileSplitCompactions(
   let joined = false;
   for (let index = 0; index < rows.length; index += 1) {
     const completion = rows[index];
-    if (completion.kind !== "compaction" || completion.status !== "completed") continue;
+    if (
+      completion.kind !== "compaction" ||
+      (completion.status !== "completed" && completion.status !== "cancelled")
+    )
+      continue;
     const position = positionInEpoch(completion, loaded.epoch);
     if (!position || position.anchorSeq !== position.seq) continue;
     const startIndex = findMatchingLoadingCompactionIndex(rows, {
@@ -728,9 +736,23 @@ export function reconcileSplitCompactions(
       end: index,
     });
     const start = rows[startIndex];
-    if (start?.kind !== "compaction" || !isLoadedTogether(start, position, loaded)) continue;
+    if (
+      start?.kind !== "compaction" ||
+      start.status !== "loading" ||
+      !isLoadedTogether(start, position, loaded)
+    )
+      continue;
 
-    rows[startIndex] = completeCompaction(start, completion);
+    rows[startIndex] =
+      completion.status === "cancelled"
+        ? {
+            ...start,
+            ...advanceTimelinePosition(start.timelineCursor, completion.timelineCursor),
+            status: "cancelled",
+            trigger: completion.trigger ?? start.trigger,
+            preTokens: undefined,
+          }
+        : completeCompaction(start, completion);
     rows.splice(index, 1);
     if (index < tailLength) tailLength -= 1;
     index -= 1;
@@ -787,13 +809,19 @@ function mergeRetainedLifecycleItem(
     };
     return next;
   }
-  if (retained.kind === "compaction" && retained.status === "completed") {
+  if (
+    retained.kind === "compaction" &&
+    (retained.status === "completed" || retained.status === "cancelled")
+  ) {
     // Retained rows ahead of the completion, such as a new prompt, bound the search too.
     const rows = [...tail, ...retainedHead.slice(0, headIndex)];
     const tailIndex = findMatchingLoadingCompactionIndex(rows, { turnId: retained.turnId });
     const existing = tail[tailIndex];
     if (existing?.kind !== "compaction") {
       return null;
+    }
+    if (retained.status === "cancelled") {
+      return tail.filter((_, index) => index !== tailIndex);
     }
     const next = [...tail];
     next[tailIndex] = completeCompaction(existing, retained);
@@ -1230,7 +1258,7 @@ export interface CompactionItem {
   timelineCursor?: TimelinePosition;
   turnId?: string;
   timestamp: Date;
-  status: "loading" | "completed";
+  status: "loading" | "completed" | "cancelled";
   trigger?: "auto" | "manual";
   preTokens?: number;
 }
@@ -2101,7 +2129,40 @@ function reduceTimelineCompaction(
   timelineCursor?: TimelinePosition,
   turnId?: string,
   contiguousFromSeq?: number,
+  source: StreamUpdateSource = "live",
 ): StreamItem[] {
+  if (item.status === "cancelled") {
+    const loadingIdx = findMatchingLoadingCompactionIndex(state, { turnId, contiguousFromSeq });
+    const existing = state[loadingIdx];
+    if (existing?.kind === "compaction") {
+      if (source === "canonical") {
+        // A page row keeps the deletion: replace the loading start with a hidden tombstone so
+        // page reconciliation can carry the cancellation onto the mounted row.
+        const joined: CompactionItem = {
+          ...existing,
+          ...advanceTimelinePosition(existing.timelineCursor, timelineCursor),
+          status: "cancelled",
+          trigger: item.trigger ?? existing.trigger,
+          preTokens: undefined,
+        };
+        return [...state.slice(0, loadingIdx), joined, ...state.slice(loadingIdx + 1)];
+      }
+      return [...state.slice(0, loadingIdx), ...state.slice(loadingIdx + 1)];
+    }
+    // A page can carry the cancellation without its loading start (or the start can live on
+    // another page). Keep a positional tombstone so page reconciliation can clear that start;
+    // layout hides cancelled rows and they never survive once paired.
+    if (!timelineCursor) return state;
+    const tombstone: CompactionItem = {
+      kind: "compaction",
+      id: createUniqueTimelineId(state, "compaction", "cancelled", timestamp),
+      timelineCursor,
+      timestamp,
+      status: "cancelled",
+      trigger: item.trigger,
+    };
+    return [...state, tombstone];
+  }
   if (item.status === "completed") {
     const loadingIdx = findMatchingLoadingCompactionIndex(state, { turnId, contiguousFromSeq });
     const existing = state[loadingIdx];
@@ -2275,6 +2336,7 @@ function reduceTimelineEvent(
         timelineCursor,
         event.turnId,
         contiguousFromSeq,
+        options.source ?? "live",
       );
     case "provider_switch":
       return reduceTimelineProviderSwitch(state, item, timestamp, timelineCursor);

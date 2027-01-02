@@ -167,6 +167,8 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.backgroundAgents]: true,
   [CLIENT_CAPS.explicitEventSubscriptions]: true,
   [CLIENT_CAPS.workspaceWaitingStatus]: true,
+  // COMPAT(timelineCompactionCancelled): added in v0.23.0, remove after 2027-06-30.
+  [CLIENT_CAPS.timelineCompactionCancelled]: true,
   // A client sends the password it was given on every connection.
   [CLIENT_CAPS.keepsHostPassword]: true,
   // COMPAT(projectlessWorkspaces): opt-in per consumer, since a workspace may then have no project.

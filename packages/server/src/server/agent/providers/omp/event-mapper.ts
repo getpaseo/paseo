@@ -232,14 +232,17 @@ function mapAutoCompactionEndEvent(event: unknown): OmpRuntimeEventMapping {
     return { handled: true, item: null, logReason: "malformed_omp_auto_compaction_end" };
   }
   const preTokens = readCompactionPreTokens(parsed.data.result);
-  // Wire compaction items only support loading/completed, so every end event clears loading.
+  // A skipped or aborted attempt (or an end with no result) still clears the
+  // loading row, but with a cancelled outcome so no completed divider renders.
+  const cancelled =
+    parsed.data.skipped === true || parsed.data.aborted || parsed.data.result === undefined;
   return {
     handled: true,
     item: {
       type: "compaction",
-      status: "completed",
+      status: cancelled ? "cancelled" : "completed",
       trigger: "auto",
-      ...(preTokens !== undefined ? { preTokens } : {}),
+      ...(!cancelled && preTokens !== undefined ? { preTokens } : {}),
     },
   };
 }

@@ -159,7 +159,7 @@ type StoredTimelineItem = StoredTimelineItemBase &
       }
     | {
         kind: "compaction";
-        status: "loading" | "completed";
+        status: "loading" | "completed" | "cancelled";
         trigger?: "auto" | "manual";
         preTokens?: number;
       }
@@ -335,7 +335,8 @@ const TIMELINE_ITEM_CHECKS: Record<
     typeof item.message === "string" &&
     (item.sourceType === "error" || item.sourceType === "notification") &&
     (item.level === "info" || item.level === "warning" || item.level === "error"),
-  compaction: (item) => item.status === "loading" || item.status === "completed",
+  compaction: (item) =>
+    item.status === "loading" || item.status === "completed" || item.status === "cancelled",
   provider_switch: (item) =>
     typeof item.fromProvider === "string" &&
     typeof item.toProvider === "string" &&

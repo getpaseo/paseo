@@ -228,10 +228,37 @@ describe("OMP runtime event mapper", () => {
       handled: true,
       item: {
         type: "compaction",
-        status: "completed",
+        status: "cancelled",
         trigger: "auto",
       },
     });
+  });
+
+  test("marks skipped, aborted, and resultless auto compaction ends as cancelled", () => {
+    for (const end of [
+      { type: "auto_compaction_end", aborted: false, willRetry: false, skipped: true },
+      {
+        type: "auto_compaction_end",
+        aborted: true,
+        willRetry: false,
+        result: {
+          summary: "trimmed",
+          firstKeptEntryId: "entry-1",
+          tokensBefore: 123,
+        },
+      },
+      { type: "auto_compaction_end", aborted: false, willRetry: false },
+      { type: "auto_compaction_end", aborted: false, willRetry: false, errorMessage: "failed" },
+    ]) {
+      expect(mapOmpRuntimeEventToTimelineItem(end)).toEqual({
+        handled: true,
+        item: {
+          type: "compaction",
+          status: "cancelled",
+          trigger: "auto",
+        },
+      });
+    }
   });
 
   test("leaves unknown events unhandled", () => {

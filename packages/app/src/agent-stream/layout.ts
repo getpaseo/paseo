@@ -359,19 +359,36 @@ function liveBoundaryKey(item: StreamItem | null): string {
   return JSON.stringify([item.id, item.kind, item.turnId, cursor?.epoch, cursor?.anchorSeq]);
 }
 
+// A cancelled compaction row is a positional tombstone kept for page reconciliation; it never shows.
+const visibleStreamItemsCache = new WeakMap<StreamItem[], StreamItem[]>();
+function withoutCancelledCompactions(items: StreamItem[]): StreamItem[] {
+  if (!items.some((item) => item.kind === "compaction" && item.status === "cancelled")) {
+    return items;
+  }
+  const cached = visibleStreamItemsCache.get(items);
+  if (cached) return cached;
+  const filtered = items.filter(
+    (item) => !(item.kind === "compaction" && item.status === "cancelled"),
+  );
+  visibleStreamItemsCache.set(items, filtered);
+  return filtered;
+}
+
 export function layoutStream(input: StreamLayoutInput): StreamLayout {
+  const historyItems = withoutCancelledCompactions(input.history);
+  const liveHeadItems = withoutCancelledCompactions(input.liveHead);
   const auxiliaryTurnFooter = resolveAuxiliaryTurnFooter(input);
   const hasAuxiliaryFooter = input.isTurnActive || auxiliaryTurnFooter !== null;
-  const historyBoundaryIndex = input.strategy.getHistoryLiveBoundaryIndex(input.history);
-  const liveHeadBoundaryIndex = input.strategy.getLiveHeadHistoryBoundaryIndex(input.liveHead);
+  const historyBoundaryIndex = input.strategy.getHistoryLiveBoundaryIndex(historyItems);
+  const liveHeadBoundaryIndex = input.strategy.getLiveHeadHistoryBoundaryIndex(liveHeadItems);
   const historyBoundaryItem =
-    historyBoundaryIndex === null ? null : (input.history[historyBoundaryIndex] ?? null);
+    historyBoundaryIndex === null ? null : (historyItems[historyBoundaryIndex] ?? null);
   const liveHeadBoundaryItem =
-    liveHeadBoundaryIndex === null ? null : (input.liveHead[liveHeadBoundaryIndex] ?? null);
+    liveHeadBoundaryIndex === null ? null : (liveHeadItems[liveHeadBoundaryIndex] ?? null);
   const frameOrder = input.strategy.getFrameChildOrder();
 
   let history: StreamLayoutItem[];
-  if (input.history.length > 0) {
+  if (historyItems.length > 0) {
     // The cache key encodes every input that can change history layout. The boundary turn ID
     // is membership, so changing it must not reuse a layout from the adjacent turn.
     const historyCacheKey = [
@@ -381,10 +398,10 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
       auxiliaryTurnFooter?.itemId ?? "null",
       hasAuxiliaryFooter ? "footer" : "no-footer",
     ].join(":");
-    let byKey = historyLayoutCache.get(input.history);
+    let byKey = historyLayoutCache.get(historyItems);
     if (!byKey) {
       byKey = new Map();
-      historyLayoutCache.set(input.history, byKey);
+      historyLayoutCache.set(historyItems, byKey);
     }
     const cached = byKey.get(historyCacheKey);
     if (cached) {
@@ -392,7 +409,7 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
     } else {
       history = layoutSegment({
         strategy: input.strategy,
-        items: input.history,
+        items: historyItems,
         timingByItemId: input.timingByItemId,
         auxiliaryTurnFooter,
         hasAuxiliaryFooter,
@@ -412,7 +429,7 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
 
   const liveHead = layoutSegment({
     strategy: input.strategy,
-    items: input.liveHead,
+    items: liveHeadItems,
     timingByItemId: input.timingByItemId,
     auxiliaryTurnFooter,
     hasAuxiliaryFooter,
@@ -420,7 +437,7 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
     boundaryIndex: liveHeadBoundaryIndex,
     boundaryAboveItem: historyBoundaryItem,
     boundaryBelowItem: null,
-    boundaryAboveItems: input.history,
+    boundaryAboveItems: historyItems,
     boundaryAboveIndex: historyBoundaryIndex,
     phase: input.isTurnActive ? "streaming" : "complete",
   });

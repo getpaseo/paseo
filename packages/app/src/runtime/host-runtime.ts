@@ -852,6 +852,9 @@ function createDefaultDeps(
     [CLIENT_CAPS.workspaceArchiveWarnings]: true,
     // The app filters archivedAt in provider-store selectors and hydrates archived tabs from timeline.get.
     [CLIENT_CAPS.providerSubagentArchive]: true,
+    // COMPAT(timelineCompactionCancelled): added in v0.23.0, remove after 2027-06-30.
+    // The app clears the loading marker for a cancelled compaction instead of showing a divider.
+    [CLIENT_CAPS.timelineCompactionCancelled]: true,
     ...(browserHostRegistration ? { [CLIENT_CAPS.browserHost]: browserHostRegistration } : {}),
   };
 
