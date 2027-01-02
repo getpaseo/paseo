@@ -13,6 +13,14 @@ import {
   repoRoot,
 } from "./published-package-deps.mjs";
 
+test("the published server pins the Linux x64 Sherpa addon to its wrapper version", () => {
+  const server = getWorkspaceManifests(repoRoot).get("@getpaseo/server");
+  assert.ok(server);
+  const wrapperVersion = server.manifest.dependencies["sherpa-onnx-node"];
+  assert.match(wrapperVersion, /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/);
+  assert.equal(server.manifest.optionalDependencies?.["sherpa-onnx-linux-x64"], wrapperVersion);
+});
+
 test("all published @getpaseo/* packages declare every runtime dependency and valid exports", () => {
   const workspaces = getWorkspaceManifests(repoRoot);
   const packages = PUBLISH_WORKSPACES.map((pkgName) => {
