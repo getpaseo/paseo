@@ -1,4 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { isNative } from "@/constants/platform";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { useScreenShortestSide } from "@/hooks/use-screen-shortest-side";
 import { StyleSheet, View } from "react-native";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { RetainedPanel } from "@/components/retained-panel";
@@ -16,6 +19,7 @@ import {
   reconcileRetainedWorkspaceSelections,
   type RetainedWorkspaceSelection,
   resolveWorkspaceDeckEntries,
+  resolveWorkspaceDeckRetentionLimit,
   shouldKeepWorkspaceDeckEntryMounted,
 } from "@/screens/workspace/workspace-deck-retention";
 import {
@@ -40,7 +44,10 @@ function HostWorkspaceRouteContent() {
   // phone, where the sidebar only demands while its panel is active. Without demand the deck
   // waits on workspace hydration that never starts.
   useDirectoryDemand(activeWorkspace?.serverId);
-  const [deckSlots] = useState(resolveWorkspaceDeckSlots);
+  const shortestSide = useScreenShortestSide();
+  const isCompact = useIsCompactFormFactor();
+  const limit = resolveWorkspaceDeckRetentionLimit({ isNative, isCompact, shortestSide });
+  const deckSlots = useMemo(() => resolveWorkspaceDeckSlots(limit), [limit]);
   const deckWorkspace = useDeckWorkspace(activeWorkspace);
 
   return (
