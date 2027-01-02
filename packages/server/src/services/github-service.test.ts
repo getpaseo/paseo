@@ -2459,8 +2459,75 @@ describe("ForgeService", () => {
     service.dispose?.();
   });
 
-  it("recovers healthy aliases from a partially failed batch response", async () => {
+  function createWorkspacePollBatchFixture(input: {
+    steps: Parameters<typeof createScriptedRunner>[0];
+    slugs: Record<string, string>;
+    targets: Array<{ cwd: string; headRef: string; headSha?: string }>;
+    ttlMs?: number;
+  }) {
     let now = 0;
+    const runner = createScriptedRunner(input.steps);
+    const service = createGitHubService({
+      ttlMs: input.ttlMs ?? 0,
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async (cwd) => input.slugs[cwd] ?? null,
+      now: () => now,
+    });
+    const results = input.targets.map((target) => {
+      const statuses: Array<CurrentPullRequestStatus | null> = [];
+      const errors: unknown[] = [];
+      let resolveSettled: (() => void) | null = null;
+      const onSettled = () => {
+        const resolve = resolveSettled;
+        resolveSettled = null;
+        resolve?.();
+      };
+      const subscription = service.retainCurrentPullRequestStatusPoll?.({
+        cwd: target.cwd,
+        headRef: target.headRef,
+        headSha: target.headSha,
+        onStatus: (status) => {
+          statuses.push(status);
+          onSettled();
+        },
+        onError: (error) => {
+          errors.push(error);
+          onSettled();
+        },
+      });
+      return {
+        statuses,
+        errors,
+        subscription,
+        waitForNext(): Promise<void> {
+          return new Promise<void>((resolve) => {
+            resolveSettled = resolve;
+          });
+        },
+      };
+    });
+
+    return {
+      runner,
+      results,
+      async runBatch(advanceMs = 0): Promise<void> {
+        const nextEvents = results.map((result) => result.waitForNext());
+        now += advanceMs;
+        await vi.advanceTimersByTimeAsync(advanceMs);
+        await Promise.all(nextEvents);
+      },
+      dispose(): void {
+        for (const result of results) {
+          result.subscription?.unsubscribe();
+        }
+        service.dispose?.();
+      },
+    };
+  }
+
+  it("polls a repository missing from a credentialed batch from its own checkout", async () => {
     const partialBody = batchPollStatusJson({
       t0: batchPollRepositoryJson([
         batchPollPrNodeJson({
@@ -2472,56 +2539,361 @@ describe("ForgeService", () => {
       ]),
       t1: null,
     });
-    const runner = createScriptedRunner([
+    const fixture = createWorkspacePollBatchFixture({
+      steps: [
+        {
+          error: Object.assign(new Error("gh exited 1"), {
+            code: 1,
+            stdout: partialBody,
+            stderr: "GraphQL: Could not resolve to a Repository with the name 'other/repo'.",
+          }),
+        },
+        batchPollStatusJson({
+          t0: batchPollChecksAliasJson([
+            { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+          ]),
+        }),
+        currentPullRequestJson({
+          number: 77,
+          url: "https://github.com/other/repo/pull/77",
+          headRefName: "feat-b",
+          headRefOid: "oid-b",
+          state: "OPEN",
+          mergedAt: null,
+        }),
+        currentPullRequestGithubFactsJson(),
+      ],
+      slugs: { "/ws-a": "acme/widgets", "/ws-b": "other/repo" },
+      targets: [
+        { cwd: "/ws-a", headRef: "feat-a", headSha: "oid-a" },
+        { cwd: "/ws-b", headRef: "feat-b", headSha: "oid-b" },
+      ],
+    });
+    try {
+      await fixture.runBatch();
+
+      const [resultA, resultB] = fixture.results;
+      const errors = [...(resultA?.errors ?? []), ...(resultB?.errors ?? [])];
+      expect(
+        errors.map((error) => (error instanceof GitHubCommandError ? error.stderr : String(error))),
+      ).toEqual([]);
+      expect(resultA?.statuses).toEqual([
+        expect.objectContaining({ number: 41, state: "merged", checksStatus: "success" }),
+      ]);
+      expect(resultB?.statuses).toEqual([
+        expect.objectContaining({
+          number: 77,
+          state: "open",
+          url: "https://github.com/other/repo/pull/77",
+        }),
+      ]);
+      expect(fixture.runner.calls[0]?.cwd).toBe("/ws-a");
+      expect(fixture.runner.calls[0]?.args[3]).toContain(
+        'repository(owner: "other", name: "repo")',
+      );
+      expect(currentPullRequestStatusCalls(fixture.runner.calls)).toEqual([
+        expect.objectContaining({ cwd: "/ws-b" }),
+      ]);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it("does not re-poll a null repository alias when the batch already ran in that checkout", async () => {
+    const fixture = createWorkspacePollBatchFixture({
+      steps: [
+        {
+          error: Object.assign(new Error("gh exited 1"), {
+            code: 1,
+            stdout: batchPollStatusJson({ t0: null }),
+            stderr: "GraphQL: Could not resolve to a Repository with the name 'acme/deleted'.",
+          }),
+        },
+      ],
+      slugs: { "/ws-a": "acme/deleted" },
+      targets: [{ cwd: "/ws-a", headRef: "feat-a" }],
+    });
+    try {
+      await fixture.runBatch();
+
+      expect(fixture.runner.calls).toHaveLength(1);
+      expect(currentPullRequestStatusCalls(fixture.runner.calls)).toHaveLength(0);
+      expect(fixture.results[0]?.errors).toHaveLength(1);
+      expect(fixture.results[0]?.errors[0]).toBeInstanceOf(GitHubCommandError);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it("does not fan out individual polls on missing alias keys or global GraphQL errors", async () => {
+    for (const batchStep of [
+      batchPollStatusJson({}),
       {
         error: Object.assign(new Error("gh exited 1"), {
           code: 1,
-          stdout: partialBody,
-          stderr: "GraphQL: Could not resolve to a Repository",
+          stdout: JSON.stringify({
+            data: { t0: null, t1: null },
+            errors: [{ message: "Something went wrong while executing your query." }],
+          }),
+          stderr: "GraphQL: Something went wrong while executing your query.",
         }),
       },
-      batchPollStatusJson({
-        t0: batchPollChecksAliasJson([
-          { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
-        ]),
-      }),
-    ]);
-    const slugs: Record<string, string> = { "/ws-a": "acme/widgets", "/ws-b": "acme/missing" };
-    const service = createGitHubService({
-      ttlMs: 0,
-      runner: runner.runner,
-      resolveGhPath: async () => "/usr/bin/gh",
-      resolveRepoHost: async () => null,
-      resolveRepoSlug: async (cwd) => slugs[cwd] ?? null,
-      now: () => now,
-    });
-    const statuses: Array<CurrentPullRequestStatus | null> = [];
-    const errors: unknown[] = [];
+      {
+        error: Object.assign(new Error("gh exited 1"), {
+          code: 1,
+          stdout: JSON.stringify({
+            data: { t0: null, t1: null },
+            errors: [{ path: [{}], message: "Malformed error path." }],
+          }),
+          stderr: "GraphQL: Malformed error path.",
+        }),
+      },
+    ]) {
+      const fixture = createWorkspacePollBatchFixture({
+        steps: [batchStep],
+        slugs: { "/ws-a": "acme/widgets", "/ws-b": "other/repo" },
+        targets: [
+          { cwd: "/ws-a", headRef: "feat-a" },
+          { cwd: "/ws-b", headRef: "feat-b" },
+        ],
+      });
+      try {
+        await fixture.runBatch();
 
-    const subscriptionA = service.retainCurrentPullRequestStatusPoll?.({
-      cwd: "/ws-a",
-      headRef: "feat-a",
-      headSha: "oid-a",
-      onStatus: (status) => statuses.push(status),
-    });
-    const subscriptionB = service.retainCurrentPullRequestStatusPoll?.({
-      cwd: "/ws-b",
-      headRef: "feat-b",
-      onError: (error) => errors.push(error),
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    await flushMicrotasks();
+        expect(fixture.runner.calls).toHaveLength(1);
+        expect(currentPullRequestStatusCalls(fixture.runner.calls)).toHaveLength(0);
+        expect(fixture.results[0]?.errors).toHaveLength(1);
+        expect(fixture.results[1]?.errors).toHaveLength(1);
+      } finally {
+        fixture.dispose();
+      }
+    }
+  });
 
-    expect(runner.calls).toHaveLength(2);
-    expect(statuses).toEqual([
-      expect.objectContaining({ number: 41, state: "merged", checksStatus: "success" }),
-    ]);
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toBeInstanceOf(GitHubCommandError);
+  it("keeps batched PR checks on the status batch checkout when the first entry has no PR", async () => {
+    const fixture = createWorkspacePollBatchFixture({
+      steps: [
+        batchPollStatusJson({
+          t0: batchPollRepositoryJson([]),
+          t1: batchPollRepositoryJson([
+            batchPollPrNodeJson({
+              number: 10,
+              url: "https://github.com/org-b/repo/pull/10",
+              state: "OPEN",
+              mergedAt: null,
+              headRefName: "feat-b",
+              headRefOid: "oid-b",
+              headRepositoryOwner: { login: "org-b" },
+            }),
+          ]),
+          t2: batchPollRepositoryJson([
+            batchPollPrNodeJson({
+              number: 20,
+              url: "https://github.com/org-a/repo/pull/20",
+              state: "OPEN",
+              mergedAt: null,
+              headRefName: "feat-c",
+              headRefOid: "oid-c",
+              headRepositoryOwner: { login: "org-a" },
+            }),
+          ]),
+        }),
+        batchPollStatusJson({
+          t0: batchPollChecksAliasJson([
+            { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+          ]),
+          t1: batchPollChecksAliasJson([
+            { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+          ]),
+        }),
+      ],
+      slugs: {
+        "/ws-a": "org-a/root",
+        "/ws-b": "org-b/repo",
+        "/ws-c": "org-a/repo",
+      },
+      targets: [
+        { cwd: "/ws-a", headRef: "main" },
+        { cwd: "/ws-b", headRef: "feat-b", headSha: "oid-b" },
+        { cwd: "/ws-c", headRef: "feat-c", headSha: "oid-c" },
+      ],
+    });
+    try {
+      await fixture.runBatch();
 
-    subscriptionA?.unsubscribe();
-    subscriptionB?.unsubscribe();
-    service.dispose?.();
+      expect(fixture.runner.calls).toHaveLength(2);
+      expect(fixture.runner.calls[0]?.cwd).toBe("/ws-a");
+      expect(fixture.runner.calls[1]?.cwd).toBe("/ws-a");
+      expect(fixture.results[1]?.statuses).toEqual([
+        expect.objectContaining({ number: 10, state: "open", checksStatus: "success" }),
+      ]);
+      expect(fixture.results[2]?.statuses).toEqual([
+        expect.objectContaining({ number: 20, state: "open", checksStatus: "success" }),
+      ]);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it("re-polls an omitted repository on fast cadence even while its prior response cache TTL is warm", async () => {
+    const firstPartialBody = batchPollStatusJson({
+      t0: batchPollRepositoryJson([
+        batchPollPrNodeJson({
+          number: 41,
+          url: "https://github.com/acme/widgets/pull/41",
+          state: "OPEN",
+          mergedAt: null,
+          headRefName: "feat-a",
+          headRefOid: "oid-a",
+        }),
+      ]),
+      t1: null,
+    });
+    const secondPartialBody = batchPollStatusJson({
+      t0: batchPollRepositoryJson([
+        batchPollPrNodeJson({
+          number: 41,
+          url: "https://github.com/acme/widgets/pull/41",
+          state: "MERGED",
+          headRefName: "feat-a",
+          headRefOid: "oid-a",
+        }),
+      ]),
+      t1: null,
+    });
+    const fixture = createWorkspacePollBatchFixture({
+      ttlMs: 30_000,
+      steps: [
+        {
+          error: Object.assign(new Error("gh exited 1"), {
+            code: 1,
+            stdout: firstPartialBody,
+            stderr: "GraphQL: Could not resolve to a Repository with the name 'other/repo'.",
+          }),
+        },
+        batchPollStatusJson({
+          t0: batchPollChecksAliasJson([
+            { __typename: "StatusContext", context: "ci", state: "PENDING" },
+          ]),
+        }),
+        currentPullRequestJson({
+          number: 77,
+          url: "https://github.com/other/repo/pull/77",
+          headRefName: "feat-b",
+          headRefOid: "oid-b",
+          state: "OPEN",
+          mergedAt: null,
+          statusCheckRollup: [{ __typename: "StatusContext", context: "ci", state: "PENDING" }],
+        }),
+        currentPullRequestGithubFactsJson(),
+        {
+          error: Object.assign(new Error("gh exited 1"), {
+            code: 1,
+            stdout: secondPartialBody,
+            stderr: "GraphQL: Could not resolve to a Repository with the name 'other/repo'.",
+          }),
+        },
+        batchPollStatusJson({
+          t0: batchPollChecksAliasJson([
+            { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+          ]),
+        }),
+        currentPullRequestJson({
+          number: 77,
+          url: "https://github.com/other/repo/pull/77",
+          headRefName: "feat-b",
+          headRefOid: "oid-b",
+          state: "MERGED",
+          statusCheckRollup: [{ __typename: "StatusContext", context: "ci", state: "SUCCESS" }],
+        }),
+        currentPullRequestGithubFactsJson(),
+      ],
+      slugs: { "/ws-a": "acme/widgets", "/ws-b": "other/repo" },
+      targets: [
+        { cwd: "/ws-a", headRef: "feat-a", headSha: "oid-a" },
+        { cwd: "/ws-b", headRef: "feat-b", headSha: "oid-b" },
+      ],
+    });
+    try {
+      await fixture.runBatch(0);
+      await fixture.runBatch(EXPECTED_GITHUB_FAST_POLL_MS);
+
+      expect(fixture.results[0]?.statuses.map((status) => status?.state)).toEqual([
+        "open",
+        "merged",
+      ]);
+      expect(fixture.results[1]?.statuses.map((status) => status?.state)).toEqual([
+        "open",
+        "merged",
+      ]);
+      expect(currentPullRequestStatusCalls(fixture.runner.calls)).toEqual([
+        expect.objectContaining({ cwd: "/ws-b" }),
+        expect.objectContaining({ cwd: "/ws-b" }),
+      ]);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it("recovers healthy aliases from a partially failed batch response", async () => {
+    const partialBody = batchPollStatusJson({
+      t0: batchPollRepositoryJson([
+        batchPollPrNodeJson({
+          number: 41,
+          url: "https://github.com/acme/widgets/pull/41",
+          headRefName: "feat-a",
+          headRefOid: "oid-a",
+        }),
+      ]),
+      t1: null,
+    });
+    const fixture = createWorkspacePollBatchFixture({
+      steps: [
+        {
+          error: Object.assign(new Error("gh exited 1"), {
+            code: 1,
+            stdout: partialBody,
+            stderr: "GraphQL: Could not resolve to a Repository",
+          }),
+        },
+        batchPollStatusJson({
+          t0: batchPollChecksAliasJson([
+            { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+          ]),
+        }),
+        {
+          error: new GitHubCommandError({
+            args: ["pr", "view", "--json", CURRENT_PR_STATUS_FIELDS],
+            cwd: "/ws-b",
+            exitCode: 1,
+            stderr: "GraphQL: Could not resolve to a Repository with the name 'acme/missing'.",
+          }),
+        },
+      ],
+      slugs: { "/ws-a": "acme/widgets", "/ws-b": "acme/missing" },
+      targets: [
+        { cwd: "/ws-a", headRef: "feat-a", headSha: "oid-a" },
+        { cwd: "/ws-b", headRef: "feat-b" },
+      ],
+    });
+    try {
+      await fixture.runBatch();
+
+      expect(fixture.runner.calls).toHaveLength(3);
+      expect(fixture.runner.calls[2]).toEqual(
+        expect.objectContaining({
+          cwd: "/ws-b",
+          args: expect.arrayContaining(["pr", "view"]),
+        }),
+      );
+      expect(fixture.results[0]?.statuses).toEqual([
+        expect.objectContaining({ number: 41, state: "merged", checksStatus: "success" }),
+      ]);
+      expect(fixture.results[1]?.errors).toHaveLength(1);
+      expect(fixture.results[1]?.errors[0]).toBeInstanceOf(GitHubCommandError);
+    } finally {
+      fixture.dispose();
+    }
   });
 
   it("fetches PR reviews and issue comments with one GraphQL call sorted chronologically", async () => {

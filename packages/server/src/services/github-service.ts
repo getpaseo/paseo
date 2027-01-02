@@ -872,9 +872,21 @@ interface GitHubPollQuery {
   fragments?: string;
 }
 
+const GraphqlBatchErrorsSchema = z.array(
+  z.object({
+    path: z.array(z.union([z.string(), z.number()])).optional(),
+  }),
+);
+
+interface GraphqlBatchErrors {
+  hasGlobalError: boolean;
+  aliasErrors: Set<string>;
+}
+
 interface GitHubPollResponse {
+  cwd: string;
   aliases: Record<string, unknown>;
-  stdout: string;
+  errors: GraphqlBatchErrors;
   rateLimit: z.infer<typeof GitHubGraphqlRateLimitSchema> | null;
   paused: boolean;
 }
@@ -946,39 +958,91 @@ function extractGraphqlBatchAliases(body: unknown): Record<string, unknown> | nu
   return data as Record<string, unknown>;
 }
 
-function parseGraphqlBatchAliases(stdout: string): Record<string, unknown> {
+interface ParsedGraphqlPollBody {
+  aliases: Record<string, unknown>;
+  errors: GraphqlBatchErrors;
+  rateLimit: z.infer<typeof GitHubGraphqlRateLimitSchema> | null;
+}
+
+function classifyGraphqlBatchErrors(body: unknown): GraphqlBatchErrors {
+  if (!body || typeof body !== "object") {
+    return { hasGlobalError: true, aliasErrors: new Set() };
+  }
+  const rawErrors = (body as Record<string, unknown>).errors;
+  if (rawErrors === undefined) {
+    return { hasGlobalError: false, aliasErrors: new Set() };
+  }
+  const errors = GraphqlBatchErrorsSchema.safeParse(rawErrors);
+  if (!errors.success) {
+    return { hasGlobalError: true, aliasErrors: new Set() };
+  }
+  const aliasErrors = new Set<string>();
+  let hasGlobalError = false;
+  for (const error of errors.data) {
+    const alias = error.path?.[0];
+    if (typeof alias !== "string") {
+      hasGlobalError = true;
+    } else {
+      aliasErrors.add(alias);
+    }
+  }
+  return { hasGlobalError, aliasErrors };
+}
+
+function buildParsedGraphqlPollBody(
+  body: unknown,
+  aliases: Record<string, unknown>,
+): ParsedGraphqlPollBody {
+  const rateLimit = GitHubGraphqlRateLimitSchema.safeParse(aliases.rateLimit);
+  return {
+    aliases,
+    errors: classifyGraphqlBatchErrors(body),
+    rateLimit: rateLimit.success ? rateLimit.data : null,
+  };
+}
+
+function parseGraphqlPollBody(stdout: string): ParsedGraphqlPollBody {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout || "{}");
   } catch {
-    return {};
+    return {
+      aliases: {},
+      errors: { hasGlobalError: true, aliasErrors: new Set() },
+      rateLimit: null,
+    };
   }
-  return extractGraphqlBatchAliases(parsed) ?? {};
+  return buildParsedGraphqlPollBody(parsed, extractGraphqlBatchAliases(parsed) ?? {});
 }
 
 // gh exits non-zero when any aliased sub-query errors but still prints the
 // response body, so the healthy aliases in a batch are recoverable.
-function extractGraphqlBatchAliasesFromError(error: unknown): Record<string, unknown> | null {
+function extractGraphqlPollBodyFromError(error: unknown): ParsedGraphqlPollBody | null {
   if (!(error instanceof GitHubCommandError) || !error.stdout) {
     return null;
   }
+  let parsed: unknown;
   try {
-    return extractGraphqlBatchAliases(JSON.parse(error.stdout));
+    parsed = JSON.parse(error.stdout);
   } catch {
     return null;
   }
+  const aliases = extractGraphqlBatchAliases(parsed);
+  if (!aliases) {
+    return null;
+  }
+  return buildParsedGraphqlPollBody(parsed, aliases);
 }
 
-function parseGraphqlBatchRateLimit(
-  stdout: string,
-): z.infer<typeof GitHubGraphqlRateLimitSchema> | null {
-  try {
-    const aliases = extractGraphqlBatchAliases(JSON.parse(stdout));
-    const parsed = GitHubGraphqlRateLimitSchema.safeParse(aliases?.rateLimit);
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
+function shouldRetryMissingBatchRepository(input: {
+  aliasValue: unknown;
+  entryCwd: string;
+  batchCwd: string;
+  allowMissingRepoFallback: boolean;
+}): boolean {
+  return (
+    input.aliasValue === null && input.allowMissingRepoFallback && input.entryCwd !== input.batchCwd
+  );
 }
 
 interface CacheEntry {
@@ -1993,7 +2057,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     );
     const exactSlots = GITHUB_POLL_BATCH_MAX - workspaceSlots;
     await Promise.all([
-      ...legacyTargets.map((target) => runGitHubPoll(target)),
+      ...legacyTargets.map((target) => runGitHubPoll(target, startedAt)),
       runGitHubPollGroup(entries, startedAt, read, workspaceSlots),
       runWatchedChangeRequests(host, urls, startedAt, read, exactSlots),
     ]);
@@ -2012,6 +2076,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       try {
         const response = await runPollGraphql(
           host,
+          cwd,
           () => {
             const current = batch.flatMap(({ query }) => {
               const selections = query.selections();
@@ -2088,15 +2153,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             selections: () =>
               selections.filter(({ url }) => isObserved(url)).map(({ graphql }) => graphql),
           });
+          if (response.errors.hasGlobalError) {
+            throw new Error("GitHub could not complete the polling request.");
+          }
           const data = { ...response.aliases };
-          const errors = z
-            .array(z.object({ path: z.array(z.union([z.string(), z.number()])).optional() }))
-            .optional()
-            .parse(JSON.parse(response.stdout).errors);
-          for (const error of errors ?? []) {
-            const alias = error.path?.[0];
-            if (typeof alias !== "string")
-              throw new Error("GitHub could not complete the polling request.");
+          for (const alias of response.errors.aliasErrors) {
             delete data[alias];
           }
           return data;
@@ -2223,28 +2284,25 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
 
   function runPollGraphql(
     host: string,
+    cwd: string,
     query: () => Promise<string>,
     readReset: () => Promise<string>,
   ) {
     return queueHostPoll(host, async () => {
-      let stdout: string;
-      let aliases: Record<string, unknown>;
+      let body: ParsedGraphqlPollBody;
       try {
-        stdout = await query();
-        aliases = parseGraphqlBatchAliases(stdout);
+        body = parseGraphqlPollBody(await query());
       } catch (error) {
         if (isGitHubRateLimitError(error)) {
           await pauseGitHubPollAfterLimitError(host, readReset);
           throw error;
         }
-        const partial = extractGraphqlBatchAliasesFromError(error);
+        const partial = extractGraphqlPollBodyFromError(error);
         if (!partial) throw error;
-        stdout = error instanceof GitHubCommandError ? (error.stdout ?? "") : "";
-        aliases = partial;
+        body = partial;
       }
-      const rateLimit = parseGraphqlBatchRateLimit(stdout);
-      const paused = rateLimit ? pauseGitHubPollsAtReserve(host, rateLimit) : false;
-      return { stdout, aliases, rateLimit, paused };
+      const paused = body.rateLimit ? pauseGitHubPollsAtReserve(host, body.rateLimit) : false;
+      return { cwd, ...body, paused };
     });
   }
 
@@ -2253,12 +2311,12 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (resetAt !== null) pauseGitHubPollHostUntil(host, resetAt + GITHUB_GRAPHQL_RESET_GRACE_MS);
   }
 
-  function runWorkspacePollGraphql(entry: GitHubBatchPollEntry, args: string[]) {
-    const cwd = entry.target.cwd;
+  function runWorkspacePollGraphql(host: string, cwd: string, args: string[]) {
     return runPollGraphql(
-      entry.host,
-      () => run(args, { cwd }, entry.host),
-      () => run(["api", "rate_limit"], { cwd }, entry.host),
+      host,
+      cwd,
+      () => run(args, { cwd }, host),
+      () => run(["api", "rate_limit"], { cwd }, host),
     );
   }
 
@@ -2304,11 +2362,15 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       aliases: response.aliases,
       args,
       startedAt,
+      batchCwd: response.cwd,
+      allowMissingRepoFallback: !response.errors.hasGlobalError,
     });
     if (distribution.pendingChecks.length > 0) {
-      await loadBatchPullRequestChecks(distribution.pendingChecks, startedAt);
+      await loadBatchPullRequestChecks(distribution.pendingChecks, startedAt, response.cwd);
     }
-    await Promise.all(distribution.legacyFallback.map((target) => runGitHubPoll(target)));
+    await Promise.all(
+      distribution.legacyFallback.map((target) => runGitHubPoll(target, startedAt)),
+    );
     if (distribution.redirected.length > 0) {
       await runGitHubPollBatch(distribution.redirected, startedAt, read);
     }
@@ -2325,6 +2387,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     aliases: Record<string, unknown>;
     args: string[];
     startedAt: number;
+    batchCwd: string;
+    allowMissingRepoFallback: boolean;
   }): GitHubBatchDistribution {
     const distribution: GitHubBatchDistribution = {
       pendingChecks: [],
@@ -2333,8 +2397,22 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     };
     for (const [index, entry] of input.entries.entries()) {
       const aliasValue = input.aliases[batchAlias(index)];
-      const repository = aliasValue ? BatchPollRepositorySchema.safeParse(aliasValue) : null;
-      if (!repository?.success) {
+      if (
+        shouldRetryMissingBatchRepository({
+          aliasValue,
+          entryCwd: entry.target.cwd,
+          batchCwd: input.batchCwd,
+          allowMissingRepoFallback: input.allowMissingRepoFallback,
+        })
+      ) {
+        // The batch ran from another directory's credential context, so a
+        // repository visible only to this checkout comes back null here.
+        // Re-read that target from its own checkout instead of reporting it missing.
+        distribution.legacyFallback.push(entry.target);
+        continue;
+      }
+      const repository = BatchPollRepositorySchema.safeParse(aliasValue);
+      if (!repository.success) {
         updatePollTargetAfterError(
           entry.target,
           new GitHubCommandError({
@@ -2487,6 +2565,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   async function loadBatchPullRequestChecks(
     pending: PendingBatchPullRequestChecks[],
     startedAt: number,
+    batchCwd: string,
   ): Promise<void> {
     const resolved = await Promise.all(
       pending.map(async (item) => {
@@ -2512,10 +2591,12 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       })),
     );
     const args = ["api", "graphql", "-f", `query=${query}`];
-    const response = await runWorkspacePollGraphql(firstItem.entry, args).catch((error) => {
-      for (const item of pending) updatePollTargetAfterError(item.entry.target, error);
-      return undefined;
-    });
+    const response = await runWorkspacePollGraphql(firstItem.entry.host, batchCwd, args).catch(
+      (error) => {
+        for (const item of pending) updatePollTargetAfterError(item.entry.target, error);
+        return undefined;
+      },
+    );
     if (!response) return;
     const aliasData = response.aliases;
 
@@ -2566,6 +2647,13 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     });
   }
 
+  function isCacheEntryNewerThanPollCycle(
+    entry: CacheEntry | undefined,
+    startedAt: number,
+  ): entry is CacheEntry {
+    return entry !== undefined && entry.expiresAt - ttlMs > startedAt;
+  }
+
   function finalizeBatchPollTarget(input: {
     entry: GitHubBatchPollEntry;
     node: BatchPollPrNode | null;
@@ -2604,7 +2692,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     // its checks query returning. Its cache write is newer than this cycle, so
     // converge on it instead of overwriting fresher data with the batch's.
     const existing = cache.get(cacheKey);
-    if (existing && existing.expiresAt - ttlMs > input.startedAt) {
+    if (isCacheEntryNewerThanPollCycle(existing, input.startedAt)) {
       updatePollTargetAfterSuccess({
         ...entry.target,
         status: existing.value as CurrentPullRequestStatus | null,
@@ -2622,11 +2710,19 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     });
   }
 
-  async function runGitHubPoll(target: GitHubPollTarget): Promise<void> {
+  async function runGitHubPoll(target: GitHubPollTarget, startedAt: number): Promise<void> {
     const cwd = target.cwd;
     const host = peekRepoHost(cwd).value ?? "github.com";
+    const cacheKey = getPollTargetKey(target);
     try {
       await queueHostPoll(host, async () => {
+        // Fast-poll cadence (20s) is shorter than the default response cache TTL
+        // (30s). Drop a pre-cycle cache entry so due per-target polls and batch
+        // fallbacks actually re-read from this checkout instead of replaying
+        // stale status, while preserving any fresher direct read started later.
+        if (!isCacheEntryNewerThanPollCycle(cache.get(cacheKey), startedAt)) {
+          cache.delete(cacheKey);
+        }
         try {
           await api.getCurrentPullRequestStatus({
             cwd,
