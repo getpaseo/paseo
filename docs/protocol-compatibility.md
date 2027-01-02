@@ -56,6 +56,7 @@ Inbound WebSocket validation uses exact-pinned `zod-aot` for Hermes mobile perfo
 - Keep one generated validator function per message type. Whole-envelope compilation produced an 11 MB function causing ~800 MB V8 Maglev compile stalls (`ws-outbound.test.ts` enforces <1 MB per function).
 - Wire schemas must be pure structural declarations: no `.transform()`, `.catch()`, or `.preprocess()`. Use `z.discriminatedUnion()` for shared literal tags. Put `.default()` on primitive leaves only.
 - Generation runs on `prebuild`, `pretypecheck`, `pretest`, and `watch`, never on install.
+- The generated validator must stay ASCII. One other character makes Node keep its whole source at two bytes per character in every plugin process (`ws-outbound.test.ts` enforces this).
 - `compile-validation-aot.mjs` replaces `zod-aot`'s `CompiledSchema` import so published `.d.ts` files stay free of devDependency `TS2307` errors (`published-declarations.test.ts` enforces this).
 
 ## Compatibility shims

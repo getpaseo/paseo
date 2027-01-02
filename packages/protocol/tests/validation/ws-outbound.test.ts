@@ -319,6 +319,11 @@ const SourceSchema = z.object({
     expect(generated).toContain('from "./ws-outbound-schema-metadata.js"');
   });
 
+  it("emits an ASCII file so Node stores its source at one byte per character", async () => {
+    const generated = await readFile(generatedWSOutboundPath, "utf8");
+    expect(generated.match(/[\u{80}-\u{10ffff}]/gu) ?? []).toEqual([]);
+  });
+
   it("accepts a forge.search.response envelope", () => {
     const result = validateWSOutboundMessage({
       type: "session",
