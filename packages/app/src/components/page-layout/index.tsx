@@ -1,6 +1,6 @@
 import { AppearanceText as Text } from "@/appearance/text";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { useCallback, useMemo, useRef, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode, type Ref } from "react";
 import {
   Platform,
   ScrollView,
@@ -11,7 +11,11 @@ import {
   type ScrollViewProps,
   type ViewStyle,
 } from "react-native";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import {
+  KeyboardAwareScrollView,
+  KeyboardEvents,
+  type KeyboardAwareScrollViewRef,
+} from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
@@ -34,10 +38,29 @@ import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 export const PAGE_LAYOUT_WIDE_MAX_WIDTH = 1080;
 
 // Rows on a page drag to reorder, so the page stops scrolling while a drag holds the touch.
-// Typed as the `ScrollView` both are, so a caller can hold a ref to either.
-const PageScrollView = (
-  Platform.OS === "android" ? withContentDrag(KeyboardAwareScrollView) : withContentDrag(ScrollView)
-) as ReturnType<typeof withContentDrag<ScrollViewProps & { bottomOffset?: number }, ScrollView>>;
+const DragKeyboardAwareScrollView = withContentDrag(KeyboardAwareScrollView) as ReturnType<
+  typeof withContentDrag<ScrollViewProps & { bottomOffset?: number }, ScrollView>
+>;
+const DragScrollView = withContentDrag(ScrollView);
+
+// After a deep link, iOS can skip the keyboard movement events that scroll the
+// field into view. Next also fires keyboardDidShow and already scrolls the field.
+function trackKeyboardShow(scroll: KeyboardAwareScrollViewRef | null) {
+  if (!scroll) return;
+  let visible = false;
+  const shown = KeyboardEvents.addListener("keyboardDidShow", () => {
+    if (visible) return;
+    visible = true;
+    scroll.assureFocusedInputVisible();
+  });
+  const hidden = KeyboardEvents.addListener("keyboardDidHide", () => {
+    visible = false;
+  });
+  return () => {
+    shown.remove();
+    hidden.remove();
+  };
+}
 
 /** The saved host a page belongs to. */
 export interface PageHost {
@@ -66,6 +89,8 @@ interface PageLayoutProps {
   descriptionTestID?: string;
   /** Controls for the whole page: right of the title on desktop, in the back header on compact. */
   actions?: ReactNode;
+  /** Enable keyboard-aware scrolling on iOS for pages with editable content. */
+  keyboardAware?: boolean;
   /** `wide` for pages that lay content out in a grid, such as a gallery. Defaults to a reading column. */
   width?: "default" | "wide";
   /** For a caller that restores where the page was scrolled to. */
@@ -80,8 +105,16 @@ interface PageLayoutProps {
 }
 
 /** Scrolls the page for a row dragged to its edge, and tells the caller where the page is. */
-function usePageScroll(scroll: PageLayoutProps["scroll"]) {
+function usePageScroll(scroll: PageLayoutProps["scroll"], keyboardAware: boolean) {
   const internalScrollRef = useRef<ScrollView>(null);
+  const iosKeyboardAware = Platform.OS === "ios" && keyboardAware;
+  const aware = Platform.OS === "android" || iosKeyboardAware;
+  const PageScrollView = aware ? DragKeyboardAwareScrollView : DragScrollView;
+  useEffect(() => {
+    if (iosKeyboardAware)
+      return trackKeyboardShow(internalScrollRef.current as KeyboardAwareScrollViewRef | null);
+  }, [iosKeyboardAware]);
+
   const externalScrollRef = scroll?.ref;
   const setScrollRef = useCallback(
     (node: ScrollView | null) => {
@@ -122,6 +155,8 @@ function usePageScroll(scroll: PageLayoutProps["scroll"]) {
       onLayout: dragScrollProps.onLayout,
       scrollEventThrottle: scroll?.scrollEventThrottle ?? dragScrollProps.scrollEventThrottle,
     },
+    aware,
+    PageScrollView,
     ScrollScope,
   };
 }
@@ -142,6 +177,7 @@ export function PageLayout({
   titleTestID,
   descriptionTestID,
   actions,
+  keyboardAware = false,
   width = "default",
   scroll,
   contentRef,
@@ -151,7 +187,7 @@ export function PageLayout({
   const isCompact = useIsCompactFormFactor();
   const insets = useSafeAreaInsets();
   const scrollContentStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
-  const { scrollProps, ScrollScope } = usePageScroll(scroll);
+  const { scrollProps, ScrollScope, aware, PageScrollView } = usePageScroll(scroll, keyboardAware);
   const hostServerId = host?.serverId;
   const compactHostIcon = useMemo(
     () => (hostServerId ? <HostGlyph serverId={hostServerId} size={ICON_SIZE.xs} /> : undefined),
@@ -196,14 +232,13 @@ export function PageLayout({
       />
     );
   }
-
   return (
     <View style={styles.container}>
       {topBand}
       <PageScrollView
         {...scrollProps}
         // Leave room for field borders and padding around the focused native input.
-        {...(Platform.OS === "android" ? { bottomOffset: SPACING[4] } : {})}
+        {...(aware ? { bottomOffset: SPACING[4] } : {})}
         style={styles.scroll}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={scrollContentStyle}
