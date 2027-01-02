@@ -12,7 +12,8 @@ import { promisify } from "node:util";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const bridgeModule = "packages/server/dist/server/server/agent/providers/opencode/bridge.js";
 const cliEntry = "packages/cli/dist/index.js";
-const terminalModule = "packages/server/dist/server/terminal/terminal.js";
+const nodePtySpawnHelperModule =
+  "packages/server/dist/server/terminal/pty/internal/node-pty/spawn-helper.js";
 const sherpaModule =
   "packages/server/dist/server/server/speech/providers/local/sherpa/sherpa-onnx-node-loader.js";
 const sherpaEnvModule =
@@ -68,7 +69,7 @@ test("traced daemon closure ships runtime dependencies and OpenCode bridge plugi
     const runtimeEdges = [
       [cliEntry, "@getpaseo/server"],
       [cliEntry, "@getpaseo/cli/bin/paseo"],
-      [terminalModule, "node-pty/package.json"],
+      [nodePtySpawnHelperModule, "node-pty/package.json"],
       [sherpaModule, "sherpa-onnx-node"],
       [sherpaEnvModule, "sherpa-onnx-node/package.json"],
     ];

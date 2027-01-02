@@ -222,15 +222,15 @@
               ],
               // Node loader thread: TypeScript terminal-worker resolution runs in the loader, outside the daemon event loop.
               "terminal/terminal-ts-loader.mjs": ["existsSync"],
-              // Terminal child process: executable preparation and shell integration run in the worker-backed terminal manager.
-              "terminal/terminal.ts": [
-                "accessSync",
+              // Terminal child process: POSIX ENOENT pre-check and macOS spawn-helper hardening run inside the terminal worker during synchronous PTY spawn.
+              "terminal/pty/internal/node-pty/spawn-command.ts": ["accessSync", "statSync"],
+              "terminal/pty/internal/node-pty/spawn-helper.ts": [
                 "chmodSync",
                 "existsSync",
-                "mkdirSync",
-                "readFileSync",
                 "statSync"
               ],
+              // Terminal child process: shell integration preparation runs in the worker-backed terminal manager.
+              "terminal/terminal.ts": ["chmodSync", "mkdirSync", "readFileSync"],
               // TODO: legacy realpath helpers still serve install-origin validation and other synchronous consumers; migrate remaining callers before removing them.
               // existsSync: synchronous ownership checks identify every saved workspace path once, and a probe is far cheaper than a thrown realpath error per missing one.
               "utils/path.ts": ["existsSync", "realpathSync"]
@@ -243,6 +243,7 @@
       "files": [
         "packages/server/src/**/*.{test,spec,fixture}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
         "packages/server/src/**/test-utils/**",
+        "packages/server/src/**/testing/**",
         "packages/server/src/server/daemon-e2e/**",
         "packages/server/src/server/agent/providers/pi/extensions/*-test.ts"
       ],

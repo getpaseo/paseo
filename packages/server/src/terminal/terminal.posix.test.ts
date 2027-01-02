@@ -6,10 +6,10 @@ import { describe, it, expect, afterEach } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import {
   buildTerminalEnvironment,
-  createTerminal,
   resolveZshShellIntegrationDir,
   type LocalTerminalSession as TerminalSession,
 } from "./terminal.js";
+import { createNodePtyTerminal as createTerminal } from "./test-utils/node-pty-terminal.js";
 import {
   chmodSync,
   cpSync,
