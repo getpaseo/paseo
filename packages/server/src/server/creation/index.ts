@@ -15,6 +15,14 @@ import { CreationReceiptsTable, type CreationReceipt } from "./receipts-table.js
 
 export { creationStoreSchema } from "./receipts-table.js";
 
+/** Signals that workspace provisioning refused the request before creating any resource, so retrying the same key is safe. */
+export class PreProvisionRejectionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PreProvisionRejectionError";
+  }
+}
+
 const PRUNE_BATCH_SIZE = 2000;
 
 type Observer = (snapshot: CreationSnapshot) => void;
@@ -243,7 +251,10 @@ export class CreationService {
       const resourceId =
         stage === "workspace" ? record.snapshot.workspaceId : record.snapshot.agentId;
       const { code, message } = toWireError(error);
-      const rejectedBeforeProvision = code === "directory_not_found" || code === "source_required";
+      const rejectedBeforeProvision =
+        error instanceof PreProvisionRejectionError ||
+        code === "directory_not_found" ||
+        code === "source_required";
       const unknown =
         stage === "prompt" ||
         (stage === "workspace" && !rejectedBeforeProvision) ||

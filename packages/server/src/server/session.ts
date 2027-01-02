@@ -49,7 +49,11 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { relative } from "node:path";
 import { isAbsolute } from "node:path";
-import { CreationService, type CreatedAgent } from "./creation/index.js";
+import {
+  CreationService,
+  PreProvisionRejectionError,
+  type CreatedAgent,
+} from "./creation/index.js";
 import type {
   AgentActiveTurnBehavior,
   CreationSnapshot,
@@ -8561,9 +8565,10 @@ export class Session {
     source: Extract<SessionInboundMessage, { type: "workspace.create.request" }>["source"],
   ): Promise<boolean> {
     if (source.kind === "managed_directory") return true;
-    if (source.kind !== "directory" || source.projectId) return false;
-    return (
-      (await resolveManagedWorkspaceScopeAsync(expandTilde(source.path), this.paseoHome)) !== null
+    if (source.kind !== "directory") return false;
+    return this.workspaceProvisioning.isProjectlessDirectory(
+      expandTilde(source.path),
+      source.projectId,
     );
   }
 
@@ -8594,7 +8599,7 @@ export class Session {
         !supportsProjectless &&
         (await this.isProjectlessWorkspaceSource(creationRequest.source))
       ) {
-        throw new Error(PROJECTLESS_CLIENT_REQUIRED_ERROR);
+        throw new PreProvisionRejectionError(PROJECTLESS_CLIENT_REQUIRED_ERROR);
       }
     }
     if (creationRequest.firstAgentContext && request.agent?.images?.length) {

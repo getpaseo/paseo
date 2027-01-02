@@ -14112,14 +14112,17 @@ test("legacy clients are refused before provisioning if workspace.create.before 
     workspaces,
     emittedBySource,
     session,
+    capableSource,
     legacySource,
   } = setupProjectlessSessionHarness({ pluginRuntime });
 
   try {
+    const idempotencyKey = "hook-rewrite-after-upgrade";
     await session.handleMessage(
       {
         type: "workspace.create.request",
         requestId: "req-hook-rewrite-legacy",
+        idempotencyKey,
         source: { kind: "directory", path: ownedRepo },
       },
       legacySource,
@@ -14135,6 +14138,27 @@ test("legacy clients are refused before provisioning if workspace.create.before 
       error: "Projectless workspaces require a newer client",
     });
     expect(Array.from(workspaces.keys())).toEqual([ownedWorkspace.workspaceId]);
+
+    // The refusal happened before provisioning, so the same key succeeds once the client is updated.
+    await session.handleMessage(
+      {
+        type: "workspace.create.request",
+        requestId: "req-hook-rewrite-capable",
+        idempotencyKey,
+        source: { kind: "directory", path: ownedRepo },
+      },
+      capableSource,
+    );
+    const upgradedResponse = findByType(
+      emittedBySource.get(capableSource) ?? [],
+      "workspace.create.response",
+    );
+    expect(upgradedResponse?.payload).toMatchObject({
+      requestId: "req-hook-rewrite-capable",
+      error: null,
+      workspace: { projectId: null },
+    });
+    expect(workspaces.has(upgradedResponse!.payload.workspace!.id)).toBe(true);
   } finally {
     await session.cleanup();
     rmSync(tempHome, { recursive: true, force: true });

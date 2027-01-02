@@ -506,14 +506,19 @@ test("a client without projectless support is refused before a managed workspace
       title: "Managed",
     } as const;
 
+    const listManagedEntries = () =>
+      readdir(join(daemon.paseoHome, "workspaces")).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      });
+    const managedEntriesBefore = await listManagedEntries();
+
     expect(await legacy.createWorkspace(input)).toMatchObject({
       workspace: null,
       error: "Projectless workspaces require a newer client",
     });
     expect((await current.fetchWorkspaces()).entries).toEqual([]);
-    await expect(readdir(join(daemon.paseoHome, "workspaces"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    expect(await listManagedEntries()).toEqual(managedEntriesBefore);
 
     // Combined workspace + initial agent creation is also refused before creating either.
     expect(
