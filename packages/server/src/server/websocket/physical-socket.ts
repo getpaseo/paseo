@@ -28,6 +28,11 @@ export class ApplicationSocketLease<TSocket extends object> {
     this.deadlines.delete(socket);
   }
 
+  isExpired(socket: TSocket): boolean {
+    const deadline = this.deadlines.get(socket);
+    return deadline !== undefined && deadline <= this.clock();
+  }
+
   listExpired(): TSocket[] {
     const now = this.clock();
     const expired: TSocket[] = [];

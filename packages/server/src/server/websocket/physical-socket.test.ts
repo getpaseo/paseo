@@ -40,10 +40,16 @@ test("an application ping claims a socket lease", () => {
   const lease = new ApplicationSocketLease<object>(() => now);
   const rawSocket = {};
 
+  expect(lease.isExpired(rawSocket)).toBe(false);
   lease.claim(rawSocket);
+  now = APPLICATION_SOCKET_LEASE_MS - 1;
+  expect(lease.isExpired(rawSocket)).toBe(false);
   now = APPLICATION_SOCKET_LEASE_MS;
 
+  expect(lease.isExpired(rawSocket)).toBe(true);
   expect(lease.listExpired()).toEqual([rawSocket]);
+  lease.release(rawSocket);
+  expect(lease.isExpired(rawSocket)).toBe(false);
 });
 
 test("the shared physical send boundary rejects binary above the hard bound", () => {

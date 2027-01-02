@@ -1534,6 +1534,12 @@ export class VoiceAssistantWebSocketServer {
           ws,
           logMessage: "Closing physical WebSocket with expired application lease",
         });
+        void this.releaseSocket(ws, {
+          code: 1006,
+          reason: "Application socket lease expired",
+        }).catch((err) => {
+          this.logger.warn({ err }, "Failed to release expired physical WebSocket");
+        });
       }
     }, APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS);
     this.applicationSocketLeaseInterval = interval;
@@ -3536,9 +3542,16 @@ export class VoiceAssistantWebSocketServer {
       clearTimeout(existing.externalDisconnectCleanupTimeout);
       existing.externalDisconnectCleanupTimeout = null;
     }
+    const staleSockets: WebSocketLike[] = [];
     for (const socket of existing.sockets) {
       this.hostLinks.get(socket)?.close("permission_denied");
       this.hostLinks.delete(socket);
+      if (
+        socket !== ws &&
+        (socket.readyState !== 1 || this.applicationSocketLease.isExpired(socket))
+      ) {
+        staleSockets.push(socket);
+      }
     }
     this.syncResumedConnectionIdentity({ ws, existing, message, pending });
     const newAppVersion = message.appVersion ?? null;
@@ -3559,6 +3572,18 @@ export class VoiceAssistantWebSocketServer {
     }
     existing.sockets.add(ws);
     this.sessions.set(ws, existing);
+    for (const stale of staleSockets) {
+      this.closePhysicalSocket({
+        ws: stale,
+        logMessage: "Closing stale physical WebSocket on session resume",
+      });
+      void this.releaseSocket(stale, {
+        code: 1006,
+        reason: "Stale socket evicted on session resume",
+      }).catch((err) => {
+        this.logger.warn({ err }, "Failed to release stale physical WebSocket on session resume");
+      });
+    }
     pending.identity.sessionId = existing.session.getSessionId();
     this.sendHelloResponse(ws, existing, message);
     this.connectedClientsNotifier.notify();
