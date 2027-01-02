@@ -29,22 +29,25 @@ async function versionCommand(banner: string): Promise<[string, string]> {
 
 /**
  * A command that, for `update`, writes `stdout` and `stderr` and exits with `exitCode`. Its
- * arguments are recorded so the test can see which updater ran.
+ * arguments are recorded separately from the executable resolver's --version probe.
  */
 async function updaterCommand(input: {
   stdout: string;
   stderr: string;
   exitCode: number;
-}): Promise<{ argv: [string, string]; recordedArgs: () => Promise<string[]> }> {
+}): Promise<{ argv: [string, string]; recordedArgs: () => Promise<string[] | null> }> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-updater-"));
   roots.push(root);
   const script = path.join(root, "cli.mjs");
   const record = path.join(root, "args.json");
+  await fs.writeFile(record, "null");
   await fs.writeFile(
     script,
     [
       `import { writeFileSync } from "node:fs";`,
-      `writeFileSync(${JSON.stringify(record)}, JSON.stringify(process.argv.slice(2)));`,
+      `const args = process.argv.slice(2);`,
+      `if (args.length === 1 && args[0] === "--version") process.exit(0);`,
+      `writeFileSync(${JSON.stringify(record)}, JSON.stringify(args));`,
       `process.stdout.write(${JSON.stringify(input.stdout)});`,
       `process.stderr.write(${JSON.stringify(input.stderr)});`,
       `process.exitCode = ${input.exitCode};`,
@@ -52,7 +55,7 @@ async function updaterCommand(input: {
   );
   return {
     argv: [process.execPath, script],
-    recordedArgs: async () => JSON.parse(await fs.readFile(record, "utf8")) as string[],
+    recordedArgs: async () => JSON.parse(await fs.readFile(record, "utf8")) as string[] | null,
   };
 }
 
@@ -239,6 +242,13 @@ function inspect(client: AgentClient) {
   return client.installation?.inspect?.({ signal: new AbortController().signal });
 }
 
+function createPiClient(argv: string[]) {
+  return new PiRpcAgentClient({
+    logger: createTestLogger(),
+    runtimeSettings: { command: { mode: "replace", argv } },
+  });
+}
+
 const selfUpdatingClis = [
   {
     name: "Copilot",
@@ -268,11 +278,7 @@ const selfUpdatingClis = [
     version: "1.3.0",
     updateArgs: ["update", "--self"],
     successMessage: expect.stringContaining("New agents use the new version"),
-    client: (argv: [string, string]) =>
-      new PiRpcAgentClient({
-        logger: createTestLogger(),
-        runtimeSettings: { command: { mode: "replace", argv } },
-      }),
+    client: createPiClient,
   },
   {
     name: "Oh My Pi",
@@ -311,6 +317,57 @@ describe.each(selfUpdatingClis)("$name installation", (cli) => {
       result: { status: "failed", message: `${cli.name} is not installed` },
     });
   });
+});
+
+async function directPiUpdater(args: string[], windowsLauncher = "pi.CMD") {
+  const updater = await updaterCommand({ stdout: "done\n", stderr: "", exitCode: 0 });
+  const [node, script] = updater.argv;
+  const onWindows = process.platform === "win32";
+  const executable = path.join(path.dirname(script), onWindows ? windowsLauncher : "pi");
+  const launcher = onWindows
+    ? `@echo off\r\n"${node}" "${script}" %*\r\n`
+    : `#!/bin/sh\nexec "${node}" "${script}" "$@"\n`;
+  await fs.writeFile(executable, launcher, { mode: 0o755 });
+  const client = createPiClient([executable, ...args]);
+  return { client, recordedArgs: updater.recordedArgs };
+}
+
+test.each([
+  ["--exclude-tools", "subagent,bg_wait"],
+  ["-xt", "subagent", "--no-extensions", "--model", "my-model"],
+  ["--tools", "read,edit", "--models", "my-model", "--extension", "tools.ts"],
+  ["--force", "--all", "--extensions", "--help"],
+])("Pi self-update drops session arguments starting with %s", async (...args) => {
+  const { client, recordedArgs } = await directPiUpdater(args);
+  const { result } = await runUpdate(client);
+  expect(await recordedArgs()).toEqual(["update", "--self"]);
+  expect(result?.status).toBe("succeeded");
+});
+
+test("Pi self-update keeps the agent directory and ignores flags in a message", async () => {
+  const { client, recordedArgs } = await directPiUpdater(
+    ["--no-extensions", "--agent-dir", "work profile", "--", "--agent-dir", "message"],
+    "pi.BAT",
+  );
+  const { result } = await runUpdate(client);
+  expect(await recordedArgs()).toEqual(["--agent-dir", "work profile", "update", "--self"]);
+  expect(result?.status).toBe("succeeded");
+});
+
+test("Pi self-update rejects a missing agent directory before launching the updater", async () => {
+  const { client, recordedArgs } = await directPiUpdater(["--agent-dir"]);
+  await expect(runUpdate(client)).rejects.toThrow("Pi --agent-dir requires a directory");
+  expect(await recordedArgs()).toBeNull();
+});
+
+test("Pi self-update preserves the arguments of a custom launcher", async () => {
+  const updater = await updaterCommand({ stdout: "done\n", stderr: "", exitCode: 0 });
+  const wrapperArgs = ["--exclude-tools", "subagent"];
+  const client = createPiClient([...updater.argv, ...wrapperArgs]);
+
+  const { result } = await runUpdate(client);
+  expect(await updater.recordedArgs()).toEqual([...wrapperArgs, "update", "--self"]);
+  expect(result?.status).toBe("succeeded");
 });
 
 // The agent spawn looks the bare command up on the provider's PATH, so the installation does too.
