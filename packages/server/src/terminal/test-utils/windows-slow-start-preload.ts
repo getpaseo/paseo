@@ -11,6 +11,10 @@ export interface WindowsSlowStartGate {
   releaseFile: string;
   releasedFile: string;
   nativeKillFile: string;
+  holdTaskkillFile: string;
+  taskkillStartedFile: string;
+  releaseTaskkillFile: string;
+  taskkillCompletedFile: string;
 }
 
 /**
@@ -19,7 +23,9 @@ export interface WindowsSlowStartGate {
  * if `ConoutConnection.prototype.onReady` cannot be patched, records `heldFile` as soon
  * as a spawn is held, waits until `releaseFile` appears, then records `releasedFile` and
  * invokes the readiness callback. It also logs each `WindowsPtyAgent.prototype.kill()`
- * invocation made while `holdFile` exists into `nativeKillFile`.
+ * invocation made while `holdFile` exists into `nativeKillFile`, and can gate Windows
+ * `taskkill` tree termination when `holdTaskkillFile` exists so tests can assert close
+ * stays pending until tree termination completes.
  */
 export function writeWindowsSlowStartGate(options: {
   dir: string;
@@ -33,12 +39,17 @@ export function writeWindowsSlowStartGate(options: {
   const releaseFile = join(options.dir, "slow-start.release");
   const releasedFile = join(options.dir, "slow-start.released");
   const nativeKillFile = join(options.dir, "slow-start.native-kills");
+  const holdTaskkillFile = join(options.dir, "slow-start.hold-taskkill");
+  const taskkillStartedFile = join(options.dir, "slow-start.taskkill-started");
+  const releaseTaskkillFile = join(options.dir, "slow-start.release-taskkill");
+  const taskkillCompletedFile = join(options.dir, "slow-start.taskkill-completed");
   const guard = options.onlyInWorker
     ? `if (!process.argv.includes("--paseo-terminal-worker")) return;\n`
     : "";
   writeFileSync(
     preloadPath,
     `const fs = require("node:fs");
+const childProcess = require("node:child_process");
 (function () {
   ${guard}const { ConoutConnection } = require(${JSON.stringify(conoutPath)});
   const { WindowsPtyAgent } = require(${JSON.stringify(agentPath)});
@@ -77,8 +88,47 @@ export function writeWindowsSlowStartGate(options: {
     }
     return originalKill.call(this);
   };
+  const originalExec = childProcess.exec;
+  childProcess.exec = function (command, ...rest) {
+    if (
+      typeof command === "string" &&
+      command.startsWith("taskkill ") &&
+      fs.existsSync(${JSON.stringify(holdTaskkillFile)})
+    ) {
+      fs.writeFileSync(${JSON.stringify(taskkillStartedFile)}, command);
+      const maybeCallback = rest[rest.length - 1];
+      const hasCallback = typeof maybeCallback === "function";
+      const forwardedArgs = hasCallback ? rest.slice(0, -1) : rest;
+      const runRealExec = () => {
+        if (!fs.existsSync(${JSON.stringify(releaseTaskkillFile)})) {
+          setTimeout(runRealExec, 20);
+          return;
+        }
+        originalExec.call(childProcess, command, ...forwardedArgs, (...cbArgs) => {
+          fs.writeFileSync(${JSON.stringify(taskkillCompletedFile)}, "1");
+          if (hasCallback) {
+            maybeCallback(...cbArgs);
+          }
+        });
+      };
+      runRealExec();
+      return null;
+    }
+    return originalExec.call(childProcess, command, ...rest);
+  };
 })();
 `,
   );
-  return { preloadPath, holdFile, heldFile, releaseFile, releasedFile, nativeKillFile };
+  return {
+    preloadPath,
+    holdFile,
+    heldFile,
+    releaseFile,
+    releasedFile,
+    nativeKillFile,
+    holdTaskkillFile,
+    taskkillStartedFile,
+    releaseTaskkillFile,
+    taskkillCompletedFile,
+  };
 }

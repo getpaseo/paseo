@@ -1497,7 +1497,10 @@ describe.runIf(isPlatform("win32"))("Windows slow-start terminal close", () => {
     writeFileSync(gate.holdFile, "1");
     const script = join(dir, `slow-stubborn-${phase}.mts`);
     const terminalModule = pathToFileURL(join(import.meta.dirname, "terminal.ts")).href;
-    const program = buildTcpTestProgramScript(portFile, { ignoreSighup: true });
+    const program = buildTcpTestProgramScript(portFile, {
+      ignoreSighup: true,
+      body: 'process.stdout.write("stubborn-ready\\n");',
+    });
 
     let closeSnippet: string;
     if (phase === "after-timeout") {
@@ -1515,29 +1518,49 @@ describe.runIf(isPlatform("win32"))("Windows slow-start terminal close", () => {
        writeFileSync(${JSON.stringify(pidFile)}, String(latePid));
        // Give the async late-start tree kill a moment to run before exiting the caller.
        await delay(1_500);`;
-    } else if (phase === "during-graceful") {
-      closeSnippet = `
-       const releaseTimer = setTimeout(() => {
-         writeFileSync(${JSON.stringify(gate.releaseFile)}, "1");
-       }, 200);
-       await session.killAndWait({ gracefulTimeoutMs: 4_000, forceTimeoutMs: 1_000 });
-       clearTimeout(releaseTimer);
-       const latePid = session.pid;
-       if (latePid === null || latePid <= 0) {
-         throw new Error("Expected program to start during graceful wait, got pid " + String(latePid));
-       }
-       writeFileSync(${JSON.stringify(pidFile)}, String(latePid));`;
     } else {
+      const releaseDelayMs = phase === "during-graceful" ? 200 : 600;
+      const gracefulTimeoutMs = phase === "during-graceful" ? 4_000 : 200;
+      const forceTimeoutMs = phase === "during-graceful" ? 1_000 : 4_000;
       closeSnippet = `
-       // Release strictly after gracefulTimeoutMs (200ms) has elapsed, inside forceTimeoutMs (4s).
+       // Hold tree termination pending through PTY exit so we can verify killAndWait stays
+       // pending until taskkill completes rather than resolving on the console exit event.
+       writeFileSync(${JSON.stringify(gate.holdTaskkillFile)}, "1");
+       let ptyExited = false;
+       let closeResolved = false;
+       session.onExit(() => {
+         ptyExited = true;
+       });
+       const closePromise = session.killAndWait({
+         gracefulTimeoutMs: ${gracefulTimeoutMs},
+         forceTimeoutMs: ${forceTimeoutMs},
+       });
+       void closePromise.then(() => {
+         closeResolved = true;
+       });
        const releaseTimer = setTimeout(() => {
          writeFileSync(${JSON.stringify(gate.releaseFile)}, "1");
-       }, 600);
-       await session.killAndWait({ gracefulTimeoutMs: 200, forceTimeoutMs: 4_000 });
+       }, ${releaseDelayMs});
+       const waitDeadline = Date.now() + 8_000;
+       while ((!ptyExited || !existsSync(${JSON.stringify(gate.taskkillStartedFile)})) && Date.now() < waitDeadline) {
+         await delay(25);
+       }
        clearTimeout(releaseTimer);
+       if (!ptyExited || !existsSync(${JSON.stringify(gate.taskkillStartedFile)})) {
+         throw new Error("Expected PTY exit and held taskkill to start before close resolved (ptyExited=" + ptyExited + ")");
+       }
+       await delay(150);
+       if (closeResolved) {
+         throw new Error("Expected killAndWait to stay pending while late Windows tree kill is in flight");
+       }
+       writeFileSync(${JSON.stringify(gate.releaseTaskkillFile)}, "1");
+       await closePromise;
+       if (!existsSync(${JSON.stringify(gate.taskkillCompletedFile)})) {
+         throw new Error("Expected killAndWait to wait until taskkill completed");
+       }
        const latePid = session.pid;
        if (latePid === null || latePid <= 0) {
-         throw new Error("Expected program to start during force wait, got pid " + String(latePid));
+         throw new Error("Expected program to start during ${phase}, got pid " + String(latePid));
        }
        writeFileSync(${JSON.stringify(pidFile)}, String(latePid));`;
     }
