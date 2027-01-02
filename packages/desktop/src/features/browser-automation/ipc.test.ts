@@ -578,24 +578,30 @@ describe("browser automation IPC adapter", () => {
       if (command === "Page.captureScreenshot") {
         screenshotStarted.resolve();
       }
+      if (command === "Page.getLayoutMetrics") {
+        // Trigger a same-URL reload from a queued command ahead of the fallback after the
+        // fallback has already passed the probe and entered the CDP queue.
+        contents.emitStartNavigation(contents.url);
+      }
     };
     const tab = adaptWebContents(contents);
 
     const screenshot = tab.sendDebugCommand?.("Page.captureScreenshot", { format: "png" });
     await screenshotStarted.promise;
+    const layoutMetrics = tab.sendDebugCommand?.("Page.getLayoutMetrics");
 
     const queuedScript = tab.executeJavaScript("readOldDocument()");
     await probeRan.promise;
 
-    // A same-URL reload replaces the document after the probe completes while the fallback waits.
-    contents.emitStartNavigation(contents.url);
     contents.debugger.blockedCommandNames.clear();
     contents.debugger.finishNextCommand();
 
     await expect(screenshot).resolves.toEqual({ ok: true });
+    await expect(layoutMetrics).resolves.toEqual({ ok: true });
     await expect(queuedScript).rejects.toThrow("Script failed to execute");
     expect(contents.debugger.commands).toEqual([
       { command: "Page.captureScreenshot", params: { format: "png" } },
+      { command: "Page.getLayoutMetrics", params: {} },
     ]);
   });
 
