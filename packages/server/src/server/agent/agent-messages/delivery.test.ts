@@ -335,32 +335,31 @@ test("batches retain each sender's attachment context and image order", async ()
   await delivery.close();
   const firstBody = "First";
   const firstPaths = `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${firstUpload.path}\n</paseo-image-paths>`;
-  const firstFull = `${firstBody}\n\n${firstPaths}`;
   const secondBody = "Second\n\nGitHub Issue #42: Context\nhttps://example.com/42\n\nAttached";
   const secondPaths = `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${secondUpload.path}\n</paseo-image-paths>`;
-  const secondFull = `${secondBody}\n\n${secondPaths}`;
-  expect(prompt).toEqual([
-    {
-      type: "text",
-      text: `${firstFull}\n\n<paseo-message kind="agent-message" message-id="first" source-agent-id="one" length="${firstFull.length}" body-length="${firstBody.length}"/>`,
-    },
-    firstImage,
-    {
-      type: "text",
-      text: `${secondFull}\n\n<paseo-message kind="agent-message" message-id="second" source-agent-id="two" length="${secondFull.length}" body-length="${secondBody.length}"/>`,
-    },
-    secondImage,
-  ]);
-  const parsed = parseAgentMessages(
-    (prompt as Exclude<AgentPromptInput, string>)
-      .flatMap((block) => (block.type === "text" ? [block.text] : []))
-      .join("\n"),
-  );
+  if (!Array.isArray(prompt)) {
+    throw new Error("Expected block array prompt");
+  }
+  expect(prompt).toHaveLength(4);
+  expect(prompt[0]).toMatchObject({ type: "text" });
+  expect(prompt[1]).toEqual(firstImage);
+  expect(prompt[2]).toMatchObject({ type: "text" });
+  expect(prompt[3]).toEqual(secondImage);
+  if (prompt[0]?.type !== "text" || prompt[2]?.type !== "text") {
+    throw new Error("Expected text blocks");
+  }
+  expect(prompt[0].text).toContain(firstPaths);
+  expect(prompt[2].text).toContain(secondPaths);
+  const parsed = parseAgentMessages([prompt[0].text, prompt[2].text].join("\n"));
   expect(
-    parsed?.map((message) => ({ agentId: message.source?.agentId, text: message.text })),
+    parsed?.map((message) => ({
+      id: message.id,
+      agentId: message.source?.agentId,
+      text: message.text,
+    })),
   ).toEqual([
-    { agentId: "one", text: firstBody },
-    { agentId: "two", text: secondBody },
+    { id: "first", agentId: "one", text: firstBody },
+    { id: "second", agentId: "two", text: secondBody },
   ]);
 });
 

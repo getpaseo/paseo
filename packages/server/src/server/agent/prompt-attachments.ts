@@ -28,9 +28,13 @@ export interface ResolvedAgentPrompt {
 
 const IMAGE_PATHS_TAG_OPEN = "<paseo-image-paths>";
 const IMAGE_PATHS_TAG_CLOSE = "</paseo-image-paths>";
-const IMAGE_PATHS_BLOCK_RE = /<paseo-image-paths>\r?\n[\s\S]*?\r?\n<\/paseo-image-paths>/;
-const IMAGE_PATHS_STRIP_RE =
-  /((?:\r?\n)*)<paseo-image-paths>\r?\n[\s\S]*?\r?\n<\/paseo-image-paths>((?:\r?\n)*)/g;
+const IMAGE_PATHS_BLOCK_SOURCE =
+  "<paseo-image-paths>\\r?\\nOriginal image paths \\(in order\\):(?:\\r?\\n\\d+\\. [^\\r\\n]+)+\\r?\\n</paseo-image-paths>";
+const IMAGE_PATHS_BLOCK_RE = new RegExp(IMAGE_PATHS_BLOCK_SOURCE);
+const IMAGE_PATHS_STRIP_RE = new RegExp(
+  `((?:\\r?\\n)*)${IMAGE_PATHS_BLOCK_SOURCE}((?:\\r?\\n)*)`,
+  "g",
+);
 
 function formatSafeImagePath(filePath: string): string {
   // Keep normal POSIX and Windows paths (including spaces and single backslashes) verbatim.

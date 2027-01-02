@@ -340,6 +340,10 @@ describe("trailing marker", () => {
     expect(project(tag)).toEqual([{ type: "user_message", text: "" }]);
     expect(project(`${tag}\n\n/review`)).toEqual([{ type: "user_message", text: "/review" }]);
 
+    // Imported/unmarked external prompts containing a non-generated literal example stay intact.
+    const literalExample = "Explain\n\n<paseo-image-paths>\nexample\n</paseo-image-paths>";
+    expect(project(literalExample)).toEqual([{ type: "user_message", text: literalExample }]);
+
     const badBodyLength =
       'hi\n\n<paseo-message kind="user-message" message-id="m1" length="2" body-length="99"/>';
     expect(parseAgentMessages(badBodyLength)).toBeNull();
