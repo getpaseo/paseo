@@ -1127,6 +1127,7 @@ describe("built-in Claude and Codex instances", () => {
       "apiKey",
       "oauthToken",
       "baseUrl",
+      "checkVertexModels",
     ]);
     expect(codex.instanceSettings).toMatchObject({ values: {}, secretStatus: { apiKey: false } });
     expect(codex.instanceSettings?.fields.map((field) => field.key)).toEqual([

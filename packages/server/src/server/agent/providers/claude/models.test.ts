@@ -8,6 +8,7 @@ import { invalidateExecutableCache } from "../../../../executable-resolution/exe
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { ProviderProfileModel } from "@getpaseo/protocol/provider-config";
 import { buildProviderRegistry } from "../../provider-registry.js";
+import type { ClaudeModelRefusals } from "./model-access.js";
 import { ClaudeAgentClient } from "./agent.js";
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
@@ -410,6 +411,89 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     expect(opus481m?.thinkingOptions?.map((o) => o.id)).toContain(
       CLAUDE_DISABLED_THINKING_OPTION_ID,
     );
+  });
+
+  it("offers only the models Vertex AI accepts, and all of them when the check fails", async () => {
+    const configDir = await createClaudeConfigDir({});
+    const forced: boolean[] = [];
+    let apiProvider = "vertex";
+    let check = async (): Promise<ClaudeModelRefusals> => ({
+      refused: new Set(["claude-opus-5-6"]),
+      stepIns: new Map(),
+    });
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      resolveVersion: async () => "2.1.358",
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      discoverModels: async () => ({
+        claudeCodeVersion: "2.1.358",
+        apiProvider,
+        models: [
+          discoveredRow("default", "claude-opus-5-6", "Default", FULL_EFFORT),
+          discoveredRow("claude-opus-5-6", "claude-opus-5-6", "Opus", FULL_EFFORT),
+          discoveredRow("claude-opus-5-5", "claude-opus-5-5", "Opus 5.5", FULL_EFFORT),
+        ],
+      }),
+      modelAccess: {
+        refusedModels: (_ids, _options, { force }) => {
+          forced.push(force);
+          return check();
+        },
+      },
+    });
+    const ids = async (force: boolean) =>
+      (await client.fetchCatalog({ scope: "global", force })).models.map((model) => model.id);
+
+    expect(await ids(false)).toEqual(["claude-opus-5-5"]);
+    expect(await ids(true)).toEqual(["claude-opus-5-5"]);
+    expect(forced).toEqual([false, true]);
+
+    check = async () => {
+      throw new Error("Claude model discovery timed out");
+    };
+    expect(await ids(false)).toEqual(["claude-opus-5-6", "claude-opus-5-5"]);
+
+    // Other services aren't asked: their list is their own, or their checks aren't known.
+    apiProvider = "bedrock";
+    expect(await ids(false)).toEqual(["claude-opus-5-6", "claude-opus-5-5"]);
+    expect(forced).toHaveLength(3);
+  });
+
+  it("asks Vertex AI nothing once the check is turned off", async () => {
+    const configDir = await createClaudeConfigDir({});
+    const listed = async (env: Record<string, string>) => {
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        resolveVersion: async () => "2.1.358",
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir, ...env } },
+        discoverModels: async () => ({
+          claudeCodeVersion: "2.1.358",
+          apiProvider: "vertex",
+          models: [
+            discoveredRow("claude-opus-5-6", "claude-opus-5-6", "Opus", FULL_EFFORT),
+            discoveredRow("claude-opus-5-5", "claude-opus-5-5", "Opus 5.5", FULL_EFFORT),
+          ],
+        }),
+        modelAccess: {
+          refusedModels: async () => {
+            asked += 1;
+            return { refused: new Set(["claude-opus-5-6"]), stepIns: new Map() };
+          },
+        },
+      });
+      const { models } = await client.fetchCatalog({ scope: "global", force: true });
+      return models.map((model) => model.id);
+    };
+    let asked = 0;
+
+    expect(await listed({ PASEO_CLAUDE_CHECK_VERTEX_MODELS: "0" })).toEqual([
+      "claude-opus-5-6",
+      "claude-opus-5-5",
+    ]);
+    expect(asked).toBe(0);
+
+    expect(await listed({ PASEO_CLAUDE_CHECK_VERTEX_MODELS: "1" })).toEqual(["claude-opus-5-5"]);
+    expect(asked).toBe(1);
   });
 
   it("falls back to version-filtered manifest + settings on discovery failure and keeps ready catalog and version on incomplete background refresh", async () => {

@@ -88,3 +88,4 @@ A model has `id`, `label`, and optional `description`, `isDefault` and `thinking
 - A static ACP model has no effort picker unless you set `thinkingOptions`. Use the values of the agent's `thought_level` setting as IDs.
 - For a Claude model ID Paseo does not know, set `thinkingOptions` from `off`, `low`, `medium`, `high`, `xhigh` and `max`.
 - The built-in `claude` provider also lists model IDs found in `~/.claude/settings.json`. Setting `models` replaces them too.
+- On Vertex AI, the `claude` provider leaves out models the project can't use. Each one is checked with a billed request of one output token. The daemon keeps the answers for up to six hours; refreshing the models checks again. To turn the checks off, switch off **Hide unavailable Vertex AI models** in the provider's settings or set `PASEO_CLAUDE_CHECK_VERTEX_MODELS` to `0` in its `env`.

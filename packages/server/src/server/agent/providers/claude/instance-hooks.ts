@@ -10,6 +10,7 @@ import {
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
 
 import { linkStaticEntries, selectInstanceHome } from "../../provider-instances/index.js";
+import { CHECK_VERTEX_MODELS_ENV } from "./model-access.js";
 import { claudeConfigDir } from "./project-dir.js";
 
 const SettingsSchema = z.object({
@@ -17,6 +18,7 @@ const SettingsSchema = z.object({
   credentialSource: z.enum(["cli_login", "api_key", "oauth_token"]).default("cli_login"),
   baseUrl: z.string().trim().optional(),
   shareStaticConfig: z.boolean().default(false),
+  checkVertexModels: z.boolean().default(true),
 });
 
 type Settings = z.infer<typeof SettingsSchema>;
@@ -67,6 +69,14 @@ const FIELDS: readonly ProviderConfigField[] = [
     key: "baseUrl",
     label: "Base URL",
     description: "An Anthropic-compatible endpoint. Leave empty to use Anthropic.",
+  },
+  {
+    type: "toggle",
+    key: "checkVertexModels",
+    label: "Hide unavailable Vertex AI models",
+    description:
+      "On Vertex AI, checks each model with a billed request of one output token. Other services are not checked.",
+    default: true,
   },
 ];
 
@@ -154,6 +164,7 @@ export function createClaudeInstanceHooks(
       const env: Record<string, string> = {};
       if (configDir) env.CLAUDE_CONFIG_DIR = configDir.path;
       if (baseUrl) env.ANTHROPIC_BASE_URL = baseUrl;
+      if (!settings.checkVertexModels) env[CHECK_VERTEX_MODELS_ENV] = "0";
       if (credentialSource === "api_key" && secrets.apiKey) {
         env.ANTHROPIC_API_KEY = secrets.apiKey;
       }

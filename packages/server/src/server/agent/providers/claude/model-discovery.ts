@@ -58,17 +58,18 @@ export interface ClaudeModelDiscoveryOptions {
   signal?: AbortSignal;
 }
 
-type OpenDiscoveryQuery = (
+export type OpenDiscoveryQuery = (
   input: ClaudeQueryInput,
   context: ClaudeQueryContext,
 ) => {
   initializationResult: () => Promise<
     Partial<SDKControlInitializeResponse> & Record<string, unknown>
   >;
+  setModel?: Query["setModel"];
   close: Query["close"];
 };
 
-type DiscoveryQuery = ReturnType<OpenDiscoveryQuery>;
+export type DiscoveryQuery = ReturnType<OpenDiscoveryQuery>;
 
 // Discovery processes left to exit on their own after their caller stopped waiting.
 const exitingDiscoveries = new Map<ChildProcess, () => Promise<void>>();
@@ -156,18 +157,34 @@ function parseDiscoveredModelRow(raw: unknown): DiscoveredClaudeModel | null {
 
 // One initialize handshake returns the model list, Claude Code version, account apiProvider,
 // and fast-mode availability without spawning a separate `claude --version` process.
-// This process never receives a prompt and must not persist a session or launch user MCP servers/hooks.
 export async function discoverClaudeModels(
   options: ClaudeModelDiscoveryOptions,
   openQuery: OpenDiscoveryQuery = claudeQuery,
 ): Promise<ClaudeDiscoveryResult> {
+  return runClaudeProbe(options, CLAUDE_DISCOVERY_WAIT_MS, openQuery, async (query, signal) =>
+    parseClaudeInitializationResult(
+      await raceProviderRefreshAbort(signal, query.initializationResult()),
+    ),
+  );
+}
+
+/**
+ * Runs `work` on a Claude Code process of its own, aborting its signal after `waitMs`.
+ * This process never receives a prompt and must not persist a session or launch user MCP servers/hooks.
+ */
+export async function runClaudeProbe<T>(
+  options: ClaudeModelDiscoveryOptions,
+  waitMs: number,
+  openQuery: OpenDiscoveryQuery,
+  work: (query: DiscoveryQuery, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const waitController = new AbortController();
   const signal = options.signal
     ? AbortSignal.any([options.signal, waitController.signal])
     : waitController.signal;
   const timer = setTimeout(
     () => waitController.abort(new Error("Claude model discovery timed out")),
-    CLAUDE_DISCOVERY_WAIT_MS,
+    waitMs,
   );
   let endInput!: () => void;
   const ended = new Promise<void>((resolve) => {
@@ -223,8 +240,7 @@ export async function discoverClaudeModels(
         },
       },
     );
-    const rawInit = await raceProviderRefreshAbort(signal, query.initializationResult());
-    return parseClaudeInitializationResult(rawInit);
+    return await work(query, signal);
   } finally {
     clearTimeout(timer);
     endInput();
