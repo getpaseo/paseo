@@ -1,5 +1,5 @@
 import path from "node:path";
-import { serverPackage } from "../../../runtime-assets/index.js";
+import { serverPackage, ServerPackageResolutionError } from "../../../runtime-assets/index.js";
 import { isRealpathInsideRoot } from "../../../utils/path.js";
 import { PASEO_CLI_PACKAGE, type NpmGlobalPaseoInstall } from "./npm-global-cli.js";
 
@@ -72,7 +72,10 @@ function globalNodeModulesPath(globalRootPath: string): string {
 function resolveCurrentServerPackageRoot(): string | null {
   try {
     return serverPackage().root;
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof ServerPackageResolutionError) {
+      return null;
+    }
+    throw error;
   }
 }
