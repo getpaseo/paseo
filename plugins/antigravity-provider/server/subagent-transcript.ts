@@ -486,6 +486,22 @@ export function messageTimestamp(content: unknown): number | null {
   return parseIsoTimestamp(raw);
 }
 
+export function stepCreatedTimestamp(
+  rawStepContent: unknown,
+  stepCreatedAt: unknown,
+): number | null {
+  const fromField = parseIsoTimestamp(stepCreatedAt);
+  if (fromField !== null) return fromField;
+  if (typeof rawStepContent === "string") {
+    const headerBlock = TIMESTAMP_HEADER_RE.exec(rawStepContent)?.[0];
+    if (headerBlock) {
+      const createdAt = parseIsoTimestamp(CREATED_AT_HEADER_RE.exec(headerBlock)?.[1]);
+      if (createdAt !== null) return createdAt;
+    }
+  }
+  return null;
+}
+
 export function stepCompletedTimestamp(
   rawStepContent: unknown,
   stepCreatedAt: unknown,

@@ -7031,20 +7031,59 @@ describe("subagents", () => {
     }
   });
 
-  it("does not let a delayed broadcast stop notice cancel a subagent already woken for a newer turn", async () => {
+  it("does not let a delayed broadcast stop notice cancel a subagent already woken for a newer turn or its post-revival grandchild", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
     directories.push(directory);
     const appDataDir = path.join(directory, "agy-data");
     await writeTranscript(appDataDir, "agy-root", []);
     await writeTranscript(appDataDir, "woken-child", [
-      { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Turn 1 reply" },
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-23T06:39:56Z",
+        tool_calls: [
+          { name: "invoke_subagent", args: { Role: '"old-grandchild"', Prompt: '"Old"' } },
+        ],
+      },
       {
         step_index: 1,
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-12-23T06:39:56Z",
+        content:
+          'Created At: 2026-12-23T06:39:56Z\nCreated the following subagent:\n{"conversationId":"old-grandchild"}\n',
+      },
+      {
+        step_index: 2,
         type: "SYSTEM_MESSAGE",
         status: "DONE",
         content:
           "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T06:41:45Z sender=agy-root content=Start newer turn\n</SYSTEM_MESSAGE>",
       },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-23T06:41:46Z",
+        tool_calls: [
+          { name: "invoke_subagent", args: { Role: '"new-grandchild"', Prompt: '"New"' } },
+        ],
+      },
+      {
+        step_index: 4,
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-12-23T06:41:46Z",
+        content:
+          'Created At: 2026-12-23T06:41:46Z\nCreated the following subagent:\n{"conversationId":"new-grandchild"}\n',
+      },
+    ]);
+    await writeTranscript(appDataDir, "old-grandchild", [
+      pendingReadFileRecord(0, "/old-before-stop.txt"),
+    ]);
+    await writeTranscript(appDataDir, "new-grandchild", [
+      pendingReadFileRecord(0, "/new-after-revival.txt"),
     ]);
     await writeTranscript(appDataDir, "older-sibling", [
       { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Still on turn 1" },
@@ -7060,7 +7099,18 @@ describe("subagents", () => {
       );
       harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
       await expect
-        .poll(() => harness.events.some(userMessageText("woken-child", "Start newer turn")))
+        .poll(() =>
+          harness.events.some(
+            toolCallWithStatus("old-grandchild", "old-grandchild:call:0:0", "running"),
+          ),
+        )
+        .toBe(true);
+      await expect
+        .poll(() =>
+          harness.events.some(
+            toolCallWithStatus("new-grandchild", "new-grandchild:call:0:0", "running"),
+          ),
+        )
         .toBe(true);
       await expect
         .poll(() => harness.events.some(timelineAssistantText("older-sibling", "Still on turn 1")))
@@ -7072,13 +7122,13 @@ describe("subagents", () => {
         "woken-child",
         [
           {
-            step_index: 2,
+            step_index: 5,
             type: "SYSTEM_MESSAGE",
             status: "DONE",
             content:
-              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T06:41:46Z sender=agy-root content=Extra follow-up\n</SYSTEM_MESSAGE>",
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T06:41:47Z sender=agy-root content=Extra follow-up\n</SYSTEM_MESSAGE>",
           },
-          { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "Newer turn reply" },
+          { step_index: 6, type: "PLANNER_RESPONSE", status: "DONE", content: "Newer turn reply" },
         ],
         "append",
       );
@@ -7108,10 +7158,27 @@ describe("subagents", () => {
         .toBe(true);
       await expect
         .poll(() =>
+          harness.events.some(turnEvent("old-grandchild", "canceled", "old-grandchild:turn:1")),
+        )
+        .toBe(true);
+      expect(
+        harness.events.some(
+          toolCallWithStatus("old-grandchild", "old-grandchild:call:0:0", "canceled"),
+        ),
+      ).toBe(true);
+      await expect
+        .poll(() =>
           harness.events.some(turnEvent("woken-child", "completed", "woken-child:turn:1")),
         )
         .toBe(true);
       expect(harness.events.some(turnEvent("woken-child", "canceled"))).toBe(false);
+      // Discovered before the delayed broadcast arrived, but spawned after revival: stays running.
+      expect(harness.events.some(turnEvent("new-grandchild", "canceled"))).toBe(false);
+      expect(
+        harness.events.some(
+          toolCallWithStatus("new-grandchild", "new-grandchild:call:0:0", "canceled"),
+        ),
+      ).toBe(false);
     } finally {
       await harness.observer.onClose?.();
     }
