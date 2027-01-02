@@ -22,6 +22,9 @@ function keychainReturning(token: string | null): CursorKeychainReader {
   return async () => token;
 }
 
+const usageEndpoint = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
+const planEndpoint = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo";
+
 function jwtFor(sub: string, nonce: string): string {
   return `e30.${Buffer.from(JSON.stringify({ sub, nonce })).toString("base64url")}.signature`;
 }
@@ -184,9 +187,6 @@ describe("cursor usage source", () => {
       ],
     });
   });
-
-  const usageEndpoint = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
-  const planEndpoint = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo";
 
   function usageWithPlan(planHandler: () => Response, apiPercentUsed = 0) {
     return mockFetch(
@@ -631,12 +631,20 @@ describe("cross-platform credential discovery and encrypted token handling", () 
   const encryptedV99 = `cursor-safe-storage:v99:${Buffer.from("ciphertext").toString("base64")}`;
   let homeDir: string;
   let originalEnv: Record<string, string | undefined>;
-  let authorizations: Array<string | null>;
+  let requests: Array<{ url: string; authorization: string | null }>;
   const expectDashboardAuthorizations = (token: string) => {
-    expect(authorizations).toEqual([`Bearer ${token}`, `Bearer ${token}`]);
+    const authorization = `Bearer ${token}`;
+    expect(requests).toEqual(
+      expect.arrayContaining([
+        { url: usageEndpoint, authorization },
+        { url: planEndpoint, authorization },
+      ]),
+    );
+    expect(requests.filter((request) => request.authorization !== authorization)).toEqual([]);
   };
-  const recordingFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
-    authorizations.push(new Headers(init?.headers).get("Authorization"));
+  const recordingFetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const authorization = new Headers(init?.headers).get("Authorization");
+    requests.push({ url: String(url), authorization });
     return jsonResponse({
       planUsage: { totalPercentUsed: 20, autoPercentUsed: 19, apiPercentUsed: 42 },
       billingCycleStart: null,
@@ -658,7 +666,7 @@ describe("cross-platform credential discovery and encrypted token handling", () 
     ]) {
       delete process.env[key];
     }
-    authorizations = [];
+    requests = [];
   });
 
   afterEach(() => {
@@ -711,7 +719,7 @@ describe("cross-platform credential discovery and encrypted token handling", () 
       await expect(fetchUsage(input, recordingFetch, { platform, readKeychain })).rejects.toThrow(
         "Cursor login store no longer exists",
       );
-      expect(authorizations).toEqual([]);
+      expect(requests).toEqual([]);
     });
   });
 
