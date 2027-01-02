@@ -546,4 +546,80 @@ describe("createGpuiViewportWindowModel", () => {
     expect(outerSnap.mounted).toBe(false);
     expect(nestedSnap.mounted).toBe(false);
   });
+
+  it("does not schedule frames before attachViewport or after detach, and updates cleanly on attach", () => {
+    const scheduler = createManualScheduler();
+    const model = createGpuiViewportWindowModel(scheduler);
+    const region = {};
+
+    let nearSnap: CellSnapshot = INITIAL_CELL;
+    let farSnap: CellSnapshot = INITIAL_CELL;
+    const nearCell = model.createCell({
+      parent: null,
+      publish: (next) => {
+        nearSnap = next;
+      },
+    });
+    const farCell = model.createCell({
+      parent: null,
+      publish: (next) => {
+        farSnap = next;
+      },
+    });
+    nearCell.attach({ getBoundingClientRect: () => ({ top: 0, height: 40 }) });
+    farCell.attach({ getBoundingClientRect: () => ({ top: 840, height: 40 }) });
+
+    // Pre-attach events record state without scheduling frames on a detached model.
+    model.onViewportLayout(200);
+    model.onContentSizeChange(2000);
+    model.notifyContentRegionLayout({ region, y: 0, height: 2000 });
+    model.notifyContentLayout();
+    model.onScroll(800, 200);
+    nearCell.recordLayoutHeight(40);
+    model.cellEvents.onFocus(nearCell);
+    model.cellEvents.onBlur(nearCell);
+    expect(scheduler.pendingCount()).toBe(0);
+
+    // Attaching synchronizes immediately using the recorded viewport/scroll state and drains blurs.
+    const scrollNode: NativeScrollContainerNode = {
+      getBoundingClientRect: () => ({ top: 0, height: 200 }),
+      getInnerViewRef: () => ({
+        getBoundingClientRect: () => ({ top: 0, height: 2000 }),
+      }),
+    };
+    const detach = model.attachViewport(scrollNode);
+    expect(scheduler.pendingCount()).toBe(0);
+    expect(nearSnap.mounted).toBe(false);
+    expect(farSnap.mounted).toBe(true);
+
+    // Detaching cancels any pending frame and suppresses scheduling on late post-unmount callbacks.
+    model.onScroll(760, 200);
+    expect(scheduler.pendingCount()).toBe(1);
+    detach();
+    expect(scheduler.pendingCount()).toBe(0);
+
+    model.onScroll(760, 0);
+    model.onScroll(0, 200);
+    model.onViewportLayout(180);
+    model.onContentSizeChange(1800);
+    model.notifyContentRegionLayout({ region, y: 100, height: 1700 });
+    model.notifyContentLayout();
+    farCell.recordLayoutHeight(50);
+    model.cellEvents.onFocus(farCell);
+    model.cellEvents.onBlur(farCell);
+    expect(scheduler.pendingCount()).toBe(0);
+
+    // Re-attaching restores synchronous measurement and frame scheduling.
+    const detachAgain = model.attachViewport(scrollNode);
+    expect(nearSnap.mounted).toBe(true);
+    expect(farSnap.mounted).toBe(false);
+
+    model.onScroll(800, 200);
+    expect(scheduler.pendingCount()).toBe(1);
+    scheduler.flush();
+    expect(nearSnap.mounted).toBe(false);
+    expect(farSnap.mounted).toBe(true);
+
+    detachAgain();
+  });
 });
