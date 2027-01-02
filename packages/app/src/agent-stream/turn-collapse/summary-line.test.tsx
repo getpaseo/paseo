@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import { ar } from "@/i18n/resources/ar";
 import { en } from "@/i18n/resources/en";
-import type { OverviewSummary } from "@/tool-calls/detail-level/overview/model";
+import { zhCN } from "@/i18n/resources/zh-CN";
+import {
+  EMPTY_OVERVIEW_SUMMARY,
+  type OverviewSummary,
+} from "@/tool-calls/detail-level/overview/model";
 import type { TurnSummaryItem } from "@/types/stream";
 import { TurnSummaryLine } from "./summary-line";
 
@@ -21,13 +25,7 @@ function summaryItem(
     timestamp: new Date("2026-01-01T00:00:00.000Z"),
     expanded: false,
     tools: {
-      editedFileCount: 0,
-      commandCount: 0,
-      readFileCount: 0,
-      searchCount: 0,
-      otherToolCount: 0,
-      thoughtCount: 0,
-      paseoActions: {},
+      ...EMPTY_OVERVIEW_SUMMARY,
       ...tools,
     },
     ...overrides,
@@ -61,7 +59,10 @@ describe("TurnSummaryLine", () => {
 
     rerender(
       <TurnSummaryLine
-        item={summaryItem({ paseoActions: { "Created agent": 1 } }, { isPartial: true })}
+        item={summaryItem(
+          { paseoActions: [{ kind: "known", toolName: "create_agent", count: 1 }] },
+          { isPartial: true },
+        )}
         onExpandedChange={onExpandedChange}
       />,
     );
@@ -91,5 +92,27 @@ describe("TurnSummaryLine", () => {
     const row = getByTestId("turn-summary");
     expect(row.textContent).not.toContain("+");
     expect(getByTestId("turn-summary-partial").textContent).toBe(ar.turnSummary.partial);
+  });
+
+  it("localizes Paseo tool action labels in non-English locales", async () => {
+    await i18n.changeLanguage("zh-CN");
+    const { getByTestId } = render(
+      <TurnSummaryLine
+        item={summaryItem({
+          readFileCount: 1,
+          paseoActions: [
+            { kind: "known", toolName: "get_agent_status", count: 1 },
+            { kind: "known", toolName: "get_agent_activity", count: 2 },
+          ],
+        })}
+        onExpandedChange={noop}
+      />,
+    );
+
+    const text = getByTestId("turn-summary").textContent ?? "";
+    expect(text).not.toContain("checked agent");
+    expect(text).not.toContain("read agent activity");
+    expect(text).toContain(zhCN.toolCallGroup.paseoActions.get_agent_status);
+    expect(text).toContain(`${zhCN.toolCallGroup.paseoActions.get_agent_activity} ×2`);
   });
 });

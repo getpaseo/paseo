@@ -16,7 +16,12 @@ import {
   type TurnSummaryItem,
 } from "@/types/stream";
 import { describeToolCall } from "@/tool-calls/detail-level/grouping";
-import { summarizeToolCalls, type OverviewSummary } from "@/tool-calls/detail-level/overview/model";
+import {
+  hasOverviewWork,
+  isSameOverviewSummary,
+  summarizeToolCalls,
+  type OverviewSummary,
+} from "@/tool-calls/detail-level/overview/model";
 
 /** The turn still running, and the ids of the calls the reader could have opened inside it. */
 export interface LiveTurnInfo {
@@ -114,24 +119,8 @@ function summarizeTurn(
   return summarizeToolCalls(calls);
 }
 
-function hasWork(tools: OverviewSummary): boolean {
-  const { paseoActions, thoughtCount: _thoughtCount, ...counts } = tools;
-  return Object.keys(paseoActions).length > 0 || Object.values(counts).some((count) => count > 0);
-}
-
-function hasSameWork(a: OverviewSummary, b: OverviewSummary): boolean {
-  const { paseoActions: actionsA, ...countsA } = a;
-  const { paseoActions: actionsB, ...countsB } = b;
-  return hasSameCounts(countsA, countsB) && hasSameCounts(actionsA, actionsB);
-}
-
 function hasSamePosition(a: TimelinePosition | undefined, b: TimelinePosition | undefined) {
   return a === b || (a !== undefined && b !== undefined && a.epoch === b.epoch && a.seq === b.seq);
-}
-
-function hasSameCounts(a: Record<string, number>, b: Record<string, number>): boolean {
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
 }
 
 function summaryRow(input: {
@@ -150,7 +139,7 @@ function summaryRow(input: {
     previous.id === id &&
     previous.expanded === expanded &&
     Boolean(previous.isPartial) === isPartial &&
-    hasSameWork(previous.tools, tools) &&
+    isSameOverviewSummary(previous.tools, tools) &&
     hasSamePosition(previous.timelineCursor, anchor.timelineCursor)
   ) {
     return previous;
@@ -282,7 +271,7 @@ function hasToolWorkInSlice(
   getGroupedCalls: CollapseTurnsInput["getGroupedCalls"],
 ): boolean {
   if (end <= start) return false;
-  return hasWork(summarizeTurn(tail.slice(start, end), getGroupedCalls));
+  return hasOverviewWork(summarizeTurn(tail.slice(start, end), getGroupedCalls));
 }
 
 function selectKeptReplySpans(input: {
@@ -510,7 +499,8 @@ function prepareStretches(input: {
     const leadingVisible = tail.slice(stretchStart, foldStart);
     const folded = tail.slice(foldStart, anchorBoundary.start);
     const tools = summarizeTurn(folded, getGroupedCalls);
-    const canFold = hasWork(tools) && !isTurnUnfolded(unfoldedCallIds, folded, getGroupedCalls);
+    const canFold =
+      hasOverviewWork(tools) && !isTurnUnfolded(unfoldedCallIds, folded, getGroupedCalls);
     if (canFold) lastFoldableIndex = stretches.length;
     stretches.push({ stretchStart, leadingVisible, folded, tools, anchorBoundary, canFold });
     stretchStart = anchorBoundary.end;

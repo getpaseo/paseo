@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { OverviewSummary } from "./model";
@@ -16,6 +17,37 @@ function joinSummaryParts(parts: string[], conjunction: string): string {
   return firstCharacter ? `${firstCharacter.toLocaleUpperCase()}${joined.slice(1)}` : joined;
 }
 
+export function formatOverviewSummaryLabel(
+  summary: OverviewSummary,
+  t: TFunction,
+  leadingParts: readonly string[] = [],
+): string {
+  const parts = [...leadingParts];
+  const entries = [
+    [summary.editedFileCount, "toolCallGroup.editedFiles"],
+    [summary.commandCount, "toolCallGroup.commands"],
+    [summary.readFileCount, "toolCallGroup.readFiles"],
+    [summary.searchCount, "toolCallGroup.searches"],
+    [summary.otherToolCount, "toolCallGroup.otherTools"],
+  ] as const;
+  for (const [count, key] of entries) {
+    if (count > 0) {
+      parts.push(t(`${key}.${count === 1 ? "one" : "other"}`, { count }));
+    }
+  }
+  for (const action of summary.paseoActions) {
+    const localized =
+      action.kind === "known"
+        ? t(`toolCallGroup.paseoActions.${action.toolName}`)
+        : action.label.toLocaleLowerCase();
+    parts.push(action.count === 1 ? localized : `${localized} ×${action.count}`);
+  }
+  // Reasoning stays in the details; it is not an action in a work summary.
+  // Keep a label for a group containing only reasoning.
+  if (parts.length === 0 && summary.thoughtCount > 0) return t("toolCallGroup.thought");
+  return joinSummaryParts(parts, t("toolCallGroup.and"));
+}
+
 /**
  * One sentence of what a stretch of agent work did, such as "Edited 2 files and ran 3 commands".
  * Leading parts come first, for summaries that count more than tool calls.
@@ -25,28 +57,8 @@ export function useOverviewSummaryLabel(
   leadingParts: readonly string[] = [],
 ): string {
   const { t } = useTranslation();
-  return useMemo(() => {
-    const parts = [...leadingParts];
-    const entries = [
-      [summary.editedFileCount, "toolCallGroup.editedFiles"],
-      [summary.commandCount, "toolCallGroup.commands"],
-      [summary.readFileCount, "toolCallGroup.readFiles"],
-      [summary.searchCount, "toolCallGroup.searches"],
-      [summary.otherToolCount, "toolCallGroup.otherTools"],
-    ] as const;
-    for (const [count, key] of entries) {
-      if (count > 0) {
-        parts.push(t(`${key}.${count === 1 ? "one" : "other"}`, { count }));
-      }
-    }
-    for (const [action, count] of Object.entries(summary.paseoActions)) {
-      parts.push(
-        count === 1 ? action.toLocaleLowerCase() : `${action.toLocaleLowerCase()} ×${count}`,
-      );
-    }
-    // Reasoning stays in the details; it is not an action in a work summary.
-    // Keep a label for a group containing only reasoning.
-    if (parts.length === 0 && summary.thoughtCount > 0) return t("toolCallGroup.thought");
-    return joinSummaryParts(parts, t("toolCallGroup.and"));
-  }, [leadingParts, summary, t]);
+  return useMemo(
+    () => formatOverviewSummaryLabel(summary, t, leadingParts),
+    [leadingParts, summary, t],
+  );
 }

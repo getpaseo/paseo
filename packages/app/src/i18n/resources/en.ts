@@ -1,5 +1,17 @@
 import { mcpServer } from "./mcp-server";
+import {
+  getPaseoToolCompletedLabel,
+  PASEO_TOOL_NAMES,
+  type PaseoToolName,
+} from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { pluginGallery } from "./plugin-gallery";
+
+const enPaseoActions = Object.fromEntries(
+  PASEO_TOOL_NAMES.map((toolName) => [
+    toolName,
+    getPaseoToolCompletedLabel(toolName).toLowerCase(),
+  ]),
+) as Record<PaseoToolName, string>;
 
 export const en = {
   schedules: {
@@ -3101,6 +3113,7 @@ export const en = {
       one: "called Paseo {{count}} time",
       other: "called Paseo {{count}} times",
     },
+    paseoActions: enPaseoActions,
     and: "and",
   },
   renameModal: {

@@ -1,7 +1,12 @@
 import type { McpToolIdentity, ToolCallDetail } from "../agent-types.js";
 import { parseProviderModel, type ProviderModelReference } from "../provider-model.js";
 import { getPaseoToolLeafName, isPaseoToolName } from "../tool-name-normalization.js";
-import { getPaseoToolEntry, PASEO_TOOL_CATALOG, type PaseoToolName } from "./catalog.js";
+import {
+  getPaseoToolEntry,
+  isKnownPaseoToolName,
+  PASEO_TOOL_CATALOG,
+  type PaseoToolName,
+} from "./catalog.js";
 import { toSummaryText } from "./summary-text.js";
 
 export { legacyAgentNotificationToolCall } from "./agent-message.js";
@@ -43,11 +48,35 @@ export function buildPaseoToolDisplay(input: PaseoToolDisplayInput): PaseoToolDi
   return { displayName: entry.label, ...(summary ? { summary } : {}) };
 }
 
-/** A semantic action label for summaries, sharing the tool presentation catalog. */
-export function getPaseoToolActionLabel(toolName: string, mcp?: McpToolIdentity): string | null {
+export type PaseoToolAction =
+  | { kind: "known"; toolName: PaseoToolName; label: string }
+  | { kind: "unknown"; label: string };
+
+/** Resolves a Paseo tool call to its catalog identity (when known) and English summary label. */
+export function getPaseoToolAction(
+  toolName: string,
+  mcp?: McpToolIdentity,
+): PaseoToolAction | null {
   const leafName = paseoLeafName(toolName, mcp);
   if (!leafName) return null;
-  return getPaseoToolEntry(leafName)?.completedLabel ?? humanizeLeafName(leafName);
+  if (isKnownPaseoToolName(leafName)) {
+    return {
+      kind: "known",
+      toolName: leafName,
+      label: PASEO_TOOL_CATALOG[leafName].completedLabel,
+    };
+  }
+  return { kind: "unknown", label: humanizeLeafName(leafName) };
+}
+
+/** English past-tense summary label for a known Paseo catalog tool. */
+export function getPaseoToolCompletedLabel(toolName: PaseoToolName): string {
+  return PASEO_TOOL_CATALOG[toolName].completedLabel;
+}
+
+/** A semantic action label for summaries, sharing the tool presentation catalog. */
+export function getPaseoToolActionLabel(toolName: string, mcp?: McpToolIdentity): string | null {
+  return getPaseoToolAction(toolName, mcp)?.label ?? null;
 }
 
 /** The agent a Paseo call acts on, so callers can resolve its title. */
