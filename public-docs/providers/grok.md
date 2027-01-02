@@ -63,12 +63,12 @@ If you set `GROK_HOME`, `grok` reads its configuration and sign-in (`auth.json`)
 
 Paseo shows the modes that Grok Build provides, along with **Full access**. **Agent** is the default mode.
 
-| Mode        | Effect                                                                                                                            |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Agent       | Grok Build edits files and runs tools, prompting for approval according to your Grok Build permission rules.                      |
-| Plan        | Grok Build investigates and drafts a plan before editing files. When the plan is ready, you can implement, revise, or dismiss it. |
-| Ask         | Read-only mode for answering questions and exploring the codebase without making edits.                                           |
-| Full access | Paseo approves tool requests without asking. Paseo treats this as an unattended mode.                                             |
+| Mode        | Effect                                                                                                                                                                                                                                   |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent       | Grok Build edits files and runs tools, prompting for approval according to your Grok Build permission rules.                                                                                                                             |
+| Plan        | Grok Build investigates and drafts a plan before editing files. When the plan is ready, you can implement, revise, or dismiss it.                                                                                                        |
+| Ask         | Read-only mode for answering questions and exploring the codebase without making edits.                                                                                                                                                  |
+| Full access | Paseo automatically approves tool permission requests that offer a single **Allow once** action. Interactive questions, plan approvals, and other permission requests still ask for your input. Paseo treats this as an unattended mode. |
 
 Additional modes advertised by the CLI (such as **Accept edits**, **Auto**, **Don't ask**, **Bypass permissions**, or **Always approve**) appear automatically with their permission tiers.
 
@@ -78,7 +78,7 @@ Additional modes advertised by the CLI (such as **Accept edits**, **Auto**, **Do
 - Paseo can import and resume Grok Build sessions.
 - Interactive questions appear in Paseo as question cards supporting single-select, multi-select, and custom text answers.
 - Plans appear as plan cards where you can select **Implement**, send revision feedback, or select **Dismiss**.
-- Text-only follow-up messages sent while a turn is running steer the active turn directly. Follow-ups with attachments queue until the current turn finishes.
+- When you send a text-only follow-up while a turn is running, Paseo steers the active turn directly. Follow-ups with attachments cannot steer a turn, so choose **Queue** if you want them to wait until the current turn finishes.
 - Paseo tracks per-turn token counts and context-window usage.
 - Spawned subagents (including nested subagents) stream into Paseo's **Subagents** view.
 - Grok Build built-in commands (`compact`, `always-approve`, `memory`, `flush`, `dream`, `context`, `session-info`, `feedback`) and installed skills appear in the slash-command menu.
@@ -90,7 +90,7 @@ Open **Settings → Host → Providers → Grok Build** to check for a newer `gr
 
 Paseo checks for updates with `grok --no-auto-update update --check --json`. When your Grok Build configuration defines no custom update channel, Paseo checks `https://x.ai/cli/unified/latest` against your installed version instead.
 
-Selecting **Update** runs `grok update` directly and streams its output. Automatic updates require a direct `grok` command without extra arguments before `agent`. If you configured a wrapper script or extra flags before `agent`, update your CLI manually. New agents use the updated binary while running agents keep theirs until restarted.
+Selecting **Update** runs `grok update` directly and streams its output. In-app updates require a direct `grok` command with no extra arguments before `agent` other than `--no-auto-update`. If you configured a wrapper script or other flags before `agent`, update your CLI manually. New agents use the updated binary while running agents keep theirs until restarted.
 
 ## Usage
 
@@ -106,13 +106,13 @@ If you switched from legacy `cursor-agent` to Grok Build (`~/.cursor/grok-switch
 
 ## If you added Grok from the ACP catalog
 
-You do not need to change anything. Paseo uses the built-in Grok Build provider for your existing `grok` entry (`extends: "acp"`, `["grok", "agent", "stdio"]`) and keeps your custom `command` and `env`. It does not rewrite `config.json`. Your existing sessions still resume.
+You do not need to change anything. Paseo uses the built-in Grok Build provider for your existing `grok` entry (`extends: "acp"`, `["grok", "agent", "stdio"]`) and keeps your custom `label`, `command`, and `env`. If your entry had the label **Grok** or another custom name, it keeps that name in Settings and the provider picker. Paseo does not rewrite `config.json`, and your existing sessions still resume.
 
 ## Troubleshooting
 
-In Paseo, open **Settings → Host → Providers → Grok Build**. If Grok Build is not available, select the status line under its name to see why, such as an outdated install or a missing sign-in. Choose **Diagnostic report** from the ⋮ menu to see the command that Paseo runs and where the daemon found `grok`.
+In Paseo, open **Settings → Host → Providers → Grok Build** (or the custom label you gave your `grok` entry). If `grok` is missing, the page shows **Not installed** alongside **Install** and **⋮ → Diagnostic report**. If a status check fails, such as an outdated install or a missing sign-in, select the status line under the provider name to see why, or choose **Diagnostic report** from the ⋮ menu to see the command that Paseo runs and where the daemon found `grok`.
 
-If an agent reports that Grok Build is not signed in, run `grok login` (or `grok login --device-code` on a headless or remote host) on the daemon host, then select **Refresh**.
+If an agent reports that Grok Build is not signed in, run `grok login` (or `grok login --device-code` on a headless or remote host) on the daemon host using the same `grok` binary and authentication environment (such as `GROK_HOME`) configured for the provider. Then choose **⋮ → Check again** in provider settings.
 
 If Paseo reports a version older than 2.0.0, upgrade to the unified CLI:
 
@@ -120,10 +120,6 @@ If Paseo reports a version older than 2.0.0, upgrade to the unified CLI:
 grok update --channel unified
 ```
 
-Or reinstall it with the unified installer:
+If upgrading fails, reinstall using the platform-specific unified installer under [Getting started](#getting-started).
 
-```bash
-curl -fsSL https://x.ai/cli/unified/install.sh | bash
-```
-
-If new models or updated account access (such as Grok 5 Beta) do not appear yet, open **Settings → Host → Providers → Grok Build** and select **Refresh**.
+If new models or updated account access (such as Grok 5 Beta) do not appear yet, open **Settings → Host → Providers → Grok Build** and select **Refresh** (or **⋮ → Check again**).

@@ -26,20 +26,20 @@ In every case, you install and authenticate the underlying CLI on your daemon ho
 
 Most native providers appear in Paseo automatically after you install and sign in to the CLI on your daemon host. Open a provider page for setup steps, permission modes, and defaults.
 
-| Provider                                         | CLI                         | Availability       | Summary                                                           |
-| ------------------------------------------------ | --------------------------- | ------------------ | ----------------------------------------------------------------- |
-| [Antigravity](/docs/providers/antigravity)       | `agy` (`agy acp`)           | Enabled by default | Google's Antigravity CLI over ACP.                                |
-| [Claude Code](/docs/providers/claude-code)       | `claude`                    | Enabled by default | Anthropic's coding agent through the Claude Agent SDK.            |
-| [Codex](/docs/providers/codex)                   | `codex`                     | Enabled by default | OpenAI's workspace agent through its app-server interface.        |
-| [fx](/docs/providers/fx)                         | `fx` (`fx acp`)             | Add from Settings  | Vercel Labs' coding agent over ACP.                               |
-| [GitHub Copilot](/docs/providers/github-copilot) | `copilot` (`copilot --acp`) | Enabled by default | GitHub's AI pair programmer over ACP.                             |
-| [Grok Build](/docs/providers/grok)               | `grok` (`grok agent stdio`) | Enabled by default | xAI's unified Grok Build coding CLI over ACP.                     |
-| [Hoplite](/docs/providers/hoplite)               | `hoplite` (`hoplite acp`)   | Add from Settings  | Cloud coding agent over ACP.                                      |
-| [Mistral Vibe](/docs/providers/mistral-vibe)     | `vibe-acp`                  | Enabled by default | Mistral's coding agent over ACP.                                  |
-| [Muse Code](/docs/providers/muse-code)           | `muse` (`muse serve`)       | Enabled by default | Meta's terminal coding agent over MSP.                            |
-| [Oh My Pi](/docs/providers/omp)                  | `omp`                       | Off by default     | Multi-provider coding agent. Enable in Settings or `config.json`. |
-| [OpenCode](/docs/providers/opencode)             | `opencode`                  | Enabled by default | Open-source coding assistant.                                     |
-| [Pi](/docs/providers/pi)                         | `pi`                        | Enabled by default | Minimal terminal coding agent.                                    |
+| Provider                                         | CLI                                                      | Availability       | Summary                                                           |
+| ------------------------------------------------ | -------------------------------------------------------- | ------------------ | ----------------------------------------------------------------- |
+| [Antigravity](/docs/providers/antigravity)       | `agy` (`agy acp`)                                        | Enabled by default | Google's Antigravity CLI over ACP.                                |
+| [Claude Code](/docs/providers/claude-code)       | `claude`                                                 | Enabled by default | Anthropic's coding agent through the Claude Agent SDK.            |
+| [Codex](/docs/providers/codex)                   | `codex`                                                  | Enabled by default | OpenAI's workspace agent through its app-server interface.        |
+| [fx](/docs/providers/fx)                         | `fx` (`fx acp`)                                          | Add from Settings  | Vercel Labs' coding agent over ACP.                               |
+| [GitHub Copilot](/docs/providers/github-copilot) | `copilot` (`copilot --acp`)                              | Enabled by default | GitHub's AI pair programmer over ACP.                             |
+| [Grok Build](/docs/providers/grok)               | `grok` (`grok --no-auto-update agent --no-leader stdio`) | Enabled by default | xAI's unified Grok Build coding CLI over ACP.                     |
+| [Hoplite](/docs/providers/hoplite)               | `hoplite` (`hoplite acp`)                                | Add from Settings  | Cloud coding agent over ACP.                                      |
+| [Mistral Vibe](/docs/providers/mistral-vibe)     | `vibe-acp`                                               | Enabled by default | Mistral's coding agent over ACP.                                  |
+| [Muse Code](/docs/providers/muse-code)           | `muse` (`muse serve`)                                    | Enabled by default | Meta's terminal coding agent over MSP.                            |
+| [Oh My Pi](/docs/providers/omp)                  | `omp`                                                    | Off by default     | Multi-provider coding agent. Enable in Settings or `config.json`. |
+| [OpenCode](/docs/providers/opencode)             | `opencode`                                               | Enabled by default | Open-source coding assistant.                                     |
+| [Pi](/docs/providers/pi)                         | `pi`                                                     | Enabled by default | Minimal terminal coding agent.                                    |
 
 ## ACP catalog agents
 

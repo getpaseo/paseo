@@ -381,7 +381,7 @@
       "title": "Open source app for Grok Build",
       "subtitle": "xAI's unified Grok Build coding agent, built into Paseo. Run it on your machine and drive it from your phone or desktop.",
       "metaTitle": "Grok Build Mobile and Desktop App, Open Source",
-      "metaDescription": "Open source mobile and desktop app for xAI's Grok Build coding agent. Built into Paseo: run Grok 5 Beta and unified grok 2.x on your own machine, approve plans, and resume sessions from anywhere.",
+      "metaDescription": "Open source mobile and desktop app for xAI's Grok Build coding agent. Built into Paseo: run the unified grok 2.x CLI on your own machine, approve plans, and resume sessions from anywhere.",
       "docsLink": "Grok Build setup guide",
       "details": {
         "title": "Built into Paseo",
@@ -389,7 +389,7 @@
         "signInTitle": "Your sign-in and plans",
         "signInDescription": "Run grok login, grok login --device-code on remote hosts, or set XAI_API_KEY. Works with The X Subscription and legacy Cursor plans.",
         "modelsTitle": "Models and reasoning effort",
-        "modelsDescription": "Use your account's live model catalog, including Grok 5 Beta with up to 576k context and reasoning effort levels, Grok 4.7, and Composer 2.5.",
+        "modelsDescription": "Use your account's live model catalog and per-model reasoning effort levels, including Grok 5 Beta and Grok 4.7.",
         "promptsTitle": "Questions, plans, and steering",
         "promptsDescription": "Answer interactive questions, implement or revise plans, and send mid-turn text follow-ups from your phone or desktop.",
         "subagentsTitle": "Subagents and sessions",

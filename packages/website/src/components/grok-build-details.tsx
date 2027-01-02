@@ -2,50 +2,59 @@
 // public-docs/providers/grok.md, so change the two together.
 
 import { Brain, Gauge, GitFork, KeyRound, MessageCircle, RefreshCw } from "lucide-react";
-import { useTranslation } from "react-i18next";
-import { QuietLink } from "~/components/quiet-link";
-import { PICTURE_GAP_CLASS, Point, PointGrid, Section, SectionHead } from "~/components/section";
-import { useLocalizePath } from "~/i18n";
+import {
+  ProviderDetails,
+  ProviderDocsLink,
+  type ProviderDetailFeature,
+} from "~/components/provider-details";
 
 const DOCS_PATH = "/docs/providers/grok";
 
-const FEATURES = [
-  { key: "signIn", icon: KeyRound },
-  { key: "models", icon: Brain },
-  { key: "prompts", icon: MessageCircle },
-  { key: "subagents", icon: GitFork },
-  { key: "updates", icon: RefreshCw },
-  { key: "usage", icon: Gauge },
-] as const;
+const FEATURES: readonly ProviderDetailFeature[] = [
+  {
+    icon: KeyRound,
+    titleKey: "agentPages.grok.details.signInTitle",
+    descriptionKey: "agentPages.grok.details.signInDescription",
+  },
+  {
+    icon: Brain,
+    titleKey: "agentPages.grok.details.modelsTitle",
+    descriptionKey: "agentPages.grok.details.modelsDescription",
+  },
+  {
+    icon: MessageCircle,
+    titleKey: "agentPages.grok.details.promptsTitle",
+    descriptionKey: "agentPages.grok.details.promptsDescription",
+  },
+  {
+    icon: GitFork,
+    titleKey: "agentPages.grok.details.subagentsTitle",
+    descriptionKey: "agentPages.grok.details.subagentsDescription",
+  },
+  {
+    icon: RefreshCw,
+    titleKey: "agentPages.grok.details.updatesTitle",
+    descriptionKey: "agentPages.grok.details.updatesDescription",
+  },
+  {
+    icon: Gauge,
+    titleKey: "agentPages.grok.details.usageTitle",
+    descriptionKey: "agentPages.grok.details.usageDescription",
+  },
+];
 
 export function GrokBuildDocsLink() {
-  const { t } = useTranslation();
-  const localize = useLocalizePath();
-  return <QuietLink href={localize(DOCS_PATH)}>{t("agentPages.grok.docsLink")}</QuietLink>;
+  return <ProviderDocsLink docsPath={DOCS_PATH} labelKey="agentPages.grok.docsLink" />;
 }
 
 export function GrokBuildDetails() {
-  const { t } = useTranslation();
   return (
-    <Section>
-      <SectionHead
-        title={t("agentPages.grok.details.title")}
-        description={t("agentPages.grok.details.description")}
-      >
-        <GrokBuildDocsLink />
-      </SectionHead>
-      <div className={PICTURE_GAP_CLASS}>
-        <PointGrid>
-          {FEATURES.map((feature) => (
-            <Point
-              key={feature.key}
-              icon={feature.icon}
-              title={t(`agentPages.grok.details.${feature.key}Title`)}
-              description={t(`agentPages.grok.details.${feature.key}Description`)}
-            />
-          ))}
-        </PointGrid>
-      </div>
-    </Section>
+    <ProviderDetails
+      docsPath={DOCS_PATH}
+      docsLinkKey="agentPages.grok.docsLink"
+      titleKey="agentPages.grok.details.title"
+      descriptionKey="agentPages.grok.details.description"
+      features={FEATURES}
+    />
   );
 }

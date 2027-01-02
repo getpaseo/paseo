@@ -24,20 +24,20 @@ Paseo 通过三种方式连接编程 Agent：
 
 大多数原生 Provider 在你在 daemon 主机上安装并登录 CLI 后会自动出现在 Paseo 中。打开对应 Provider 的页面可查看安装步骤、权限模式和默认设置。
 
-| Provider                                         | CLI                          | 可用状态     | 简介                                                              |
-| ------------------------------------------------ | ---------------------------- | ------------ | ----------------------------------------------------------------- |
-| [Antigravity](/docs/providers/antigravity)       | `agy`（`agy acp`）           | 默认启用     | 经由 ACP 运行 Google 的 Antigravity CLI。                         |
-| [Claude Code](/docs/providers/claude-code)       | `claude`                     | 默认启用     | 通过 Claude Agent SDK 运行 Anthropic 的编程 Agent。               |
-| [Codex](/docs/providers/codex)                   | `codex`                      | 默认启用     | 通过 app-server 接口运行 OpenAI 的工作区 Agent。                  |
-| [fx](/docs/providers/fx)                         | `fx`（`fx acp`）             | 从设置中添加 | 经由 ACP 运行 Vercel Labs 的编程 Agent。                          |
-| [GitHub Copilot](/docs/providers/github-copilot) | `copilot`（`copilot --acp`） | 默认启用     | 经由 ACP 运行 GitHub 的 AI 结对编程助手。                         |
-| [Grok Build](/docs/providers/grok)               | `grok`（`grok agent stdio`） | 默认启用     | 经由 ACP 运行 xAI 的统一版 Grok Build 编程 CLI。                  |
-| [Hoplite](/docs/providers/hoplite)               | `hoplite`（`hoplite acp`）   | 从设置中添加 | 经由 ACP 运行云端编程 Agent。                                     |
-| [Mistral Vibe](/docs/providers/mistral-vibe)     | `vibe-acp`                   | 默认启用     | 经由 ACP 运行 Mistral 的编程 Agent。                              |
-| [Muse Code](/docs/providers/muse-code)           | `muse`（`muse serve`）       | 默认启用     | 经由 MSP 运行 Meta 的终端编程 Agent。                             |
-| [Oh My Pi](/docs/providers/omp)                  | `omp`                        | 默认关闭     | 支持多家 Provider 的编程 Agent，可在设置或 `config.json` 中启用。 |
-| [OpenCode](/docs/providers/opencode)             | `opencode`                   | 默认启用     | 开源编程助手。                                                    |
-| [Pi](/docs/providers/pi)                         | `pi`                         | 默认启用     | 极简的终端编程 Agent。                                            |
+| Provider                                         | CLI                                                       | 可用状态     | 简介                                                              |
+| ------------------------------------------------ | --------------------------------------------------------- | ------------ | ----------------------------------------------------------------- |
+| [Antigravity](/docs/providers/antigravity)       | `agy`（`agy acp`）                                        | 默认启用     | 经由 ACP 运行 Google 的 Antigravity CLI。                         |
+| [Claude Code](/docs/providers/claude-code)       | `claude`                                                  | 默认启用     | 通过 Claude Agent SDK 运行 Anthropic 的编程 Agent。               |
+| [Codex](/docs/providers/codex)                   | `codex`                                                   | 默认启用     | 通过 app-server 接口运行 OpenAI 的工作区 Agent。                  |
+| [fx](/docs/providers/fx)                         | `fx`（`fx acp`）                                          | 从设置中添加 | 经由 ACP 运行 Vercel Labs 的编程 Agent。                          |
+| [GitHub Copilot](/docs/providers/github-copilot) | `copilot`（`copilot --acp`）                              | 默认启用     | 经由 ACP 运行 GitHub 的 AI 结对编程助手。                         |
+| [Grok Build](/docs/providers/grok)               | `grok`（`grok --no-auto-update agent --no-leader stdio`） | 默认启用     | 经由 ACP 运行 xAI 的统一版 Grok Build 编程 CLI。                  |
+| [Hoplite](/docs/providers/hoplite)               | `hoplite`（`hoplite acp`）                                | 从设置中添加 | 经由 ACP 运行云端编程 Agent。                                     |
+| [Mistral Vibe](/docs/providers/mistral-vibe)     | `vibe-acp`                                                | 默认启用     | 经由 ACP 运行 Mistral 的编程 Agent。                              |
+| [Muse Code](/docs/providers/muse-code)           | `muse`（`muse serve`）                                    | 默认启用     | 经由 MSP 运行 Meta 的终端编程 Agent。                             |
+| [Oh My Pi](/docs/providers/omp)                  | `omp`                                                     | 默认关闭     | 支持多家 Provider 的编程 Agent，可在设置或 `config.json` 中启用。 |
+| [OpenCode](/docs/providers/opencode)             | `opencode`                                                | 默认启用     | 开源编程助手。                                                    |
+| [Pi](/docs/providers/pi)                         | `pi`                                                      | 默认启用     | 极简的终端编程 Agent。                                            |
 
 ## ACP 目录中的 Agent {#acp-catalog-agents}
 

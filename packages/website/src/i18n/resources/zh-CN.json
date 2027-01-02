@@ -381,7 +381,7 @@
       "title": "Grok Build 的开源应用",
       "subtitle": "xAI 的统一版 Grok Build 编程 Agent，Paseo 内置支持。在你的机器上运行，从手机或桌面端操控。",
       "metaTitle": "Grok Build 开源移动端与桌面端应用",
-      "metaDescription": "xAI Grok Build 编程 Agent 的开源移动端与桌面端应用。Paseo 内置支持：在你自己的机器上运行 Grok 5 Beta 和统一版 grok 2.x，审批计划并随时随地恢复会话。",
+      "metaDescription": "xAI Grok Build 编程 Agent 的开源移动端与桌面端应用。Paseo 内置支持：在你自己的机器上运行统一版 grok 2.x CLI，审批计划并随时随地恢复会话。",
       "docsLink": "Grok Build 设置指南",
       "details": {
         "title": "Paseo 内置支持",
@@ -389,7 +389,7 @@
         "signInTitle": "沿用你的登录与订阅",
         "signInDescription": "运行 grok login、在远程主机上运行 grok login --device-code，或设置 XAI_API_KEY。支持 The X Subscription 和旧版 Cursor 订阅方案。",
         "modelsTitle": "模型与推理力度",
-        "modelsDescription": "使用你账号的实时模型目录，包括支持最高 576k 上下文与推理力度的 Grok 5 Beta、Grok 4.7 和 Composer 2.5。",
+        "modelsDescription": "使用你账号的实时模型目录和按模型配置的推理力度，包括 Grok 5 Beta 和 Grok 4.7。",
         "promptsTitle": "提问、计划与实时引导",
         "promptsDescription": "在手机或桌面端回答交互式提问、执行或修改计划，并在运行中发送文本消息引导当前轮次。",
         "subagentsTitle": "子 Agent 与会话",
