@@ -1,5 +1,6 @@
 import type { ModalComponent, ModalContentProps, ModalProps } from "@getpaseo/plugin/client/ui";
 import { createContext, useCallback, useContext, useMemo, useRef, type ReactNode } from "react";
+import type { ViewStyle } from "react-native";
 import { useAssistantFileLinkEnvironmentBridge } from "@/assistant-file-links";
 import { useMarkdownOccurrenceBridge } from "@/components/markdown/occurrence-context";
 import { SeparateSettingsCards } from "@/components/settings";
@@ -17,6 +18,14 @@ interface ModalContextValue {
 }
 
 const ModalContext = createContext<ModalContextValue | null>(null);
+const footerStyle: ViewStyle = {
+  paddingHorizontal: 0,
+  paddingVertical: 0,
+  borderTopWidth: 0,
+  flexDirection: "column",
+  alignItems: "stretch",
+  gap: 0,
+};
 
 function ModalRoot({ title, icon, open, onOpenChange, children }: ModalProps) {
   const onOpenChangeRef = useRef(onOpenChange);
@@ -38,6 +47,7 @@ function ModalContent({
   style,
   contentContainerStyle,
   scrollable = true,
+  footer,
 }: ModalContentProps) {
   const modal = useModalContext();
   const bridgePluginPortal = usePluginPortalContextBridge();
@@ -79,6 +89,9 @@ function ModalContent({
       bodyStyle={style}
       contentStyle={contentContainerStyle}
       scrollable={scrollable}
+      footer={footer}
+      footerContainerStyle={footerStyle}
+      stableFooterViewport
       desktopHeight={scrollable ? undefined : "85%"}
     >
       <PluginOverlayLeaveProvider value={leave}>{children}</PluginOverlayLeaveProvider>
@@ -86,4 +99,7 @@ function ModalContent({
   );
 }
 
-export const Modal: ModalComponent = Object.assign(ModalRoot, { Content: ModalContent });
+export const Modal: ModalComponent = Object.assign(ModalRoot, {
+  Content: ModalContent,
+  supportsFooter: true,
+});

@@ -675,6 +675,8 @@ interface AdaptiveModalSheetBaseProps {
   /** Sticky footer rendered below the scrollable content. */
   footer?: ReactNode;
   footerContainerStyle?: StyleProp<ViewStyle>;
+  /** Keep the body viewport stable during movement when the footer is separate. */
+  stableFooterViewport?: boolean;
   snapPoints?: string[];
   testID?: string;
   /** Override the max width of the desktop card. */
@@ -751,6 +753,7 @@ function CompactSheetBody({
   bodyRef,
   bodyStyle,
   contentStyle,
+  stableFooterViewport,
   children,
 }: {
   header?: SheetHeader;
@@ -762,6 +765,7 @@ function CompactSheetBody({
   bodyRef?: Ref<SheetReveal>;
   bodyStyle?: StyleProp<ViewStyle>;
   contentStyle?: StyleProp<ViewStyle>;
+  stableFooterViewport?: boolean;
   children: ReactNode;
 }) {
   // Safe-area clearance is owned on the UI thread in lockstep with `SheetVisibleFrame`'s keyboard
@@ -777,7 +781,11 @@ function CompactSheetBody({
     disabled: !scrollable,
   });
   return (
-    <SheetVisibleFrame footer={footer} safeAreaInset={scrollable ? "footer" : "frame"}>
+    <SheetVisibleFrame
+      footer={footer}
+      safeAreaInset={scrollable ? "footer" : "frame"}
+      stableViewport={stableFooterViewport}
+    >
       {header ? (
         <SheetHeaderView
           header={header}
@@ -978,6 +986,7 @@ function AdaptiveModalSheetPresentation({
   children,
   footer,
   footerContainerStyle,
+  stableFooterViewport,
   snapPoints,
   testID,
   desktopMaxWidth,
@@ -1138,6 +1147,7 @@ function AdaptiveModalSheetPresentation({
               bodyRef={bodyRef}
               bodyStyle={bodyStyle}
               contentStyle={contentStyle}
+              stableFooterViewport={stableFooterViewport}
             >
               {children}
             </CompactSheetBody>
