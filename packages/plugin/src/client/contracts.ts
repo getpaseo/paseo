@@ -386,6 +386,11 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   ): PluginCleanup;
   addSlashCommand(contribution: PluginClientSlashCommandContribution<PluginText>): PluginCleanup;
   addMarkdownMatcher(contribution: PluginMarkdownMatcherContribution): PluginCleanup;
+  /**
+   * Shows `Card` in place of the address tooltip when the pointer rests on a chat link whose
+   * destination matches `pattern`. Web and desktop only.
+   */
+  addLinkHoverCard(contribution: PluginLinkHoverCardContribution): PluginCleanup;
   addHeaderButton(
     contribution: PluginHeaderButtonContribution<PluginText>,
   ): PluginButtonRegistration<PluginText>;
@@ -546,7 +551,7 @@ export interface PluginChatFooterItemContribution {
   Component: ComponentType<PluginChatFooterItemProps>;
 }
 
-/** Where the Markdown holding a code block is shown. */
+/** Where the Markdown holding a code block or link is shown. */
 export type PluginCodeBlockContext =
   | { context: "global" }
   | { context: "workspace"; workspaceId: string }
@@ -734,6 +739,26 @@ export interface PluginMarkdownMatcherContribution {
   pattern: RegExp;
   style?: PluginMarkdownMatcherStyle;
   onPress(context: PluginMarkdownMatcherPressContext): void | Promise<void>;
+}
+
+/** What a link hover card receives: where the link is shown, and where it goes. */
+export type PluginLinkHoverCardProps = PluginHostProps &
+  PluginCodeBlockContext & {
+    /** The link's `http:` or `https:` destination, after a forge reference like `#12` resolves. */
+    href: string;
+    /** Opens one of this plugin's screens, after leaving the popover or sheet the link is in. */
+    openScreen(input: PluginOpenScreenInput): void;
+  };
+
+/**
+ * A card shown when the pointer rests on a link in this host's Markdown whose destination matches
+ * `pattern`, in place of the tooltip that shows its address. Web and desktop only.
+ */
+export interface PluginLinkHoverCardContribution {
+  id: string;
+  /** Tested against the link's full `http:` or `https:` URL. */
+  pattern: RegExp;
+  Card: ComponentType<PluginLinkHoverCardProps>;
 }
 
 export type SettingsState<Schema extends ZodType> = (

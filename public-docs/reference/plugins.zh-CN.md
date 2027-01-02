@@ -4128,6 +4128,66 @@ Promise，Paseo 会用 toast 显示错误消息。
 Markdown 匹配器推出之前的应用没有 `addMarkdownMatcher`。请把 [`requirements.app`](#requirements)
 设为包含它的版本，或在调用前检查 `client.addMarkdownMatcher`。
 
+## 链接悬停卡片 {#link-hover-cards}
+
+注册一个链接悬停卡片，在指针停在链接上时绘制你自己的卡片，取代显示链接地址的提示框。它作用于此主机
+Markdown 中的链接，范围与[匹配器](#markdown-matchers)读取的 Markdown 相同：Agent 消息、计划和问题、
+Markdown 文件预览、拉取请求面板，以及你自己的 [`<Markdown>`](#markdown)。参见
+[链接悬停卡片示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/link-hover-card)。
+
+```tsx
+client.addLinkHoverCard({
+  id: "github",
+  pattern: /^https:\/\/github\.com\/[^/]+\/[^/]+\/(?:pull|issues)\/\d+(?:[/?#]|$)/,
+  Card: GitHubCard,
+});
+```
+
+| 字段      | 是否必填 | 含义                                                         |
+| --------- | -------- | ------------------------------------------------------------ |
+| `id`      | 是       | 在插件内唯一。小写字母、数字和 `-`，以字母开头。             |
+| `pattern` | 是       | 用链接规范化后的 `http:` 或 `https:` URL 来测试的 `RegExp`。 |
+| `Card`    | 是       | 接收[下述属性](#link-hover-card-props)的 React 组件。        |
+
+`addLinkHoverCard` 返回一个移除函数。如果 `pattern` 不是 `RegExp`、`Card` 不是组件，或者 `id` 无效或已被该插件
+使用，注册会抛出异常。
+
+### 卡片出现在哪里 {#where-cards-appear}
+
+- 在网页和桌面端使用鼠标或触控板时。触摸屏和实验性的 GPUI 桌面应用不显示卡片。
+- 卡片在与提示框相同的短暂延迟后出现。指针可以移入卡片，所以卡片里可以放按钮。用键盘聚焦链接也会打开卡片：
+  按 ArrowDown 把焦点移入卡片，按 Escape 回到链接。点按链接会关闭卡片并打开链接。
+- `pattern` 测试的是链接指向的地址，而不是链接文字。这包括 Markdown 链接、裸 URL，以及 `#12` 这样的引用；
+  引用按它解析出的议题地址来测试，例如 `https://github.com/owner/repo/issues/12`。只测试 `http:` 和
+  `https:` 链接。
+- URL 会先规范化，即 `new URL(href).href` 的写法：协议和主机名为小写，纯源地址以 `/` 结尾，不安全的字符会
+  做百分号编码。请按这种形式编写 `pattern`，并用 `^` 锚定：`/github\.com/` 也会匹配
+  `https://example.com/?next=github.com`。`g` 和 `y` 标志会被忽略。
+- 两张卡片都匹配时，按插件 ID 排在前面的插件胜出，其次是先注册的卡片。没有卡片匹配的链接仍然显示提示框。
+- 如果 `Card` 在渲染时抛出异常，弹出框会改为显示该链接原本的提示文字；链接没有提示文字时什么也不显示。
+  卡片或 URL 变化时会再次尝试渲染卡片。
+
+### 链接悬停卡片属性 {#link-hover-card-props}
+
+| 属性                      | 含义                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------- |
+| `href`                    | 链接规范化后的 `http:` 或 `https:` 地址，`#12` 这样的引用已解析。                     |
+| `theme`、`host`、`layout` | 与 [`PluginScreenProps`](#theme-and-layout) 相同。                                    |
+| `context`                 | `"agent"`、`"workspace"` 或 `"global"`：链接所在的位置。                              |
+| `workspaceId`             | 链接所在的工作区。`context` 为 `"workspace"` 或 `"agent"` 时提供。                    |
+| `agentId`                 | 链接所在的 Agent。`context` 为 `"agent"` 时提供。                                     |
+| `openScreen(input)`       | 打开插件的某个界面：`{ screenId, params? }`。它会先关闭链接所在的弹出框、弹窗或面板。 |
+
+读取 `workspaceId` 或 `agentId` 之前先检查 `context`。需要实时数据时，在卡片中使用这些 hook：
+`useWorkspace`、`useAgent`、[`useWorkspaceLayout`](#workspace-layout)，以及
+[`useRpc` 和 `useSubscription`](#subscriptions)。要打开 URL，请调用
+[`openExternalUrl`](#external-links-and-workspace-browsers)。
+
+Paseo 会绘制卡片外围的弹出框，带有自己的背景、边框、圆角和阴影，没有内边距，最宽 520 px。卡片自己设置内边距。
+
+链接悬停卡片推出之前的应用没有 `addLinkHoverCard`。请把 [`requirements.app`](#requirements)
+设为包含它的版本，或在调用前检查 `client.addLinkHoverCard`。
+
 ## 标题栏按钮 {#header-buttons}
 
 试试[按钮示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/buttons)，它在标题栏和

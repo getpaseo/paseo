@@ -1,10 +1,9 @@
-import type { HostMarkdownMatcher } from "./matcher";
-
 /**
  * Earlier matchers win: by plugin id, then by the order a plugin registered in, which the caller's
- * list keeps. Ids compare by code unit so every device agrees.
+ * list keeps. Ids compare by code unit so every device agrees. Link hover cards take the same
+ * order.
  */
-export function inPrecedenceOrder<Matcher extends HostMarkdownMatcher>(
+export function inPrecedenceOrder<Matcher extends { readonly pluginId: string }>(
   matchers: readonly Matcher[],
 ): Matcher[] {
   // Not `toSorted`: Hermes, which runs the app on iOS and Android, doesn't have it.

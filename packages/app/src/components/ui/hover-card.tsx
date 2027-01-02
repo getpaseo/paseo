@@ -4,7 +4,9 @@ import {
   type KeyboardInputEvent,
 } from "@/keyboard";
 import {
+  cloneElement,
   createContext,
+  isValidElement,
   useCallback,
   useContext,
   useEffect,
@@ -41,6 +43,7 @@ import {
 } from "./anchor";
 
 const CLOSE_GRACE_MS = 100;
+const FOCUSABLE_SELECTOR = 'button, [role="button"][tabindex="0"], a[href], input, [tabindex="0"]';
 const FADE_MS = 80;
 const FADE_IN = FadeIn.duration(FADE_MS);
 const FADE_OUT = FadeOut.duration(FADE_MS);
@@ -58,6 +61,12 @@ interface HoverCardContextValue {
   closing: boolean;
   finishClose: () => void;
   openNow: () => void;
+  /** What the pointer entering the trigger calls: opens now, or after the card's `openDelay`. */
+  openOnHover: () => void;
+  /** Cancels a pending open and closes an open card: the trigger was pressed. */
+  press: () => void;
+  /** The trigger's `focusWithin` option, which the card's keyboard handling reads. */
+  setFocusWithin: (focusWithin: boolean) => void;
   scheduleClose: () => void;
   /** Keeps the card open while the pointer is on it, where no DOM safe zone tracks the pointer. */
   contentPointerHandlers: { onPointerEnter: () => void; onPointerLeave: () => void } | null;
@@ -79,15 +88,26 @@ const HoverCardContext = createContext<HoverCardContextValue | null>(null);
  */
 export function HoverCard({
   disabled = false,
+  openDelay = 0,
   children,
 }: {
   /** Closes the card and keeps it closed, e.g. while its trigger is dragged. */
   disabled?: boolean;
+  /**
+   * Milliseconds the pointer rests on the trigger before the card opens. Leaving sooner, or the
+   * window losing focus, cancels it. Keyboard focus opens the card at once; focus a click leaves
+   * on the trigger does not.
+   */
+  openDelay?: number;
   children: ReactNode;
 }): ReactNode {
   const { finePointer } = usePointerCapabilities();
   if (!finePointer) return children;
-  return <PointerHoverCard disabled={disabled}>{children}</PointerHoverCard>;
+  return (
+    <PointerHoverCard disabled={disabled} openDelay={openDelay}>
+      {children}
+    </PointerHoverCard>
+  );
 }
 
 // The focus tracking, keyboard opening, scroll detaching and safe zone below read the DOM, so they
@@ -95,9 +115,11 @@ export function HoverCard({
 // closes it with Escape.
 function PointerHoverCard({
   disabled,
+  openDelay,
   children,
 }: {
   disabled: boolean;
+  openDelay: number;
   children: ReactNode;
 }): ReactElement {
   const layer = useOverlayLayer("floating");
@@ -110,14 +132,35 @@ function PointerHoverCard({
   const isOpen = enabled && phase === "open";
   const isClosing = isWeb && enabled && phase === "closing";
   const graceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Cancels the pending open when the window loses focus. Attached only while one is pending.
+  const openBlurRef = useRef<(() => void) | null>(null);
+  const focusWithinRef = useRef(false);
   // Read when focus arrives: by focusout the element losing focus no longer matches :focus-visible.
   const keyboardFocusedRef = useRef(false);
+  // What had focus inside the trigger, so closing the card with Escape gives it back.
+  const triggerFocusRef = useRef<HTMLElement | null>(null);
 
   const clearGraceTimer = useCallback(() => {
     if (graceTimerRef.current) {
       clearTimeout(graceTimerRef.current);
       graceTimerRef.current = null;
     }
+  }, []);
+
+  const clearOpenTimer = useCallback(() => {
+    if (openTimerRef.current) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (openBlurRef.current) {
+      window.removeEventListener("blur", openBlurRef.current);
+      openBlurRef.current = null;
+    }
+  }, []);
+
+  const setFocusWithin = useCallback((focusWithin: boolean) => {
+    focusWithinRef.current = focusWithin;
   }, []);
 
   const focusInside = useCallback(() => {
@@ -148,17 +191,19 @@ function PointerHoverCard({
   }, []);
 
   const scheduleClose = useCallback(() => {
+    clearOpenTimer();
     if (keyboardFocusInside() || graceTimerRef.current) return;
     graceTimerRef.current = setTimeout(() => {
       graceTimerRef.current = null;
       if (!keyboardFocusInside()) closeWithFade();
     }, CLOSE_GRACE_MS);
-  }, [closeWithFade, keyboardFocusInside]);
+  }, [clearOpenTimer, closeWithFade, keyboardFocusInside]);
 
   const closeNow = useCallback(() => {
     clearGraceTimer();
+    clearOpenTimer();
     setPhase("closed");
-  }, [clearGraceTimer]);
+  }, [clearGraceTimer, clearOpenTimer]);
 
   const releaseLayer = useCallback(() => {
     if (openCardCloseByLayer.get(layer) === closeWithFade) {
@@ -168,17 +213,39 @@ function PointerHoverCard({
 
   const openNow = useCallback(() => {
     clearGraceTimer();
+    clearOpenTimer();
     if (!enabled) return;
     const openSibling = openCardCloseByLayer.get(layer);
     if (openSibling && openSibling !== closeWithFade) openSibling();
     openCardCloseByLayer.set(layer, closeWithFade);
     setPhase("open");
-  }, [clearGraceTimer, closeWithFade, enabled, layer]);
+  }, [clearGraceTimer, clearOpenTimer, closeWithFade, enabled, layer]);
+
+  // A card that is already showing, or fading out, comes back at once.
+  const openOnHover = useCallback(() => {
+    if (openDelay <= 0 || phase !== "closed") {
+      openNow();
+      return;
+    }
+    clearGraceTimer();
+    if (openTimerRef.current) return;
+    openTimerRef.current = setTimeout(openNow, openDelay);
+    // A pointer resting on the trigger of another window is not resting on this one.
+    if (isWeb) {
+      openBlurRef.current = clearOpenTimer;
+      window.addEventListener("blur", clearOpenTimer);
+    }
+  }, [clearGraceTimer, clearOpenTimer, openDelay, openNow, phase]);
 
   useEffect(() => {
     if (!isOpen) return;
     return releaseLayer;
   }, [isOpen, releaseLayer]);
+
+  const press = useCallback(() => {
+    clearOpenTimer();
+    closeWithFade();
+  }, [clearOpenTimer, closeWithFade]);
 
   const dismiss = useCallback(() => {
     const content = contentRef.current;
@@ -189,7 +256,12 @@ function PointerHoverCard({
       content.contains(document.activeElement) &&
       trigger instanceof HTMLElement
     ) {
-      trigger.focus({ preventScroll: true });
+      const held = triggerFocusRef.current;
+      const target =
+        held && trigger.contains(held) && held.isConnected
+          ? held
+          : (trigger.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ?? trigger);
+      target.focus({ preventScroll: true });
     }
     closeWithFade();
   }, [closeWithFade]);
@@ -204,25 +276,36 @@ function PointerHoverCard({
       if (!isWeb) return false;
       const trigger = triggerRef.current as unknown as HTMLElement | null;
       if (!trigger) return false;
-      if (
-        focusInside() &&
-        document.activeElement === trigger &&
-        ["ArrowDown", "Enter", " "].includes(event.key)
-      ) {
+      const active = document.activeElement;
+      if (focusWithinRef.current && event.key === "ArrowDown") {
+        // The focus a click leaves on a link inside the trigger leaves ArrowDown to the page.
+        if (!keyboardFocusedRef.current || !trigger.contains(active)) return false;
+        if (!isOpen) {
+          openNow();
+          return false;
+        }
+        const target = firstFocusTarget(contentRef.current);
+        if (!target) return false;
+        event.preventDefault();
+        target.focus();
+        return true;
+      }
+      // Enter and Space stay with what has focus, such as a link inside the trigger, unless the
+      // trigger itself has it.
+      const reachesCard = active === trigger && ["ArrowDown", "Enter", " "].includes(event.key);
+      if (reachesCard) {
         event.preventDefault();
         openNow();
         requestAnimationFrame(() => {
           (contentRef.current as unknown as HTMLElement | null)
-            ?.querySelector<HTMLElement>(
-              'button, [role="button"][tabindex="0"], a[href], input, [tabindex="0"]',
-            )
+            ?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
             ?.focus();
         });
         return true;
       }
       return false;
     },
-    [dismiss, focusInside, isOpen, openNow],
+    [dismiss, isOpen, openNow],
   );
 
   const { ref: setOverlayScope } = useOverlayRegistration({
@@ -251,7 +334,9 @@ function PointerHoverCard({
       const target = event.target as Element;
       keyboardFocusedRef.current = target.matches(":focus-visible");
       if (trigger.contains(target)) {
-        openNow();
+        if (target instanceof HTMLElement) triggerFocusRef.current = target;
+        // The focus a click leaves on the trigger is not a request to open the card.
+        if (keyboardFocusedRef.current) openNow();
       } else if ((contentRef.current as unknown as HTMLElement | null)?.contains(target)) {
         clearGraceTimer();
       }
@@ -268,23 +353,23 @@ function PointerHoverCard({
         scheduleClose();
       }
     };
-    const activateClosedTrigger = (event: KeyboardEvent) => {
+    const activateTrigger = (event: KeyboardEvent) => {
       if (
-        !isOpen &&
         !event.defaultPrevented &&
         !event.isComposing &&
-        ["ArrowDown", "Enter", " "].includes(event.key)
+        ((focusWithinRef.current && event.key === "ArrowDown") ||
+          (!isOpen && ["ArrowDown", "Enter", " "].includes(event.key)))
       )
         keyPressed(event);
     };
     // Only a scroll that moves the trigger detaches the card. A streaming chat beside it does not.
     document.addEventListener("focusin", focusEntered);
     document.addEventListener("focusout", focusLeft);
-    trigger.addEventListener("keydown", activateClosedTrigger);
+    trigger.addEventListener("keydown", activateTrigger);
     return () => {
       document.removeEventListener("focusin", focusEntered);
       document.removeEventListener("focusout", focusLeft);
-      trigger.removeEventListener("keydown", activateClosedTrigger);
+      trigger.removeEventListener("keydown", activateTrigger);
     };
   }, [clearGraceTimer, closeWithFade, enabled, isOpen, keyPressed, openNow, scheduleClose]);
 
@@ -340,9 +425,10 @@ function PointerHoverCard({
   useEffect(
     () => () => {
       clearGraceTimer();
+      clearOpenTimer();
       releaseLayerRef.current();
     },
-    [clearGraceTimer],
+    [clearGraceTimer, clearOpenTimer],
   );
 
   const value = useMemo<HoverCardContextValue>(
@@ -355,6 +441,9 @@ function PointerHoverCard({
       closing: isClosing,
       finishClose,
       openNow,
+      openOnHover,
+      press,
+      setFocusWithin,
       scheduleClose,
       contentPointerHandlers,
     }),
@@ -365,6 +454,9 @@ function PointerHoverCard({
       setTriggerRef,
       finishClose,
       openNow,
+      openOnHover,
+      press,
+      setFocusWithin,
       scheduleClose,
       contentPointerHandlers,
     ],
@@ -382,17 +474,113 @@ export function useHoverCardOpen(): boolean {
   return useContext(HoverCardContext)?.open ?? false;
 }
 
+/** The first control in the card that can take focus now. */
+function firstFocusTarget(content: View | null): HTMLElement | null {
+  const candidates = (content as unknown as HTMLElement | null)?.querySelectorAll<HTMLElement>(
+    FOCUSABLE_SELECTOR,
+  );
+  return (
+    Array.from(candidates ?? []).find(
+      (element) => !element.matches(":disabled") && element.getClientRects().length > 0,
+    ) ?? null
+  );
+}
+
+/** Sets a callback or object ref. Returns the cleanup a callback ref gives back. */
+function assignRef(ref: unknown, node: View | null): unknown {
+  if (typeof ref === "function") return ref(node);
+  if (ref && typeof ref === "object") Object.assign(ref, { current: node });
+  return undefined;
+}
+
+// The child's own handler runs first and sees the event.
+function composeHandlers(existing: unknown, injected: (...args: unknown[]) => void) {
+  return (...args: unknown[]) => {
+    if (typeof existing === "function") existing(...args);
+    injected(...args);
+  };
+}
+
+/**
+ * Hands the trigger to the child element instead of wrapping it in a `View`, which renders a div.
+ * Use it for a trigger inside prose, such as a link in a paragraph. The child takes a `ref` and
+ * `onPointerEnter`/`onPointerLeave`/`onPointerDown` props and puts them on one DOM element.
+ */
+function AsChildTrigger({
+  ctx,
+  child,
+  closeOnPress,
+}: {
+  ctx: HoverCardContextValue;
+  child: ReactElement<Record<string, unknown>>;
+  closeOnPress: boolean;
+}): ReactElement {
+  const { ref: childRef, onPointerEnter, onPointerLeave, onPointerDown, onClick } = child.props;
+  const { setTriggerRef, openOnHover, scheduleClose, press } = ctx;
+  // Hands the node to the child's ref too. Like React, it runs the cleanup a callback ref returns
+  // instead of calling the ref with null.
+  const ref = useCallback(
+    (node: View | null) => {
+      const release = assignRef(childRef, node);
+      setTriggerRef(node);
+      return () => {
+        if (typeof release === "function") release();
+        else assignRef(childRef, null);
+        setTriggerRef(null);
+      };
+    },
+    [childRef, setTriggerRef],
+  );
+  return cloneElement(child, {
+    ref,
+    onPointerEnter: composeHandlers(onPointerEnter, openOnHover),
+    onPointerLeave: composeHandlers(onPointerLeave, scheduleClose),
+    ...(closeOnPress
+      ? {
+          onPointerDown: composeHandlers(onPointerDown, press),
+          onClick: composeHandlers(onClick, press),
+        }
+      : null),
+  });
+}
+
 export function HoverCardTrigger({
   children,
   focusable = false,
   accessibilityLabel,
+  asChild = false,
+  closeOnPress = false,
+  focusWithin = false,
 }: {
   children: ReactNode;
   focusable?: boolean;
   accessibilityLabel?: string;
+  /** The single element child is the trigger. `focusable` and `accessibilityLabel` do not apply. */
+  asChild?: boolean;
+  /**
+   * Pressing the trigger closes the card and cancels one that is about to open. For an `asChild`
+   * trigger a click counts too, so activating it from the keyboard closes the card as well.
+   */
+  closeOnPress?: boolean;
+  /**
+   * For a trigger that holds the focusable element, such as a link: ArrowDown moves focus into the
+   * card from anything inside the trigger that has keyboard focus. By default only the trigger
+   * itself does that.
+   */
+  focusWithin?: boolean;
 }): ReactNode {
   const ctx = useContext(HoverCardContext);
+  const setFocusWithin = ctx?.setFocusWithin;
+  useEffect(() => {
+    setFocusWithin?.(focusWithin);
+  }, [focusWithin, setFocusWithin]);
   if (!ctx) return children;
+  if (asChild) {
+    if (!isValidElement<Record<string, unknown>>(children)) {
+      throw new Error("HoverCardTrigger with asChild expects a single React element child");
+    }
+    return <AsChildTrigger ctx={ctx} child={children} closeOnPress={closeOnPress} />;
+  }
   return (
     <View
       ref={ctx.setTriggerRef}
@@ -400,8 +588,9 @@ export function HoverCardTrigger({
       accessibilityRole={focusable ? "button" : undefined}
       accessibilityLabel={accessibilityLabel}
       collapsable={false}
-      onPointerEnter={ctx.openNow}
+      onPointerEnter={ctx.openOnHover}
       onPointerLeave={ctx.scheduleClose}
+      onPointerDown={closeOnPress ? ctx.press : undefined}
     >
       {children}
     </View>

@@ -59,6 +59,8 @@ export type {
   PluginMarkdownMatcherStyle,
   PluginMarkdownMatcherPressContext,
   PluginMarkdownMatcherContribution,
+  PluginLinkHoverCardProps,
+  PluginLinkHoverCardContribution,
   SettingsState,
 } from "./contracts.js";
 export type {
