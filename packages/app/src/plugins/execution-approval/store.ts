@@ -46,6 +46,12 @@ const IDLE_QUEUE_STATE: PluginExecutionApprovalQueueState = {
   totalInBatch: 0,
 };
 
+const EMPTY_SERVER_IDS: readonly string[] = Object.freeze([]);
+
+function sameStringArray(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
 function pluginKey(serverId: string, pluginId: string): string {
   return `${serverId}\0${pluginId}`;
 }
@@ -63,6 +69,7 @@ export class PluginExecutionApprovals {
   private readonly queue: PluginExecutionApprovalRequest[] = [];
   private readonly listeners = new Set<() => void>();
   private queueState: PluginExecutionApprovalQueueState = IDLE_QUEUE_STATE;
+  private declinedServerIdsByPlugin = new Map<string, readonly string[]>();
   private nextRequestId = 1;
   private completedInBatch = 0;
   private hydrated = false;
@@ -172,6 +179,11 @@ export class PluginExecutionApprovals {
   getEffectiveDecision(serverId: string, pluginId: string): PluginExecutionDecision | null {
     if (this.bypass || this.findPrompt(serverId, pluginId) !== -1) return null;
     return this.getDecision(serverId, pluginId);
+  }
+
+  /** Hosts where `pluginId` is currently blocked on this device (not bypassed or pending prompt). */
+  getDeclinedServerIds(pluginId: string): readonly string[] {
+    return this.declinedServerIdsByPlugin.get(pluginId) ?? EMPTY_SERVER_IDS;
   }
 
   getDecidedPluginIds(serverId: string): string[] {
@@ -483,7 +495,32 @@ export class PluginExecutionApprovals {
       });
   }
 
+  private rebuildDeclinedServerIds(): void {
+    const nextByPlugin = new Map<string, string[]>();
+    if (!this.bypass) {
+      for (const [serverId, hostMap] of this.approvals) {
+        for (const pluginId of hostMap.keys()) {
+          if (this.getEffectiveDecision(serverId, pluginId) !== "declined") continue;
+          let serverIds = nextByPlugin.get(pluginId);
+          if (!serverIds) {
+            serverIds = [];
+            nextByPlugin.set(pluginId, serverIds);
+          }
+          serverIds.push(serverId);
+        }
+      }
+    }
+    const next = new Map<string, readonly string[]>();
+    for (const [pluginId, serverIds] of nextByPlugin) {
+      serverIds.sort();
+      const previous = this.declinedServerIdsByPlugin.get(pluginId);
+      next.set(pluginId, previous && sameStringArray(previous, serverIds) ? previous : serverIds);
+    }
+    this.declinedServerIdsByPlugin = next;
+  }
+
   private publish(): void {
+    this.rebuildDeclinedServerIds();
     const current = this.queue[0] ?? null;
     const pendingCount = this.queue.length;
     const step = current ? this.completedInBatch + 1 : 0;

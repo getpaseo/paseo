@@ -662,4 +662,31 @@ describe("PluginExecutionApprovals bound to plugin code", () => {
       "host-b": { alpha: boundTo("hash-1") },
     });
   });
+
+  it("tracks effectively declined hosts per plugin with stable snapshots across bypass and changes", async () => {
+    const storage = storageWith({
+      "host-b": { alpha: "declined" },
+      "host-a": { alpha: "declined", beta: "approved" },
+    });
+    const approvals = await loadApprovals(storage);
+
+    const declined = approvals.getDeclinedServerIds("alpha");
+    expect(declined).toEqual(["host-a", "host-b"]);
+    expect(approvals.getDeclinedServerIds("beta")).toEqual([]);
+
+    // Unrelated updates keep the same array reference for unchanged plugins.
+    approvals.setDecision("host-b", "beta", "declined");
+    expect(approvals.getDeclinedServerIds("alpha")).toBe(declined);
+    expect(approvals.getDeclinedServerIds("beta")).toEqual(["host-b"]);
+
+    // Enabling bypass clears effective declined hosts without erasing saved decisions.
+    await approvals.setBypassEnabled(true);
+    expect(approvals.getDeclinedServerIds("alpha")).toEqual([]);
+    await approvals.setBypassEnabled(false);
+    expect(approvals.getDeclinedServerIds("alpha")).toEqual(["host-a", "host-b"]);
+
+    // Approving one host removes only that host.
+    approvals.setDecision("host-a", "alpha", "approved");
+    expect(approvals.getDeclinedServerIds("alpha")).toEqual(["host-b"]);
+  });
 });

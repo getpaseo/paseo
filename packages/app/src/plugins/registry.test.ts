@@ -277,4 +277,66 @@ describe("PluginRegistry", () => {
     expect(() => pluginRegistry.removeHost("host-a")).not.toThrow();
     expect(pluginRegistry.getSnapshot()).toEqual([]);
   });
+
+  it("tracks hosts with compatible client bundles even when declined and clears them on disable or host removal", () => {
+    const compatible = catalogFixture({
+      id: "example",
+      requirements: { paseo: `>=${appPackage.version}` },
+      clientBundle: bundle("one"),
+    });
+    const incompatible = catalogFixture({
+      id: "example",
+      requirements: { paseo: ">=99.0.0" },
+      clientBundle: bundle("one"),
+    });
+    const serverOnly = catalogFixture({
+      id: "example",
+      requirements: { paseo: `>=${appPackage.version}` },
+      clientBundle: "",
+    });
+    let notifications = 0;
+    const unsubscribe = registry.subscribe(() => {
+      notifications += 1;
+    });
+
+    pluginExecutionApprovals.setDecision("host-a", "example", "declined");
+    registry.installCatalog("host-a", [compatible], { client: daemonClient, audio });
+    const afterDeclined = registry.getRunnableClientPluginServerIds("example");
+    expect(afterDeclined).toEqual(["host-a"]);
+    expect(registry.getSnapshot()).toEqual([]);
+    expect(notifications).toBe(1);
+
+    // Repeating an identical catalog keeps the runnable server list stable without notifying.
+    registry.installCatalog("host-a", [compatible], { client: daemonClient, audio });
+    expect(registry.getRunnableClientPluginServerIds("example")).toBe(afterDeclined);
+    expect(notifications).toBe(1);
+
+    // Incompatible and server-only entries are excluded.
+    pluginExecutionApprovals.setDecision("host-b", "example", "declined");
+    registry.installCatalog("host-b", [incompatible], { client: daemonClient, audio });
+    expect(registry.getRunnableClientPluginServerIds("example")).toEqual(["host-a"]);
+    registry.installCatalog("host-b", [serverOnly], { client: daemonClient, audio });
+    expect(registry.getRunnableClientPluginServerIds("example")).toEqual(["host-a"]);
+
+    // Pruning an approved plugin offline preserves its runnable catalog presence.
+    pluginExecutionApprovals.setDecision("host-b", "example", "approved");
+    registry.installCatalog("host-b", [compatible], { client: daemonClient, audio });
+    expect(registry.getRunnableClientPluginServerIds("example")).toEqual(["host-a", "host-b"]);
+    pluginExecutionApprovals.setDecision("host-b", "example", "declined");
+    registry.pruneDisallowed("host-b");
+    expect(registry.getRunnableClientPluginServerIds("example")).toEqual(["host-a", "host-b"]);
+
+    // Disabling the plugin removes it from the host's catalog and notifies subscribers.
+    const beforeDisable = notifications;
+    registry.installCatalog("host-a", [], { client: daemonClient, audio });
+    expect(registry.getRunnableClientPluginServerIds("example")).toEqual(["host-b"]);
+    expect(notifications).toBe(beforeDisable + 1);
+
+    // Removing the host clears its runnable catalog entries and notifies subscribers.
+    const beforeRemove = notifications;
+    registry.removeHost("host-b");
+    expect(registry.getRunnableClientPluginServerIds("example")).toEqual([]);
+    expect(notifications).toBeGreaterThan(beforeRemove);
+    unsubscribe();
+  });
 });

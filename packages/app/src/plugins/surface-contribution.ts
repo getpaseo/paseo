@@ -110,12 +110,27 @@ export function getPluginSurfaceContributionServerIds(
   installations: readonly InstalledPlugin[],
   pluginId: string,
   identity: PluginSurfaceContributionIdentity,
+  blockedServerIds: readonly string[] = [],
 ): string[] {
-  return installations
+  const serverIds = installations
     .filter(
       (installation) =>
         installation.id === pluginId &&
         resolvePluginSurfaceContribution(installation, identity).surface !== null,
     )
     .map((installation) => installation.serverId);
+  if (blockedServerIds.length === 0) return serverIds;
+  const installedServerIds = new Set(
+    installations
+      .filter((installation) => installation.id === pluginId)
+      .map((installation) => installation.serverId),
+  );
+  const seen = new Set(serverIds);
+  for (const serverId of blockedServerIds) {
+    if (!installedServerIds.has(serverId) && !seen.has(serverId)) {
+      seen.add(serverId);
+      serverIds.push(serverId);
+    }
+  }
+  return serverIds;
 }

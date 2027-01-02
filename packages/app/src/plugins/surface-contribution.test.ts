@@ -129,6 +129,19 @@ describe("plugin surface contribution identity", () => {
         .surface,
     ).toBeNull();
   });
+
+  it("includes blocked hosts while keeping evaluated hosts without the surface excluded", () => {
+    const identity = { kind: "surface", id: "overview" } as const;
+
+    expect(
+      getPluginSurfaceContributionServerIds(installations, "review", identity, [
+        "host-blocked",
+        "host-v1",
+        "other-contribution",
+        "host-blocked",
+      ]),
+    ).toEqual(["host-v1", "host-v2", "same-surface", "host-blocked"]);
+  });
 });
 
 describe("currentPluginScreen", () => {
