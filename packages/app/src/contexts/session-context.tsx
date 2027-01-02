@@ -209,6 +209,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     const unregister = voiceRuntime?.registerSession({
       serverId,
       setVoiceMode: async (enabled, agentId) => {
+        if (!enabled && !client?.isConnected) return;
         if (!client) {
           throw new Error(t("common.errors.daemonUnavailable"));
         }
