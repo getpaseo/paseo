@@ -2,7 +2,10 @@ import net from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import type { TunnelTarget } from "@getpaseo/plugin/server";
 import { TunnelManager } from "./manager.js";
-import { listenOnIpv6LoopbackOnly } from "../test-utils/loopback-listener.js";
+import {
+  listenOnIpv6LoopbackOnly,
+  type LoopbackListener,
+} from "../test-utils/loopback-listener.js";
 import {
   buildServiceTunnelExposureId,
   buildServiceTunnelSlug,
@@ -37,31 +40,43 @@ function createRecordingManager(): { manager: TunnelManager; targets: TunnelTarg
   return { manager, targets };
 }
 
-const closeListeners: Array<() => Promise<void>> = [];
+const closeListeners = new Set<() => Promise<void>>();
 
-async function listenOn(host: "127.0.0.1" | "::1"): Promise<number> {
+async function listenOn(host: "127.0.0.1" | "::1"): Promise<LoopbackListener> {
   if (host === "::1") {
     const listener = await listenOnIpv6LoopbackOnly();
-    closeListeners.push(listener.close);
-    return listener.port;
+    const close = async () => {
+      closeListeners.delete(close);
+      await listener.close();
+    };
+    closeListeners.add(close);
+    return { port: listener.port, close };
   }
   return new Promise((resolve, reject) => {
     const server = net.createServer((socket) => socket.destroy());
     server.once("error", reject);
     server.listen(0, host, () => {
-      closeListeners.push(() => new Promise<void>((done) => server.close(() => done())));
+      const close = () => {
+        closeListeners.delete(close);
+        if (!server.listening) {
+          return Promise.resolve();
+        }
+        return new Promise<void>((done) => server.close(() => done()));
+      };
+      closeListeners.add(close);
       const address = server.address();
       if (address === null || typeof address === "string") {
+        void close();
         reject(new Error("Server has no TCP address"));
         return;
       }
-      resolve(address.port);
+      resolve({ port: address.port, close });
     });
   });
 }
 
 afterEach(async () => {
-  await Promise.all(closeListeners.splice(0).map((close) => close()));
+  await Promise.all(Array.from(closeListeners, (close) => close()));
 });
 
 describe("service tunnels", () => {
@@ -111,7 +126,7 @@ describe("service tunnels", () => {
   it.each(["127.0.0.1", "::1"] as const)(
     "targets %s for a service that listens only there",
     async (host) => {
-      const port = await listenOn(host);
+      const { port } = await listenOn(host);
       const { manager, targets } = createRecordingManager();
 
       const exposure = await openServiceTunnel(manager, {
@@ -131,8 +146,8 @@ describe("service tunnels", () => {
   );
 
   it("does not open a tunnel when nothing listens on the service port", async () => {
-    const port = await listenOn("127.0.0.1");
-    await closeListeners.pop()?.();
+    const listener = await listenOn("127.0.0.1");
+    await listener.close();
     const { manager, targets } = createRecordingManager();
 
     await expect(
@@ -140,11 +155,11 @@ describe("service tunnels", () => {
         workspaceId: "wks_1",
         scriptName: "web",
         providerId: "fake",
-        port,
+        port: listener.port,
         branchName: null,
         projectName: "paseo",
       }),
-    ).rejects.toThrow(`Service 'web' is not accepting connections on port ${port}`);
+    ).rejects.toThrow(`Service 'web' is not accepting connections on port ${listener.port}`);
     expect(targets).toEqual([]);
     expect(manager.listExposures()).toEqual([]);
   });
