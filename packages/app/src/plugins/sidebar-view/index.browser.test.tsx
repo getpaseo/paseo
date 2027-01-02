@@ -14,6 +14,8 @@ import {
   type HostRuntimeController,
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
+import { useSidebarWorkspacesList } from "@/hooks/use-sidebar-workspaces-list";
+import { useSessionStore } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
 import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
@@ -113,11 +115,19 @@ afterEach(async () => {
   await AsyncStorage.clear();
   seedConfiguredHosts([], false);
   pluginRegistry.removeHost(HOST_ID);
+  pluginRegistry.removeHost("unavailable-sidebar-host");
+  useSessionStore.getState().clearSession(HOST_ID);
+  useSessionStore.getState().clearSession("unavailable-sidebar-host");
 });
 
-describe("SidebarViewSlot cold-start skeleton", () => {
-  it("holds the sidebar skeleton while catalogs are loading and switches directly to the plugin view once ready", async () => {
-    seedConfiguredHosts([HOST_ID]);
+describe("SidebarViewSlot cold-start availability", () => {
+  it("shows the default sidebar while a host is unavailable and switches to the selected plugin when ready", async () => {
+    seedConfiguredHosts([HOST_ID, "unavailable-sidebar-host"]);
+    setHostRuntimeSnapshot("unavailable-sidebar-host", {
+      connectionStatus: "connecting",
+      hasEverSettledConnection: true,
+    });
+    pluginRegistry.setCatalogStatus("unavailable-sidebar-host", "loading");
     setHostRuntimeSnapshot(HOST_ID, { connectionStatus: "connecting" });
     pluginRegistry.setCatalogStatus(HOST_ID, "loading");
     await AsyncStorage.setItem("sidebar.view", `${PLUGIN_ID}/workspaces`);
@@ -138,9 +148,9 @@ describe("SidebarViewSlot cold-start skeleton", () => {
       );
     });
 
-    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="default-sidebar"]')).toBeNull();
-    expect(defaultRenders).toBe(0);
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
+    expect(container.querySelector('[data-testid="default-sidebar"]')).not.toBeNull();
+    expect(defaultRenders).toBe(1);
 
     // Install the plugin view and mark the catalog ready.
     const client = createFakeClient();
@@ -176,7 +186,7 @@ describe("SidebarViewSlot cold-start skeleton", () => {
 
     expect(container.querySelector('[data-testid="loaded-plugin-sidebar"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
-    expect(defaultRenders).toBe(0);
+    expect(defaultRenders).toBe(1);
   });
 
   it("falls back to the default sidebar once catalogs finish loading without the selected plugin view", async () => {
@@ -201,15 +211,15 @@ describe("SidebarViewSlot cold-start skeleton", () => {
       );
     });
 
-    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).not.toBeNull();
-    expect(defaultRenders).toBe(0);
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
+    expect(defaultRenders).toBe(1);
 
     await expect
       .poll(() => {
         const snapshot = container?.querySelector('[data-testid="sidebar-agent-list-skeleton"]');
         return Boolean(snapshot);
       })
-      .toBe(true);
+      .toBe(false);
 
     await act(async () => {
       pluginRegistry.setCatalogStatus(HOST_ID, "ready");
@@ -259,7 +269,7 @@ describe("SidebarViewSlot cold-start skeleton", () => {
     expect(defaultRenders).toBe(1);
   });
 
-  it("holds skeleton until host registry finishes loading with no hosts, then falls back to default", async () => {
+  it("leaves host registry loading to the default sidebar", async () => {
     seedConfiguredHosts([], false);
     await AsyncStorage.setItem("sidebar.view", `${PLUGIN_ID}/workspaces`);
 
@@ -279,8 +289,8 @@ describe("SidebarViewSlot cold-start skeleton", () => {
       );
     });
 
-    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).not.toBeNull();
-    expect(defaultRenders).toBe(0);
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
+    expect(defaultRenders).toBe(1);
 
     await act(async () => {
       seedConfiguredHosts([], true);
@@ -290,6 +300,49 @@ describe("SidebarViewSlot cold-start skeleton", () => {
       .poll(() => container?.querySelector('[data-testid="default-sidebar"]'))
       .not.toBeNull();
     expect(defaultRenders).toBe(1);
+  });
+});
+
+describe("sidebar directory availability", () => {
+  it("subscribes to failed first attempts and empty healthy directories without waiting for another host", async () => {
+    seedConfiguredHosts([HOST_ID, "unavailable-sidebar-host"]);
+    for (const id of [HOST_ID, "unavailable-sidebar-host"]) {
+      setHostRuntimeSnapshot(id, {
+        connectionStatus: "connecting",
+        hasEverSettledConnection: false,
+      });
+    }
+    function DirectoryReadiness() {
+      const list = useSidebarWorkspacesList({ demandEnabled: false });
+      return <Text testID="directory-loading">{String(list.isInitialLoad)}</Text>;
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(<DirectoryReadiness />);
+    });
+    const loading = () =>
+      container?.querySelector('[data-testid="directory-loading"]')?.textContent;
+    expect(loading()).toBe("true");
+
+    await act(async () => {
+      for (const id of [HOST_ID, "unavailable-sidebar-host"]) {
+        setHostRuntimeSnapshot(id, { hasEverSettledConnection: true });
+      }
+    });
+    expect(loading()).toBe("false");
+
+    await act(async () => {
+      setHostRuntimeSnapshot(HOST_ID, { connectionStatus: "online" });
+    });
+    expect(loading()).toBe("true");
+
+    await act(async () => {
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(HOST_ID, true);
+      setHostRuntimeSnapshot("unavailable-sidebar-host", { hasEverSettledConnection: false });
+    });
+    expect(loading()).toBe("false");
   });
 });
 

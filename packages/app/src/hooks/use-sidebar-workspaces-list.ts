@@ -5,7 +5,13 @@ import {
   useWorkspaceDirectoryServerIds,
   useWorkspaceStructure,
 } from "@/stores/session-store-hooks";
-import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  useHostRegistryLoaded,
+  useHosts,
+  useHostRuntimeConnectionStatuses,
+  useHostsOnFirstConnection,
+} from "@/runtime/host-runtime";
 import { resolveProjectSort } from "@/components/sidebar/sidebar-sort";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
@@ -108,6 +114,12 @@ export function useSidebarWorkspacesList(options?: {
 
   const persistedProjectOrder = useSidebarOrderStore((state) => state.projectOrder ?? EMPTY_ORDER);
 
+  const connectionStatuses = useHostRuntimeConnectionStatuses(serverIds);
+  const firstConnecting = useHostsOnFirstConnection(serverIds);
+  const unavailableServerIds = serverIds.filter(
+    (serverId) => connectionStatuses.get(serverId) !== "online" && !firstConnecting.has(serverId),
+  );
+
   const directoryServerIds = useWorkspaceDirectoryServerIds(serverIds);
   const settledCacheServerIds = useSettledCachedDirectoryServerIds(serverIds);
 
@@ -185,6 +197,7 @@ export function useSidebarWorkspacesList(options?: {
     hostRegistryLoaded,
     serverIds,
     hydratedServerIds: directoryServerIds,
+    unavailableServerIds,
     hasProjects: projects.length > 0 || unownedWorkspaces.length > 0,
   });
 

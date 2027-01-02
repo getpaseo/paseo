@@ -1064,6 +1064,43 @@ describe("deriveSidebarLoadingState", () => {
       isRevalidating: false,
     });
   });
+  it("shows an authoritative empty directory while another host never connects", () => {
+    expect(
+      deriveSidebarLoadingState({
+        isActive: true,
+        hostRegistryLoaded: true,
+        serverIds: ["healthy", "unavailable"],
+        hydratedServerIds: ["healthy"],
+        hasProjects: false,
+      }),
+    ).toEqual({ isLoading: true, isInitialLoad: false, isRevalidating: false });
+  });
+
+  it("finishes loading after unavailable hosts exhaust their first connection attempt", () => {
+    expect(
+      deriveSidebarLoadingState({
+        isActive: true,
+        hostRegistryLoaded: true,
+        serverIds: ["unavailable"],
+        hydratedServerIds: [],
+        unavailableServerIds: ["unavailable"],
+        hasProjects: false,
+      }),
+    ).toEqual({ isLoading: false, isInitialLoad: false, isRevalidating: false });
+  });
+
+  it("keeps initial loading for another host that can still deliver its first directory", () => {
+    expect(
+      deriveSidebarLoadingState({
+        isActive: true,
+        hostRegistryLoaded: true,
+        serverIds: ["starting", "unavailable"],
+        hydratedServerIds: [],
+        unavailableServerIds: ["unavailable"],
+        hasProjects: false,
+      }),
+    ).toEqual({ isLoading: true, isInitialLoad: true, isRevalidating: false });
+  });
 });
 
 function workspacePlacement(input: {

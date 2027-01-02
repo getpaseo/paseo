@@ -633,14 +633,20 @@ export function deriveSidebarLoadingState(input: {
   hostRegistryLoaded: boolean;
   serverIds: string[];
   hydratedServerIds: string[];
+  /** Hosts whose first connection attempt ended without an online directory source. */
+  unavailableServerIds?: readonly string[];
   hasProjects: boolean;
 }): SidebarLoadingState {
   const hasRegisteredHosts = input.serverIds.length > 0;
   const awaitingHostRegistry = !hasRegisteredHosts && !input.hostRegistryLoaded;
   const hydratedSet = new Set(input.hydratedServerIds);
-  const hasPendingServer = input.serverIds.some((serverId) => !hydratedSet.has(serverId));
+  const unavailableSet = new Set(input.unavailableServerIds);
+  const hasPendingServer = input.serverIds.some(
+    (serverId) => !hydratedSet.has(serverId) && !unavailableSet.has(serverId),
+  );
 
   const isLoading = input.isActive && (awaitingHostRegistry || hasPendingServer);
-  const isInitialLoad = isLoading && !input.hasProjects;
+  // An authoritative empty directory is ready too; another host cannot hide it.
+  const isInitialLoad = isLoading && !input.hasProjects && hydratedSet.size === 0;
   return { isLoading, isInitialLoad, isRevalidating: false };
 }
