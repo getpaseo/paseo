@@ -452,6 +452,40 @@ export function exitOutputLines(input: ExitOutputLinesInput): string[] {
   return lastOutputLines(logicalLinesOfOutput(input.recentOutput), input.limit);
 }
 
+async function prepareTerminalLaunch(input: {
+  id: string;
+  workspaceId: string;
+  cwd: string;
+  shell: string;
+  command?: string;
+  args: string[];
+  env: Record<string, string>;
+  baseEnv?: Record<string, string>;
+  paseoCliPath?: string | null;
+}): Promise<{
+  terminalEnv: Record<string, string>;
+  spawnCommand: string;
+  spawnArgs: string[];
+}> {
+  const terminalEnv = buildTerminalEnvironment({
+    shell: input.command ?? input.shell,
+    env: {
+      ...input.env,
+      PASEO_TERMINAL_ID: input.id,
+      PASEO_WORKSPACE_ID: input.workspaceId,
+    },
+    ...resolveTerminalEnvironmentSource({
+      baseEnv: input.baseEnv,
+      paseoCliPath: input.paseoCliPath,
+    }),
+  });
+  const spawnCommand = input.command
+    ? await resolveTerminalCommand({ command: input.command, cwd: input.cwd, env: terminalEnv })
+    : input.shell;
+  const spawnArgs = input.command ? input.args : [];
+  return { terminalEnv, spawnCommand, spawnArgs };
+}
+
 export async function createTerminal(
   options: CreateTerminalOptions,
 ): Promise<LocalTerminalSession> {
@@ -505,16 +539,16 @@ export async function createTerminal(
   const activityTracker = new TerminalActivityTracker();
   const activityChangeListeners = new Set<(transition: TerminalActivityTransition) => void>();
 
-  const spawnCommand = command ? await resolveTerminalCommand({ command }) : resolvedShell;
-  const spawnArgs = command ? args : [];
-  const terminalEnv = buildTerminalEnvironment({
-    shell: spawnCommand,
-    env: {
-      ...env,
-      PASEO_TERMINAL_ID: id,
-      PASEO_WORKSPACE_ID: workspaceId,
-    },
-    ...resolveTerminalEnvironmentSource({ baseEnv, paseoCliPath }),
+  const { terminalEnv, spawnCommand, spawnArgs } = await prepareTerminalLaunch({
+    id,
+    workspaceId,
+    cwd,
+    shell: resolvedShell,
+    command,
+    args,
+    env,
+    baseEnv,
+    paseoCliPath,
   });
 
   function emitTitleChange(nextTitle: string | undefined): void {

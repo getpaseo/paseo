@@ -226,6 +226,55 @@ async function findExecutableUncached(
   return null;
 }
 
+// A user can install a tool or change PATH priority between two launches.
+// Do not reuse discovery results or run the command with --version.
+export async function resolveWindowsExecutableForSpawn(
+  name: string,
+  env: ProcessEnvRecord = process.env,
+): Promise<string | null> {
+  if (!name.trim()) {
+    return null;
+  }
+
+  const rawPath = readEnvValue(env, "PATH");
+
+  // An explicit Windows executable filename (e.g. tool.exe or tool.cmd) must match
+  // that exact file even when PATHEXT omits that extension; letting `which` expand
+  // PATHEXT here can reject `tool.exe` and select `tool.exe.cmd` instead.
+  if (!hasPathSeparator(name) && /\.(?:exe|cmd|bat|com)$/i.test(name)) {
+    const seenDirs = new Set<string>();
+    for (const dir of extractAbsolutePathDirs(rawPath)) {
+      const normalizedDir = normalizeDirectory(dir);
+      if (seenDirs.has(normalizedDir)) {
+        continue;
+      }
+      seenDirs.add(normalizedDir);
+      const candidate = join(dir, name);
+      if (await isLocalExecutable(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  const rawLocalAppData = readEnvValue(env, "LOCALAPPDATA");
+  const resolvedEnv: ProcessEnvRecord =
+    rawPath === undefined || rawLocalAppData === undefined
+      ? {
+          ...env,
+          ...(rawPath === undefined ? { PATH: "" } : {}),
+          ...(rawLocalAppData === undefined ? { LOCALAPPDATA: "" } : {}),
+        }
+      : env;
+
+  return findExecutableUncached(name, {
+    env: resolvedEnv,
+    probe: false,
+    probeTimeoutMs: PROBE_TIMEOUT_MS,
+    fallbackDirs: [],
+  });
+}
+
 export async function findExecutable(
   name: string,
   options: number | ExecutableResolutionOptions = PROBE_TIMEOUT_MS,

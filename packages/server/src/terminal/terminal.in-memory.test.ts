@@ -15,7 +15,7 @@ describe("terminal session with in-memory PTY backend", () => {
       ptyBackend: backend,
       workspaceId: "ws-mem",
       cwd: "/workspace",
-      command: "shell",
+      shell: "shell",
     });
 
     await expect.poll(() => backend.spawns.length, { timeout: 5_000 }).toBe(1);
@@ -34,7 +34,7 @@ describe("terminal session with in-memory PTY backend", () => {
       ptyBackend: backend,
       workspaceId: "ws-mem",
       cwd: "/workspace",
-      command: "shell",
+      shell: "shell",
     });
 
     await expect.poll(() => backend.spawns.length, { timeout: 5_000 }).toBe(1);
@@ -61,7 +61,7 @@ describe("terminal session with in-memory PTY backend", () => {
       ptyBackend: backend,
       workspaceId: "ws-mem",
       cwd: "/workspace",
-      command: "shell",
+      shell: "shell",
     });
 
     // Advance past createTerminal's 5 s startup budget + 50 ms shell init delay so createTerminal
@@ -119,7 +119,7 @@ describe("terminal session with in-memory PTY backend", () => {
       ptyBackend: backend,
       workspaceId: "ws-mem",
       cwd: "/workspace",
-      command: "shell",
+      shell: "shell",
       rows: 24,
       cols: 80,
     });
@@ -139,7 +139,7 @@ describe("terminal session with in-memory PTY backend", () => {
       ptyBackend: backend,
       workspaceId: "ws-mem",
       cwd: "/workspace",
-      command: "build",
+      shell: "build",
     });
     const handle = backend.lastSpawn();
     const exits: Array<{ exitCode: number | null; lastOutputLines: string[] }> = [];
@@ -168,7 +168,7 @@ describe("terminal session with in-memory PTY backend", () => {
         ptyBackend: backend,
         workspaceId: "ws-mem",
         cwd: "/workspace",
-        command: "shell",
+        shell: "shell",
         rows: 4,
         cols: 40,
       });
@@ -204,7 +204,7 @@ describe("terminal session with in-memory PTY backend", () => {
       manager.createTerminal({
         cwd: "/workspace",
         workspaceId: "ws-mem",
-        command: "missing-cli",
+        command: process.execPath,
       }),
     ).rejects.toThrow(TerminalCommandNotFoundError);
     expect(await manager.getTerminals("/workspace")).toHaveLength(0);
