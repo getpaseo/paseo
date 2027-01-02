@@ -181,3 +181,14 @@ paseo schedule create --every 30m --provider codex --cwd ~/dev/my-app "Check CI 
 paseo access enable
 paseo access invite --account Alex --role collaborator --expires 2h
 ```
+
+### 标为已读 {#marking-agents-read}
+
+清除 Agent 的未读或失败状态，效果与在应用里打开它相同：
+
+```bash
+paseo agent mark-read <id>          # One agent
+paseo agent mark-read <id> <id>     # Several at once
+```
+
+已读的 Agent 不受影响；`--json` 会列出状态有变化的 Agent。
