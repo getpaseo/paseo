@@ -1356,18 +1356,19 @@ function buildClaudeQuestionPermissionSummary(input: AgentMetadata): {
 }
 
 function readValidPort(value: unknown): number | null {
+  let port: number;
   if (typeof value === "number") {
-    return Number.isInteger(value) && value >= 1 && value <= 65535 ? value : null;
-  }
-  if (typeof value === "string") {
+    port = value;
+  } else if (typeof value === "string") {
     const trimmed = value.trim();
     if (!/^\d+$/.test(trimmed)) {
       return null;
     }
-    const parsed = Number(trimmed);
-    return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : null;
+    port = Number(trimmed);
+  } else {
+    return null;
   }
-  return null;
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
 }
 
 function formatSandboxNetworkTarget(input: AgentMetadata): string | null {

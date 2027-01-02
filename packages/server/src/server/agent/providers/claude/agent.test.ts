@@ -680,40 +680,40 @@ describe("ClaudeAgentClient binary resolution", () => {
   });
 });
 
+function createQueryMock() {
+  let endQuery: (() => void) | null = null;
+  const queryEnded = new Promise<void>((resolve) => {
+    endQuery = resolve;
+  });
+  const queryReturn = vi.fn(async () => {
+    endQuery?.();
+  });
+  const queryMock = {
+    close: vi.fn(),
+    return: queryReturn,
+    applyFlagSettings: vi.fn(async () => undefined),
+    setModel: vi.fn(async () => undefined),
+    getContextUsage: vi.fn(async () => undefined),
+    supportedCommands: vi.fn(async () => []),
+    [Symbol.asyncIterator](): AsyncIterator<SDKMessage, void> {
+      return {
+        next: async () => {
+          await queryEnded;
+          return { value: undefined, done: true };
+        },
+      };
+    },
+  };
+  const launches: Array<{ options: Record<string, unknown> }> = [];
+  const queryFactory = vi.fn((input) => {
+    launches.push(input);
+    return queryMock;
+  });
+  return { queryFactory, queryMock, launches };
+}
+
 describe("ClaudeAgentSession features", () => {
   const logger = createTestLogger();
-
-  function createQueryMock() {
-    let endQuery: (() => void) | null = null;
-    const queryEnded = new Promise<void>((resolve) => {
-      endQuery = resolve;
-    });
-    const queryReturn = vi.fn(async () => {
-      endQuery?.();
-    });
-    const queryMock = {
-      close: vi.fn(),
-      return: queryReturn,
-      applyFlagSettings: vi.fn(async () => undefined),
-      setModel: vi.fn(async () => undefined),
-      getContextUsage: vi.fn(async () => undefined),
-      supportedCommands: vi.fn(async () => []),
-      [Symbol.asyncIterator](): AsyncIterator<SDKMessage, void> {
-        return {
-          next: async () => {
-            await queryEnded;
-            return { value: undefined, done: true };
-          },
-        };
-      },
-    };
-    const launches: Array<{ options: Record<string, unknown> }> = [];
-    const queryFactory = vi.fn((input) => {
-      launches.push(input);
-      return queryMock;
-    });
-    return { queryFactory, queryMock, launches };
-  }
 
   function createStreamingQueryMock() {
     const mock = createQueryMock();
@@ -6005,33 +6005,43 @@ describe("Claude question permission notifications", () => {
     input: unknown,
     options: Record<string, unknown> = {},
   ): Promise<Extract<AgentStreamEvent, { type: "permission_requested" }>["request"]> {
+    const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({
       logger: createTestLogger(),
+      queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
-    const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      modeId: "default",
+    });
+    let resolveRequested:
+      | ((request: Extract<AgentStreamEvent, { type: "permission_requested" }>["request"]) => void)
+      | undefined;
+    const requested = new Promise<
+      Extract<AgentStreamEvent, { type: "permission_requested" }>["request"]
+    >((resolve) => {
+      resolveRequested = resolve;
+    });
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "permission_requested") {
+        resolveRequested?.(event.request);
+      }
+    });
 
     try {
-      const internal = session as unknown as {
-        handlePermissionRequest: (
-          toolName: string,
-          input: unknown,
-          options: Record<string, unknown>,
-        ) => Promise<unknown>;
-      };
-      void internal.handlePermissionRequest(toolName, input, options).catch(() => undefined);
-
-      const requested = events.find(
-        (event): event is Extract<AgentStreamEvent, { type: "permission_requested" }> =>
-          event.type === "permission_requested",
-      );
-      if (!requested) {
-        throw new Error(`no permission was requested for ${toolName}`);
+      await session.startTurn("run the tool");
+      const canUseTool = queryFactory.mock.calls[0]?.[0].options.canUseTool as
+        | ((toolName: string, input: unknown, options: Record<string, unknown>) => Promise<unknown>)
+        | undefined;
+      if (!canUseTool) {
+        throw new Error(`Expected canUseTool callback for ${toolName}`);
       }
-      return requested.request;
+      void canUseTool(toolName, input, options).catch(() => undefined);
+      return await requested;
     } finally {
+      unsubscribe();
       await session.close();
     }
   }
@@ -6118,48 +6128,45 @@ describe("Claude question permission notifications", () => {
     expect(payload.body).toBe("Allow network access to example.com");
   });
 
-  test("includes valid port and avoids duplicating ports or breaking IPv6 hosts", async () => {
-    const withPort = await requestPermission("SandboxNetworkAccess", {
-      host: "  api.example.com  ",
-      port: 8443,
-    });
-    expect(withPort.title).toBe("Allow network access to api.example.com:8443");
-
-    const withStringPort = await requestPermission("SandboxNetworkAccess", {
-      host: "api.example.com",
-      port: "8443",
-    });
-    expect(withStringPort.title).toBe("Allow network access to api.example.com:8443");
-
-    const withInlinePort = await requestPermission("SandboxNetworkAccess", {
-      host: "api.example.com:8443",
-      port: 8443,
-    });
-    expect(withInlinePort.title).toBe("Allow network access to api.example.com:8443");
-
-    const ipv6WithPort = await requestPermission("SandboxNetworkAccess", {
-      host: "::1",
-      port: 3000,
-    });
-    expect(ipv6WithPort.title).toBe("Allow network access to [::1]:3000");
-
-    const bracketedIpv6WithPort = await requestPermission("SandboxNetworkAccess", {
-      host: "[::1]",
-      port: 3000,
-    });
-    expect(bracketedIpv6WithPort.title).toBe("Allow network access to [::1]:3000");
-
-    const bracketedIpv6WithInlinePort = await requestPermission("SandboxNetworkAccess", {
-      host: "[::1]:3000",
-      port: 3000,
-    });
-    expect(bracketedIpv6WithInlinePort.title).toBe("Allow network access to [::1]:3000");
-
-    const withInvalidPort = await requestPermission("SandboxNetworkAccess", {
-      host: "example.com",
-      port: 70000,
-    });
-    expect(withInvalidPort.title).toBe("Allow network access to example.com");
+  test.each([
+    {
+      label: "trimmed host with numeric port",
+      input: { host: "  api.example.com  ", port: 8443 },
+      expectedTitle: "Allow network access to api.example.com:8443",
+    },
+    {
+      label: "host with numeric string port",
+      input: { host: "api.example.com", port: "8443" },
+      expectedTitle: "Allow network access to api.example.com:8443",
+    },
+    {
+      label: "host that already includes a port",
+      input: { host: "api.example.com:8443", port: 8443 },
+      expectedTitle: "Allow network access to api.example.com:8443",
+    },
+    {
+      label: "bare IPv6 host with port",
+      input: { host: "::1", port: 3000 },
+      expectedTitle: "Allow network access to [::1]:3000",
+    },
+    {
+      label: "bracketed IPv6 host with port",
+      input: { host: "[::1]", port: 3000 },
+      expectedTitle: "Allow network access to [::1]:3000",
+    },
+    {
+      label: "bracketed IPv6 host that already includes a port",
+      input: { host: "[::1]:3000", port: 3000 },
+      expectedTitle: "Allow network access to [::1]:3000",
+    },
+    {
+      label: "host with out-of-range port ignored",
+      input: { host: "example.com", port: 70000 },
+      expectedTitle: "Allow network access to example.com",
+    },
+  ])("formats sandbox network destination: $label", async ({ input, expectedTitle }) => {
+    const request = await requestPermission("SandboxNetworkAccess", input);
+    expect(request.title).toBe(expectedTitle);
   });
 
   test("preserves decisionReason alongside the sandbox network title", async () => {
@@ -6184,11 +6191,15 @@ describe("Claude question permission notifications", () => {
     );
   });
 
-  test("falls back safely when SandboxNetworkAccess input is missing or malformed", async () => {
-    for (const malformedInput of [{}, { host: "   " }, { host: 42 }, { host: null }, null]) {
-      const request = await requestPermission("SandboxNetworkAccess", malformedInput);
-      expect(request.title).toBeUndefined();
-    }
+  test.each([
+    { label: "empty object", input: {} },
+    { label: "whitespace-only host", input: { host: "   " } },
+    { label: "numeric host", input: { host: 42 } },
+    { label: "null host", input: { host: null } },
+    { label: "null input", input: null },
+  ])("falls back safely when SandboxNetworkAccess input is $label", async ({ input }) => {
+    const request = await requestPermission("SandboxNetworkAccess", input);
+    expect(request.title).toBeUndefined();
   });
 
   test("leaves other tools unsummarised", async () => {
