@@ -122,6 +122,17 @@ describe("desktop packaging", () => {
     );
   });
 
+  it("unpacks and invokes the node entrypoint runner with an explicit .mjs extension", () => {
+    const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
+    const posixShim = readFileSync(join(packageRoot, "bin", "paseo"), "utf8");
+    const windowsShim = readFileSync(join(packageRoot, "bin", "paseo.cmd"), "utf8");
+
+    expect(config).toContain("dist/daemon/node-entrypoint-runner.mjs");
+    expect(config).not.toContain("dist/daemon/node-entrypoint-runner.js");
+    expect(posixShim).toContain("app.asar.unpacked/dist/daemon/node-entrypoint-runner.mjs");
+    expect(windowsShim).toContain("app.asar.unpacked\\dist\\daemon\\node-entrypoint-runner.mjs");
+  });
+
   it("excludes package debug/source files from the packaged app", () => {
     const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
 
@@ -195,7 +206,7 @@ describe("desktop packaging", () => {
 
       expect(result.status).toBe(0);
       expect(result.stdout).toContain(`plugin-helper env=1/production cli=${bundle.shimPath}`);
-      expect(result.stdout).toContain("node-entrypoint-runner.js");
+      expect(result.stdout).toContain("node-entrypoint-runner.mjs");
       expect(result.stdout).toContain("node-script");
       expect(result.stdout).toContain("@getpaseo/cli/dist/index.js");
       expect(result.stdout).toContain("--version");

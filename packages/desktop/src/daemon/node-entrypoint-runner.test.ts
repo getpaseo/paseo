@@ -1,8 +1,48 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { main } from "./node-entrypoint-runner";
+import { main } from "./node-entrypoint-runner.mjs";
+
+const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+function resolveUnpackedRunnerRelativePath(): string {
+  const builderConfig = readFileSync(path.join(desktopRoot, "electron-builder.yml"), "utf8");
+  const match = /^\s*-\s*(dist\/daemon\/node-entrypoint-runner\.[^\s]+)\s*$/m.exec(builderConfig);
+  if (!match?.[1]) {
+    throw new Error("Missing unpacked node-entrypoint-runner entry in electron-builder.yml");
+  }
+  return match[1];
+}
+
+function compileRunnerToUnpackedDir(unpackedRoot: string): void {
+  const tsconfigPath = path.join(desktopRoot, "tsconfig.json");
+  const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+  if (configFile.error) {
+    throw new Error(ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n"));
+  }
+  const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, desktopRoot);
+  const runnerSource = path.join(desktopRoot, "src", "daemon", "node-entrypoint-runner.mts");
+
+  const program = ts.createProgram([runnerSource], {
+    ...parsed.options,
+    rootDir: path.join(desktopRoot, "src"),
+    outDir: path.join(unpackedRoot, "dist"),
+    declaration: false,
+    declarationMap: false,
+    sourceMap: false,
+  });
+  const emitResult = program.emit();
+  if (emitResult.emitSkipped || emitResult.diagnostics.length > 0) {
+    const details = emitResult.diagnostics
+      .map((diag) => ts.flattenDiagnosticMessageText(diag.messageText, "\n"))
+      .join("\n");
+    throw new Error(`Failed to emit node-entrypoint-runner:\n${details}`);
+  }
+}
 
 declare global {
   // eslint-disable-next-line no-var
@@ -61,6 +101,79 @@ globalThis.__PASEO_NODE_ENTRYPOINT_RUNNER_FIXTURE__ = {
       }
       globalThis.__PASEO_NODE_ENTRYPOINT_RUNNER_FIXTURE__ = originalFixture;
       rmSync(fixtureDir, { recursive: true, force: true });
+    }
+  });
+
+  it("executes the unpacked runner regardless of an ancestor ESM or CommonJS package.json", () => {
+    for (const ancestorModuleType of ["module", "commonjs"] as const) {
+      const homeDir = mkdtempSync(path.join(tmpdir(), "paseo-runner-ancestor-pkg-"));
+      try {
+        // Simulate a per-user install (e.g. %LOCALAPPDATA%/Programs/Paseo under %USERPROFILE%)
+        // where an ancestor directory contains a package.json while electron-builder unpacks
+        // only the runner into `app.asar.unpacked` without unpacking `package.json`.
+        writeFileSync(
+          path.join(homeDir, "package.json"),
+          JSON.stringify({ type: ancestorModuleType }),
+          "utf8",
+        );
+
+        const unpackedRoot = path.join(
+          homeDir,
+          "AppData",
+          "Local",
+          "Programs",
+          "Paseo",
+          "resources",
+          "app.asar.unpacked",
+        );
+        compileRunnerToUnpackedDir(unpackedRoot);
+
+        const unpackedRunnerPath = path.join(
+          unpackedRoot,
+          ...resolveUnpackedRunnerRelativePath().split("/"),
+        );
+        expect(existsSync(unpackedRunnerPath)).toBe(true);
+
+        const resultPath = path.join(homeDir, "result.json");
+        const targetEntrypointPath = path.join(homeDir, "target-entrypoint.mjs");
+        writeFileSync(
+          targetEntrypointPath,
+          [
+            'import { writeFileSync } from "node:fs";',
+            `writeFileSync(${JSON.stringify(resultPath)}, JSON.stringify({`,
+            "  argv: process.argv.slice(1),",
+            "  electronRunAsNode: process.env.ELECTRON_RUN_AS_NODE,",
+            "}));",
+            "",
+          ].join("\n"),
+          "utf8",
+        );
+
+        const run = spawnSync(
+          process.execPath,
+          [unpackedRunnerPath, "node-script", targetEntrypointPath, "daemon", "start"],
+          {
+            cwd: homeDir,
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              ELECTRON_RUN_AS_NODE: "1",
+            },
+          },
+        );
+
+        expect({ ancestorModuleType, status: run.status, stderr: run.stderr }).toEqual({
+          ancestorModuleType,
+          status: 0,
+          stderr: "",
+        });
+        expect(JSON.parse(readFileSync(resultPath, "utf8"))).toEqual({
+          argv: [targetEntrypointPath, "daemon", "start"],
+          electronRunAsNode: "1",
+        });
+      } finally {
+        rmSync(homeDir, { recursive: true, force: true });
+      }
     }
   });
 });
