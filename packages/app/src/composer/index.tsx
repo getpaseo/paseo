@@ -293,6 +293,22 @@ function resolveGithubSearchEnabled(
   return isGithubPickerOpen && isConnected && cwd.trim().length > 0;
 }
 
+function resolveGithubPickerEmptyText(input: {
+  open: boolean;
+  isConnected: boolean;
+  isFetching: boolean;
+  hasItems: boolean;
+  t: (key: string) => string;
+}): string {
+  if (input.open && !input.isConnected && !input.hasItems) {
+    return input.t("common.errors.daemonClientDisconnected");
+  }
+  if (input.isFetching) {
+    return input.t("composer.github.searching");
+  }
+  return input.t("composer.github.noResults");
+}
+
 function resolveCheckoutRemoteUrl(
   checkoutStatus: ReturnType<typeof useCheckoutStatusQuery>["status"],
 ): string | null {
@@ -831,9 +847,13 @@ function ComposerGithubPickerHostInner({
     ? undefined
     : githubSearchResultsQuery.data?.items;
   const githubSearchItems = useMemo(() => githubSearchItemsRaw ?? [], [githubSearchItemsRaw]);
-  const githubEmptyText = githubSearchResultsQuery.isFetching
-    ? t("composer.github.searching")
-    : t("composer.github.noResults");
+  const githubEmptyText = resolveGithubPickerEmptyText({
+    open,
+    isConnected,
+    isFetching: githubSearchResultsQuery.isFetching,
+    hasItems: githubSearchItems.length > 0,
+    t,
+  });
 
   return (
     <ComposerGithubPicker
@@ -1964,7 +1984,7 @@ function ComposerContentImpl({
   );
 
   const handlePickFile = useCallback(async () => {
-    if (!client) {
+    if (!client || !isConnected) {
       toastErrorRef.current(t("common.errors.daemonClientDisconnected"));
       return;
     }
@@ -1978,7 +1998,7 @@ function ComposerContentImpl({
         error instanceof Error ? error.message : t("composer.errors.uploadFailed"),
       );
     }
-  }, [client, pickFiles, t, uploadSelectedFiles]);
+  }, [client, isConnected, pickFiles, t, uploadSelectedFiles]);
 
   const handleGenericFilesDropped = useCallback(
     async (items: DroppedItem[]) => {
@@ -2143,6 +2163,7 @@ function ComposerContentImpl({
   const stableAddImages = useStableEvent(addImages);
   const stableHandlePasteFiles = useStableEvent(handlePasteFiles);
   const stableHandleNativePasteImages = useStableEvent(handleNativePasteImages);
+  const stableHandlePickFile = useStableEvent(handlePickFile);
 
   const activeActionContent = useMemo(
     () => (
@@ -2264,12 +2285,17 @@ function ComposerContentImpl({
         onSelect: handlePasteImage,
       });
     }
+    const offlineDescription = !isConnected
+      ? t("common.errors.daemonClientDisconnected")
+      : undefined;
     items.push(
       {
         id: "github",
         label: t("composer.attachments.addIssueOrPr", {
           context: forgePresentation.changeRequestContext,
         }),
+        description: offlineDescription,
+        disabled: !isConnected,
         icon: renderForgeAttachmentIcon(forgePresentation.icon),
         onSelect: () => {
           setIsGithubPickerOpen(true);
@@ -2279,9 +2305,11 @@ function ComposerContentImpl({
       {
         id: "file",
         label: t("composer.attachments.addFile"),
+        description: offlineDescription,
+        disabled: !isConnected,
         icon: <ThemedPaperclip size={ICON_SIZE.md} uniProps={iconForegroundMutedMapping} />,
         onSelect: () => {
-          void handlePickFile();
+          void stableHandlePickFile();
         },
       },
     );
