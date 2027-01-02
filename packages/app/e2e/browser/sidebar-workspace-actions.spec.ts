@@ -44,6 +44,7 @@ import {
   selectSidebarStatusGrouping,
   sweepPointerAcrossWorkspaceRows,
   workspaceRowTestId,
+  workspaceUrlPattern,
 } from "../support/helpers/sidebar";
 import { withCleanups } from "../support/helpers/sidebar-views";
 import {
@@ -479,10 +480,6 @@ async function expectArchived(
 interface SidebarRow {
   workspaceId: string;
   locator: Locator;
-}
-
-function workspaceUrlPattern(workspaceId: string): RegExp {
-  return new RegExp(`/workspace/${escapeRegex(workspaceId)}(?:[/?]|$)`);
 }
 
 async function rowsInSidebarOrder(
