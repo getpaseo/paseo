@@ -200,6 +200,112 @@ describe("next-frame disclosure hold", () => {
     frames.runFrame();
     expect(releases).toEqual(["released"]);
   });
+
+  it("does not re-arm the prior countdown when an item resizes while a nested toggle waits", () => {
+    const { frames, hold, releases } = createHarness();
+    const applied: DisclosureAnchor[] = [];
+
+    hold.holdNextFrame(
+      () => ({ kind: "end" }),
+      (resolved) => applied.push(resolved),
+    );
+    frames.runFrame();
+    frames.runFrame();
+
+    hold.holdNextFrame(
+      () => ({ kind: "end" }),
+      (resolved) => applied.push(resolved),
+    );
+    hold.noteItemSizeChanged();
+    frames.runFrame();
+
+    expect(releases).toEqual([]);
+    expect(applied).toHaveLength(2);
+
+    frames.runFrame();
+    expect(releases).toEqual([]);
+
+    frames.runFrame();
+    expect(releases).toEqual(["released"]);
+  });
+
+  it("keeps a prior row hold across multiple nested next-frame toggles and releases once", () => {
+    const { frames, hold, releases } = createHarness();
+    const applied: DisclosureAnchor[] = [];
+
+    hold.hold({ kind: "row", rowId: "turn-1" });
+    frames.runFrame();
+
+    hold.holdNextFrame(
+      () => ({ kind: "end" }),
+      (resolved) => applied.push(resolved),
+    );
+    expect(hold.anchorRowId()).toBe("turn-1");
+
+    // A second toggle arrives before the first next-frame toggle's frame runs.
+    hold.holdNextFrame(
+      () => ({ kind: "end" }),
+      (resolved) => applied.push(resolved),
+    );
+    expect(applied).toEqual([{ kind: "end" }]);
+    expect(releases).toEqual([]);
+
+    frames.runFrame();
+    expect(applied).toHaveLength(2);
+    expect(hold.anchorRowId()).toBeNull();
+    expect(releases).toEqual([]);
+
+    frames.runFrame();
+    expect(releases).toEqual([]);
+    frames.runFrame();
+    expect(releases).toEqual(["released"]);
+  });
+
+  it("lands a nested waiting toggle without releasing when cancelled during a prior hold", () => {
+    const { frames, hold, releases } = createHarness();
+    const applied: DisclosureAnchor[] = [];
+
+    hold.hold({ kind: "row", rowId: "turn-1" });
+    frames.runFrame();
+
+    hold.holdNextFrame(
+      () => ({ kind: "end" }),
+      (resolved) => applied.push(resolved),
+    );
+    hold.cancel();
+    frames.runFrame();
+    frames.runFrame();
+
+    expect(applied).toEqual([{ kind: "end" }]);
+    expect(hold.anchorRowId()).toBeNull();
+    expect(releases).toEqual([]);
+  });
+
+  it("releases a sequential next-frame toggle cleanly after a prior hold has released", () => {
+    const { frames, hold, releases } = createHarness();
+    const applied: DisclosureAnchor[] = [];
+
+    hold.holdNextFrame(
+      () => ({ kind: "end" }),
+      (resolved) => applied.push(resolved),
+    );
+    frames.runFrame();
+    frames.runFrame();
+    frames.runFrame();
+    expect(releases).toEqual(["released"]);
+
+    hold.holdNextFrame(
+      () => ({ kind: "end" }),
+      (resolved) => applied.push(resolved),
+    );
+    frames.runFrame();
+    frames.runFrame();
+    expect(releases).toEqual(["released"]);
+
+    frames.runFrame();
+    expect(applied).toHaveLength(2);
+    expect(releases).toEqual(["released", "released"]);
+  });
 });
 
 describe("disclosure anchor", () => {

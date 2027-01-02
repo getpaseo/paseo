@@ -96,7 +96,7 @@ export function createNativeDisclosureHold(input: {
       waitingToggle = { frameId: waitingFrameId, land: () => apply(resolveAnchor()) };
     },
     noteItemSizeChanged() {
-      if (anchor !== null) {
+      if (anchor !== null && waitingToggle === null) {
         restartCountdown();
       }
     },
