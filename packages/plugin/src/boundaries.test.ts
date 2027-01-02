@@ -1534,26 +1534,39 @@ describe("agent chat SDK boundary", () => {
       import type { PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
       import {
         AgentChat,
+        ProviderSubagentChat,
         type AgentChatComposer,
         type AgentChatProps,
+        type ProviderSubagentChatProps,
       } from "@getpaseo/plugin/client/ui";
 
       const plain: AgentChatComposer = { controls: "none", placeholder: "Message this agent" };
 
       function Screen({ host, params }: PluginScreenProps) {
         const props: AgentChatProps = { agentId: params.agentId ?? "", hostId: host.id };
+        const subagentProps: ProviderSubagentChatProps = {
+          parentAgentId: params.agentId ?? "",
+          subagentId: "sub-1",
+          hostId: host.id,
+        };
         return (
           <>
             <AgentChat {...props} />
             <AgentChat agentId="agent-1" composer={plain} />
             <AgentChat agentId="agent-1" composer={{ controls: "all" }} />
             <AgentChat agentId="agent-1" composer={false} testID="chat" />
+            <ProviderSubagentChat {...subagentProps} />
+            <ProviderSubagentChat parentAgentId="agent-1" subagentId="sub-1" testID="sub-chat" />
             {/* @ts-expect-error agentId is required */}
             <AgentChat hostId={host.id} />
             {/* @ts-expect-error composer is false or options, never true */}
             <AgentChat agentId="agent-1" composer={true} />
             {/* @ts-expect-error controls is "all" or "none" */}
             <AgentChat agentId="agent-1" composer={{ controls: "some" }} />
+            {/* @ts-expect-error parentAgentId is required */}
+            <ProviderSubagentChat subagentId="sub-1" />
+            {/* @ts-expect-error subagentId is required */}
+            <ProviderSubagentChat parentAgentId="agent-1" />
           </>
         );
       }

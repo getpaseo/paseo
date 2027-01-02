@@ -380,6 +380,20 @@ export interface AgentChatProps {
  */
 export declare const AgentChat: ComponentType<AgentChatProps>;
 
+export interface ProviderSubagentChatProps {
+  parentAgentId: string;
+  subagentId: string;
+  /** The subagent's host ID. Defaults to the current plugin installation's host. */
+  hostId?: string;
+  testID?: string;
+}
+
+/**
+ * A provider subagent's read-only conversation as its tab shows it, without the tab's chrome.
+ * Fills its parent. Undefined in apps older than this API.
+ */
+export declare const ProviderSubagentChat: ComponentType<ProviderSubagentChatProps>;
+
 export interface ComposerControlProps {
   /** The control's label and tooltip. */
   title: string;

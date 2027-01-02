@@ -139,7 +139,11 @@ function useProviderSubagentDescriptor(
   };
 }
 
-function useProviderSubagentTimelineState(input: {
+export function providerSubagentStreamId(parentAgentId: string, subagentId: string): string {
+  return `provider:${encodeURIComponent(parentAgentId)}:${encodeURIComponent(subagentId)}`;
+}
+
+export function useProviderSubagentTimelineState(input: {
   client: ReturnType<typeof useHostRuntimeClient>;
   isConnected: boolean;
   supported: boolean;
@@ -218,7 +222,7 @@ function ProviderSubagentPanel() {
   const { serverId, workspaceId } = workspace;
   invariant(target.kind === "provider_subagent", "ProviderSubagentPanel requires provider target");
   const key = providerSubagentKey(serverId, target.parentAgentId, target.subagentId);
-  const streamId = `provider:${encodeURIComponent(target.parentAgentId)}:${encodeURIComponent(target.subagentId)}`;
+  const streamId = providerSubagentStreamId(target.parentAgentId, target.subagentId);
   const { descriptor, timeline } = useProviderSubagentStore(
     useShallow((state) => ({
       descriptor: getProviderSubagentDescriptor(state.descriptors, key) ?? null,
