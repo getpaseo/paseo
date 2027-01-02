@@ -237,7 +237,24 @@ export function useAgentModeCycleShortcut(modeControl: AgentModeControlValue | n
 }
 
 function compareAvailableModes(a: AgentMode[], b: AgentMode[]): boolean {
-  return a === b || JSON.stringify(a) === JSON.stringify(b);
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (left === right) continue;
+    if (
+      left.id !== right.id ||
+      left.label !== right.label ||
+      left.description !== right.description ||
+      left.icon !== right.icon ||
+      left.colorTier !== right.colorTier ||
+      left.isUnattended !== right.isUnattended
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function useLiveAgentModeControl(

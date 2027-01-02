@@ -133,10 +133,16 @@ export function getNextWorkspaceDeckExpirationDelay({
   return nextExpirationDelay;
 }
 
+function compareCodeUnits(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 export function orderWorkspaceSelectionsForStableRender(
   selections: WorkspaceRef[],
 ): WorkspaceRef[] {
-  return [...selections].sort((left, right) => left.key.localeCompare(right.key));
+  return [...selections].sort((left, right) => compareCodeUnits(left.key, right.key));
 }
 
 export function resolveWorkspaceDeckEntries({
