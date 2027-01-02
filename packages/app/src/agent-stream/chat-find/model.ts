@@ -45,7 +45,7 @@ export interface PendingFindJumpTarget {
   role: Location["role"];
 }
 
-export function resolveFindTarget(
+function resolveFindTarget(
   items: readonly StreamItem[],
   target: PendingFindJumpTarget,
   exact: boolean,
@@ -64,6 +64,22 @@ export function resolveFindTarget(
     if (item.kind === "user_message") return null;
   }
   return null;
+}
+
+/**
+ * True when a row covering the requested timeline seq is present in `items`.
+ * Matches exact user prompts and merged assistant responses via `[anchorSeq, seq]`.
+ */
+export function isFindJumpTargetLoaded(
+  items: readonly StreamItem[],
+  target: PendingFindJumpTarget,
+): boolean {
+  return items.some((item) => {
+    const cursor = item.timelineCursor;
+    if (cursor?.epoch !== target.epoch) return false;
+    if (item.kind !== `${target.role}_message`) return false;
+    return cursor.anchorSeq <= target.seq && target.seq <= cursor.seq;
+  });
 }
 
 interface Snapshot {

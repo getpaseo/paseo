@@ -18,7 +18,7 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelinePromptJump } from "@/timeline/timeline-sync-plan";
 import {
   ChatFindModel,
-  resolveFindTarget,
+  isFindJumpTargetLoaded,
   type ChatFindFailure,
   type ChatFindOperations,
 } from "./model";
@@ -134,7 +134,7 @@ export function useChatFind(
   const hasPendingJumpTarget =
     state.pendingJump !== null &&
     (epoch === null || state.pendingJump.epoch === epoch) &&
-    resolveFindTarget(items, state.pendingJump, false) !== null;
+    isFindJumpTargetLoaded(items, state.pendingJump);
   return {
     canOpen: active && isInteractive,
     open,

@@ -26,7 +26,7 @@ export interface NativeTimelineList {
     animated: boolean;
     viewPosition: number;
     viewOffset: number;
-  }): unknown;
+  }): Promise<void>;
   cancelScroll(): unknown;
 }
 
@@ -69,15 +69,6 @@ function distanceIntoView(input: {
   return Math.max(0, top + height - lowest);
 }
 
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "then" in value &&
-    typeof (value as { then?: unknown }).then === "function"
-  );
-}
-
 /**
  * Scrolls to a message and re-aims every frame until the list has landed on it. The row is found
  * by id each frame, because older history arriving mid-jump moves every index.
@@ -92,7 +83,7 @@ export function createNativeMessageJump(input: {
 }) {
   let options: ScrollToMessageOptions = {};
   let removeAbortListener: (() => void) | null = null;
-  let pendingScroll: PromiseLike<unknown> | null = null;
+  let pendingScroll: Promise<void> | null = null;
   let lastAimedScroll = 0;
   let scrollToken = 0;
 
@@ -102,9 +93,8 @@ export function createNativeMessageJump(input: {
     lastAimedScroll = 0;
   }
 
-  function trackPendingScroll(result: unknown, aimedScroll: number): void {
+  function trackPendingScroll(result: Promise<void>, aimedScroll: number): void {
     clearPendingScroll();
-    if (!isThenable(result)) return;
     const token = scrollToken;
     pendingScroll = result;
     lastAimedScroll = aimedScroll;
@@ -206,6 +196,7 @@ export function createNativeMessageJump(input: {
   return {
     /** Returns false when no row draws the message. */
     start(messageId: string, nextOptions: ScrollToMessageOptions = {}): boolean {
+      const hadPendingScroll = pendingScroll !== null || settle.isActive();
       removeAbortListener?.();
       removeAbortListener = null;
       clearPendingScroll();
@@ -217,6 +208,11 @@ export function createNativeMessageJump(input: {
       if (!input.getRows().some((row) => getStreamItemMessageId(row) === messageId)) {
         cancel();
         return false;
+      }
+      // Cancel any queued request in LegendList when superseding so a deferred earlier jump cannot
+      // execute after an already-aligned replacement finishes without issuing a new scrollToIndex.
+      if (hadPendingScroll) {
+        void input.getList()?.cancelScroll();
       }
       options = nextOptions;
       if (signal) {

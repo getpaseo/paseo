@@ -729,7 +729,7 @@ function NativeStreamViewport(
     return { keys: selected.map((row) => row.id) };
   }, [chatFindMessageId, rows]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const handle: StreamViewportHandle = {
       scrollToBottom: (reason = "jump-to-bottom") => {
         messageJump.cancel();

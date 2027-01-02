@@ -53,7 +53,10 @@ function createTimeline(initialRows: StreamItem[], geometry: Partial<NativeTimel
       contentLength: contentLength(),
       positionAtIndex: (index) => (index < data.length ? index * ROW : undefined),
     }),
-    scrollToIndex: ({ index, viewOffset }) => scrollTo(screenTopOfContent(index) - viewOffset),
+    scrollToIndex: ({ index, viewOffset }) => {
+      scrollTo(screenTopOfContent(index) - viewOffset);
+      return Promise.resolve();
+    },
     cancelScroll: () => {
       cancelledScrolls += 1;
     },
@@ -408,6 +411,63 @@ describe("native message jump", () => {
     expect(activeTransitions).toEqual([true, false]);
     second.resolve();
     await second.promise;
+    expect(frames.pendingCount()).toBe(0);
+  });
+
+  it("cancels a deferred jump on the list when superseded by an already-aligned target without bouncing active state", async () => {
+    const data = rows(20);
+    const frames = createFakeFrames();
+    const insets: NativeTimelineGeometry = {
+      headerHeight: HEADER,
+      topPadding: 0,
+      topClearance: 0,
+      bottomOverlayInset: 0,
+      bottomControlCover: 0,
+    };
+    // Position the list so m10 is already 8 px from the top.
+    const alignedScroll = HEADER + 10 * ROW - 8;
+    const scroll = alignedScroll;
+    const queued: Array<{ offset: number; promise: ReturnType<typeof deferred<void>> }> = [];
+    let cancelled = 0;
+    const list: NativeTimelineList = {
+      getState: () => ({
+        scroll,
+        scrollLength: VIEWPORT,
+        contentLength: HEADER + data.length * ROW,
+        positionAtIndex: (index) => (index < data.length ? index * ROW : undefined),
+      }),
+      scrollToIndex: ({ index, viewOffset }) => {
+        const entry = { offset: HEADER + index * ROW - viewOffset, promise: deferred<void>() };
+        queued.push(entry);
+        return entry.promise.promise;
+      },
+      cancelScroll: () => {
+        cancelled += 1;
+        queued.length = 0;
+      },
+    };
+    const activeTransitions: boolean[] = [];
+    const jump = createNativeMessageJump({
+      getList: () => list,
+      getRows: () => data,
+      getGeometry: () => insets,
+      requestFrame: frames.requestFrame,
+      cancelFrame: frames.cancelFrame,
+      onActiveChange: (active) => activeTransitions.push(active),
+    });
+
+    jump.start("m5");
+    expect(queued).toHaveLength(1);
+    expect(activeTransitions).toEqual([true]);
+
+    jump.start("m10");
+    expect(cancelled).toBe(1);
+    expect(queued).toHaveLength(0);
+    expect(activeTransitions).toEqual([true]);
+
+    frames.runNextFrame();
+    frames.runNextFrame();
+    expect(activeTransitions).toEqual([true, false]);
     expect(frames.pendingCount()).toBe(0);
   });
 });
