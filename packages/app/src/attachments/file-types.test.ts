@@ -41,6 +41,7 @@ describe("attachment file types", () => {
     expect(isRasterImagePath("/tmp/favicon.ico")).toBe(false);
     expect(isRasterImageMimeType("image/x-icon")).toBe(false);
     expect(isRasterImageMimeType("image/vnd.microsoft.icon")).toBe(false);
+    expect(isRasterImageMimeType("image/x-ms-bmp")).toBe(false);
   });
 
   it("uses explicit raster MIME metadata before the filename", () => {

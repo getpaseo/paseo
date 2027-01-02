@@ -8830,4 +8830,64 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       await registry.shutdown();
     }
   });
+
+  test("acknowledges session.interrupt immediately without waiting behind a stalled inline image write", async () => {
+    const logger = createTestLogger();
+    const imageGate = Promise.withResolvers<{ path: string }>();
+    const imageStarted = Promise.withResolvers<void>();
+    let rootSessionId = "";
+
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type === "session.open") {
+          rootSessionId = input.sessionId;
+          return false;
+        }
+        if (input.type === "session.interrupt") {
+          emit({ type: "request.completed", requestId: input.requestId });
+          return true;
+        }
+        return false;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => {
+        imageStarted.resolve();
+        return await imageGate.promise;
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const session = await client.createSession({
+        provider: harness.registration.id,
+        cwd: "/repo",
+      });
+
+      harness.emit({
+        type: "timeline.item",
+        sessionId: rootSessionId,
+        item: {
+          id: "slow-img",
+          type: "tool_call",
+          callId: "slow-img",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/slow.png" },
+          images: [{ type: "inline", data: "c2xvdw==", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      await imageStarted.promise;
+
+      // Interrupt must resolve while the inline image write is still blocked.
+      await expect(session.interrupt()).resolves.toBeUndefined();
+
+      imageGate.resolve({ path: `/tmp/paseo-attachments/${"e".repeat(64)}.png` });
+      await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
 });

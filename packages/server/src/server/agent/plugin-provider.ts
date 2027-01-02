@@ -922,9 +922,9 @@ class ProviderRuntime {
       return { tree, provisionalMemberAdded };
     }
     if (event.type === "request.completed") {
-      const sessionId = this.requests.get(event.requestId)?.sessionId;
-      if (!sessionId) return undefined;
-      const tree = this.sessions.get(sessionId)?.ingressTree;
+      const request = this.requests.get(event.requestId);
+      if (!request?.sessionId || request.kind === "session.interrupt") return undefined;
+      const tree = this.sessions.get(request.sessionId)?.ingressTree;
       if (!tree) return undefined;
       return { tree, provisionalMemberAdded };
     }
@@ -1323,15 +1323,14 @@ class ProviderRuntimeSession {
     }
   }
 
+  private hasLocalIdleStopBlocker(): boolean {
+    if (this.terminal || this.ingressTree.isPending) return true;
+    if (this.prompts.size > 0 || this.activeTurnIds.size > 0) return true;
+    return !this.capabilities.includes("session.can_stop_runtime");
+  }
+
   async canStopRuntime(): Promise<boolean> {
-    if (
-      this.terminal ||
-      this.prompts.size ||
-      this.activeTurnIds.size ||
-      this.ingressTree.isPending ||
-      !this.capabilities.includes("session.can_stop_runtime")
-    )
-      return false;
+    if (this.hasLocalIdleStopBlocker()) return false;
     const event = await this.runtime.complete(
       {
         type: "session.can_stop_runtime",
