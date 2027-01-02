@@ -150,6 +150,37 @@ export function createProjectViewKey(
     : JSON.stringify([identity.serverId, identity.projectId]);
 }
 
+export interface ProjectOrderIdentity {
+  viewKey: string;
+  projectKey: string | null;
+  hosts: readonly Pick<WorkspaceStructureHostPlacement, "serverId" | "projectId">[];
+}
+
+/**
+ * Returns the previous view key(s) a project may have persisted sidebar order under
+ * before transitioning between its shared `projectKey` and per-host placement keys.
+ */
+export function getFallbackProjectViewKeys(project: ProjectOrderIdentity): string[] {
+  if (!project.projectKey) {
+    return [];
+  }
+  if (project.projectKey !== project.viewKey) {
+    return [project.projectKey];
+  }
+  const keys: string[] = [];
+  for (const host of project.hosts) {
+    const placementKey = createProjectViewKey({
+      kind: "placement",
+      serverId: host.serverId,
+      projectId: host.projectId,
+    });
+    if (placementKey !== project.viewKey && !keys.includes(placementKey)) {
+      keys.push(placementKey);
+    }
+  }
+  return keys;
+}
+
 function allocatePlacementViewKey(
   allocatedViewKeys: Set<string>,
   serverId: string,

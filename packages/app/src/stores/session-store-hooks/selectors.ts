@@ -5,6 +5,7 @@ import {
   type WorkspaceStructure,
   type WorkspaceStructureProject,
 } from "@/projects/workspace-structure";
+import { reconcileProjectOrder, reconcileWorkspaceOrders } from "@/utils/sidebar-reorder";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import type { ProjectDescriptor, WorkspaceDescriptor } from "../session-store";
 
@@ -281,24 +282,35 @@ export function composeWorkspaceStructure(input: {
     return input.structure;
   }
 
+  const effectiveProjectOrder =
+    reconcileProjectOrder({
+      currentOrder: input.projectOrder,
+      projects: input.structure.projects,
+    }) ?? input.projectOrder;
   const orderedProjects = applyStoredOrdering({
     items: input.structure.projects,
-    storedOrder: input.projectOrder,
+    storedOrder: effectiveProjectOrder,
     getKey: (project) => project.viewKey,
   });
 
-  if (!input.workspaceOrderByProject) {
+  const workspaceOrderByProject = input.workspaceOrderByProject;
+  if (!workspaceOrderByProject) {
     return orderedProjects === input.structure.projects
       ? input.structure
       : { projects: orderedProjects, unownedWorkspaceKeys: input.structure.unownedWorkspaceKeys };
   }
 
+  const reconciledWorkspaces = reconcileWorkspaceOrders({
+    projects: orderedProjects,
+    getWorkspaceOrder: (projectViewKey) => workspaceOrderByProject[projectViewKey] ?? [],
+  });
+
   return {
     // Keep the shared automatic projection immutable when applying a sidebar preference.
     // eslint-disable-next-line oxc/no-map-spread
     projects: orderedProjects.map((project) => {
-      const storedOrder = input.workspaceOrderByProject?.[project.viewKey];
-      if (!storedOrder) return project;
+      const storedOrder = reconciledWorkspaces.orderByProjectViewKey.get(project.viewKey);
+      if (!storedOrder || storedOrder.length === 0) return project;
       const orderedProject = { ...project };
       orderedProject.workspaceKeys = applyStoredOrdering({
         items: project.workspaceKeys,

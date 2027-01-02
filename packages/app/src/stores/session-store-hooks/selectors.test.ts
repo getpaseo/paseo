@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createProjectViewKey } from "@/projects/workspace-structure";
+import {
+  buildSidebarWorkspacePlacementModel,
+  computeSidebarOrderUpdates,
+} from "@/hooks/sidebar-workspaces-view-model";
 
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
@@ -682,6 +686,408 @@ it("applies stored project order while keeping workspace order automatic", () =>
   expect(result.projects).toEqual([b, a]);
   expect(result.unownedWorkspaceKeys).toEqual(["h:scratch"]);
   expect(projects).toEqual([a, b]);
+});
+
+it("keeps project position and manual workspace order when a project switches between shared and placement keys", () => {
+  const sharedKey = "remote:github.com/acme/app";
+  const appPlacementKey = createProjectViewKey({
+    kind: "placement",
+    serverId: "host-a",
+    projectId: "prj_app",
+  });
+  const worktreePlacementKey = createProjectViewKey({
+    kind: "placement",
+    serverId: "host-a",
+    projectId: "prj_worktree",
+  });
+  const splitStructure = {
+    projects: [
+      {
+        viewKey: "remote:github.com/acme/docs",
+        projectKey: "remote:github.com/acme/docs",
+        projectName: "docs",
+        projectKind: "git" as const,
+        iconWorkingDir: "/work/docs",
+        hosts: [
+          {
+            serverId: "host-a",
+            projectId: "prj_docs",
+            iconWorkingDir: "/work/docs",
+            worktreeSupport: "supported" as const,
+          },
+        ],
+        workspaceKeys: ["host-a:docs-1"],
+      },
+      {
+        viewKey: appPlacementKey,
+        projectKey: sharedKey,
+        projectName: "zeta-app",
+        projectKind: "git" as const,
+        iconWorkingDir: "/work/zeta-app",
+        hosts: [
+          {
+            serverId: "host-a",
+            projectId: "prj_app",
+            iconWorkingDir: "/work/zeta-app",
+            worktreeSupport: "supported" as const,
+          },
+        ],
+        workspaceKeys: ["host-a:ws-1", "host-a:ws-2"],
+      },
+      {
+        viewKey: worktreePlacementKey,
+        projectKey: sharedKey,
+        projectName: "zeta-app-review",
+        projectKind: "git" as const,
+        iconWorkingDir: "/work/zeta-app-review",
+        hosts: [
+          {
+            serverId: "host-a",
+            projectId: "prj_worktree",
+            iconWorkingDir: "/work/zeta-app-review",
+            worktreeSupport: "supported" as const,
+          },
+        ],
+        workspaceKeys: ["host-a:ws-wt"],
+      },
+    ],
+    unownedWorkspaceKeys: [],
+  };
+
+  const composed = composeWorkspaceStructure({
+    structure: splitStructure,
+    projectOrder: [sharedKey, "remote:github.com/acme/docs"],
+    workspaceOrderByProject: { [sharedKey]: ["host-a:ws-2", "host-a:ws-1"] },
+  });
+
+  expect(composed.projects.map((project) => project.viewKey)).toEqual([
+    appPlacementKey,
+    worktreePlacementKey,
+    "remote:github.com/acme/docs",
+  ]);
+  expect(composed.projects[0]?.workspaceKeys).toEqual(["host-a:ws-2", "host-a:ws-1"]);
+  expect(composed.projects[1]?.workspaceKeys).toEqual(["host-a:ws-wt"]);
+
+  const mergedStructure = {
+    projects: [
+      splitStructure.projects[0]!,
+      {
+        ...splitStructure.projects[1]!,
+        viewKey: sharedKey,
+        hosts: [
+          ...splitStructure.projects[1]!.hosts,
+          {
+            serverId: "host-b",
+            projectId: "prj_remote",
+            iconWorkingDir: "/srv/zeta-app",
+            worktreeSupport: "supported" as const,
+          },
+        ],
+        workspaceKeys: ["host-a:ws-1", "host-a:ws-2", "host-b:ws-r1", "host-b:ws-r2"],
+      },
+    ],
+    unownedWorkspaceKeys: [],
+  };
+  const recomposed = composeWorkspaceStructure({
+    structure: mergedStructure,
+    projectOrder: [appPlacementKey, "remote:github.com/acme/docs"],
+    workspaceOrderByProject: {
+      [sharedKey]: ["host-b:ws-r2", "host-b:ws-r1"],
+      [appPlacementKey]: ["host-a:ws-2", "host-a:ws-1"],
+    },
+  });
+  expect(recomposed.projects.map((project) => project.viewKey)).toEqual([
+    sharedKey,
+    "remote:github.com/acme/docs",
+  ]);
+  expect(recomposed.projects[0]?.workspaceKeys).toEqual([
+    "host-b:ws-r2",
+    "host-b:ws-r1",
+    "host-a:ws-2",
+    "host-a:ws-1",
+  ]);
+});
+
+it("matches composed manual workspace order before and after persistence when a new workspace appears during a split", () => {
+  const sharedKey = "remote:github.com/acme/app";
+  const appPlacementKey = createProjectViewKey({
+    kind: "placement",
+    serverId: "host-a",
+    projectId: "prj_app",
+  });
+  const worktreePlacementKey = createProjectViewKey({
+    kind: "placement",
+    serverId: "host-a",
+    projectId: "prj_worktree",
+  });
+  const structure = {
+    projects: [
+      {
+        viewKey: appPlacementKey,
+        projectKey: sharedKey,
+        projectName: "app",
+        projectKind: "git" as const,
+        iconWorkingDir: "/work/app",
+        hosts: [
+          {
+            serverId: "host-a",
+            projectId: "prj_app",
+            iconWorkingDir: "/work/app",
+            worktreeSupport: "supported" as const,
+          },
+        ],
+        workspaceKeys: ["host-a:a", "host-a:b", "host-a:z"],
+      },
+      {
+        viewKey: worktreePlacementKey,
+        projectKey: sharedKey,
+        projectName: "app-review",
+        projectKind: "git" as const,
+        iconWorkingDir: "/work/app-review",
+        hosts: [
+          {
+            serverId: "host-a",
+            projectId: "prj_worktree",
+            iconWorkingDir: "/work/app-review",
+            worktreeSupport: "supported" as const,
+          },
+        ],
+        workspaceKeys: ["host-a:wt"],
+      },
+    ],
+    unownedWorkspaceKeys: [],
+  };
+  let projectOrder = [sharedKey];
+  const workspaceOrderByProject: Record<string, string[]> = {
+    [sharedKey]: ["host-a:b", "host-a:a"],
+  };
+
+  const beforePersist = composeWorkspaceStructure({
+    structure,
+    projectOrder,
+    workspaceOrderByProject,
+  });
+
+  const { projects } = buildSidebarWorkspacePlacementModel({
+    projects: structure.projects,
+    unownedWorkspaceKeys: structure.unownedWorkspaceKeys,
+    serverIds: ["host-a"],
+  });
+  const updates = computeSidebarOrderUpdates({
+    projects,
+    persistedProjectOrder: projectOrder,
+    getWorkspaceOrder: (viewKey) => workspaceOrderByProject[viewKey] ?? [],
+  });
+  if (updates.projectOrder) {
+    projectOrder = updates.projectOrder;
+  }
+  for (const update of updates.workspaceOrders) {
+    workspaceOrderByProject[update.projectViewKey] = update.order;
+  }
+
+  const afterPersist = composeWorkspaceStructure({
+    structure,
+    projectOrder,
+    workspaceOrderByProject,
+  });
+
+  expect(beforePersist.projects.map((project) => project.viewKey)).toEqual([
+    appPlacementKey,
+    worktreePlacementKey,
+  ]);
+  expect(afterPersist.projects.map((project) => project.viewKey)).toEqual(
+    beforePersist.projects.map((project) => project.viewKey),
+  );
+  expect(beforePersist.projects[0]?.workspaceKeys).toEqual(["host-a:z", "host-a:b", "host-a:a"]);
+  expect(afterPersist.projects[0]?.workspaceKeys).toEqual(beforePersist.projects[0]?.workspaceKeys);
+});
+
+it("matches composed project order on the first frame when an unseen project appears alongside a split", () => {
+  const sharedKey = "remote:github.com/acme/app";
+  const docsKey = "remote:github.com/acme/docs";
+  const alphaKey = "remote:github.com/acme/alpha";
+  const appPlacementKey = createProjectViewKey({
+    kind: "placement",
+    serverId: "host-a",
+    projectId: "prj_app",
+  });
+  const worktreePlacementKey = createProjectViewKey({
+    kind: "placement",
+    serverId: "host-a",
+    projectId: "prj_worktree",
+  });
+  const structure = {
+    projects: [
+      {
+        viewKey: alphaKey,
+        projectKey: alphaKey,
+        projectName: "alpha",
+        projectKind: "git" as const,
+        iconWorkingDir: "/work/alpha",
+        hosts: [
+          {
+            serverId: "host-a",
+            projectId: "prj_alpha",
+            iconWorkingDir: "/work/alpha",
+            worktreeSupport: "supported" as const,
+          },
+        ],
+        workspaceKeys: [],
+      },
+      {
+        viewKey: docsKey,
+        projectKey: docsKey,
+        projectName: "docs",
+        projectKind: "git" as const,
+        iconWorkingDir: "/work/docs",
+        hosts: [
+          {
+            serverId: "host-a",
+            projectId: "prj_docs",
+            iconWorkingDir: "/work/docs",
+            worktreeSupport: "supported" as const,
+          },
+        ],
+        workspaceKeys: [],
+      },
+      {
+        viewKey: appPlacementKey,
+        projectKey: sharedKey,
+        projectName: "zeta-app",
+        projectKind: "git" as const,
+        iconWorkingDir: "/work/zeta-app",
+        hosts: [
+          {
+            serverId: "host-a",
+            projectId: "prj_app",
+            iconWorkingDir: "/work/zeta-app",
+            worktreeSupport: "supported" as const,
+          },
+        ],
+        workspaceKeys: [],
+      },
+      {
+        viewKey: worktreePlacementKey,
+        projectKey: sharedKey,
+        projectName: "zeta-app-review",
+        projectKind: "git" as const,
+        iconWorkingDir: "/work/zeta-app-review",
+        hosts: [
+          {
+            serverId: "host-a",
+            projectId: "prj_worktree",
+            iconWorkingDir: "/work/zeta-app-review",
+            worktreeSupport: "supported" as const,
+          },
+        ],
+        workspaceKeys: [],
+      },
+    ],
+    unownedWorkspaceKeys: [],
+  };
+
+  let projectOrder = [sharedKey, docsKey];
+  const beforePersist = composeWorkspaceStructure({ structure, projectOrder });
+
+  const { projects } = buildSidebarWorkspacePlacementModel({
+    projects: structure.projects,
+    unownedWorkspaceKeys: structure.unownedWorkspaceKeys,
+    serverIds: ["host-a"],
+  });
+  const updates = computeSidebarOrderUpdates({
+    projects,
+    persistedProjectOrder: projectOrder,
+  });
+  if (updates.projectOrder) {
+    projectOrder = updates.projectOrder;
+  }
+
+  const afterPersist = composeWorkspaceStructure({ structure, projectOrder });
+  expect(beforePersist.projects.map((project) => project.viewKey)).toEqual([
+    appPlacementKey,
+    worktreePlacementKey,
+    docsKey,
+    alphaKey,
+  ]);
+  expect(afterPersist.projects.map((project) => project.viewKey)).toEqual(
+    beforePersist.projects.map((project) => project.viewKey),
+  );
+});
+
+it("does not inherit saved order for a null-projectKey project whose placement key collides", () => {
+  const collidingKey = createProjectViewKey({
+    kind: "placement",
+    serverId: "host-a",
+    projectId: "prj_b",
+  });
+  const collisionViewKey = JSON.stringify(["placement", "host-a", "prj_b", 0]);
+  const structure = {
+    projects: [
+      {
+        viewKey: "remote:github.com/acme/docs",
+        projectKey: "remote:github.com/acme/docs",
+        projectName: "docs",
+        projectKind: "git" as const,
+        iconWorkingDir: "/work/docs",
+        hosts: [
+          {
+            serverId: "host-a",
+            projectId: "prj_docs",
+            iconWorkingDir: "/work/docs",
+            worktreeSupport: "supported" as const,
+          },
+        ],
+        workspaceKeys: [],
+      },
+      {
+        viewKey: collidingKey,
+        projectKey: collidingKey,
+        projectName: "zeta-a",
+        projectKind: "git" as const,
+        iconWorkingDir: "/work/zeta-a",
+        hosts: [
+          {
+            serverId: "host-a",
+            projectId: "prj_a",
+            iconWorkingDir: "/work/zeta-a",
+            worktreeSupport: "supported" as const,
+          },
+        ],
+        workspaceKeys: ["host-a:ws-a1", "host-a:ws-a2"],
+      },
+      {
+        viewKey: collisionViewKey,
+        projectKey: null,
+        projectName: "zeta-b",
+        projectKind: "non_git" as const,
+        iconWorkingDir: "/work/zeta-b",
+        hosts: [
+          {
+            serverId: "host-a",
+            projectId: "prj_b",
+            iconWorkingDir: "/work/zeta-b",
+            worktreeSupport: "unsupported" as const,
+          },
+        ],
+        workspaceKeys: ["host-a:ws-b1"],
+      },
+    ],
+    unownedWorkspaceKeys: [],
+  };
+
+  const composed = composeWorkspaceStructure({
+    structure,
+    projectOrder: [collidingKey, "remote:github.com/acme/docs"],
+    workspaceOrderByProject: { [collidingKey]: ["host-a:ws-a2", "host-a:ws-a1"] },
+  });
+
+  expect(composed.projects.map((project) => project.viewKey)).toEqual([
+    collidingKey,
+    "remote:github.com/acme/docs",
+    collisionViewKey,
+  ]);
+  expect(composed.projects[0]?.workspaceKeys).toEqual(["host-a:ws-a2", "host-a:ws-a1"]);
+  expect(composed.projects[2]?.workspaceKeys).toEqual(["host-a:ws-b1"]);
 });
 
 describe("workspaces with no project", () => {

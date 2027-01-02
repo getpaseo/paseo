@@ -46,6 +46,7 @@ function workspace(projectKey: string, workspaceId: string): SidebarWorkspaceEnt
 function project(projectKey: string): SidebarProjectEntry {
   return {
     viewKey: projectKey,
+    projectKey,
     projectName: projectKey,
     projectKind: "git",
     iconWorkingDir: `/repo/${projectKey}`,
