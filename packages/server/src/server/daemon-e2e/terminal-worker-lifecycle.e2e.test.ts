@@ -79,8 +79,16 @@ async function readSupervisorListen(harness: Harness): Promise<string | null> {
   return instance && instance.pid === harness.supervisor.pid ? instance.listen : null;
 }
 
-async function startSupervisor(options: { pathPrefix?: string } = {}): Promise<Harness> {
+async function startSupervisor(
+  options: { pathPrefix?: string; restartUnresponsiveWorker?: boolean } = {},
+): Promise<Harness> {
   const home = createTempDirSync("tw-life-", { cleanup: "manual" });
+  if (options.restartUnresponsiveWorker) {
+    writeFileSync(
+      path.join(home, "config.json"),
+      JSON.stringify({ daemon: { restartUnresponsiveWorker: true } }),
+    );
+  }
   const workDir = path.join(home, "work");
   mkdirSync(workDir, { recursive: true });
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -455,6 +463,41 @@ describe("terminals across daemon restarts", { timeout: 240_000 }, () => {
       occupied.close();
     }
   });
+
+  test.skipIf(!POSIX)(
+    "an opted-in supervisor replaces a stalled worker and keeps the terminal",
+    async () => {
+      const harness = await startSupervisor({ restartUnresponsiveWorker: true });
+      const client = await connect(harness);
+      const workspaceId = await createWorkspace(client, harness);
+      const terminal = await createMarkedTerminal(client, harness, workspaceId, "MARKER-STALL");
+      const pid = await daemonWorkerPid(client);
+      await client.close();
+      const log = () => readFileSync(path.join(harness.home, "daemon.log"), "utf8");
+      await waitFor(
+        () => log().includes("Worker liveness monitoring armed"),
+        "no heartbeat reply",
+        15_000,
+      );
+      process.kill(pid, "SIGSTOP");
+      await waitFor(
+        () => log().includes('"msg":"Worker exited"'),
+        "worker remained stalled",
+        150_000,
+      );
+      const replacement = await waitForReplacement(harness, pid);
+      const restarts = log()
+        .split("\n")
+        .filter((line) => line.includes('"msg":"Restart requested"'));
+      expect(restarts).toHaveLength(1);
+      expect(JSON.parse(restarts[0]!)).toMatchObject({
+        reason: "worker_unresponsive",
+        keepTerminals: true,
+      });
+      await expectKept(replacement, terminal, "MARKER-STALL", "stalled-worker");
+      await replacement.close();
+    },
+  );
 
   test("daemon.update.request restarts the daemon and keeps the terminal", async () => {
     // Fake npm only: `ls` reports this checkout as the global install at the daemon's

@@ -33,6 +33,7 @@ Stored at `$PASEO_HOME/config.json` (`~/.paseo/config.json` by default). The dae
 | Key                                        | Type                 | Default                                      | Description                                                                                                                                                   |
 | ------------------------------------------ | -------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `daemon.listen`                            | `string`             | `"127.0.0.1:6767"`                           | Primary listen address, or a comma-separated list of TCP `host:port` addresses. A Unix socket or named pipe path is always a single address.                  |
+| `daemon.restartUnresponsiveWorker`         | `boolean`            | `false`                                      | Restart a previously responsive worker after 60 consecutive unanswered heartbeats. A forced restart can interrupt active work.                                |
 | `daemon.hostnames`                         | `true \| string[]`   | —                                            | Allowed `Host` header values (`true` allows any host; leading `.` matches subdomains). Replaces the deprecated `daemon.allowedHosts` alias.                   |
 | `daemon.trustedProxies`                    | `true \| string[]`   | `["loopback"]`                               | Express `trust proxy` setting for `X-Forwarded-*` headers. Set `true` only when the final trusted proxy overwrites client-supplied forwarded headers.         |
 | `daemon.tools.enabled`                     | `boolean`            | `true`                                       | Inject Paseo built-in tools into launched agents. Replaces deprecated `daemon.mcp.enabled` and `daemon.mcp.injectIntoAgents`.                                 |
@@ -62,6 +63,8 @@ Stored at `$PASEO_HOME/config.json` (`~/.paseo/config.json` by default). The dae
 | `daemon.mcpServer.auth.bearerTokens`       | `boolean`            | `true`                                       | Accept Bearer tokens created in Paseo. When both `bearerTokens` and `oauth` are `false`, `/mcp` accepts unauthenticated requests with `defaultPermissions`.   |
 | `daemon.mcpServer.auth.oauth`              | `boolean`            | `false`                                      | Accept OAuth 2.1 sign-ins approved from a connected device.                                                                                                   |
 | `daemon.mcpServer.auth.defaultPermissions` | `DaemonPermission[]` | —                                            | Permissions granted to unauthenticated `/mcp` requests when both `bearerTokens` and `oauth` are `false`.                                                      |
+
+With `daemon.restartUnresponsiveWorker` enabled, the supervisor checks for replies once a second after the worker is ready. It needs at least one reply before it can trigger recovery. After 60 missed replies, it requests a restart that keeps terminals open. If the worker fails to exit within 10 seconds, the supervisor force-stops it. A replacement must reply for 60 consecutive intervals before another automatic restart is possible.
 
 ### worktrees {#worktrees}
 
@@ -146,6 +149,7 @@ Running `paseo reload` (or `paseo daemon config set`) validates the entire `conf
 ### Require restart (`paseo daemon restart`) {#require-restart}
 
 - `daemon.listen` — changing the first (primary) listen address
+- `daemon.restartUnresponsiveWorker` — both the supervisor and worker must support this setting
 - `daemon.mcpServer.*` (managed live via MCP Server settings and RPCs; direct `config.json` edits require a restart)
 - `worktrees.*` (`worktrees.root`, `worktrees.servicePorts`)
 - `features.webUi.*` (`enabled`, `distDir`)

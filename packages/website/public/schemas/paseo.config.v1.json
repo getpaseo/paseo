@@ -15,6 +15,10 @@
         "listen": {
           "type": "string"
         },
+        "restartUnresponsiveWorker": {
+          "description": "Restart a previously responsive daemon worker after 60 unanswered heartbeats. Off by default. A forced restart can interrupt active work.",
+          "type": "boolean"
+        },
         "hostnames": {
           "anyOf": [
             {

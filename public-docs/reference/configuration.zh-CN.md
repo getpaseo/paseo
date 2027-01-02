@@ -31,6 +31,7 @@ nav: 配置
 | 键                                         | 类型                 | 默认值                                   | 说明                                                                                                                                               |
 | ------------------------------------------ | -------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `daemon.listen`                            | `string`             | `"127.0.0.1:6767"`                       | 主监听地址，或以逗号分隔的多个 TCP `host:port` 地址。Unix 套接字或命名管道路径始终视为单个地址。                                                   |
+| `daemon.restartUnresponsiveWorker`         | `boolean`            | `false`                                  | 工作进程曾正常响应、随后连续 60 次未回复心跳时，自动重启该进程。强制重启可能中断进行中的任务。                                                     |
 | `daemon.hostnames`                         | `true \| string[]`   | —                                        | 允许的 `Host` 请求头值（`true` 允许任意主机；前导 `.` 匹配子域名）。替代已弃用的 `daemon.allowedHosts`。                                           |
 | `daemon.trustedProxies`                    | `true \| string[]`   | `["loopback"]`                           | 用于 `X-Forwarded-*` 请求头的 Express `trust proxy` 设置。仅在最后一个受信任代理会覆盖客户端提供的转发头时设为 `true`。                            |
 | `daemon.tools.enabled`                     | `boolean`            | `true`                                   | 向启动的 Agent 注入 Paseo 内置工具。替代已弃用的 `daemon.mcp.enabled` 和 `daemon.mcp.injectIntoAgents`。                                           |
@@ -60,6 +61,8 @@ nav: 配置
 | `daemon.mcpServer.auth.bearerTokens`       | `boolean`            | `true`                                   | 接受在 Paseo 中创建的 Bearer 令牌。当 `bearerTokens` 和 `oauth` 同为 `false` 时，`/mcp` 接受无令牌请求并授予 `defaultPermissions`。                |
 | `daemon.mcpServer.auth.oauth`              | `boolean`            | `false`                                  | 接受由已连接设备批准的 OAuth 2.1 登录。                                                                                                            |
 | `daemon.mcpServer.auth.defaultPermissions` | `DaemonPermission[]` | —                                        | 当 `bearerTokens` 和 `oauth` 同为 `false` 时授予未认证 `/mcp` 请求的权限列表。                                                                     |
+
+开启 `daemon.restartUnresponsiveWorker` 后，管理进程会在工作进程就绪后每秒检查一次心跳。收到首次回复后才开始监测。如果连续 60 次没有收到回复，管理进程会请求重启并保留终端。若工作进程在 10 秒内仍未退出，管理进程会强制结束它。新工作进程需要连续 60 次正常回复，才会再次启用自动恢复。
 
 ### worktrees {#worktrees}
 
@@ -144,6 +147,7 @@ nav: 配置
 ### 需要重启（`paseo daemon restart`） {#require-restart}
 
 - `daemon.listen`：修改第一个（主）监听地址
+- `daemon.restartUnresponsiveWorker`（管理进程和工作进程都需要支持此设置）
 - `daemon.mcpServer.*`（通过 MCP Server 设置与 RPC 可实时生效；直接编辑 `config.json` 需要重启）
 - `worktrees.*`（`worktrees.root`、`worktrees.servicePorts`）
 - `features.webUi.*`（`enabled`、`distDir`）

@@ -24,6 +24,7 @@ type SupervisorLifecycleMessage =
       listen: string;
       serverId: string;
       ownerEndpoint?: string;
+      restartUnresponsiveWorker?: boolean;
     }
   | {
       type: "paseo:restart";
@@ -346,6 +347,11 @@ async function main() {
       const type = (message as { type?: unknown }).type;
       if (type === "paseo:supervisor-heartbeat") {
         lastSupervisorHeartbeatAt = Date.now();
+        if ("requestAck" in message && message.requestAck === true && process.connected) {
+          process.send?.({ type: "paseo:worker-heartbeat" }, (error: Error | null) => {
+            if (error) logger.warn({ err: error }, "Failed to acknowledge supervisor heartbeat");
+          });
+        }
         return;
       }
       if (type === "paseo:graceful-shutdown") {
@@ -418,6 +424,8 @@ async function main() {
       type: "paseo:ready",
       listen,
       serverId: daemon.getServerId(),
+      restartUnresponsiveWorker:
+        config.configReload?.startupPersisted.daemon?.restartUnresponsiveWorker,
       ...(ownerEndpoint ? { ownerEndpoint } : {}),
     });
     flushCompileCacheAfterReady();
