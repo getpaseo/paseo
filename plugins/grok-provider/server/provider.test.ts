@@ -80,6 +80,14 @@ interface FakeGrok {
   sessions?: Record<string, FakeGrokSession>;
   /** Notifications sent after a cancelled prompt's result. */
   afterCancel?: Array<{ method: string; params: unknown }>;
+  /** What Grok does by itself after a prompt, once the test writes a `release` file beside the fake. */
+  wake?: {
+    frames: Array<{ method: string; params: unknown }>;
+    /** Sent when the client cancels the wake. */
+    onCancel?: Array<{ method: string; params: unknown }>;
+    /** Sent after the reply to `_x.ai/interject`. */
+    onInterject?: Array<{ method: string; params: unknown }>;
+  };
   /** `session/update` payloads sent before a prompt ends. */
   toolUpdates?: unknown[];
   /**
@@ -130,11 +138,22 @@ function fakeGrokSource(grok: FakeGrok): string {
       };
       const ask = () => {
         asked = asks[sent];
-        if (!asked) return send({ id: promptId, result: promptResult() });
+        if (!asked) {
+          send({ id: promptId, result: promptResult() });
+          if (grok.wake) sendOnRelease(grok.wake.frames);
+          return;
+        }
         send({ id: "ask-" + sent++, method: asked.method, params: asked.params });
       };
       const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
       const update = (sessionId, body) => send({ method: "session/update", params: { sessionId, update: body } });
+      const sendOnRelease = (notes) => {
+        const watcher = fs.watch(__dirname, () => {
+          if (!fs.existsSync(path.join(__dirname, "release"))) return;
+          watcher.close();
+          for (const note of notes) send(note);
+        });
+      };
       const defaultModes = {
         currentModeId: "default",
         availableModes: [
@@ -173,6 +192,8 @@ function fakeGrokSource(grok: FakeGrok): string {
         } else if (method === "session/cancel" && asked) {
           // Like Grok, end the cancelled turn only once the pending request has its reply.
           cancelled = true;
+        } else if (method === "session/cancel") {
+          for (const note of grok.wake?.onCancel ?? []) send(note);
         } else if (method === "initialize") {
           reply({
             protocolVersion: params.protocolVersion,
@@ -206,13 +227,7 @@ function fakeGrokSource(grok: FakeGrok): string {
             configOptions: custom?.configOptions ?? session.configOptions,
             ...(custom?.models ? { models: custom.models } : {}),
           });
-          if (custom?.held) {
-            const watcher = fs.watch(__dirname, () => {
-              if (!fs.existsSync(path.join(__dirname, "release"))) return;
-              watcher.close();
-              for (const note of custom.held) send(note);
-            });
-          }
+          if (custom?.held) sendOnRelease(custom.held);
           if (custom?.afterLoad) {
             for (const note of custom.afterLoad) send(note);
             update(params.sessionId, { sessionUpdate: "available_commands_update", availableCommands: [] });
@@ -222,6 +237,7 @@ function fakeGrokSource(grok: FakeGrok): string {
         } else if (method === "_x.ai/interject" && grok.interject) {
           if ("error" in grok.interject) fail(grok.interject.error);
           else reply(grok.interject.result);
+          for (const note of grok.wake?.onInterject ?? []) send(note);
         } else if (method === "session/set_model") {
           if (grok.setModelError) return fail(grok.setModelError);
           for (const note of grok.modelSwitches?.[params.modelId] ?? []) send(note);
@@ -2725,6 +2741,392 @@ describe("Grok Build loaded history", () => {
       { type: "assistant_message", text: "Running them." },
       { type: "assistant_message", text: "All tests passed." },
     ]);
+  });
+});
+
+// Frames recorded from grok 2.0.31, with long outputs and IDs cut short.
+describe("Grok Build wake turns", () => {
+  const sessionId = "grok-session";
+  const taskId = "call-d3c8cb24-1\nfc_f0e31af2_0";
+  const foreground = "e3159805-37f3-4bc7-9921-29524dadc50b";
+  const wakePrompt = "task-completed-494167#7a0e4542-9dbc-4d3b-b13d-a8b2565baffb";
+
+  const chunk = (text: string, promptId: string, owner = sessionId) => ({
+    method: "session/update",
+    params: {
+      sessionId: owner,
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+      _meta: { promptId, turnStartMs: 1798902812085 },
+    },
+  });
+  const wakeReminder = {
+    method: "session/update",
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "<system_notification>\nA task finished" },
+        _meta: { hideFromScrollback: true },
+      },
+      _meta: { promptId: wakePrompt },
+    },
+  };
+  const backgrounded = (id = taskId) => ({
+    method: "_x.ai/task_backgrounded",
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: "task_backgrounded",
+        tool_call_id: id,
+        task_id: id,
+        command: "sleep 4 && echo GROK_BG_OK",
+        cwd: "/tmp/work",
+        background_reason: "requested",
+      },
+    },
+  });
+  const taskCompleted = (id = taskId, willWake = true) => ({
+    method: "_x.ai/task_completed",
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: "task_completed",
+        task_snapshot: {
+          task_id: id,
+          command: "sleep 4 && echo GROK_BG_OK",
+          output: "GROK_BG_OK\n",
+          exit_code: 0,
+          signal: null,
+          completed: true,
+          kind: "bash",
+        },
+        will_wake: willWake,
+      },
+    },
+  });
+  const running = (runningPromptId: string) => ({
+    method: "_x.ai/queue/changed",
+    params: { sessionId, entries: [], runningPromptId, runningKind: "prompt" },
+  });
+  const queueEmpty = { method: "_x.ai/queue/changed", params: { sessionId, entries: [] } };
+  const turnCompleted = (promptId: string, stopReason = "end_turn", inputTokens = 60282) => ({
+    method: "_x.ai/session_notification",
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: "turn_completed",
+        prompt_id: promptId,
+        stop_reason: stopReason,
+        usage: { inputTokens, outputTokens: 313, totalTokens: 60595, cachedReadTokens: 59392 },
+        elapsed_ms: 3945,
+      },
+    },
+  });
+  const launchTurn = [
+    running(foreground),
+    backgrounded(),
+    chunk("LAUNCHED", foreground),
+    turnCompleted(foreground, "end_turn", 83783),
+    queueEmpty,
+  ];
+  const wakeStart = [taskCompleted(), running("remote-turn-7a0e4542"), wakeReminder];
+
+  async function openSession(grok: FakeGrok) {
+    const session = await connect({
+      hostCapabilities: ["session.can_stop_runtime", "session.subsession"],
+      ...grok,
+    });
+    await session.open();
+    let probes = 0;
+    async function canStop() {
+      const requestId = `can-stop-${++probes}`;
+      await session.connection.send({
+        type: "session.can_stop_runtime",
+        requestId,
+        sessionId: "session",
+      });
+      const reply = await session.until(
+        "session.can_stop_runtime",
+        (event) => event.requestId === requestId,
+      );
+      return reply.canStop;
+    }
+    const turns = () =>
+      session.events.flatMap((event) =>
+        event.type === "session.turn" && event.sessionId === "session" ? [event] : [],
+      );
+    /** Turn states, usage and assistant text in the order the host received them. */
+    const story = () =>
+      session.events.flatMap((event) => {
+        if (event.type === "session.turn") return [event.state];
+        if (event.type === "session.usage") return [`usage ${event.usage.inputTokens}`];
+        if (event.type !== "timeline.item" || event.item.type !== "assistant_message") return [];
+        return [event.item.text];
+      });
+    /** Waits for the `index`th turn, counting the user's own first one, to reach `phase`. */
+    async function turn(index: number, phase: "started" | "ended") {
+      const id = () => turns().filter((event) => event.state === "started")[index]?.turnId;
+      return session.until(
+        "session.turn",
+        (event) => event.turnId === id() && (event.state === "started") === (phase === "started"),
+      );
+    }
+    /** Sends a prompt, and once its turn has ended lets the background work behind it finish. */
+    async function promptThenWake() {
+      await session.startPrompt();
+      await turn(0, "ended");
+      const stoppableBeforeWake = await canStop();
+      await writeFile(path.join(session.directory, "release"), "");
+      return { stoppableBeforeWake };
+    }
+    return { ...session, canStop, turns, story, turn, promptThenWake };
+  }
+
+  it("shows a background shell's wake as a turn of its own, twice when Grok wakes twice", async () => {
+    const session = await openSession({
+      notifications: launchTurn,
+      wake: {
+        frames: [
+          ...wakeStart,
+          chunk("WOKE_UP ", wakePrompt),
+          chunk("GROK_BG_OK", wakePrompt),
+          turnCompleted(wakePrompt),
+          queueEmpty,
+          running("remote-turn-5d32c969"),
+          wakeReminder,
+          chunk("Done.", "task-completed-5d32c969"),
+          turnCompleted("task-completed-5d32c969"),
+          queueEmpty,
+        ],
+      },
+    });
+    const { stoppableBeforeWake } = await session.promptThenWake();
+    await session.turn(2, "ended");
+
+    expect(stoppableBeforeWake).toBe(false);
+    expect(session.turns().map((event) => event.state)).toEqual([
+      "started",
+      "completed",
+      "started",
+      "completed",
+      "started",
+      "completed",
+    ]);
+    const story = session.story();
+    expect(story.slice(story.lastIndexOf("WOKE_UP ") - 1)).toEqual([
+      "started",
+      "WOKE_UP ",
+      "WOKE_UP GROK_BG_OK",
+      "usage 60282",
+      "completed",
+      "started",
+      "Done.",
+      "usage 60282",
+      "completed",
+    ]);
+    await expect(session.canStop()).resolves.toBe(true);
+  });
+
+  it("keeps Grok running until every background task has finished", async () => {
+    const session = await openSession({
+      notifications: [running(foreground), backgrounded(), backgrounded("other"), queueEmpty],
+      wake: {
+        frames: [...wakeStart, turnCompleted(wakePrompt), queueEmpty],
+      },
+    });
+    await session.promptThenWake();
+    await session.turn(1, "ended");
+
+    await expect(session.canStop()).resolves.toBe(false);
+  });
+
+  it("keeps Grok running between a task's end and the wake it announced", async () => {
+    const session = await openSession({
+      notifications: launchTurn,
+      wake: { frames: [taskCompleted(), chunk("settled", foreground)] },
+    });
+    await session.promptThenWake();
+    await session.until(
+      "timeline.item",
+      (event) => event.item.type === "assistant_message" && event.item.text.endsWith("settled"),
+    );
+
+    await expect(session.canStop()).resolves.toBe(false);
+  });
+
+  it("lets Grok stop once its last task ends without a wake", async () => {
+    const session = await openSession({
+      notifications: [...launchTurn, taskCompleted(taskId, false)],
+    });
+
+    await session.prompt();
+
+    await expect(session.canStop()).resolves.toBe(true);
+  });
+
+  it("stops a wake", async () => {
+    const session = await openSession({
+      notifications: launchTurn,
+      wake: {
+        frames: [...wakeStart, chunk("Raft is", wakePrompt)],
+        onCancel: [turnCompleted(wakePrompt, "cancelled", 29992), queueEmpty],
+      },
+    });
+    await session.promptThenWake();
+    await session.turn(1, "started");
+
+    await session.connection.send({
+      type: "session.interrupt",
+      requestId: "stop",
+      sessionId: "session",
+    });
+
+    await session.until("request.completed", (event) => event.requestId === "stop");
+    expect(await session.turn(1, "ended")).toMatchObject({ state: "canceled" });
+    await expect(session.canStop()).resolves.toBe(true);
+  });
+
+  it.each(["_x.ai/session_notification", "_x.ai/session/update"])(
+    "fails a wake that Grok ends with an error through %s",
+    async (method) => {
+      const session = await openSession({
+        notifications: launchTurn,
+        wake: {
+          frames: [
+            ...wakeStart,
+            { ...turnCompleted(wakePrompt, "rate_limit", 29992), method },
+            queueEmpty,
+          ],
+        },
+      });
+      await session.promptThenWake();
+
+      const ended = await session.turn(1, "ended");
+      expect(ended).toMatchObject({ state: "failed" });
+      const before = session.events.slice(0, session.events.indexOf(ended));
+      expect(before.findLast((event) => event.type === "session.usage")).toMatchObject({
+        usage: { inputTokens: 29992 },
+      });
+    },
+  );
+
+  it("steers a follow-up into a wake", async () => {
+    const session = await openSession({
+      notifications: launchTurn,
+      interject: { result: { result: { status: "queued" } } },
+      wake: {
+        frames: [...wakeStart, chunk("TCP Tahoe", wakePrompt)],
+        onInterject: [chunk("INTERJECT_ACK", wakePrompt), turnCompleted(wakePrompt), queueEmpty],
+      },
+    });
+    await session.promptThenWake();
+    const { turnId } = await session.turn(1, "started");
+
+    await session.connection.send({
+      type: "session.prompt",
+      sessionId: "session",
+      prompt: {
+        clientMessageId: "steer-1",
+        delivery: "steer",
+        input: { type: "message", content: [{ type: "text", text: "Stop the essay" }] },
+      },
+    });
+
+    const outcome = await session.until(
+      "session.prompt_result",
+      (event) => event.clientMessageId === "steer-1",
+    );
+    expect(outcome.result).toEqual({ type: "steer", turnId });
+    expect(await session.turn(1, "ended")).toMatchObject({ turnId, state: "completed" });
+    const log = await readLog(session.directory);
+    expect(log.filter((entry) => entry.method === "session/prompt")).toHaveLength(1);
+  });
+
+  it("wakes the parent when a background subagent finishes", async () => {
+    const child = "6a735408-50ac-471c-afa8-78a3c55258b9";
+    const subagent = (update: object) => ({
+      method: "_x.ai/session_notification",
+      params: { sessionId, update: { subagent_id: child, child_session_id: child, ...update } },
+    });
+    const session = await openSession({
+      notifications: [
+        running(foreground),
+        subagent({
+          sessionUpdate: "subagent_spawned",
+          parent_session_id: sessionId,
+          subagent_type: "general-purpose",
+          description: "Sleep",
+        }),
+        {
+          method: "_x.ai/queue/changed",
+          params: { sessionId: child, entries: [], parentSessionId: sessionId },
+        },
+        turnCompleted(foreground),
+        queueEmpty,
+      ],
+      wake: {
+        frames: [
+          running("remote-turn-2d1b92dc"),
+          wakeReminder,
+          chunk("PARENT_WOKE_SUBAGENT", "subagent-completed-2d1b92dc"),
+          subagent({
+            sessionUpdate: "subagent_finished",
+            status: "completed",
+            output: "SUBAGENT_BG_OK",
+            will_wake: false,
+          }),
+          turnCompleted("subagent-completed-2d1b92dc"),
+          queueEmpty,
+        ],
+      },
+    });
+    await session.promptThenWake();
+
+    expect(await session.turn(1, "ended")).toMatchObject({ state: "completed" });
+    expect(session.turns()).toHaveLength(4);
+    await expect(session.canStop()).resolves.toBe(true);
+  });
+
+  it("ignores the background work a loaded session replays", async () => {
+    const replayed = (note: { method: string; params: object }) => ({
+      ...note,
+      params: {
+        ...note.params,
+        sessionId: "saved",
+        _meta: { isReplay: true, agentTimestampMs: 1798902812471 },
+      },
+    });
+    const session = await connect({
+      hostCapabilities: ["session.can_stop_runtime"],
+      sessions: {
+        saved: {
+          replay: [replayed(backgrounded())],
+          // Once loading has finished, only the marker tells history from live work.
+          held: [
+            ...[backgrounded(), taskCompleted("other"), running("remote-turn-1")].map(replayed),
+            chunk("settled", foreground, "saved"),
+          ],
+        },
+      },
+    });
+    await session.open({
+      persistence: { version: 1, data: { sessionId: "saved" } },
+      history: "replay",
+    });
+    await writeFile(path.join(session.directory, "release"), "");
+    await session.until(
+      "timeline.item",
+      (event) => event.item.type === "assistant_message" && event.item.text === "settled",
+    );
+
+    await session.connection.send({
+      type: "session.can_stop_runtime",
+      requestId: "can-stop",
+      sessionId: "session",
+    });
+
+    expect(await session.until("session.can_stop_runtime")).toMatchObject({ canStop: true });
+    expect(session.events.some((event) => event.type === "session.turn")).toBe(false);
   });
 });
 

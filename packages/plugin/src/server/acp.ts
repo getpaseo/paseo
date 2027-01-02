@@ -332,7 +332,28 @@ export type AcpVendorUpdate =
   /** Merged over the session's earlier usage: send only the fields you know. */
   | { type: "usage"; usage: ProviderUsage; turnId?: string }
   /** Replaces the session's metrics. Dropped when the host does not support them. */
-  | { type: "metrics"; metrics: readonly ProviderMetric[] };
+  | { type: "metrics"; metrics: readonly ProviderMetric[] }
+  /**
+   * Reports work the agent does without a prompt, such as waking up when a background process
+   * finishes. `running` opens a turn and `idle` ends it, by default as `"end_turn"`. Ignored while
+   * a prompt's turn runs, which its response ends, and while history replays. `backgroundActive`
+   * keeps the agent process alive between turns until an update sets it to `false`; omit it to
+   * leave it unchanged.
+   */
+  | { type: "session_state"; state: "running"; backgroundActive?: boolean }
+  | {
+      type: "session_state";
+      state: "idle";
+      stopReason?: "end_turn" | "cancelled";
+      backgroundActive?: boolean;
+    }
+  | {
+      type: "session_state";
+      state: "idle";
+      stopReason: "error";
+      error?: ProviderError;
+      backgroundActive?: boolean;
+    };
 
 export type AcpSessionObserverEvent =
   | (Omit<Extract<ProviderEvent, { type: "session.opened" }>, "parentSessionId" | "restoration"> & {

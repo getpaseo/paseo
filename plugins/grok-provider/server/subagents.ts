@@ -6,15 +6,12 @@ import type {
 } from "@getpaseo/plugin/server/acp";
 import type { ProviderTimelineItem } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
+import { GROK_SESSION_NOTIFICATION_METHODS } from "./session-notification.js";
 import { visibleReply } from "./wrappers.js";
 
 // Grok streams a subagent on the parent's connection: its lifecycle under the parent session ID,
 // and its transcript under its own.
-const UPDATE_METHODS = new Set([
-  "session/update",
-  "_x.ai/session_notification",
-  "_x.ai/session/update",
-]);
+const UPDATE_METHODS = new Set<string>(["session/update", ...GROK_SESSION_NOTIFICATION_METHODS]);
 
 type JsonValue = AcpToolCallSnapshot["input"];
 

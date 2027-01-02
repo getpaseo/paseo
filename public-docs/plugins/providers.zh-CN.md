@@ -729,6 +729,8 @@ export const vendorExtensions: AcpTransformer = {
 - `steer` 把后续提示词送进正在运行的回合。Agent 接受后返回 `"steered"`。实现该钩子会声明
   `prompt.steer`。
 - 除了命令、配置、时间线条目和通知，`notification` 还可以返回 `usage` 和 `metrics` 更新。
+- 当 Agent 在没有提示词的情况下工作时，例如后台进程结束后将它唤醒，`notification` 还可以返回
+  `session_state`。参见[报告 Agent 自行开始的工作](#report-work-the-agent-starts)。
 - `error` 在 Paseo 显示任何失败之前改写它。当 Agent 以 JSON-RPC 错误应答时，`context.code` 和
   `context.data` 携带该错误的代码和数据；其他失败（例如 Agent 进程退出）中两者都不存在。
 - `sessionId` 指向另一个原生会话的通知不会进入根会话的时间线。启用 ACP v1 子 Agent 时，Paseo 会将已知子会话的更新路由到各自的子会话时间线；其他外部会话的通知仅传递给会话观察者的 `onNotification`。
@@ -739,6 +741,43 @@ export const vendorExtensions: AcpTransformer = {
 `subagents: {}`；传入 `true` 可与观察者同时启用，传入 `false` 可关闭声明。如果 Agent 要求
 `authenticate`，请设置 `acpOptions.selectAuthMethod`。Paseo 在 `initialize` 之后询问它，并在 Agent
 以 `auth_required` 拒绝会话时再次询问，然后把该请求重试一次。
+
+### 报告 Agent 自行开始的工作 {#report-work-the-agent-starts}
+
+ACP 没有用于表示“没有提示词的回合”的消息。如果你的 Agent 通过自己的通知宣布这样的回合，请返回 `session_state` 更新，这样 Paseo 会显示它正在运行，用户也可以停止它、引导它并回答它的提问：
+
+```ts
+import type { AcpTransformer } from "@getpaseo/plugin/server/acp";
+import { z } from "zod";
+
+const work = z.object({
+  phase: z.enum(["started", "finished", "cancelled"]),
+  backgroundProcesses: z.number(),
+});
+
+export const vendorWakes: AcpTransformer = {
+  notification({ method, params }) {
+    if (method !== "_vendor/work") return null;
+    const { phase, backgroundProcesses } = work.parse(params);
+    const backgroundActive = backgroundProcesses > 0;
+    if (phase === "started") return { type: "session_state", state: "running", backgroundActive };
+    return {
+      type: "session_state",
+      state: "idle",
+      stopReason: phase === "cancelled" ? "cancelled" : "end_turn",
+      backgroundActive,
+    };
+  },
+};
+```
+
+- `state: "running"` 打开一个回合，`state: "idle"` 结束它。重复同一状态不会产生任何变化。
+- 在 `idle` 更新中，`stopReason` 表示回合如何结束：`"end_turn"`（默认）、`"cancelled"` 或 `"error"`。使用 `"error"` 时可以添加 `error` 说明原因。这些回合不会调用 `turnEnd`。
+- 由用户提示词打开的回合只会随该提示词的响应结束，所以你可以报告 Agent 发送的每一个状态。
+- `backgroundActive: true` 告诉 Paseo 不要停止空闲的 Agent 进程，因为其中仍有工作在运行。它会一直有效，直到你发送 `false`。省略它会保留上一次的值。
+- Paseo 按照 Agent 发送的顺序应用这些更新，与消息和工具调用的顺序一致。加载的会话重放历史时，这些更新会被忽略。
+
+[Grok 转换器](https://github.com/getpaseo/paseo/blob/main/plugins/grok-provider/server/session-state.ts)就是这样报告后台 Shell 以及它们唤醒的回合。
 
 ### 调整会话与回复 {#shape-sessions-and-replies}
 

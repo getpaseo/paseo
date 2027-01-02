@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -846,7 +847,7 @@ interface DeferredTurnState {
 
 type DeferredReplyState = "idle" | "open" | "settled_with_open_tools" | "settled";
 
-interface ActivePrompt {
+interface TurnBase {
   turnId: string;
   settled: Promise<void>;
   cancelling: boolean;
@@ -854,6 +855,11 @@ interface ActivePrompt {
   explicitStop: boolean;
   steerAbort: AbortController;
   retired: boolean;
+}
+
+/** A turn the user's prompt opened. The prompt's response ends it. */
+interface ForegroundTurn extends TurnBase {
+  kind: "foreground";
   wirePromptsInFlight: number;
   unansweredPrompts: number;
   wireUnansweredPrompts: number;
@@ -865,11 +871,20 @@ interface ActivePrompt {
   postResponseMessageSeq: number | null;
   crossedEndTurn: boolean;
   replyState: DeferredReplyState;
-  lastChunkWireSeq: number;
   deferred: DeferredTurnState | null;
   lastAssistantMessage?: string;
   outcome: DeferredTurnOutcome | null;
 }
+
+/** A turn the agent opened by itself. Only a `session_state` update can end it. */
+interface AutonomousTurn extends TurnBase {
+  kind: "autonomous";
+  /** Resolves `settled`. */
+  settle(): void;
+}
+
+type ActiveTurn = ForegroundTurn | AutonomousTurn;
+type SessionStateUpdate = Extract<AcpVendorUpdate, { type: "session_state" }>;
 
 const DEFAULT_DEFERRED_SETTLE_DELAY_MS = 500;
 const DEFAULT_INTERRUPT_GRACE_MS = 10_000;
@@ -1007,7 +1022,12 @@ class AcpRuntime {
   private pendingSessionUpdate: PendingSessionUpdate | null = null;
   private readonly pendingWirePromptIds = new Set<string | number>();
   private autoAccept = false;
-  private activePrompt: ActivePrompt | null = null;
+  /** The one turn that owns the session's output, whoever opened it. */
+  private activeTurn: ActiveTurn | null = null;
+  /** The agent began a turn that cannot open yet; `openPendingAutonomousTurn` opens it. */
+  private autonomousTurnPending = false;
+  /** The agent reported work, such as a background process, that outlives its turns. */
+  private backgroundActive = false;
   private lastUsage: ProviderUsage = {};
   private readonly effectiveLaunch?: ProviderLaunch;
   private readonly observers: AcpSessionObserver[] = [];
@@ -1165,30 +1185,7 @@ class AcpRuntime {
         stream,
         (message) => this.shouldBypassSessionUpdateRouter(message),
         (message) => this.observeWireMessage(message),
-        options.options.acpOptions?.loadReplayEndsAtResponse ||
-          options.options.acpOptions?.deferTurnOnRunningTools ||
-          this.tracksSubagentLoadResponse()
-          ? (message) => {
-              const load = this.orderedLoad;
-              if (
-                load &&
-                "method" in message &&
-                message.method === "session/load" &&
-                "id" in message &&
-                message.id !== null
-              ) {
-                load.requestId = message.id;
-              }
-              if (
-                "method" in message &&
-                message.method === "session/prompt" &&
-                "id" in message &&
-                message.id !== null
-              ) {
-                this.pendingWirePromptIds.add(message.id);
-              }
-            }
-          : undefined,
+        (message) => this.observeOutgoingMessage(message),
       ),
     );
     void this.connection.closed.then(() => {
@@ -1225,7 +1222,7 @@ class AcpRuntime {
     const reason = this.options.signal
       ? abortError(this.options.signal)
       : new Error("ACP provider connection closed");
-    this.activePrompt?.steerAbort.abort(reason);
+    this.activeTurn?.steerAbort.abort(reason);
     if (!this.isOpen) void this.close().catch(() => undefined);
   };
 
@@ -1575,27 +1572,8 @@ class AcpRuntime {
       await this.steer(input.prompt);
       return;
     }
-    const active = this.activePrompt;
-    if (active) {
-      if (active.deferred && active.wirePromptsInFlight === 0) {
-        // Wire session/prompt already resolved; finish the deferred turn without sending
-        // session/cancel so running background tools stay alive into the follow-up turn.
-        this.finishDeferredTurn(active, { type: "complete", terminalizeTools: false });
-      } else {
-        const result = await this.interrupt({ explicitStop: false });
-        if (result.retired) {
-          // Notify caller that the session closed before failing the replacement prompt.
-          this.options.onRetired?.(result.error);
-          throw new Error(
-            result.error?.message ?? "ACP session retired after stopping unresponsive turn",
-          );
-        }
-      }
-      await active.settled;
-      if (this.closing || this.processFailed || this.activeRetirement) {
-        throw new Error("ACP session is closed");
-      }
-    }
+    // The agent can open another turn of its own as soon as the running one settles.
+    while (this.activeTurn) await this.endTurnForReplacement(this.activeTurn);
     const turnId = `acp:${input.prompt.clientMessageId}`;
     const prompt = this.acceptPrompt(input.prompt, turnId);
     this.emit({
@@ -1604,7 +1582,8 @@ class AcpRuntime {
       turnId,
       state: "started",
     });
-    const activePrompt: ActivePrompt = {
+    const turn: ForegroundTurn = {
+      kind: "foreground",
       turnId,
       settled: Promise.resolve(),
       cancelling: false,
@@ -1621,22 +1600,115 @@ class AcpRuntime {
       postResponseMessageSeq: null,
       crossedEndTurn: false,
       replyState: "idle",
-      lastChunkWireSeq: 0,
       deferred: null,
       outcome: null,
     };
-    this.activePrompt = activePrompt;
-    activePrompt.settled = this.runTurn(activePrompt, prompt).finally(() => {
-      activePrompt.steerAbort.abort(new Error("Turn ended"));
-      if (this.activePrompt === activePrompt) this.activePrompt = null;
+    this.activeTurn = turn;
+    turn.settled = this.runTurn(turn, prompt).finally(() => {
+      turn.steerAbort.abort(new Error("Turn ended"));
+      if (this.activeTurn !== turn) return;
+      this.activeTurn = null;
+      this.openPendingAutonomousTurn();
     });
+  }
+
+  private async endTurnForReplacement(active: ActiveTurn): Promise<void> {
+    const isHeldOnlyByTools =
+      active.kind === "foreground" && active.deferred !== null && active.wirePromptsInFlight === 0;
+    if (isHeldOnlyByTools) {
+      // Wire session/prompt already resolved; finish the deferred turn without sending
+      // session/cancel so running background tools stay alive into the follow-up turn.
+      this.finishDeferredTurn(active, { type: "complete", terminalizeTools: false });
+    } else {
+      const result = await this.interrupt({ explicitStop: false });
+      if (result.retired) {
+        // Notify caller that the session closed before failing the replacement prompt.
+        this.options.onRetired?.(result.error);
+        throw new Error(
+          result.error?.message ?? "ACP session retired after stopping unresponsive turn",
+        );
+      }
+    }
+    await active.settled;
+    if (this.closing || this.processFailed || this.activeRetirement) {
+      throw new Error("ACP session is closed");
+    }
+  }
+
+  /**
+   * Applies what the agent reports about its own work. `running` opens a turn only when no prompt
+   * owns the session, and `idle` ends only such a turn: a user's turn ends with its prompt response.
+   */
+  private applySessionState(update: SessionStateUpdate, wireSeq: number): void {
+    if (this.replayWindow !== null || this.isShuttingDown()) return;
+    if (update.backgroundActive !== undefined) this.backgroundActive = update.backgroundActive;
+    const active = this.activeTurn;
+    if (update.state === "idle") {
+      this.autonomousTurnPending = false;
+      if (active?.kind === "autonomous") this.finishAutonomousTurn(active, update);
+      return;
+    }
+    if (active?.kind === "autonomous") return;
+    // The agent may already be on its own work while the answered prompt's updates still drain.
+    if (active && !this.isPostWirePrompt(active, wireSeq)) return;
+    this.autonomousTurnPending = true;
+    this.openPendingAutonomousTurn();
+  }
+
+  private openPendingAutonomousTurn(): void {
+    if (!this.autonomousTurnPending || !this.readyEmitted || this.activeTurn) return;
+    this.autonomousTurnPending = false;
+    if (this.isShuttingDown() || this.activeRetirement) return;
+    let settle!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const turnId = `acp:autonomous:${randomUUID()}`;
+    this.activeTurn = {
+      kind: "autonomous",
+      turnId,
+      settled,
+      settle,
+      cancelling: false,
+      explicitStop: false,
+      steerAbort: new AbortController(),
+      retired: false,
+    };
+    this.fallbackChunkIds.clear();
+    this.emit({
+      type: "session.turn",
+      sessionId: this.options.boundarySessionId,
+      turnId,
+      state: "started",
+    });
+  }
+
+  private finishAutonomousTurn(
+    turn: AutonomousTurn,
+    update: Extract<SessionStateUpdate, { state: "idle" }>,
+  ): void {
+    const defaultStopReason = turn.cancelling ? "cancelled" : "end_turn";
+    const stopReason = update.stopReason ?? defaultStopReason;
+    if (update.stopReason === "error") {
+      this.finishTurn(turn.turnId, "failed", update.error);
+    } else if (stopReason === "cancelled") {
+      this.finishTurn(turn.turnId, "canceled", undefined, { suppressTrailingToolEcho: true });
+    } else {
+      this.finishTurn(turn.turnId, "completed");
+    }
+    this.releaseAutonomousTurn(turn);
+  }
+
+  private releaseAutonomousTurn(turn: AutonomousTurn): void {
+    if (this.activeTurn === turn) this.activeTurn = null;
+    turn.settle();
   }
 
   async interrupt({
     explicitStop = true,
   }: { explicitStop?: boolean } = {}): Promise<InterruptResult> {
     this.stopCount += 1;
-    const active = this.activePrompt;
+    const active = this.activeTurn;
     if (active) {
       if (explicitStop) active.explicitStop = true;
       active.steerAbort.abort(new Error("Turn was interrupted"));
@@ -1680,11 +1752,11 @@ class AcpRuntime {
       );
       return { retired: false };
     }
-    if (this.steerPendingPrompt) {
+    if (active.kind === "foreground" && this.steerPendingPrompt) {
       active.outcome = { type: "cancel" };
       this.rejectUnsentSteers(active);
     }
-    if (active.deferred) {
+    if (active.kind === "foreground" && active.deferred) {
       const retirement = this.retireDeferredTurn(active).catch((error) => {
         if (this.activeRetirement === retirement) this.activeRetirement = null;
         throw error;
@@ -1692,14 +1764,14 @@ class AcpRuntime {
       this.activeRetirement = retirement;
       return retirement;
     }
-    const interrupting = this.interruptActivePrompt(active).finally(() => {
+    const interrupting = this.interruptActiveTurn(active).finally(() => {
       if (this.activeInterrupt === interrupting) this.activeInterrupt = null;
     });
     this.activeInterrupt = interrupting;
     return interrupting;
   }
 
-  private async interruptActivePrompt(active: ActivePrompt): Promise<InterruptResult> {
+  private async interruptActiveTurn(active: ActiveTurn): Promise<InterruptResult> {
     // An agent may wait for its outstanding permission replies before ending the prompt.
     this.finishTurnPermissions(active.turnId);
     let cancelWriteSettled = false;
@@ -1717,10 +1789,10 @@ class AcpRuntime {
       await settlesWithin(cancelWrite, 50);
       return { retired: false };
     }
-    if (this.closing || this.activePrompt !== active) {
+    if (this.closing || this.activeTurn !== active) {
       return { retired: false };
     }
-    const retirement = this.retireUnresponsivePrompt(active, !cancelWriteSettled).catch((error) => {
+    const retirement = this.retireUnresponsiveTurn(active, !cancelWriteSettled).catch((error) => {
       if (this.activeRetirement === retirement) this.activeRetirement = null;
       throw error;
     });
@@ -1732,11 +1804,11 @@ class AcpRuntime {
     if (this.retirementFinalized) return;
     this.retirementFinalized = true;
     this.pendingRetirement = null;
-    if (this.activePrompt?.turnId === turnId) {
-      this.activePrompt.steerAbort.abort(new Error("Turn retired"));
-      this.activePrompt = null;
+    if (this.activeTurn?.turnId === turnId) {
+      this.activeTurn.steerAbort.abort(new Error("Turn retired"));
+      this.activeTurn = null;
     }
-    this.finishPromptTurn(turnId, "canceled", undefined, {
+    this.finishTurn(turnId, "canceled", undefined, {
       suppressTrailingToolEcho: true,
     });
     if (emitRetired) this.options.onRetired?.(error);
@@ -1788,8 +1860,8 @@ class AcpRuntime {
     for (const id of this.replacedOpenToolIds) this.canceledToolCallIds.add(id);
   }
 
-  private async retireUnresponsivePrompt(
-    active: ActivePrompt,
+  private async retireUnresponsiveTurn(
+    active: ActiveTurn,
     forceClose: boolean,
   ): Promise<InterruptResult> {
     active.retired = true;
@@ -1808,7 +1880,7 @@ class AcpRuntime {
     );
   }
 
-  private async retireDeferredTurn(active: ActivePrompt): Promise<InterruptResult> {
+  private async retireDeferredTurn(active: ForegroundTurn): Promise<InterruptResult> {
     active.retired = true;
     // Record open tools owned by Stop before writing session/cancel so any failure
     // update arriving during cancel preserves their canceled state.
@@ -1910,7 +1982,7 @@ class AcpRuntime {
   ): void {
     const pending = this.permissions.get(permissionId);
     if (!pending) return;
-    const active = this.activePrompt;
+    const active = this.activeTurn;
     if (active?.cancelling && this.isOwnedByActiveTurn(pending)) {
       return;
     }
@@ -1954,9 +2026,9 @@ class AcpRuntime {
 
   private isOwnedByActiveTurn(pending: PendingPermission): boolean {
     return (
-      this.activePrompt !== null &&
+      this.activeTurn !== null &&
       pending.ownerSessionId === this.nativeSessionId &&
-      pending.turnId === this.activePrompt.turnId
+      pending.turnId === this.activeTurn.turnId
     );
   }
 
@@ -1994,7 +2066,7 @@ class AcpRuntime {
       sessionId: this.options.boundarySessionId,
       permissionId,
     });
-    if (this.activePrompt?.deferred && this.isOwnedByActiveTurn(pending)) {
+    if (this.foregroundTurn?.deferred && this.isOwnedByActiveTurn(pending)) {
       this.scheduleDeferredSettle();
     }
   }
@@ -2023,7 +2095,7 @@ class AcpRuntime {
       signal.addEventListener("abort", onAbort, { once: true });
     }
     try {
-      if (this.activePrompt?.deferred && this.isOwnedByActiveTurn(pending)) {
+      if (this.foregroundTurn?.deferred && this.isOwnedByActiveTurn(pending)) {
         this.scheduleDeferredSettle();
       }
       this.emit({
@@ -2041,19 +2113,18 @@ class AcpRuntime {
 
   private canAskUser(): boolean {
     if (!this.isOpen || this.isInteractionClosed()) return false;
-    return !this.activePrompt?.cancelling;
+    return !this.activeTurn?.cancelling;
   }
 
   /**
    * Binds questions to the moment their agent request arrived. A handler can still be working when
    * that turn ends or the user presses Stop, and must not ask the user afterwards.
    */
-  private captureArrival(): RequestArrival {
-    const turn = this.activePrompt;
-    const stops = this.stopCount;
+  private captureArrival(stops = this.stopCount): RequestArrival {
+    const turn = this.activeTurn;
     return {
       turnId: turn?.turnId,
-      isExpired: () => this.stopCount !== stops || (turn !== null && this.activePrompt !== turn),
+      isExpired: () => this.stopCount !== stops || (turn !== null && this.activeTurn !== turn),
     };
   }
 
@@ -2086,7 +2157,7 @@ class AcpRuntime {
   ): AcpRequestContext["promptFormElicitation"] {
     return (request) => {
       const withdrawn = signal.aborted || arrival.isExpired();
-      if (withdrawn || this.isInteractionClosed() || this.activePrompt?.cancelling) {
+      if (withdrawn || this.isInteractionClosed() || this.activeTurn?.cancelling) {
         return Promise.resolve({ action: "cancel" });
       }
       if (!this.isOpen || arrival.turnId === undefined) {
@@ -2108,23 +2179,36 @@ class AcpRuntime {
     };
   }
 
+  /**
+   * Waits until everything the agent sent before a request has been applied. That includes its own
+   * turn, which opens only once the answered prompt's turn has settled: a question asked in that
+   * turn must not be cancelled with the previous one.
+   */
+  private async precedingUpdates(): Promise<void> {
+    await this.notificationLane;
+    // A prompt's turn held open by its tools can itself be waiting for this request's answer.
+    if (this.options.options.acpOptions?.deferTurnOnRunningTools) return;
+    if (this.autonomousTurnPending) await this.activeTurn?.settled;
+  }
+
   private async incomingRequest(
     method: string,
     params: unknown,
     signal: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    const arrival = this.captureArrival();
-    const promptPermission = this.promptPermissionForRequest(arrival);
-    const promptFormElicitation = this.promptFormElicitationForRequest(arrival, signal);
-    await this.notificationLane;
+    const stops = this.stopCount;
+    let arrival = this.captureArrival(stops);
+    await this.precedingUpdates();
+    // An agent's own turn that is open by now was announced before this request.
+    if (this.activeTurn?.kind === "autonomous") arrival = this.captureArrival(stops);
     const request = { method, params: jsonValue(params ?? null) };
     const context: AcpRequestContext = {
       sessionId: this.options.boundarySessionId,
       nativeSessionId: this.nativeSessionId || undefined,
       request: this.request,
       config: this.publishingConfigAccess(),
-      promptPermission,
-      promptFormElicitation,
+      promptPermission: this.promptPermissionForRequest(arrival),
+      promptFormElicitation: this.promptFormElicitationForRequest(arrival, signal),
       emit: (update) => this.emitVendorUpdate(update),
     };
     for (const transformer of this.transformers) {
@@ -2155,7 +2239,7 @@ class AcpRuntime {
       autoAcceptMode &&
       changes.mode !== undefined &&
       (changes.mode === autoAcceptMode.mode.id) !== this.autoAccept &&
-      (this.activePrompt || this.permissions.size > 0)
+      (this.activeTurn || this.permissions.size > 0)
     ) {
       throw new Error(
         `Finish or stop the current turn before switching to or from ${autoAcceptMode.mode.label}.`,
@@ -2566,14 +2650,14 @@ class AcpRuntime {
 
   private isPermissionRequestCancelled(isRootSession: boolean, signal?: AbortSignal): boolean {
     if (this.isInteractionClosed() || signal?.aborted) return true;
-    return isRootSession && this.activePrompt?.cancelling === true;
+    return isRootSession && this.activeTurn?.cancelling === true;
   }
 
   private async requestPermission(
     request: RequestPermissionRequest,
     signal?: AbortSignal,
   ): Promise<RequestPermissionResponse> {
-    await this.notificationLane;
+    await this.precedingUpdates();
     const isRootSession = request.sessionId === this.nativeSessionId;
     const child =
       this.acpSubagentsEnabled && !isRootSession
@@ -2626,7 +2710,7 @@ class AcpRuntime {
           request,
           resolve,
           cancel: () => resolve({ outcome: { outcome: "cancelled" } }),
-          turnId: isRootSession ? this.activePrompt?.turnId : undefined,
+          turnId: isRootSession ? this.activeTurn?.turnId : undefined,
         },
         {
           id: permissionId,
@@ -2708,7 +2792,7 @@ class AcpRuntime {
     request: CreateElicitationRequest,
     signal?: AbortSignal,
   ): Promise<CreateElicitationResponse> {
-    await this.notificationLane;
+    await this.precedingUpdates();
     const ownerSessionId =
       "sessionId" in request && typeof request.sessionId === "string" ? request.sessionId : null;
     if (request.mode !== "form" || !ownerSessionId || !this.nativeSessionId || !this.isOpen) {
@@ -2730,7 +2814,7 @@ class AcpRuntime {
       ? this.toolCalls
       : this.childSessions.get(ownerSessionId)?.toolCalls;
     const toolName = toolCallId ? toolMap?.get(toolCallId)?.presentation.name : undefined;
-    const turnId = isRootSession ? this.activePrompt?.turnId : undefined;
+    const turnId = isRootSession ? this.activeTurn?.turnId : undefined;
     return this.promptForm(
       request,
       { ownerSessionId, toolName, toolCallId, child, turnId },
@@ -2742,6 +2826,14 @@ class AcpRuntime {
     if (!isSessionUpdateNotification(message)) return false;
     if (isUnknownSessionUpdateTag(message.params)) return true;
     return !this.acpSubagentsEnabled && this.belongsToOtherSession(message.params);
+  }
+
+  private observeOutgoingMessage(message: AnyMessage): void {
+    if (!("method" in message) || !("id" in message) || message.id === null) return;
+    if (message.method === "session/load" && this.orderedLoad) {
+      this.orderedLoad.requestId = message.id;
+    }
+    if (message.method === "session/prompt") this.pendingWirePromptIds.add(message.id);
   }
 
   private observeWireMessage(message: unknown): void {
@@ -2765,7 +2857,7 @@ class AcpRuntime {
       record.id !== null &&
       this.pendingWirePromptIds.delete(record.id as string | number)
     ) {
-      const active = this.activePrompt;
+      const active = this.foregroundTurn;
       if (active) {
         active.wireUnansweredPrompts = Math.max(0, active.wireUnansweredPrompts - 1);
         if (active.wireUnansweredPrompts === 0) {
@@ -2776,7 +2868,7 @@ class AcpRuntime {
     }
   }
 
-  private isPostWirePrompt(active: ActivePrompt, wireSeq: number): boolean {
+  private isPostWirePrompt(active: ForegroundTurn, wireSeq: number): boolean {
     return (
       active.wireUnansweredPrompts === 0 &&
       active.lastPromptResponseWireSeq !== null &&
@@ -3005,10 +3097,10 @@ class AcpRuntime {
       if (update.content.type !== "text") return;
       if (
         this.steerPendingPrompt &&
-        this.activePrompt &&
-        this.isPostWirePrompt(this.activePrompt, wireSeq)
+        this.foregroundTurn &&
+        this.isPostWirePrompt(this.foregroundTurn, wireSeq)
       ) {
-        this.startPostResponseMessage(this.activePrompt);
+        this.startPostResponseMessage(this.foregroundTurn);
       }
       const id = this.resolveChunkId(update.sessionUpdate, update.messageId);
       const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
@@ -3162,7 +3254,7 @@ class AcpRuntime {
     else this.pendingCompactions.add(item.id);
     this.emit({ type: "timeline.item", sessionId: this.options.boundarySessionId, item });
     // A pending compaction holds a deferred turn open, so each change re-checks it.
-    if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+    if (this.foregroundTurn?.deferred) this.scheduleDeferredSettle();
   }
 
   private terminalizeTransientItems(
@@ -3617,7 +3709,6 @@ class AcpRuntime {
     if (!beforeNotify && !this.observerBacklog && this.observers.length === 0) {
       return Promise.resolve();
     }
-    const load = this.orderedLoad;
     const run = (): void | Promise<void> => {
       const work = beforeNotify?.();
       if (work instanceof Promise) {
@@ -3629,15 +3720,24 @@ class AcpRuntime {
       this.notifyOrBacklogObserver(method, params);
       return undefined;
     };
+    return this.enqueueInWireOrder(run, wireSeq);
+  }
+
+  /** Runs `operation` after everything the agent sent before it. */
+  private enqueueInWireOrder(
+    operation: () => void | Promise<void>,
+    wireSeq?: number,
+  ): Promise<void> {
+    const load = this.orderedLoad;
     const isPostResponse =
       load?.responseSequence !== undefined &&
       (wireSeq === undefined || wireSeq > load.responseSequence);
     if (isPostResponse) {
       // Queue outside notificationLane so incoming requests during applyInitialConfig cannot deadlock.
-      load.pendingLive.push(run);
+      load.pendingLive.push(operation);
       return Promise.resolve();
     }
-    const result = this.enqueueNotification(run);
+    const result = this.enqueueNotification(operation);
     if (load) load.historyLane = this.notificationLane;
     return result;
   }
@@ -3778,9 +3878,10 @@ class AcpRuntime {
     return nonAssistantSubagentRowItem(`acp-subagent-row:${++this.messageSequence}`, row);
   }
 
-  /** Releases live subagent events buffered during open after `session.ready` is emitted. */
+  /** Releases the live work held back during open after `session.ready` is emitted. */
   markReady(): void {
     this.readyEmitted = true;
+    this.openPendingAutonomousTurn();
     if (!this.sessionTree || this.pendingLiveSubagentEvents.length === 0) return;
     for (const event of this.pendingLiveSubagentEvents.splice(0)) {
       for (const admitted of this.sessionTree.admit(event)) {
@@ -3853,8 +3954,8 @@ class AcpRuntime {
   }
 
   /**
-   * Forwards every notification in wire order to observers via the single ordering point, then
-   * runs vendor notification transforms synchronously for non-standard methods on this session.
+   * Forwards every notification in wire order to observers via the single ordering point, and
+   * non-standard methods on this session to the vendor notification transforms.
    */
   private receiveNotification(method: string, params: unknown): void {
     void this.enqueueObserverNotification({ method, params });
@@ -3869,7 +3970,6 @@ class AcpRuntime {
       this.unroutedNotifications.push({ method, params });
       return;
     }
-    // Run synchronous vendor transforms in wire order, inside the configuration transaction.
     try {
       this.vendorNotification(method, params);
     } catch (error) {
@@ -3891,6 +3991,10 @@ class AcpRuntime {
     }
   }
 
+  /**
+   * Transforms run as the notification arrives, so a configuration change they report still lands
+   * in the open configuration transaction. Everything else waits its turn behind earlier updates.
+   */
   private vendorNotification(method: string, params: unknown): void {
     const notification = { method, params: jsonValue(params) };
     const context = { sessionId: this.options.boundarySessionId };
@@ -3900,17 +4004,26 @@ class AcpRuntime {
       if (!transformed) continue;
       const updates = Array.isArray(transformed) ? transformed : [transformed];
       for (const update of updates) {
-        this.emitVendorUpdate(update);
-        if (update.type === "usage") {
-          // Like `usage_update`, this can end a follow-up reply, once earlier updates land.
-          void this.drainNotifications().then(() => this.noteDeferredUsageUpdate(wireSeq));
-        }
+        if (update.type === "config") this.emitVendorUpdate(update);
+        else void this.enqueueInWireOrder(() => this.publishVendorUpdate(update, wireSeq), wireSeq);
       }
     }
   }
 
-  private emitVendorUpdate(update: AcpVendorUpdate): void {
-    if (update.type === "usage") {
+  private publishVendorUpdate(update: AcpVendorUpdate, wireSeq: number): void {
+    try {
+      this.emitVendorUpdate(update, wireSeq);
+      // Like `usage_update`, this can end a follow-up reply.
+      if (update.type === "usage") this.noteDeferredUsageUpdate(wireSeq);
+    } catch (error) {
+      console.error("Error handling ACP vendor notification", error);
+    }
+  }
+
+  private emitVendorUpdate(update: AcpVendorUpdate, wireSeq = this.incomingWireSeq): void {
+    if (update.type === "session_state") {
+      this.applySessionState(update, wireSeq);
+    } else if (update.type === "usage") {
       this.publishUsage(update.usage, update.turnId);
     } else if (update.type === "metrics") {
       this.emit({
@@ -4018,7 +4131,8 @@ class AcpRuntime {
 
   private hasPendingWork(): boolean {
     return (
-      this.activePrompt !== null ||
+      this.activeTurn !== null ||
+      this.backgroundActive ||
       this.configTransaction ||
       this.permissions.size > 0 ||
       this.subagents.hasActiveChildren()
@@ -4056,13 +4170,18 @@ class AcpRuntime {
     this.pendingWirePromptIds.clear();
     this.disconnectSubagents();
     this.cancelPendingPermissions();
-    this.activePrompt?.steerAbort.abort(new Error(failureMessage ?? "ACP session closed"));
-    if (failureMessage && this.activePrompt && this.steerPendingPrompt) {
-      this.rejectUnsentSteers(this.activePrompt);
-    }
-    if (this.activePrompt?.deferred) {
+    this.backgroundActive = false;
+    this.autonomousTurnPending = false;
+    const active = this.activeTurn;
+    active?.steerAbort.abort(new Error(failureMessage ?? "ACP session closed"));
+    if (active?.kind === "autonomous") {
+      // A deliberate close ends the turn with the session, so only a failure is reported.
+      if (failureMessage) this.finishTurn(active.turnId, "failed", { message: failureMessage });
+      this.releaseAutonomousTurn(active);
+    } else if (active) {
+      if (failureMessage && this.steerPendingPrompt) this.rejectUnsentSteers(active);
       this.finishDeferredTurn(
-        this.activePrompt,
+        active,
         failureMessage ? { type: "fail", error: { message: failureMessage } } : { type: "cancel" },
       );
     }
@@ -4070,7 +4189,7 @@ class AcpRuntime {
     this.commandWaiter = null;
   }
 
-  private finishPromptTurn(
+  private finishTurn(
     turnId: string,
     state: "completed" | "failed" | "canceled",
     error?: ProviderError,
@@ -4079,8 +4198,8 @@ class AcpRuntime {
     if (this.acpSubagentsEnabled && this.nativeSessionId) {
       this.subagents.flushSession(this.nativeSessionId);
     }
-    if (this.activePrompt?.turnId === turnId) {
-      this.activePrompt.steerAbort.abort(new Error("Turn ended"));
+    if (this.activeTurn?.turnId === turnId) {
+      this.activeTurn.steerAbort.abort(new Error("Turn ended"));
     }
     this.fallbackChunkIds.clear();
     if (options?.suppressTrailingToolEcho) this.markOpenToolsCanceled();
@@ -4142,6 +4261,11 @@ class AcpRuntime {
     return prompt;
   }
 
+  /** The running turn when a prompt opened it, for the state only a prompt's response settles. */
+  private get foregroundTurn(): ForegroundTurn | null {
+    return this.activeTurn?.kind === "foreground" ? this.activeTurn : null;
+  }
+
   private get steerPendingPrompt(): boolean {
     return this.options.options.acpOptions?.deferTurnOnRunningTools?.steerPendingPrompt === true;
   }
@@ -4186,14 +4310,15 @@ class AcpRuntime {
     this.steerWithPrompt(input);
   }
 
-  private canSteerTurn(active: ActivePrompt, stops: number): boolean {
+  private canSteerTurn(active: ActiveTurn, stops: number): boolean {
     if (this.isShuttingDown()) return false;
-    if (this.activePrompt !== active || this.stopCount !== stops) return false;
-    return !active.cancelling && active.outcome === null;
+    if (this.activeTurn !== active || this.stopCount !== stops) return false;
+    if (active.cancelling) return false;
+    return active.kind === "autonomous" || active.outcome === null;
   }
 
-  private steerableTurn(): ActivePrompt | null {
-    const active = this.activePrompt;
+  private steerableTurn(): ActiveTurn | null {
+    const active = this.activeTurn;
     return active && this.canSteerTurn(active, this.stopCount) ? active : null;
   }
 
@@ -4201,7 +4326,7 @@ class AcpRuntime {
   private steerWithPrompt(input: ProviderPrompt): void {
     const active = this.steerableTurn();
     if (
-      !active ||
+      active?.kind !== "foreground" ||
       this.connection.signal.aborted ||
       !this.options.options.acpOptions?.deferTurnOnRunningTools ||
       (!active.deferred && (!this.steerPendingPrompt || active.wirePromptsInFlight === 0))
@@ -4227,13 +4352,13 @@ class AcpRuntime {
     this.dispatchSteers(active);
   }
 
-  private rejectUnsentSteers(active: ActivePrompt): void {
+  private rejectUnsentSteers(active: ForegroundTurn): void {
     for (const { clientMessageId } of active.waitingSteers.splice(0)) {
       this.emitSteerFailure(clientMessageId, "The turn ended before this follow-up was sent.");
     }
   }
 
-  private dispatchSteers(active: ActivePrompt): void {
+  private dispatchSteers(active: ForegroundTurn): void {
     if (active.cancelling || this.closing || this.processFailed) return;
     if (active.outcome) return this.rejectUnsentSteers(active);
     // A reply already read from the wire may cancel the turn while its updates drain.
@@ -4249,7 +4374,7 @@ class AcpRuntime {
   }
 
   private async sendPrompt(
-    active: ActivePrompt,
+    active: ForegroundTurn,
     prompt: ContentBlock[],
     steerId?: string,
   ): Promise<void> {
@@ -4294,7 +4419,7 @@ class AcpRuntime {
   }
 
   private recordPromptReply(
-    active: ActivePrompt,
+    active: ForegroundTurn,
     steerId: string | undefined,
     sequence: number,
     response: Pick<PromptResponse, "stopReason" | "_meta">,
@@ -4325,7 +4450,7 @@ class AcpRuntime {
     active.steerAbort.abort(new Error("Turn ended"));
   }
 
-  private releasePrompt(active: ActivePrompt): void {
+  private releasePrompt(active: ForegroundTurn): void {
     active.wirePromptsInFlight -= 1;
     this.dispatchSteers(active);
     if (active.wirePromptsInFlight > 0) return;
@@ -4345,13 +4470,13 @@ class AcpRuntime {
 
   // Text that follows a prompt response is a new message. Several phases reach that
   // boundary; only the first resets, so a message already streaming past it stays whole.
-  private startPostResponseMessage(active: ActivePrompt): void {
+  private startPostResponseMessage(active: ForegroundTurn): void {
     if (active.postResponseMessageSeq === active.lastPromptResponseWireSeq) return;
     this.fallbackChunkIds.clear();
     active.postResponseMessageSeq = active.lastPromptResponseWireSeq;
   }
 
-  private async runTurn(active: ActivePrompt, prompt: ContentBlock[]): Promise<void> {
+  private async runTurn(active: ForegroundTurn, prompt: ContentBlock[]): Promise<void> {
     await new Promise<void>((resolve) => {
       active.onDrained = resolve;
       void this.sendPrompt(active, prompt);
@@ -4368,10 +4493,10 @@ class AcpRuntime {
       if (this.closing || this.activeRetirement) return;
     }
     if (outcome?.type === "fail") {
-      this.finishPromptTurn(active.turnId, "failed", outcome.error);
+      this.finishTurn(active.turnId, "failed", outcome.error);
       return;
     }
-    this.finishPromptTurn(
+    this.finishTurn(
       active.turnId,
       outcome?.type === "cancel" ? "canceled" : "completed",
       undefined,
@@ -4399,20 +4524,20 @@ class AcpRuntime {
 
   private hasDeferredBlockers(): boolean {
     return (
-      (this.activePrompt?.wirePromptsInFlight ?? 0) > 0 ||
+      (this.foregroundTurn?.wirePromptsInFlight ?? 0) > 0 ||
       this.hasQualifyingOpenTools() ||
       this.hasActiveTurnPermissions() ||
       this.pendingCompactions.size > 0
     );
   }
 
-  private shouldDeferTurn(active: ActivePrompt): boolean {
+  private shouldDeferTurn(active: ForegroundTurn): boolean {
     if (!this.options.options.acpOptions?.deferTurnOnRunningTools) return false;
     if (active.cancelling || this.closing || this.processFailed) return false;
     return this.hasQualifyingOpenTools() || active.crossedEndTurn;
   }
 
-  private finishDeferredTurn(active: ActivePrompt, outcome: DeferredTurnOutcome): void {
+  private finishDeferredTurn(active: ForegroundTurn, outcome: DeferredTurnOutcome): void {
     const deferred = active.deferred;
     if (!deferred) return;
     if (deferred.timer) clearTimeout(deferred.timer);
@@ -4429,7 +4554,7 @@ class AcpRuntime {
     snapshot: AcpToolCallSnapshot,
     wireSeq: number,
   ): void {
-    const active = this.activePrompt;
+    const active = this.foregroundTurn;
     if (!active || wasOpenQualifying === isOpenQualifying) return;
     if (!active.deferred && !this.isPostWirePrompt(active, wireSeq)) return;
     if (!active.deferred && wasOpenQualifying && !isOpen && this.toolKeepsTurnOpen(snapshot)) {
@@ -4450,25 +4575,22 @@ class AcpRuntime {
     kind: "agent_message_chunk" | "agent_thought_chunk",
     wireSeq: number,
   ): void {
-    const active = this.activePrompt;
+    const active = this.foregroundTurn;
     if (!active || !this.isPostWirePrompt(active, wireSeq)) return;
-    active.lastChunkWireSeq = wireSeq;
     if (kind === "agent_message_chunk") active.replyState = "open";
     else if (active.replyState !== "open") active.replyState = "idle";
     if (active.deferred) this.scheduleDeferredSettle();
   }
 
   private noteDeferredUsageUpdate(wireSeq: number): void {
-    const active = this.activePrompt;
+    const active = this.foregroundTurn;
     if (!active || !this.isPostWirePrompt(active, wireSeq) || active.replyState !== "open") return;
-    // A vendor usage boundary is applied late; text that arrived after it keeps the reply open.
-    if (active.lastChunkWireSeq > wireSeq) return;
     active.replyState = this.hasQualifyingOpenTools() ? "settled_with_open_tools" : "settled";
     if (active.deferred) this.scheduleDeferredSettle();
   }
 
   private scheduleDeferredSettle(): void {
-    const active = this.activePrompt;
+    const active = this.foregroundTurn;
     const deferred = active?.deferred;
     const config = this.options.options.acpOptions?.deferTurnOnRunningTools;
     if (!active || !deferred || !config || active.cancelling) return;
@@ -4489,7 +4611,7 @@ class AcpRuntime {
   }
 
   private async trySettleDeferredTurn(
-    active: ActivePrompt,
+    active: ForegroundTurn,
     deferred: DeferredTurnState,
   ): Promise<void> {
     await this.drainNotifications();
@@ -4533,8 +4655,8 @@ class AcpRuntime {
   }
 
   private recordLastAssistantMessage(message: string | undefined): void {
-    if (this.replayWindow !== null || !this.activePrompt) return;
-    this.activePrompt.lastAssistantMessage = message;
+    if (this.replayWindow !== null || !this.foregroundTurn) return;
+    this.foregroundTurn.lastAssistantMessage = message;
   }
 
   private emitSteerFailure(clientMessageId: string, description: string): void {
@@ -4551,7 +4673,7 @@ class AcpRuntime {
   }
 
   private promptOutcome(
-    active: ActivePrompt,
+    active: ForegroundTurn,
     { stopReason, _meta }: Pick<PromptResponse, "stopReason" | "_meta">,
   ): DeferredTurnOutcome | null {
     // Explicit Stop is final, whatever the agent replies. Prompt replacement and agent-initiated
@@ -4567,7 +4689,7 @@ class AcpRuntime {
   }
 
   private evaluateTurnEnd(
-    active: ActivePrompt,
+    active: ForegroundTurn,
     stopReason: string,
     resultMeta?: JsonValue,
   ): { state: "failed"; error: ProviderError } | null {
