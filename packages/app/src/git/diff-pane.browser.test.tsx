@@ -20,6 +20,7 @@ import {
   checkoutCommitsQueryKey,
   checkoutDiffQueryKey,
   checkoutStatusQueryKey,
+  invalidateCheckoutGitQueriesForClient,
 } from "@/git/query-keys";
 import {
   resetWorkingDiffComparisons,
@@ -44,7 +45,14 @@ import { DragProvider, DropZone, type DropContext } from "@/dnd";
 import { dragElementTo, elementCenter } from "@/dnd/testing";
 import type { WorkspaceFileDragPayload } from "@/attachments/workspace-file-drag";
 import { useSessionStore } from "@/stores/session-store";
+import {
+  getHostRuntimeStore,
+  type HostRuntimeController,
+  type HostRuntimeSnapshot,
+} from "@/runtime/host-runtime";
+import { seedSessionHosts } from "@/test/seed-session";
 import { testPane } from "@/test/pane";
+import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -768,7 +776,10 @@ describe("inactive DiffDocument unmounting", () => {
 });
 
 describe("ChangesSurface worktree path translation", () => {
-  function seedWorktreeSession(duplicateFileEntry: ReturnType<typeof vi.fn>) {
+  function seedWorktreeSession(
+    duplicateFileEntry: ReturnType<typeof vi.fn>,
+    extraClient?: Record<string, unknown>,
+  ) {
     useSessionStore.setState((state) => ({
       ...state,
       sessions: {
@@ -781,6 +792,7 @@ describe("ChangesSurface worktree path translation", () => {
           },
           client: {
             duplicateFileEntry,
+            ...extraClient,
           },
           workspaces: new Map(),
         } as unknown as (typeof state.sessions)[string],
@@ -987,5 +999,100 @@ describe("ChangesSurface worktree path translation", () => {
 
     expect(openedFiles).toEqual(["note.txt"]);
     expect(addedToChat).toEqual(["note.txt"]);
+  });
+
+  it("reads working and git image previews from the worktree root in subdirectory workspaces", async () => {
+    await page.viewport(1280, 800);
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const readGitBlob = vi.fn(async () => ({
+      status: "ok" as const,
+      mimeType: "image/png",
+      size: pngBytes.byteLength,
+      base64Data: "iVBORw0KGgo=",
+    }));
+    const readFile = vi.fn(async () => ({
+      mime: "image/png",
+      size: pngBytes.byteLength,
+      bytes: pngBytes,
+    }));
+    seedSessionHosts(["srv-1"]);
+    const controllers = (
+      getHostRuntimeStore() as unknown as {
+        controllers: Map<string, HostRuntimeController>;
+      }
+    ).controllers;
+    const controller = controllers.get("srv-1") as unknown as {
+      updateSnapshot: (
+        next: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+      ) => void;
+    };
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:1/diff-pane",
+      clientId: "diff-pane-image-test",
+      reconnect: { enabled: false },
+    });
+    Object.assign(client, { readGitBlob, readFile });
+    controller.updateSnapshot({
+      client,
+      connectionStatus: "online",
+    });
+    seedWorktreeSession(
+      vi.fn(async () => ({ success: true })),
+      { readGitBlob, readFile },
+    );
+
+    const cwd = "/symlink/repo/packages/app";
+    const repoRoot = "/real/repo";
+    const imageFile: ParsedDiffFile = {
+      path: "packages/app/assets/logo.png",
+      isNew: false,
+      isDeleted: false,
+      status: "binary",
+      additions: 0,
+      deletions: 0,
+      hunks: [],
+    };
+    const queryClient = seedSurfaceQueries({
+      cwd,
+      repoRoot,
+      worktreeRelativeCwd: "packages/app",
+      files: [imageFile],
+    });
+
+    act(() =>
+      root?.render(
+        <TestProviders queryClient={queryClient}>
+          <ChangesSurface
+            workspace={TEST_WORKSPACE}
+            tabId={changesTabId}
+            cwd={cwd}
+            presentation="diff"
+          />
+        </TestProviders>,
+      ),
+    );
+
+    await expect.poll(() => readGitBlob.mock.calls.length).toBeGreaterThan(0);
+    await expect.poll(() => readFile.mock.calls.length).toBeGreaterThan(0);
+    expect(readGitBlob).toHaveBeenCalledWith(
+      repoRoot,
+      "HEAD",
+      "packages/app/assets/logo.png",
+      expect.any(Number),
+    );
+    expect(readFile).toHaveBeenCalledWith(
+      repoRoot,
+      "packages/app/assets/logo.png",
+      undefined,
+      expect.any(Number),
+    );
+
+    await act(async () => {
+      await invalidateCheckoutGitQueriesForClient(queryClient, { serverId: "srv-1", cwd });
+    });
+
+    await expect.poll(() => readGitBlob.mock.calls.length).toBe(2);
+    await expect.poll(() => readFile.mock.calls.length).toBe(2);
+    controller.updateSnapshot({ client: null, connectionStatus: "offline" });
   });
 });

@@ -7,6 +7,7 @@ function createCommitFile(
 ): CheckoutCommitFile {
   return {
     path: overrides.path,
+    ...(overrides.oldPath ? { oldPath: overrides.oldPath } : {}),
     additions: overrides.additions ?? 0,
     deletions: overrides.deletions ?? 0,
     ...(overrides.status ? { status: overrides.status } : {}),
@@ -96,6 +97,26 @@ describe("resolveCommitDiffFiles", () => {
         additions: 3,
         deletions: 1,
       }),
+    ]);
+  });
+
+  it("preserves oldPath on renamed binary commit files when the per-file diff is null", () => {
+    const files = [
+      createCommitFile({ path: "after.png", oldPath: "before.png", status: "renamed" }),
+    ];
+    const resolvedByPath = new Map<string, ParsedDiffFile | null>([["after.png", null]]);
+
+    expect(resolveCommitDiffFiles(files, resolvedByPath)).toEqual([
+      {
+        path: "after.png",
+        oldPath: "before.png",
+        isNew: false,
+        isDeleted: false,
+        additions: 0,
+        deletions: 0,
+        hunks: [],
+        status: "binary",
+      },
     ]);
   });
 });
