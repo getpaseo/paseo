@@ -170,6 +170,28 @@ export function createRuntimeBoundaryPlugin(
         }
         return resolution;
       }
+      function directOwner(importer: string): PluginBuildTarget | "shared" {
+        return directoryTarget(importer, pluginDirectory) === "shared" ? "shared" : target;
+      }
+      function checkResolvedDirectImport(
+        resolution: ResolveResult,
+        specifier: string,
+        importer: string,
+      ):
+        | { kind: "accepted"; file: string }
+        | { kind: "rejected"; error: OnResolveResult }
+        | { kind: "unmanaged" } {
+        if (
+          resolution.errors.length > 0 ||
+          resolution.external ||
+          resolution.namespace !== "file"
+        ) {
+          return { kind: "unmanaged" };
+        }
+        const file = realpathSync.native(resolution.path);
+        const error = resolvedBoundaryError(file, specifier, importer, directOwner(importer));
+        return error ? { kind: "rejected", error } : { kind: "accepted", file };
+      }
       function resolvedBoundaryError(
         resolvedFile: string,
         specifier: string,
@@ -200,11 +222,15 @@ export function createRuntimeBoundaryPlugin(
         specifier: string,
         kind: PluginImportKind,
         typeOnly: boolean,
-      ): Promise<Set<string>> {
+        owner: PluginBuildTarget | "shared",
+      ): Promise<{ files: Set<string>; error: OnResolveResult | null }> {
         const declaration = imports.resolve(specifier, file, kind);
         const dependencyFiles = new Set<string>();
-        if (declaration && (typeOnly || /\.d\.[cm]?ts$/.test(declaration)))
+        if (declaration && (typeOnly || /\.d\.[cm]?ts$/.test(declaration))) {
+          const boundaryError = resolvedBoundaryError(declaration, specifier, file, owner);
+          if (boundaryError) return { files: dependencyFiles, error: boundaryError };
           dependencyFiles.add(declaration);
+        }
         if (typeOnly && !declaration) {
           throw new Error(`Could not resolve type dependency "${specifier}" imported by ${file}`);
         }
@@ -213,16 +239,21 @@ export function createRuntimeBoundaryPlugin(
           // esbuild owns missing-runtime errors: erased imports and guarded optional
           // requires are legal. Inspect every dependency that actually resolves, and leave
           // one this bundle may not contain to onResolve, which only sees imports that stay.
-          const owner = directoryTarget(file, pluginDirectory) === "shared" ? "shared" : target;
-          if (
-            !resolution.errors.length &&
-            !resolution.external &&
-            resolution.namespace === "file" &&
-            !resolvedBoundaryError(resolution.path, specifier, file, owner)
-          )
-            dependencyFiles.add(realpathSync.native(resolution.path));
+          const checkedImport = checkResolvedDirectImport(resolution, specifier, file);
+          if (checkedImport.kind === "accepted") {
+            if (owner !== directOwner(file)) {
+              const inheritedError = resolvedBoundaryError(
+                checkedImport.file,
+                specifier,
+                file,
+                owner,
+              );
+              if (inheritedError) return { files: dependencyFiles, error: inheritedError };
+            }
+            dependencyFiles.add(checkedImport.file);
+          }
         }
-        return dependencyFiles;
+        return { files: dependencyFiles, error: null };
       }
       async function checkSourceImports(
         sourcePath: string,
@@ -253,10 +284,15 @@ export function createRuntimeBoundaryPlugin(
           if (typeOnly && specifier.startsWith("@getpaseo/protocol/")) continue;
           // Host modules have separately enforced SDK boundaries and need no local installation.
           if (isHostModule(specifier) || packageSpecifier === "@types/node") continue;
-          const dependencyFiles = await resolveImportFiles(file, specifier, kind, typeOnly);
+          const { files: dependencyFiles, error: resolveError } = await resolveImportFiles(
+            file,
+            specifier,
+            kind,
+            typeOnly,
+            owner,
+          );
+          if (resolveError) return resolveError;
           for (const dependencyFile of dependencyFiles) {
-            const boundaryError = resolvedBoundaryError(dependencyFile, specifier, file, owner);
-            if (boundaryError) return boundaryError;
             const dependencyError = await checkSourceImports(dependencyFile, owner);
             if (dependencyError) return dependencyError;
           }
@@ -272,7 +308,7 @@ export function createRuntimeBoundaryPlugin(
         const importer =
           args.namespace === "file" ? realpathSync.native(args.importer) : args.importer;
         const resolveDir = args.namespace === "file" ? path.dirname(importer) : args.resolveDir;
-        const owner = directoryTarget(importer, pluginDirectory) === "shared" ? "shared" : target;
+        const owner = directOwner(importer);
         const specifierError = runtimeSpecifierError(args.path, owner, importer);
         if (specifierError) return specifierError;
         const lexicalError = lexicalBoundaryError(args.path, resolveDir, pluginDirectory, owner);
@@ -288,14 +324,8 @@ export function createRuntimeBoundaryPlugin(
                 pluginData: boundaryResolution,
                 with: args.with,
               });
-        if (
-          resolution.errors.length > 0 ||
-          resolution.external ||
-          resolution.namespace !== "file"
-        ) {
-          return null;
-        }
-        return resolvedBoundaryError(resolution.path, args.path, importer, owner);
+        const checkedImport = checkResolvedDirectImport(resolution, args.path, importer);
+        return checkedImport.kind === "rejected" ? checkedImport.error : null;
       });
     },
   };
