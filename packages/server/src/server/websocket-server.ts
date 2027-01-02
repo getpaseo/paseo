@@ -4790,29 +4790,15 @@ export class VoiceAssistantWebSocketServer {
    */
   private async releaseSocket(ws: WebSocketLike, details: SocketDetachDetails): Promise<void> {
     const transport = this.frameSockets.get(ws);
-    if (transport) {
-      try {
-        await transport.flushInbound();
-      } catch (err) {
-        this.socketLogger(ws).error(
-          { err },
-          "Failed to flush inbound frames while releasing socket",
-        );
-      }
-      try {
-        transport.close();
-      } catch (err) {
-        this.socketLogger(ws).error(
-          { err },
-          "Failed to close frame transport while releasing socket",
-        );
-      }
-    }
-    const log = this.socketLogger(ws);
+    let log = this.socketLogger(ws);
     try {
+      await transport?.flushInbound();
+      transport?.close();
+      log = this.socketLogger(ws);
       await this.detachSocket(ws, details);
     } catch (err) {
-      log.error({ err }, "Failed to detach socket");
+      log.error({ err }, "Failed to release socket");
+    } finally {
       this.finishPluginSocketCleanup(ws);
     }
   }
@@ -4844,7 +4830,6 @@ export class VoiceAssistantWebSocketServer {
         "Pending client disconnected",
       );
       this.socketIdentities.delete(ws);
-      this.finishPluginSocketCleanup(ws);
       return;
     }
 
@@ -4861,7 +4846,6 @@ export class VoiceAssistantWebSocketServer {
         );
         this.socketIdentities.delete(ws);
       }
-      this.finishPluginSocketCleanup(ws);
       return;
     }
 
@@ -4874,11 +4858,7 @@ export class VoiceAssistantWebSocketServer {
     if (connection.sockets.size === 0) {
       if (connection.lifecycle === "ephemeral-plugin") {
         this.pluginSockets.delete(ws);
-        try {
-          await this.cleanupConnection(connection, "Plugin session disconnected", "disconnect");
-        } finally {
-          this.finishPluginSocketCleanup(ws);
-        }
+        await this.cleanupConnection(connection, "Plugin session disconnected", "disconnect");
         return;
       }
       if (connection.session.isRouted()) {
@@ -4921,25 +4901,16 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    if (connection.sockets.size > 0) {
-      this.incrementRuntimeCounter("sessionSocketDisconnectedAttached");
-      connection.connectionLogger.info(
-        {
-          ...identityFields,
-          remainingSockets: connection.sockets.size,
-          code: details.code,
-          reason: stringifyCloseReason(details.reason),
-        },
-        "Client socket disconnected; session remains attached",
-      );
-      return;
-    }
-
-    try {
-      await this.cleanupConnection(connection, "Client disconnected", "disconnect");
-    } finally {
-      this.finishPluginSocketCleanup(ws);
-    }
+    this.incrementRuntimeCounter("sessionSocketDisconnectedAttached");
+    connection.connectionLogger.info(
+      {
+        ...identityFields,
+        remainingSockets: connection.sockets.size,
+        code: details.code,
+        reason: stringifyCloseReason(details.reason),
+      },
+      "Client socket disconnected; session remains attached",
+    );
   }
 
   private finishPluginSocketCleanup(ws: WebSocketLike): void {
