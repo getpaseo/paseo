@@ -45,7 +45,7 @@ Restored workspace layout is a **release** signal, never a subscription source. 
 
 - **Active-list race:** Active-list reconciliation must never release transcripts; a fresh History fetch can arrive before the active list omits the archived agent.
 - **Retention hooks:** `useAgentStreamTail` only reads. Surfaces rendering transcripts outside the chat panel must call `useMountedAgentTimeline`, or the hidden retention limit will evict them.
-- **Persistence bounds:** Stored chats cap at 200 items and 2 MiB UTF-8 inside the 32 MiB whole-host LRU cache ([data-model.md](data-model.md#replica-row-store)). Drop the range and store a display-only tail instead of slicing items with a stale range. Unreconciled local submissions are never persisted.
+- **Persistence bounds:** Stored chats cap at 200 items and 2 MiB UTF-8 inside the 32 MiB whole-host LRU cache ([data-model.md](data-model.md#replica-row-store)). A trimmed copy can resume sync at a user turn boundary only when all omitted cursors precede it and every retained row is lossless through the end cursor. Otherwise the tail is for display only. Unreconciled local submissions are never persisted.
 - **Sync ownership:** Only the viewed-timeline owner releases draft-create handoff (when catch-up completes, not on the first page).
 
 ## Projected row upserts

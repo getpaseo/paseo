@@ -466,6 +466,41 @@ describe("ReplicaCache", () => {
     expect(restored?.hasOlder).toBe(false);
   });
 
+  it.each(["none", "omitted", "retained"])(
+    "certifies a turn only when cursors do not overlap the cut (%s)",
+    async (side) => {
+      const overlap = side !== "none";
+      const storage = new MemoryStorage();
+      const writer = createCache(storage);
+      const items = turnItems("old", 100, 201);
+      items[10] = {
+        kind: "user_message",
+        id: "prompt",
+        text: "next",
+        turnId: "next",
+        timestamp: new Date(),
+        messageId: "msg",
+        timelineCursor: { epoch: "epoch-1", seq: 110, anchorSeq: 110 },
+      };
+      if (side === "retained")
+        items[20]!.timelineCursor = { epoch: "epoch-1", seq: 120, anchorSeq: 100 };
+      if (side === "omitted")
+        items[0]!.timelineCursor = { epoch: "epoch-1", seq: 110, anchorSeq: 100 };
+      writer.commitTimeline(SERVER_ID, "agent-1", {
+        ...timeline(),
+        items,
+        range: { epoch: "epoch-1", startSeq: 100, endSeq: 300 },
+        hasOlder: false,
+      });
+      await writer.flush();
+      const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+      expect(restored?.range).toEqual(
+        overlap ? null : { epoch: "epoch-1", startSeq: 110, endSeq: 300 },
+      );
+      expect(restored?.items.length).toBe(overlap ? 200 : 191);
+      expect(restored?.hasOlder).toBe(true);
+    },
+  );
   it("stores the newest 200 rows, without coverage and with older history available", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
