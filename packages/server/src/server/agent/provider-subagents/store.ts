@@ -297,9 +297,12 @@ export class ProviderSubagentStore {
   }
 
   /** Deletes the parent's history and every child's, retired children included. */
-  async deleteParent(parentAgentId: string): Promise<ProviderSubagentStoreEvent[]> {
+  async deleteParent(
+    parentAgentId: string,
+    deleteHistory: () => Promise<void> = () => this.timeline.delete({ agentId: parentAgentId }),
+  ): Promise<ProviderSubagentStoreEvent[]> {
     const listed = await this.list(parentAgentId, { includeArchived: true });
-    await this.timeline.delete({ agentId: parentAgentId });
+    await deleteHistory();
     return listed.map((child) => ({ type: "remove", parentAgentId, subagentId: child.id }));
   }
 }

@@ -10,6 +10,7 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  DeleteAgentRecord,
   CommittedTimelineEntry,
   DeliveryEvidence,
   DeliveryKeys,
@@ -88,7 +89,8 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     return this.describe(state);
   }
 
-  delete(scope: TimelineScope): void {
+  delete(scope: TimelineScope, deleteRecord?: DeleteAgentRecord): void {
+    deleteRecord?.(null);
     this.states.delete(scopeKey(scope));
     if (scope.subagentId !== undefined) return;
     const prefix = childKeyPrefix(scope.agentId);

@@ -8260,6 +8260,87 @@ test.each(["metadata", "labels"] as const)(
   },
 );
 
+test("a failed delete fences stale writes during close and then accepts fresh edits", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-delete-close-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const client = new HeldReloadCloseClient();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  try {
+    const { id } = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    const stale = (await storage.get(id))!;
+    await manager.updateAgentMetadata(id, { title: "Saved", labels: { saved: "yes" } });
+    await manager.flush();
+    const before = await storage.get(id);
+    expect(before).toMatchObject({ title: "Saved", labels: { saved: "yes" } });
+    storage.testDatabase.write((sql) =>
+      sql.exec(`CREATE TRIGGER reject_delete BEFORE DELETE ON agents
+        BEGIN SELECT RAISE(ABORT, 'record delete failed'); END`),
+    );
+
+    const deleting = manager.deleteAgent(id);
+    await client.waitForCloseToStart();
+    await storage.upsert(stale);
+    expect(await storage.get(id)).toBe(before);
+    client.finishClosing();
+    await expect(deleting).rejects.toThrow("record delete failed");
+    const readStored = () => new AgentStorage(join(cwd, "agents"), logger).get(id);
+    expect(await readStored()).toEqual(before);
+    await manager.updateAgentMetadata(id, { title: "Fresh", labels: { retry: "yes" } });
+    expect(await readStored()).toMatchObject({
+      title: "Fresh",
+      labels: { saved: "yes", retry: "yes" },
+    });
+  } finally {
+    client.finishClosing();
+    await manager.flushForShutdown();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("overlapping deletes publish one removal and serialize queued edits and opens", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-delete-overlap-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const client = new HeldReloadCloseClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    timeline: new AgentTimeline(new DeferredTimelineBackend()),
+    logger,
+  });
+  const removed: string[] = [];
+  const unsubscribe = manager.subscribe((event) => {
+    if (event.type === "agent_removed") removed.push(event.agentId);
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    const first = manager.deleteAgent(agent.id);
+    await client.waitForCloseToStart();
+    const second = manager.deleteAgent(agent.id);
+    const edit = manager.updateAgentMetadata(agent.id, { title: "late" });
+    const reopen = manager.loadAgentFromRecord(agent.id);
+    client.finishClosing();
+    await Promise.all([
+      first,
+      second,
+      expect(edit).rejects.toThrow("Agent not found"),
+      expect(reopen).rejects.toThrow("Agent not found"),
+    ]);
+    expect(removed).toEqual([agent.id]);
+    expect(manager.getAgent(agent.id)).toBeNull();
+    await storage.applySnapshot(agent);
+    expect(await storage.get(agent.id)).toBeNull();
+  } finally {
+    client.finishClosing();
+    unsubscribe();
+    await manager.flushForShutdown();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test("a canceled deletion allows retry without publishing the rejected patch", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "agent-delete-retry-"));
   const storage = new AgentStorage(join(cwd, "agents"), logger);

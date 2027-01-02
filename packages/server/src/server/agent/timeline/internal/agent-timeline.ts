@@ -30,6 +30,7 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  DeleteAgentRecord,
   DeliveryEvidence,
   DeliveryKeys,
   TimelineChild,
@@ -450,9 +451,12 @@ export class AgentTimeline {
   }
 
   /** Deleting an agent's root history deletes all of its children's too. */
-  delete(scope: TimelineScope): Promise<void> {
+  delete(scope: TimelineScope, deleteRecord?: DeleteAgentRecord): Promise<void> {
     return this.run(scope, async () => {
-      await this.backendFor(scope).delete(scope);
+      if (deleteRecord && scope.subagentId !== undefined) {
+        throw new Error("Cannot delete an agent record with a child timeline");
+      }
+      await this.backendFor(scope).delete(scope, deleteRecord);
       this.deliveries.delete(sizeKey(scope));
       if (scope.subagentId !== undefined) {
         this.sizes.delete(sizeKey(scope));
