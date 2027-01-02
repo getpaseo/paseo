@@ -16,7 +16,7 @@ A provider is the contract between Paseo and an external agent CLI: how the daem
 
 Paseo connects to coding agents in three ways:
 
-- **Native providers**: Paseo ships structured integrations for 11 agents, including permission mode metadata, session import, and usage reporting where the CLI supports them.
+- **Native providers**: Paseo ships structured integrations for 12 agents, including permission mode metadata, session import, and usage reporting where the CLI supports them.
 - **ACP catalog agents**: Paseo runs any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) through a generic adapter. The in-app catalog lists 37+ ACP agents that you can add from Settings.
 - **Custom providers and provider plugins**: Configure extra provider entries, alternative API endpoints, custom binaries, or unlisted ACP agents in [Custom providers](/docs/providers/custom), or build and install [provider plugins](/docs/plugins/providers).
 
@@ -33,6 +33,7 @@ Most native providers appear in Paseo automatically after you install and sign i
 | [Codex](/docs/providers/codex)                   | `codex`                     | Enabled by default | OpenAI's workspace agent through its app-server interface.        |
 | [fx](/docs/providers/fx)                         | `fx` (`fx acp`)             | Add from Settings  | Vercel Labs' coding agent over ACP.                               |
 | [GitHub Copilot](/docs/providers/github-copilot) | `copilot` (`copilot --acp`) | Enabled by default | GitHub's AI pair programmer over ACP.                             |
+| [Grok Build](/docs/providers/grok)               | `grok` (`grok agent stdio`) | Enabled by default | xAI's unified Grok Build coding CLI over ACP.                     |
 | [Hoplite](/docs/providers/hoplite)               | `hoplite` (`hoplite acp`)   | Add from Settings  | Cloud coding agent over ACP.                                      |
 | [Mistral Vibe](/docs/providers/mistral-vibe)     | `vibe-acp`                  | Enabled by default | Mistral's coding agent over ACP.                                  |
 | [Muse Code](/docs/providers/muse-code)           | `muse` (`muse serve`)       | Enabled by default | Meta's terminal coding agent over MSP.                            |
@@ -72,7 +73,6 @@ Entries that launch through `npx` or `uvx` need only that tool on your daemon ho
 - [Gemini CLI](https://geminicli.com), Google's official Gemini CLI.
 - [GLM Agent](https://github.com/stefandevo/glm-acp-agent), Zhipu AI's GLM coding agent.
 - [goose](https://block.github.io/goose/), Block's local open-source AI agent. Paseo lists models from all providers configured in goose when goose supports model inventory discovery.
-- [Grok](https://docs.x.ai/build/overview), xAI's Grok Build agentic coding CLI.
 - [Hermes Agent](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp), Nous Research's self-improving agent. Paseo shows the full command of each terminal call.
 - [Junie](https://junie.jetbrains.com/docs/junie-cli-acp.html), JetBrains' coding agent.
 - [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli), open-source coding agent.

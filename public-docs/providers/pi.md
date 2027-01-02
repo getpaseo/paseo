@@ -2,7 +2,7 @@
 title: Pi
 description: Install Pi and run it in Paseo.
 nav: Pi
-order: 131
+order: 132
 category: Features
 ---
 
