@@ -3662,6 +3662,14 @@ export class AgentManager {
     if (this.hasInFlightRun(agentId)) {
       await this.cancelAgentRunBefore(agentId, "switch");
     }
+    if (
+      input.clearPendingPermissions &&
+      live &&
+      this.resolvePendingPermissionsForAgent(live, live.provider, undefined, "Interrupted")
+    ) {
+      this.touchUpdatedAt(live);
+      this.emitState(live);
+    }
     return targetClient;
   }
 
