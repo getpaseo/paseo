@@ -290,12 +290,14 @@ async function* readPaginatedHistory(
         const entry: CodexHistoryRow = {
           item: row.item,
           turnId: row.turnId,
-          // Point-in-time paginated items (such as subAgentActivity) carry only completedAtMs.
-          startedAt: row.startedAtMs ?? row.completedAtMs,
+          // Point-in-time subAgentActivity items carry only completedAtMs (occurred_at_ms).
+          startedAt:
+            row.startedAtMs ??
+            (isCodexItemType(row.item, "subAgentActivity") ? row.completedAtMs : row.startedAtMs),
           completedAt: row.completedAtMs,
           inFlight: row.completedAtMs == null,
         };
-        if (verifyReply && entry.inFlight && isAgentMessage(row.item))
+        if (verifyReply && entry.inFlight && isCodexItemType(row.item, "agentMessage"))
           unfinishedReplyTurn = row.turnId;
         if (verifyReply && row === page.data.at(-1)) pending = entry;
         else yield entry;
@@ -320,12 +322,12 @@ async function* readPaginatedHistory(
   }
 }
 
-function isAgentMessage(item: unknown): boolean {
+function isCodexItemType(item: unknown, expected: string): boolean {
   return (
     typeof item === "object" &&
     item !== null &&
     "type" in item &&
-    normalizeCodexThreadItemType(item.type) === "agentMessage"
+    normalizeCodexThreadItemType(item.type) === expected
   );
 }
 

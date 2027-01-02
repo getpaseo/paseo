@@ -2210,13 +2210,13 @@ function restoreCollabAgentCallFromChildHistory(
   state: CodexSubAgentCallState,
   recorded: ToolCallTimelineItem,
   status: CodexHistoryStatus | null,
-  pendingFollowUp: boolean,
+  canReplaceTerminalOutcome: boolean,
 ): void {
   // A live event received during the read is newer than the history snapshot.
   if (state.toolCall !== recorded || status === null) return;
-  // A newer submission can supersede a terminal parent outcome. Active threads
-  // also provide direct evidence that the child is working again.
-  if (!pendingFollowUp && status !== "running" && isTerminalSubAgentStatus(recorded.status)) return;
+  // An active child is direct evidence that it is working again even when a
+  // stored terminal turn cannot replace the parent outcome.
+  if (!canReplaceTerminalOutcome && status !== "running") return;
   state.toolCall =
     status === "failed"
       ? { ...recorded, status, error: { message: "Sub-agent failed" } }
@@ -4969,13 +4969,14 @@ export class CodexAppServerAgentSession implements AgentSession {
       let timeline: readonly PersistedTimelineEntry[] = [];
       try {
         const { recoverStatusFromChild, pendingFollowUp } = next.route;
+        const canReplaceTerminalOutcome =
+          recoverStatusFromChild &&
+          (pendingFollowUp !== null || !isTerminalSubAgentStatus(toolCall.status));
         const childHistory = await loadCodexThreadHistoryTimeline({
           client,
           threadId: next.route.childThreadId,
           cwd: this.config.cwd ?? null,
-          readLatestTurn:
-            recoverStatusFromChild &&
-            (pendingFollowUp !== null || !isTerminalSubAgentStatus(toolCall.status)),
+          readLatestTurn: canReplaceTerminalOutcome,
           latestTurnNotBefore: pendingFollowUp?.startedAt,
         });
         if (recoverStatusFromChild) {
@@ -4983,7 +4984,7 @@ export class CodexAppServerAgentSession implements AgentSession {
             state,
             toolCall,
             childHistory.status,
-            pendingFollowUp !== null,
+            canReplaceTerminalOutcome,
           );
         }
         timeline = childHistory.timeline;

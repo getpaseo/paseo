@@ -3174,6 +3174,7 @@ describe("Codex app-server provider", () => {
       {
         name: "success after failure",
         turns: ["completed", "failed", "completed"],
+        priorWaitStatus: "errored",
         expected: "completed",
       },
       {
@@ -3231,7 +3232,7 @@ describe("Codex app-server provider", () => {
                 tool: "wait",
                 status: "completed",
                 agentsStates: {
-                  [childId]: { status: scenario.turns.length === 3 ? "errored" : "completed" },
+                  [childId]: { status: scenario.priorWaitStatus ?? "completed" },
                 },
               },
               { ...collaboration, id: "follow-up", tool: "sendInput", status: "completed" },
