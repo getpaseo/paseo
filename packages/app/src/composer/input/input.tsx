@@ -1673,6 +1673,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const hasEmptyResult = dictationStatus.kind === "empty";
     const awaitsDecision = awaitsDictationDecision(dictationStatus);
     const showDictationOverlay = dictationStatus.kind !== "idle";
+    const showRealtimeOverlay = isRealtimeVoiceForCurrentAgent;
+    const showOverlay = showDictationOverlay || showRealtimeOverlay;
     // Restore prior editing focus after navigation only for fine pointers.
     // Restoring touch focus would reopen the software keyboard.
     // Read pointer capability when restoring, without making a pointer change itself
@@ -1689,7 +1691,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     }, [isPaneFocused]);
 
     useLayoutEffect(() => {
-      if (showDictationOverlay || !paneFocusedRef.current || !focusIntentRef.current) return;
+      if (showOverlay || !paneFocusedRef.current || !focusIntentRef.current) return;
       if (!isWeb || !hasFinePointer()) return;
       // Hiding the editor can leave focus on the document. Respect any new focus target.
       if (document.activeElement === document.body) {
@@ -1697,9 +1699,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       } else if (!isInputFocusedRef.current) {
         focusIntentRef.current = false;
       }
-    }, [showDictationOverlay]);
-    const showRealtimeOverlay = isRealtimeVoiceForCurrentAgent;
-    const showOverlay = showDictationOverlay || showRealtimeOverlay;
+    }, [showOverlay]);
     const reportOverlayVisible = useStableEvent((visible: boolean) => {
       onOverlayVisibleChange?.(visible);
     });
@@ -2018,11 +2018,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     }, [scheduleFocusSync]);
 
     const handleInputBlur = useCallback(() => {
-      // Hiding the editor for dictation or pane navigation preserves focus intent.
-      if (paneFocusedRef.current && !showDictationOverlay) focusIntentRef.current = false;
+      // Hiding the editor for an overlay or pane navigation preserves focus intent.
+      if (paneFocusedRef.current && !showOverlay) focusIntentRef.current = false;
       isInputFocusedRef.current = false;
       scheduleFocusSync(false);
-    }, [scheduleFocusSync, showDictationOverlay]);
+    }, [scheduleFocusSync, showOverlay]);
 
     const handlePasteError = useCallback(
       (message: string) => {
