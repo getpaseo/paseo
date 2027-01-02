@@ -3,6 +3,7 @@ import type { PluginFooterSidebarGroup, PluginSidebarGroup } from "@/plugins/sid
 import {
   arrangeSidebarItems,
   moveSidebarItem,
+  reorderSidebarItems,
   setSidebarItemVisible,
   shownSidebarItems,
   sidebarPlaces,
@@ -326,5 +327,209 @@ describe("arrangeSidebarItems on wide", () => {
         ],
       },
     ]);
+  });
+});
+
+describe("reorderSidebarItems", () => {
+  it("reorders within one holding, keeping a built-in between them in its stored slot and visibility intact", () => {
+    const from = sources({
+      headerPlugins: [inbox, deploys],
+      header: [
+        { key: inboxKey, visible: true },
+        { key: "search", visible: true },
+        { key: deploysKey, visible: false },
+      ],
+    });
+
+    const change = reorderSidebarItems({
+      layout: "compact",
+      sources: from,
+      placeId: "plugins",
+      orderedKeys: [deploysKey, inboxKey],
+    });
+
+    expect(change.header?.slice(0, 3)).toEqual([
+      { key: deploysKey, visible: false },
+      { key: "search", visible: true },
+      { key: inboxKey, visible: true },
+    ]);
+    const moved = arrangeSidebarItems("compact", apply(from, change));
+    expect(moved.plugins.entries.map((entry) => entry.item.key)).toEqual([deploysKey, inboxKey]);
+    expect(shownKeys(moved.plugins)).toEqual([inboxKey]);
+  });
+
+  it("preserves an unavailable plugin's stored entry and position", () => {
+    const ghostKey = "plugin:ghost:ghost";
+    const from = sources({
+      headerPlugins: [inbox, deploys],
+      header: [
+        { key: inboxKey, visible: true },
+        { key: ghostKey, visible: false },
+        { key: deploysKey, visible: true },
+      ],
+    });
+
+    const change = reorderSidebarItems({
+      layout: "compact",
+      sources: from,
+      placeId: "plugins",
+      orderedKeys: [deploysKey, inboxKey],
+    });
+
+    expect(change.header?.slice(0, 3)).toEqual([
+      { key: deploysKey, visible: true },
+      { key: ghostKey, visible: false },
+      { key: inboxKey, visible: true },
+    ]);
+  });
+
+  it("is a no-op for identity, empty, and partial orders", () => {
+    const from = sources({
+      headerPlugins: [inbox, deploys],
+      header: [
+        { key: inboxKey, visible: true },
+        { key: deploysKey, visible: true },
+      ],
+    });
+
+    expect(
+      reorderSidebarItems({
+        layout: "compact",
+        sources: from,
+        placeId: "plugins",
+        orderedKeys: [inboxKey, deploysKey],
+      }),
+    ).toEqual({});
+    expect(
+      reorderSidebarItems({
+        layout: "compact",
+        sources: from,
+        placeId: "plugins",
+        orderedKeys: [],
+      }),
+    ).toEqual({});
+    expect(
+      reorderSidebarItems({
+        layout: "compact",
+        sources: from,
+        placeId: "plugins",
+        orderedKeys: [deploysKey],
+      }),
+    ).toEqual({});
+  });
+
+  it("ignores unknown and duplicate keys safely", () => {
+    const from = sources({
+      headerPlugins: [inbox, deploys],
+      header: [
+        { key: inboxKey, visible: true },
+        { key: deploysKey, visible: true },
+      ],
+    });
+
+    const change = reorderSidebarItems({
+      layout: "compact",
+      sources: from,
+      placeId: "plugins",
+      orderedKeys: [deploysKey, "plugin:bogus:bogus", inboxKey, deploysKey],
+    });
+
+    expect(shownKeys(arrangeSidebarItems("compact", apply(from, change)).plugins)).toEqual([
+      deploysKey,
+      inboxKey,
+    ]);
+    expect(
+      reorderSidebarItems({
+        layout: "compact",
+        sources: from,
+        placeId: "plugins",
+        orderedKeys: ["plugin:bogus:bogus"],
+      }),
+    ).toEqual({});
+  });
+
+  it("reorders only the holding the keys belong to on wide footer", () => {
+    const from = sources({ footerPlugins: [linear, inboxIcon, toolsIcon] });
+
+    const iconsReversed = reorderSidebarItems({
+      layout: "wide",
+      sources: from,
+      placeId: "footer",
+      orderedKeys: [toolsIconKey, inboxIconKey],
+    });
+    expect(shownKeys(arrangeSidebarItems("wide", apply(from, iconsReversed)).footer)).toEqual([
+      "usage",
+      linearKey,
+      toolsIconKey,
+      inboxIconKey,
+    ]);
+
+    // A partial order for footerRows leaves that holding alone; the listed
+    // footer-icon keys still reorder their own holding.
+    const crossPartial = reorderSidebarItems({
+      layout: "wide",
+      sources: from,
+      placeId: "footer",
+      orderedKeys: [linearKey, toolsIconKey, inboxIconKey],
+    });
+    expect(shownKeys(arrangeSidebarItems("wide", apply(from, crossPartial)).footer)).toEqual([
+      "usage",
+      linearKey,
+      toolsIconKey,
+      inboxIconKey,
+    ]);
+  });
+
+  it("keeps cross-holding keys in their own holding's slots when both holdings are listed", () => {
+    const from = sources({ footerPlugins: [linear, inboxIcon, toolsIcon] });
+
+    const change = reorderSidebarItems({
+      layout: "wide",
+      sources: from,
+      placeId: "footer",
+      orderedKeys: [toolsIconKey, linearKey, inboxIconKey, "usage"],
+    });
+
+    expect(change.footer?.map((preference) => preference.key)).toEqual([
+      linearKey,
+      "usage",
+      toolsIconKey,
+      inboxIconKey,
+    ]);
+  });
+
+  it("is a no-op for a singleton or non-reorderable place", () => {
+    const from = sources({ footerPlugins: [linear] });
+
+    expect(
+      reorderSidebarItems({
+        layout: "compact",
+        sources: from,
+        placeId: "more",
+        orderedKeys: [linearKey],
+      }),
+    ).toEqual({});
+    expect(
+      reorderSidebarItems({
+        layout: "wide",
+        sources: sources({}),
+        placeId: "footer",
+        orderedKeys: ["usage"],
+      }),
+    ).toEqual({});
+  });
+
+  it("tags each entry with its holding index so Settings can drag one holding at a time", () => {
+    const wide = arrangeSidebarItems(
+      "wide",
+      sources({ footerPlugins: [linear, inboxIcon, toolsIcon] }),
+    );
+    expect(wide.footer.entries.map((entry) => entry.holdingIndex)).toEqual([0, 0, 1, 1]);
+
+    const compact = arrangeSidebarItems(
+      "compact",
+      sources({ footerPlugins: [linear, inboxIcon, toolsIcon] }),
+    );
+    expect(compact.more.entries.map((entry) => entry.holdingIndex)).toEqual([0, 0, 0]);
   });
 });

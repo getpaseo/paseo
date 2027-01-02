@@ -2,6 +2,7 @@ import { isPluginSidebarFooterIcon } from "@/plugins/sidebar-groups";
 import {
   isBuiltinSidebarItemId,
   moveSidebarNavItem,
+  reorderSidebarNavItems,
   resolveSidebarNavItems,
   setSidebarNavItemVisible,
   type PluginSidebarNavItem,
@@ -97,6 +98,8 @@ export interface SidebarPlaceEntry<Item extends SidebarNavItem = SidebarNavItem>
   item: Item;
   /** Which way the user can move it. Null when the place fixes its spot or has nothing to reorder. */
   move: { up: boolean; down: boolean } | null;
+  /** Index of the holding within the place that holds this item, in holding order. */
+  holdingIndex: number;
 }
 
 export interface SidebarPlace<Item extends SidebarNavItem = SidebarNavItem> {
@@ -150,12 +153,13 @@ function reorderable(holding: Holding<SidebarNavItem>, held: readonly SidebarNav
 }
 
 function arrangePlace(id: string, definition: PlaceDefinition, sections: Sections): SidebarPlace {
-  const entries = definition.holdings.flatMap((holding) => {
+  const entries = definition.holdings.flatMap((holding, holdingIndex) => {
     const held = sections[holding.section].filter(holding.holds);
     const canMove = reorderable(holding, held);
     return held.map((item, index) => ({
       item,
       move: canMove ? { up: index > 0, down: index < held.length - 1 } : null,
+      holdingIndex,
     }));
   });
   return { id, title: definition.title, info: definition.info, entries };
@@ -242,4 +246,57 @@ export function moveSidebarItem(input: {
       previous: input.sources.preferences[found.section],
     }),
   };
+}
+
+/**
+ * Reorders a place's held items to `orderedKeys`. Each holding is reordered among its own
+ * items only, so a key from another holding never moves an item across holdings, and items
+ * the place does not order with them keep their stored positions. Holdings whose keys are not
+ * listed in full, unknown and duplicate keys, and identity orders change nothing. Visibility
+ * of every item and stored entries for unavailable keys are preserved.
+ */
+export function reorderSidebarItems(input: {
+  layout: SidebarLayout;
+  sources: SidebarItemSources;
+  placeId: string;
+  orderedKeys: readonly string[];
+}): SidebarPreferenceChange {
+  const definition = placeDefinitions(input.layout)[input.placeId];
+  if (!definition) return {};
+  const itemsBySection = resolveSections(input.sources) as Record<SidebarSection, SidebarNavItem[]>;
+  const preferencesBySection: Record<SidebarSection, readonly SidebarNavPreference[]> = {
+    ...input.sources.preferences,
+  };
+  const change: SidebarPreferenceChange = {};
+  for (const holding of definition.holdings) {
+    const sectionItems = itemsBySection[holding.section];
+    const held = sectionItems.filter(holding.holds);
+    if (!reorderable(holding, held)) continue;
+    const heldKeys = held.map((item) => item.key);
+    const heldSet = new Set(heldKeys);
+    const requested: string[] = [];
+    const seen = new Set<string>();
+    for (const key of input.orderedKeys) {
+      if (!heldSet.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      requested.push(key);
+    }
+    if (requested.length !== heldKeys.length) continue;
+    if (requested.every((key, index) => key === heldKeys[index])) continue;
+    const nextPreferences = reorderSidebarNavItems({
+      items: sectionItems,
+      among: heldKeys,
+      orderedKeys: requested,
+      previous: preferencesBySection[holding.section],
+    });
+    change[holding.section] = nextPreferences;
+    preferencesBySection[holding.section] = nextPreferences;
+    const byKey = new Map(sectionItems.map((item) => [item.key, item] as const));
+    const queue = requested.map((key) => byKey.get(key) as SidebarNavItem);
+    let next = 0;
+    itemsBySection[holding.section] = sectionItems.map((item) =>
+      heldSet.has(item.key) ? (queue[next++] as SidebarNavItem) : item,
+    );
+  }
+  return change;
 }
