@@ -484,6 +484,7 @@ export function ModelSheetTrigger({
               text={modelLabel}
               style={styles.triggerText}
               widthScope={labelWidthScope}
+              truncate="middle"
               testID="combined-model-selector-model-label"
             />
             {thinkingLabel && labels !== "model" ? (

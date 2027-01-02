@@ -5,7 +5,7 @@ import { readLayoutWidth } from "@/hooks/use-measured-width";
 import { readCurrentViewportSnapshot } from "@/shell-layout/viewport-context";
 import { applyOrDeferLayoutUpdate, useLayoutCommitDeferral } from "@/utils/layout-commit-deferral";
 import { LRUCache } from "@/utils/lru-cache";
-import { resolveTailEllipsis, tailEllipsisCandidates } from "./resolve";
+import { middleEllipsisCandidates, resolveTailEllipsis, tailEllipsisCandidates } from "./resolve";
 
 const rememberedTailEllipsis = new LRUCache<string, string>(128);
 const rememberedScopedBoxWidths = new LRUCache<string, number>(32);
@@ -42,15 +42,17 @@ function resolveInitialTailEllipsis(
 }
 
 /**
- * One line of text that shrinks with its row and, when it does not fit, ends on a whole word
- * and an ellipsis ("Ten second…"), never on a space. It measures itself before it is painted, so
- * the first frame already shows the text that fits.
+ * One line of text that shrinks with its row and, when it does not fit, loses whole words at the
+ * end ("Ten second…", the default) or in the middle while keeping the trailing words
+ * ("Fusion…Claude Haiku 5.5 Medium)"), never on a space. It measures itself before it is painted,
+ * so the first frame already shows the text that fits.
  */
 export function TailEllipsisText({
   text,
   style,
   widthScope,
   testID,
+  truncate = "tail",
 }: {
   text: string;
   /** Text styles; the component owns its layout. */
@@ -58,8 +60,13 @@ export function TailEllipsisText({
   /** Optional layout scope key so a freshly remounted instance can look up its last box width. */
   widthScope?: string;
   testID?: string;
+  /** `middle` keeps the end of the text readable, for labels whose trailing words distinguish them. */
+  truncate?: "tail" | "middle";
 }) {
-  const candidates = useMemo(() => tailEllipsisCandidates(text), [text]);
+  const candidates = useMemo(
+    () => (truncate === "middle" ? middleEllipsisCandidates(text) : tailEllipsisCandidates(text)),
+    [text, truncate],
+  );
   const box = useRef<View>(null);
   const fullText = useRef<Text>(null);
   const lastBoxWidthRef = useRef<number | null>(null);
@@ -124,6 +131,7 @@ export function TailEllipsisText({
         numberOfLines={1}
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
+        aria-hidden
       >
         {text}
       </Text>
@@ -142,6 +150,7 @@ export function TailEllipsisText({
         pointerEvents="none"
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
+        aria-hidden
       >
         <Text
           ref={fullText}

@@ -1,10 +1,11 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Keyboard, Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Keyboard, Pressable, View, type PressableStateCallbackType } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile, AgentProfilePicker, AgentProfileSeed } from "@/agent-profiles";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
+import { TailEllipsisText } from "@/components/ui/tail-ellipsis-text";
 import type { ComboboxProps } from "@/components/ui/combobox";
 import {
   AdaptiveModalSheet,
@@ -501,9 +502,12 @@ function ModelSelectorTrigger({
           />
         </View>
       ) : null}
-      <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
-        {labels.triggerLabel}
-      </Text>
+      <TailEllipsisText
+        text={labels.triggerLabel}
+        style={styles.triggerText}
+        truncate="middle"
+        testID="combined-model-selector-model-label"
+      />
     </ComboboxTrigger>
   );
 }
