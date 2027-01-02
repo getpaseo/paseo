@@ -1,6 +1,7 @@
 import { spawnProcess } from "@getpaseo/server/process";
 import log from "electron-log/main";
 import type { NodeEntrypointInvocation } from "../node-entrypoint-launcher.js";
+import { loginShellEnv } from "../../login-shell-env.js";
 import { createNodeEntrypointInvocation } from "../runtime-paths.js";
 import { resolveExternalCliEntrypoint } from "./entrypoints.js";
 
@@ -29,12 +30,12 @@ function parseJsonCliError(stderr: string): Record<string, unknown> | null {
   }
 }
 
-function createExternalCliInvocation(args: string[]): NodeEntrypointInvocation {
+async function createExternalCliInvocation(args: string[]): Promise<NodeEntrypointInvocation> {
   return createNodeEntrypointInvocation({
     entrypoint: resolveExternalCliEntrypoint(),
     argvMode: "node-script",
     args,
-    baseEnv: process.env,
+    baseEnv: await loginShellEnv.whenReady(),
   });
 }
 
@@ -134,7 +135,7 @@ function externalCliFailureMessage(
 }
 
 export async function runExternalCliTextCommand(args: string[]): Promise<string> {
-  const invocation = createExternalCliInvocation(args);
+  const invocation = await createExternalCliInvocation(args);
   const result = await spawnExternalCli(invocation, args);
 
   if (result.exitCode !== 0) {
@@ -153,7 +154,7 @@ export async function runExternalCliTextCommand(args: string[]): Promise<string>
 }
 
 export async function runExternalCliJsonCommand(args: string[]): Promise<unknown> {
-  const invocation = createExternalCliInvocation(args);
+  const invocation = await createExternalCliInvocation(args);
   const result = await spawnExternalCli(invocation, args);
 
   if (result.exitCode !== 0) {

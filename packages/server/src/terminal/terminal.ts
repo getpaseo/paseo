@@ -1,5 +1,5 @@
 import * as pty from "node-pty";
-import { randomUUID } from "crypto";
+import { createTerminalId } from "@getpaseo/protocol/terminal-id";
 import {
   accessSync,
   chmodSync,
@@ -32,7 +32,6 @@ import {
 import { signalProcessTree } from "../utils/tree-kill.js";
 import {
   createHeadlessTerminalEmulator,
-  resolveTerminalVtEngine,
   type TerminalCommandFinishedInfo,
 } from "./headless-terminal.js";
 import {
@@ -135,7 +134,6 @@ export interface CreateTerminalOptions {
   defaultColors?: TerminalDefaultColors;
   shell?: string;
   env?: Record<string, string>;
-  activityEnv?: Record<string, string>;
   rows?: number;
   cols?: number;
   name?: string;
@@ -168,6 +166,8 @@ function resolveInitialTitleMode(presetTitle: string | undefined): "auto" | "man
   return presetTitle?.trim() ? "manual" : "auto";
 }
 
+// A standalone Ctrl-C or Escape clears a working state when the agent emits no completion status
+// on interrupt. The exact match leaves out escape sequences and pasted text.
 function isTerminalActivityInterruptInput(data: string): boolean {
   return data === "\x03" || data === "\x1b";
 }
@@ -175,11 +175,9 @@ function isTerminalActivityInterruptInput(data: string): boolean {
 interface BuildTerminalEnvironmentInput {
   shell: string;
   env: Record<string, string>;
-  defaultColors?: TerminalDefaultColors;
   baseEnv?: Record<string, string>;
   zshShellIntegrationDir?: string;
   paseoCliBinDir?: string | null;
-  paseoHookCliPath?: string | null;
 }
 
 interface EnsureNodePtySpawnHelperExecutableOptions {
@@ -359,56 +357,59 @@ function prepareZshShellIntegrationRuntimeDir(sourceDir = resolveZshShellIntegra
   return runtimeDir;
 }
 
+function stripInheritedEnvKeys(
+  env: Record<string, string | undefined>,
+  blockedKeys: readonly string[],
+): Record<string, string | undefined> {
+  const blockedLowerCaseKeys = new Set(blockedKeys.map((key) => key.toLowerCase()));
+  const result: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (!blockedLowerCaseKeys.has(key.toLowerCase())) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+// A daemon started from a non-interactive service or another terminal may inherit NO_COLOR or
+// COLORFGBG, neither of which reflects the active Paseo client unless explicitly passed in
+// input.env.
+const STRIPPED_INHERITED_TERMINAL_ENV_KEYS = ["NO_COLOR", "COLORFGBG"] as const;
+
 export function buildTerminalEnvironment(
   input: BuildTerminalEnvironmentInput,
 ): Record<string, string> {
-  const hasExplicitColorFgBg = Object.keys(input.env).some(
-    (key) => key.toLowerCase() === "colorfgbg" && input.env[key] !== undefined,
+  const inheritedEnv = stripInheritedEnvKeys(
+    input.baseEnv ?? process.env,
+    STRIPPED_INHERITED_TERMINAL_ENV_KEYS,
+  );
+  const hasExplicitColorTerm = [input.env, inheritedEnv].some((env) =>
+    Object.keys(env).some((key) => key.toLowerCase() === "colorterm" && env[key] !== undefined),
   );
   const terminalOverrides: Record<string, string> = {
     TERM: "xterm-256color",
-    TERM_PROGRAM: "kitty",
-    ...(hasExplicitColorFgBg
-      ? {}
-      : { COLORFGBG: resolveTerminalPalette(input.defaultColors).colorFgBg }),
+    TERM_PROGRAM: "paseo",
+    ...(hasExplicitColorTerm ? {} : { COLORTERM: "truecolor" }),
   };
   const baseEnv: Record<string, string> = createExternalProcessEnv(
-    input.baseEnv ?? process.env,
+    inheritedEnv,
     input.env,
     terminalOverrides,
   );
-  const envWithAgentHooks = prependPaseoCliToPath(
+  const envWithPaseoCli = prependPaseoCliToPath(
     baseEnv,
     input.paseoCliBinDir === undefined ? resolvePaseoCliBinDir() : input.paseoCliBinDir,
   );
-  const envWithHookCli = injectPaseoHookCli(
-    envWithAgentHooks,
-    input.paseoHookCliPath === undefined ? resolvePaseoCliExecutablePath() : input.paseoHookCliPath,
-  );
 
   if (basename(input.shell) !== "zsh") {
-    return envWithHookCli;
+    return envWithPaseoCli;
   }
 
-  const originalZdotdir = envWithHookCli.ZDOTDIR ?? "";
+  const originalZdotdir = envWithPaseoCli.ZDOTDIR ?? "";
   return {
-    ...envWithHookCli,
+    ...envWithPaseoCli,
     PASEO_ZSH_ZDOTDIR: originalZdotdir,
     ZDOTDIR: prepareZshShellIntegrationRuntimeDir(input.zshShellIntegrationDir),
-  };
-}
-
-function injectPaseoHookCli(
-  env: Record<string, string>,
-  cliPath: string | null,
-): Record<string, string> {
-  if (!cliPath) {
-    return env;
-  }
-
-  return {
-    ...env,
-    PASEO_HOOK_CLI: resolvePath(resolveExternalProcessPath(cliPath)),
   };
 }
 
@@ -416,15 +417,11 @@ function injectPaseoHookCli(
 // daemon controlling a detached worker does), this process's otherwise.
 function resolveTerminalEnvironmentSource(
   input: Pick<CreateTerminalOptions, "baseEnv" | "paseoCliPath">,
-): Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir" | "paseoHookCliPath"> {
-  const source: Pick<
-    BuildTerminalEnvironmentInput,
-    "baseEnv" | "paseoCliBinDir" | "paseoHookCliPath"
-  > = {};
+): Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir"> {
+  const source: Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir"> = {};
   if (input.baseEnv) source.baseEnv = input.baseEnv;
   if (input.paseoCliPath !== undefined) {
     source.paseoCliBinDir = input.paseoCliPath ? dirname(input.paseoCliPath) : null;
-    source.paseoHookCliPath = input.paseoCliPath;
   }
   return source;
 }
@@ -663,7 +660,6 @@ export async function createTerminal(
     defaultColors,
     shell,
     env = {},
-    activityEnv = {},
     rows = 24,
     cols = 80,
     name = "Terminal",
@@ -675,8 +671,11 @@ export async function createTerminal(
   } = options;
   const resolvedShell = shell ?? resolveDefaultTerminalShell({ env: baseEnv });
 
-  const id = options.id ?? randomUUID();
-  let activeDefaultColors: TerminalDefaultColors | undefined = defaultColors;
+  const id = options.id ?? createTerminalId();
+  const initialPalette = resolveTerminalPalette(defaultColors);
+  let activeDefaultColors: TerminalDefaultColors | undefined = initialPalette
+    ? defaultColors
+    : undefined;
   const listeners = new Set<(msg: ServerMessage) => void>();
   const exitListeners = new Set<(info: TerminalExitInfo) => void>();
   const commandFinishedListeners = new Set<(info: TerminalCommandFinishedInfo) => void>();
@@ -713,10 +712,9 @@ export async function createTerminal(
     shell: spawnCommand,
     env: {
       ...env,
-      ...activityEnv,
+      PASEO_TERMINAL_ID: id,
       PASEO_WORKSPACE_ID: workspaceId,
     },
-    ...(defaultColors ? { defaultColors } : {}),
     ...resolveTerminalEnvironmentSource({ baseEnv, paseoCliPath }),
   });
 
@@ -725,15 +723,22 @@ export async function createTerminal(
   const terminal = await createHeadlessTerminalEmulator({
     rows,
     cols,
-    // The controlling daemon's environment decides, not the one a surviving worker started with.
-    engine: resolveTerminalVtEngine(baseEnv ?? process.env),
     // ConPTY keeps its own screen buffer, so growing the screen must not pull history back in.
     resizePullScrollback: process.platform !== "win32",
-    palette: resolveTerminalPalette(defaultColors),
+    palette: initialPalette,
     callbacks: {
       onWritePty: (data) => ptyProcess.write(data),
       onTitleChange: handleTerminalTitleChange,
-      onCommandFinished: emitCommandFinished,
+      onCommandFinished: (info) => {
+        activityTracker.clear();
+        emitCommandFinished(info);
+      },
+      onPromptStart: () => {
+        activityTracker.clear();
+      },
+      onProgramStatus: (status) => {
+        activityTracker.applyProgramStatus(status);
+      },
     },
   });
 
@@ -745,6 +750,9 @@ export async function createTerminal(
       rows,
       cwd,
       env: terminalEnv,
+      // Windows' inbox conhost.exe drops all inbound OSC sequences (including OSC 7501;? replies);
+      // node-pty's bundled conpty.dll delivers them intact.
+      ...(process.platform === "win32" ? { useConptyDll: true } : {}),
     });
   } catch (error) {
     terminal.dispose();
@@ -897,17 +905,16 @@ export async function createTerminal(
   }
 
   function writeOutputToHeadless(data: string): void {
-    terminal.write(data, () => {
-      if (disposed || killed) {
-        return;
-      }
-      // Commit protocol modes with the parsed bytes, so a replay cut cannot
-      // combine an older screen with modes from queued future output.
-      stateRevision += 1;
-      for (const listener of listeners) {
-        listener({ type: "output", data, revision: stateRevision });
-      }
-    });
+    terminal.write(data);
+    if (disposed || killed) {
+      return;
+    }
+    // Commit protocol modes with the parsed bytes, so a replay cut cannot
+    // combine an older screen with modes from queued future output.
+    stateRevision += 1;
+    for (const listener of listeners) {
+      listener({ type: "output", data, revision: stateRevision });
+    }
   }
 
   // Pipe PTY output to terminal emulator
@@ -1043,8 +1050,12 @@ export async function createTerminal(
         // For now, we'll just ignore them - can be implemented later
         break;
       case "palette": {
+        const nextPalette = resolveTerminalPalette(msg.defaultColors);
+        if (!nextPalette) {
+          break;
+        }
         activeDefaultColors = msg.defaultColors;
-        const { report } = terminal.setPalette(resolveTerminalPalette(msg.defaultColors));
+        const { report } = terminal.setPalette(nextPalette);
         if (report && !disposed) {
           flushPendingInput();
           ptyProcess.write(report);
@@ -1056,14 +1067,8 @@ export async function createTerminal(
 
   function subscribe(listener: (msg: ServerMessage) => void): () => void {
     let active = true;
-    let snapshotDelivered = false;
-    const queuedMessages: ServerMessage[] = [];
     const subscriptionListener = (msg: ServerMessage): void => {
       if (!active) {
-        return;
-      }
-      if (!snapshotDelivered) {
-        queuedMessages.push(msg);
         return;
       }
       listener(msg);
@@ -1071,23 +1076,16 @@ export async function createTerminal(
 
     listeners.add(subscriptionListener);
 
-    terminal.flush(() => {
-      if (!disposed && active && listeners.has(subscriptionListener)) {
-        snapshotDelivered = true;
-        listener({
-          type: "snapshotReady",
-          revision: stateRevision,
-          replayPreamble: getReplayPreamble(),
-        });
-        for (const message of queuedMessages.splice(0)) {
-          listener(message);
-        }
-      }
-    });
+    if (!disposed) {
+      listener({
+        type: "snapshotReady",
+        revision: stateRevision,
+        replayPreamble: getReplayPreamble(),
+      });
+    }
 
     return () => {
       active = false;
-      queuedMessages.length = 0;
       listeners.delete(subscriptionListener);
     };
   }

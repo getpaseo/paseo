@@ -17,7 +17,7 @@ export const builtinPlugins = [
   "cursor-usage-source",
   "fx-provider",
   "goose-provider",
-  "grok-usage-source",
+  "grok-provider",
   "hermes-provider",
   "hoplite-provider",
   "kimi-usage-source",

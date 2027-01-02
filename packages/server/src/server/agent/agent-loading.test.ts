@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 
+import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent-loading.js";
@@ -12,6 +13,10 @@ import {
   withHomeAgentStorage,
 } from "../test-utils/agent-storage.js";
 import { AgentTimeline } from "./timeline/index.js";
+import { createProviderInstanceStorage } from "./provider-instances/index.js";
+import { buildProviderRegistry } from "./provider-registry.js";
+import { createClaudeInstanceHooks } from "./providers/claude/instance-hooks.js";
+import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import type {
   AgentClient,
   AgentLaunchContext,
@@ -22,6 +27,7 @@ import type {
 } from "./agent-sdk-types.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createDaemonTestContext } from "../test-utils/daemon-test-context.js";
+import { readAllAgentTimelineItems } from "./timeline/testing.js";
 
 test("loads archived records for history and active records with the interactive default", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "agent-loading-purpose-"));
@@ -160,16 +166,115 @@ test("resuming a stored agent keeps its unread flag and its last-activity time",
   }
 });
 
+/** A manager over a duplicate of Claude named "Claude Work", built the way the daemon builds it. */
+function claudeWorkManager(input: {
+  root: string;
+  storage: AgentStorage;
+  credentialSource: "cli_login" | "api_key";
+  hooks?: ProviderInstanceHooks;
+}): AgentManager {
+  const logger = createTestLogger();
+  const providers = buildProviderRegistry(logger, {
+    builtinInstanceHooks: { claude: input.hooks ?? createClaudeInstanceHooks() },
+    instanceStorage: createProviderInstanceStorage({
+      paseoHome: input.root,
+      database: openProviderInstanceTestDatabase(),
+    }),
+    providerOverrides: {
+      "claude-work": {
+        extends: "claude",
+        label: "Claude Work",
+        instanceSettings: { credentialSource: input.credentialSource },
+      },
+    },
+  });
+  return new AgentManager({
+    clients: { "claude-work": providers["claude-work"]!.createClient(logger) },
+    registry: input.storage,
+    logger,
+  });
+}
+
+test("an instance that lost its key says so when an agent is reopened or started on it", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-missing-key-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const agentId = "00000000-0000-4000-8000-000000000402";
+  const refusal = "Claude Work is missing its API key. Add it in the provider's settings.";
+
+  // The agent ran while the provider still had what it needed.
+  const before = new AgentManager({
+    clients: { "claude-work": createTestAgentClient("claude-work") },
+    registry: storage,
+    logger,
+  });
+  const agent = await before.createAgent({ provider: "claude-work", cwd: root }, agentId, {
+    workspaceId: "workspace-a",
+  });
+  await before.closeAgent(agent.id);
+  await before.flush();
+  await storage.flush();
+
+  // The daemon restarts with "API key" chosen and none saved.
+  const manager = claudeWorkManager({ root, storage, credentialSource: "api_key" });
+  onTestFinished(() => manager.flush());
+
+  const deps = { agentManager: manager, agentStorage: storage, logger };
+  await expect(ensureAgentLoaded(agentId, deps)).rejects.toThrow(new RegExp(`^${refusal}$`));
+  // Nothing is remembered about the first attempt, so a second one answers the same.
+  await expect(ensureAgentLoaded(agentId, deps)).rejects.toThrow(new RegExp(`^${refusal}$`));
+  await expect(
+    manager.createAgent({ provider: "claude-work", cwd: root, model: "haiku" }, undefined, {
+      workspaceId: "workspace-a",
+    }),
+  ).rejects.toThrow(new RegExp(`^${refusal}$`));
+});
+
+test("a refusal keeps the reason the availability check gave, even if a second check would pass", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-flaky-hook-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const storage = new AgentStorage(path.join(root, "agents"), createTestLogger());
+  const claude = createClaudeInstanceHooks();
+  let attempts = 0;
+  const manager = claudeWorkManager({
+    root,
+    storage,
+    credentialSource: "cli_login",
+    hooks: {
+      ...claude,
+      resolveInstance(context) {
+        attempts += 1;
+        if (attempts === 1) throw new Error("The credential service is restarting.");
+        return claude.resolveInstance(context);
+      },
+    },
+  });
+
+  await expect(
+    manager.listDraftCommands({ provider: "claude-work", cwd: root, model: "haiku" }),
+  ).rejects.toThrow(/^The credential service is restarting\.$/);
+});
+
 test("reopening an agent with no resumable session keeps a metadata write that overlaps it", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "agent-loading-handleless-metadata-"));
   const logger = createTestLogger();
   const storage = new AgentStorage(path.join(root, "agents"), logger);
   const base = createTestAgentClients().codex!;
+  let holdCreate: Promise<void> | null = null;
+  let createEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    createEntered = resolve;
+  });
   // A provider whose sessions leave nothing to resume (Codex before its first prompt).
   const client: AgentClient = {
     provider: base.provider,
     capabilities: base.capabilities,
     createSession: async (config, context) => {
+      if (holdCreate) {
+        createEntered();
+        await holdCreate;
+      }
       const session = await base.createSession(config, context);
       session.describePersistence = () => null;
       const runtimeInfo = session.getRuntimeInfo.bind(session);
@@ -184,25 +289,10 @@ test("reopening an agent with no resumable session keeps a metadata write that o
     fetchCatalog: (options) => base.fetchCatalog(options),
     isAvailable: () => base.isAvailable(),
   };
-  let holdCreate: Promise<void> | null = null;
-  let createEntered!: () => void;
-  const entered = new Promise<void>((resolve) => {
-    createEntered = resolve;
-  });
   const manager = new AgentManager({
     clients: { codex: client },
     registry: storage,
     logger,
-    pluginLifecycle: {
-      emit: () => {},
-      before: async (name, request) => {
-        if (name === "agent.create.before" && holdCreate) {
-          createEntered();
-          await holdCreate;
-        }
-        return request;
-      },
-    },
   });
   const agentId = "00000000-0000-4000-8000-000000000701";
 
@@ -216,7 +306,7 @@ test("reopening an agent with no resumable session keeps a metadata write that o
     await storage.flush();
     expect((await storage.get(agentId))?.persistence ?? null).toBeNull();
 
-    // The reopen is held in its create hook while a plugin writes metadata to the same agent.
+    // The reopen is held while its provider opens and a plugin writes metadata to the same agent.
     let release!: () => void;
     holdCreate = new Promise<void>((resolve) => {
       release = resolve;
@@ -287,7 +377,7 @@ test("reads stored history without starting or requiring the provider, and impor
       workspaceId: "workspace-a",
     });
     await manager.runAgent(agent.id, "hello");
-    const transcript = await manager.getTimeline(agent.id);
+    const transcript = await readAllAgentTimelineItems(manager, agent.id);
     expect(transcript.map((item) => item.type)).toContain("assistant_message");
     await manager.closeAgent(agent.id);
     await manager.flush();
@@ -299,7 +389,7 @@ test("reads stored history without starting or requiring the provider, and impor
       logger,
     });
     expect(stored).toMatchObject({ kind: "stored", record: { id: agentId } });
-    expect(await manager.getTimeline(agentId)).toEqual(transcript);
+    expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(transcript);
     expect(manager.getAgent(agentId)).toBeNull();
     // Stored history needs no provider, so it still reads once the provider is removed.
     const withoutProvider = startDaemon({}, sharedTimeline);
@@ -330,7 +420,7 @@ test("reads stored history without starting or requiring the provider, and impor
     });
     expect(loaded).toMatchObject({ kind: "live", agent: { id: agentId } });
     expect(resumes).toBe(1);
-    expect((await restarted.getTimeline(agentId)).map((item) => item.type)).toEqual(
+    expect((await readAllAgentTimelineItems(restarted, agentId)).map((item) => item.type)).toEqual(
       transcript.map((item) => item.type),
     );
 
@@ -397,7 +487,7 @@ test.each([false, true])(
       expect(loaded.id).toBe(agentId);
       // The manager kept the transcript when the agent closed, so the reply the agent gave
       // before the worktree went away is still readable.
-      const replies = (await manager.getTimeline(agentId)).filter(
+      const replies = (await readAllAgentTimelineItems(manager, agentId)).filter(
         (item) => item.type === "assistant_message",
       );
       expect(replies.length).toBeGreaterThan(0);
@@ -548,8 +638,13 @@ test("timeline reads of stored history leave the provider closed until a prompt 
       manager.tryRunOutOfBand(agent.id, "first prompt"),
       manager.tryRunOutOfBand(agent.id, "second prompt"),
     ]);
-    // The prompt resumed once, and the concurrent prompts after the removed-cwd read share one
-    // resume. Every resume is interactive, so no history session needs replacing.
+    // Ordinary prompts leave loading to dispatch. Only commands need a provider here.
+    expect(purposes).toEqual([{ purpose: "interactive", authoritativeConfig: true }]);
+    await Promise.all([
+      manager.tryRunOutOfBand(agent.id, "/first"),
+      manager.tryRunOutOfBand(agent.id, "/second"),
+    ]);
+    // Concurrent commands share one interactive resume after the removed-cwd read.
     expect(purposes).toEqual([
       { purpose: "interactive", authoritativeConfig: true },
       { purpose: "interactive", authoritativeConfig: true },

@@ -64,8 +64,8 @@ import {
   ProviderUpdateResultSchema,
 } from "@getpaseo/plugin/server/provider";
 import { createPaseoApi, type PaseoApi } from "@getpaseo/client";
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import { DaemonClient, SDK_CLIENT_CAPABILITIES } from "@getpaseo/client/internal/daemon-client";
 import { createPluginDaemonTransportFactory } from "./daemon-transport.js";
 import { createPluginClientId } from "./plugin-session-identity.js";
 
@@ -726,8 +726,7 @@ export function createPluginWorker(options: {
       reconnect: { enabled: clientOptions.reconnect },
       transportFactory: clientOptions.transportFactory,
       closedMessage: clientOptions.closedMessage,
-      // Plugins archiving through the SDK get the daemon's archive warnings and `force`.
-      capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
+      capabilities: { ...SDK_CLIENT_CAPABILITIES, [CLIENT_CAPS.projectlessWorkspaces]: true },
       // The channel is a pipe to the daemon (or an in-process queue for built-in plugins); its
       // loss is reported directly, so a 10 s ping would only wake both sides.
       livenessHeartbeat: false,
@@ -759,6 +758,9 @@ export function createPluginWorker(options: {
           },
         },
         callScopeId,
+        // A handler that never uses `context.paseo` then costs the daemon no session. Both clients talk
+        // to the same daemon, so what the plugin's own one knows about it holds here too.
+        daemonClient?.getLastServerInfoMessage(),
       ),
     });
     const api = createPaseoApi(client);

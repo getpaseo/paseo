@@ -2,6 +2,7 @@
 
 import { Agent as IpcAgent } from "undici";
 import { execFileSync, spawn } from "node:child_process";
+import { randomInt } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -17,6 +18,7 @@ import { chromium } from "playwright";
 import { expect } from "@playwright/test";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
 import { startStaticWebServer } from "../../app/e2e/support/static-web-server.mjs";
+import { createIsolatedTestDaemonEnv } from "../../server/src/test-utils/isolated-daemon-env.mjs";
 import { resolveDevElectronArgs } from "../scripts/dev-runner-args.mjs";
 import { runProfileJourney, accountFixture } from "./browser-profiles.electron.mjs";
 import { runAdaptiveThemeRegression } from "./appearance-theme.electron.mjs";
@@ -59,28 +61,25 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-// Holds every listener until all are bound, so the ports differ from each other. The kernel can
-// hand a released port to the next bind on port 0, so nothing in this process may bind port 0
-// between this call and the children binding these ports.
+// Holds every listener until all are bound, so the ports differ from each other. They are picked
+// below the range the kernel serves port 0 from, so a daemon that opens a server on a free port is
+// never handed one of these before the child it belongs to binds it.
 async function reservePorts(count) {
   const servers = [];
   try {
-    for (let index = 0; index < count; index += 1) {
+    while (servers.length < count) {
       const server = net.createServer();
       server.unref();
-      await new Promise((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", resolve);
+      const bound = await new Promise((resolve, reject) => {
+        server.once("error", (error) => {
+          if (error.code === "EADDRINUSE") resolve(false);
+          else reject(error);
+        });
+        server.listen(randomInt(20_000, 30_000), "127.0.0.1", () => resolve(true));
       });
-      servers.push(server);
+      if (bound) servers.push(server);
     }
-    return servers.map((server) => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        throw new Error("Failed to reserve a local port");
-      }
-      return address.port;
-    });
+    return servers.map((server) => server.address().port);
   } finally {
     await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
   }
@@ -1752,9 +1751,13 @@ async function main() {
   const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-"));
   fs.mkdirSync(artifactDir, { recursive: true });
   const paseoHome = path.join(runtimeDir, "paseo-home");
+  const daemonHome = path.join(runtimeDir, "daemon-home");
+  const remoteDaemonHome = path.join(runtimeDir, "remote-daemon-home");
   const userData = path.join(runtimeDir, "electron-user-data");
   const workspaceRoot = path.join(runtimeDir, "workspaces");
   fs.mkdirSync(paseoHome, { recursive: true });
+  fs.mkdirSync(daemonHome, { recursive: true });
+  fs.mkdirSync(remoteDaemonHome, { recursive: true });
 
   // The target page binds port 0, so it starts before the ports are reserved.
   const target = await startTargetPage();
@@ -1784,11 +1787,18 @@ async function main() {
       FORCE_COLOR: "0",
       NO_COLOR: "1",
     };
+    const supervisorEntry = path.join(rootDir, "packages/server/scripts/supervisor-entrypoint.ts");
     const daemon = spawnLogged(
       "daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
-      { cwd: rootDir, env: { ...commonEnv, PASEO_NODE_ENV: "development" } },
+      ["--import", "tsx", supervisorEntry, "--dev"],
+      {
+        cwd: rootDir,
+        env: {
+          ...createIsolatedTestDaemonEnv(commonEnv, daemonHome),
+          PASEO_NODE_ENV: "development",
+        },
+      },
       artifactDir,
     );
     children.push(daemon.child);
@@ -1797,11 +1807,11 @@ async function main() {
     const remoteDaemon = spawnLogged(
       "remote-daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {
-          ...commonEnv,
+          ...createIsolatedTestDaemonEnv(commonEnv, remoteDaemonHome),
           PASEO_HOME: remoteHome,
           PASEO_LISTEN: `127.0.0.1:${remotePort}`,
           PASEO_SERVER_ID: "plugin-links-remote",
@@ -1921,6 +1931,7 @@ async function main() {
     const checkAuthentication = () =>
       runAuthenticationRegression({
         page,
+        serverId: status.serverId,
         daemonPort,
         url: target.url,
         externalOpenLog: process.platform === "linux" ? externalOpenLog : null,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveWideTopRowClearance } from "@/components/ui/toolbar-chrome-model";
 import { compactHeaderInnerHeight } from "@/constants/layout";
 import { solveShellLayout } from "./solver";
 import type { ShellIntent, ViewportSnapshot } from "./types";
@@ -86,7 +87,7 @@ describe("solveShellLayout", () => {
     expect(landscape.center.chrome.showsTabRail).toBe(true);
     expect(landscape.center.chrome.tabRailWidth).toBe(640);
     expect(landscape.leading.footerRowWidth).toBe(319);
-    expect(landscape.leading.footerControlSize).toBe(44);
+    expect(landscape.leading.footerSizing).toBe("touch");
 
     const portrait = solveShellLayout(makeViewport({ width: 800, height: 1280 }), intent);
     expect(portrait.canDockSidebars).toBe(true);
@@ -168,17 +169,22 @@ describe("solveShellLayout", () => {
       intent,
     );
     expect(folded.canDockSidebars).toBe(false);
+    expect(folded.contentArea).toEqual({ x: 12, width: 456 });
+    expect(folded.leading.width).toBe(456);
+    expect(folded.trailing.width).toBe(456);
+    expect(folded.center.width).toBe(456);
+    // WindowLayoutSurface and overlay RegionSlot consume horizontal insets once at the shell root.
     expect(folded.leading.insets).toEqual({
       top: 32,
-      right: 12,
+      right: 0,
       bottom: 20,
-      left: 12,
+      left: 0,
     });
     expect(folded.center.insets).toEqual({
       top: 32,
-      right: 12,
+      right: 0,
       bottom: 20,
-      left: 12,
+      left: 0,
     });
 
     const unfolded = solveShellLayout(
@@ -271,10 +277,9 @@ describe("solveShellLayout", () => {
     expect(layout.leading.width).toBe(465);
     expect(layout.leading.resizable).toBe(false);
     expect(layout.center.width).toBe(381);
-    expect(layout.center.chrome.actionsPlacement).toBe("vertical-bar");
     expect(layout.center.chrome.headerVariant).toBe("compact");
-    // In a topBand, CompactHeader uses the titlebar height (44 on touch) instead of 8 + 56.
-    expect(layout.center.chrome.headerHeight).toBe(18 + 44);
+    // Wide touch top-band headers reserve 12pt clearance below 48pt pills (topInset + 58).
+    expect(layout.center.chrome.headerHeight).toBe(18 + 58);
 
     // Entering focus mode hides the sidebar, but WindowLayoutDivisionGap still reserves
     // sidebarWidth + gap on a divided window, so center stays 381pt compact.
@@ -368,8 +373,8 @@ describe("solveShellLayout", () => {
     expect(compactFocused.effectiveOverlay).toBe("leading");
   });
 
-  it("solves footer row width and control size synchronously from leading width and pointer mode", () => {
-    // 200pt leading sidebar on touch (44pt controls, 1px right border -> 199pt)
+  it("solves footer row width and sizing synchronously from leading width and pointer mode", () => {
+    // 200pt leading sidebar on touch (1px right border -> 199pt)
     const narrowTouch = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),
       makeIntent({
@@ -379,7 +384,7 @@ describe("solveShellLayout", () => {
     );
     expect(narrowTouch.leading.width).toBe(200);
     expect(narrowTouch.leading.footerRowWidth).toBe(199);
-    expect(narrowTouch.leading.footerControlSize).toBe(44);
+    expect(narrowTouch.leading.footerSizing).toBe("touch");
 
     const pointer = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),
@@ -389,7 +394,7 @@ describe("solveShellLayout", () => {
       }),
     );
     expect(pointer.leading.footerRowWidth).toBe(199);
-    expect(pointer.leading.footerControlSize).toBe(28);
+    expect(pointer.leading.footerSizing).toBe("pointer");
   });
 
   it("solves chromeCorners, sidebarToggleOwner, and trailing tabRailWidth with window controls", () => {
@@ -489,5 +494,274 @@ describe("solveShellLayout", () => {
     expect(solve(2)).toBe(24 + 8 + 84);
     expect(solve(0.85)).toBe(solve(1));
     expect(solve(2)).toBe(24 + 8 + compactHeaderInnerHeight(2));
+  });
+
+  it("solves all four measured iPhone Duo poses with authoritative contentArea and phone shell in folded landscape", () => {
+    const intent = makeIntent({
+      leadingWantedDocked: true,
+      trailingWantedOpen: false,
+      floatingHeaderEligible: true,
+      touchPrimaryPointer: true,
+    });
+
+    // 1. Folded portrait (466×678, trailing system column x: 382..466)
+    const foldedPortrait = solveShellLayout(
+      makeViewport({
+        width: 466,
+        height: 678,
+        safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+        verticalBarEdge: "trailing",
+        verticalBar: { x: 396, y: 174, width: 44, height: 470 },
+      }),
+      intent,
+    );
+    expect(foldedPortrait.contentArea).toEqual({ x: 0, width: 382 });
+    expect(foldedPortrait.canDockSidebars).toBe(false);
+    expect(foldedPortrait.leading.placement).toBe("overlay");
+    expect(foldedPortrait.leading.width).toBe(382);
+    expect(foldedPortrait.leading.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedPortrait.trailing.placement).toBe("overlay");
+    expect(foldedPortrait.trailing.width).toBe(382);
+    expect(foldedPortrait.trailing.touchesVerticalBar).toBe(true);
+    expect(foldedPortrait.trailing.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedPortrait.center.width).toBe(382);
+    expect(foldedPortrait.center.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedPortrait.center.chrome.headerHeight).toBe(26 + 44);
+
+    // 2. Folded landscape (678×466, leading system column x: 0..84 -> contentArea.width 594 < 600 -> phone shell)
+    const foldedLandscape = solveShellLayout(
+      makeViewport({
+        width: 678,
+        height: 466,
+        safeArea: { top: 26, right: 0, bottom: 26, left: 84 },
+        verticalBarEdge: "leading",
+        verticalBar: { x: 26, y: 82, width: 44, height: 350 },
+      }),
+      intent,
+    );
+    expect(foldedLandscape.contentArea).toEqual({ x: 84, width: 594 });
+    expect(foldedLandscape.canDockSidebars).toBe(false);
+    expect(foldedLandscape.leading.placement).toBe("overlay");
+    expect(foldedLandscape.leading.width).toBe(594);
+    expect(foldedLandscape.leading.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedLandscape.trailing.placement).toBe("overlay");
+    expect(foldedLandscape.trailing.width).toBe(594);
+    expect(foldedLandscape.trailing.touchesVerticalBar).toBe(false);
+    expect(foldedLandscape.trailing.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedLandscape.center.width).toBe(594);
+    expect(foldedLandscape.center.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
+    expect(foldedLandscape.center.chrome.headerHeight).toBe(26 + 44);
+
+    // 3. Unfolded landscape (951×669, trailing system column x: 867..951 -> contentArea.width 867 >= 600 -> wide shell)
+    const unfoldedLandscape = solveShellLayout(
+      makeViewport({
+        width: 951,
+        height: 669,
+        safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+        verticalBarEdge: "trailing",
+        verticalBar: { x: 881, y: 124, width: 44, height: 511 },
+      }),
+      intent,
+    );
+    expect(unfoldedLandscape.contentArea).toEqual({ x: 0, width: 867 });
+    expect(unfoldedLandscape.canDockSidebars).toBe(true);
+    expect(unfoldedLandscape.leading.placement).toBe("dock");
+    expect(unfoldedLandscape.leading.width).toBe(320);
+    expect(unfoldedLandscape.trailing.placement).toBe("hidden");
+    expect(unfoldedLandscape.trailing.touchesVerticalBar).toBe(false);
+    expect(unfoldedLandscape.center.width).toBe(547);
+    expect(unfoldedLandscape.center.chrome.headerHeight).toBe(26 + 58);
+
+    // 3a. Unfolded landscape with docked Explorer: trailing dock touches the trailing vertical bar.
+    const unfoldedLandscapeWithExplorer = solveShellLayout(
+      makeViewport({
+        width: 951,
+        height: 669,
+        safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+        verticalBarEdge: "trailing",
+        verticalBar: { x: 881, y: 124, width: 44, height: 511 },
+      }),
+      makeIntent({
+        leadingWantedDocked: true,
+        trailingWantedOpen: true,
+      }),
+    );
+    expect(unfoldedLandscapeWithExplorer.trailing.placement).toBe("dock");
+    expect(unfoldedLandscapeWithExplorer.trailing.touchesVerticalBar).toBe(true);
+
+    // 3b. A dockable shell whose center narrows below 500pt (headerVariant: "compact",
+    // barUse: "actions") reserves wide touch pill clearance (26 + 58) to match wide CompactHeader.
+    const dockableNarrowCenter = solveShellLayout(
+      makeViewport({
+        width: 780,
+        height: 669,
+        safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+        verticalBarEdge: "trailing",
+        verticalBar: { x: 710, y: 124, width: 44, height: 511 },
+      }),
+      makeIntent({
+        leadingWantedDocked: true,
+        touchPrimaryPointer: true,
+      }),
+    );
+    expect(dockableNarrowCenter.canDockSidebars).toBe(true);
+    expect(dockableNarrowCenter.center.chrome.headerVariant).toBe("compact");
+    expect(dockableNarrowCenter.center.chrome.headerHeight).toBe(26 + 58);
+
+    // 4. Unfolded portrait (669×951, no vertical bar -> contentArea.width 669 >= 600 -> wide shell)
+    const unfoldedPortrait = solveShellLayout(
+      makeViewport({
+        width: 669,
+        height: 951,
+        safeArea: { top: 26, right: 0, bottom: 26, left: 0 },
+        topBand: { top: 26, trailingObstruction: { width: 144, height: 56 } },
+        verticalBarEdge: "none",
+        verticalBar: null,
+        occlusions: [{ x: 525, y: 0, width: 144, height: 82 }],
+      }),
+      intent,
+    );
+    expect(unfoldedPortrait.center.chrome.headerHeight).toBe(84);
+
+    // 5. iPad Pro 11" landscape (touchPrimaryPointer: true) reserves 12pt below 48pt pills,
+    // while pointer desktop stays at 36pt.
+    const ipadLandscape = solveShellLayout(
+      makeViewport({
+        width: 1210,
+        height: 834,
+        safeArea: { top: 24, right: 0, bottom: 20, left: 0 },
+      }),
+      makeIntent({ leadingWantedDocked: true, touchPrimaryPointer: true }),
+    );
+    expect(ipadLandscape.center.chrome.headerHeight).toBe(24 + 58);
+
+    const desktopPointer = solveShellLayout(
+      makeViewport({
+        width: 1280,
+        height: 800,
+        safeArea: ZERO_SAFE_AREA_INSETS,
+      }),
+      makeIntent({ leadingWantedDocked: true, touchPrimaryPointer: false }),
+    );
+    expect(desktopPointer.center.chrome.headerHeight).toBe(36);
+    expect(unfoldedPortrait.contentArea).toEqual({ x: 0, width: 669 });
+    expect(unfoldedPortrait.canDockSidebars).toBe(true);
+    expect(unfoldedPortrait.leading.placement).toBe("dock");
+    expect(unfoldedPortrait.leading.width).toBe(269);
+    expect(unfoldedPortrait.trailing.touchesVerticalBar).toBe(false);
+    expect(unfoldedPortrait.center.width).toBe(400);
+  });
+
+  it("reserves wide touch top-row height for narrow dockable chat columns without Duo bars or top band", () => {
+    for (const topInset of [0, 24, 32, 62]) {
+      const layout = solveShellLayout(
+        makeViewport({
+          width: 669,
+          height: 564,
+          safeArea: { top: topInset, right: 0, bottom: 0, left: 0 },
+        }),
+        makeIntent({
+          leadingWantedDocked: true,
+          leadingPreferredWidth: 269,
+          touchPrimaryPointer: true,
+        }),
+      );
+      expect(layout.canDockSidebars).toBe(true);
+      expect(layout.leading.placement).toBe("dock");
+      expect(layout.center.width).toBe(400);
+      expect(layout.center.chrome.headerVariant).toBe("compact");
+      expect(layout.center.chrome.headerHeight).toBe(resolveWideTopRowClearance(topInset, "pill"));
+    }
+  });
+
+  it("preserves wide-row alignment across chat width 499/500pt and window width 599/600pt boundaries", () => {
+    const safeArea = { top: 32, right: 0, bottom: 0, left: 0 };
+    const touchDocked = makeIntent({
+      leadingWantedDocked: true,
+      leadingPreferredWidth: 320,
+      touchPrimaryPointer: true,
+    });
+
+    const chat499 = solveShellLayout(
+      makeViewport({ width: 819, height: 1133, safeArea }),
+      touchDocked,
+    );
+    expect(chat499.center.width).toBe(499);
+    expect(chat499.center.chrome.headerVariant).toBe("compact");
+    expect(chat499.center.chrome.headerHeight).toBe(resolveWideTopRowClearance(32, "pill"));
+
+    const chat500 = solveShellLayout(
+      makeViewport({ width: 820, height: 1133, safeArea }),
+      touchDocked,
+    );
+    expect(chat500.center.width).toBe(500);
+    expect(chat500.center.chrome.headerVariant).toBe("full");
+    expect(chat500.center.chrome.headerHeight).toBe(resolveWideTopRowClearance(32, "pill"));
+
+    const window599 = solveShellLayout(
+      makeViewport({ width: 599, height: 900, safeArea }),
+      makeIntent({
+        leadingWantedDocked: true,
+        leadingPreferredWidth: 200,
+        touchPrimaryPointer: true,
+      }),
+    );
+    expect(window599.canDockSidebars).toBe(false);
+    expect(window599.center.chrome.headerVariant).toBe("compact");
+    expect(window599.center.chrome.headerHeight).toBe(32 + 8 + 56);
+
+    const window600 = solveShellLayout(
+      makeViewport({ width: 600, height: 900, safeArea }),
+      makeIntent({
+        leadingWantedDocked: true,
+        leadingPreferredWidth: 200,
+        touchPrimaryPointer: true,
+      }),
+    );
+    expect(window600.canDockSidebars).toBe(true);
+    expect(window600.leading.placement).toBe("dock");
+    expect(window600.center.width).toBe(400);
+    expect(window600.center.chrome.headerVariant).toBe("compact");
+    expect(window600.center.chrome.headerHeight).toBe(resolveWideTopRowClearance(32, "pill"));
+  });
+
+  it("leaves phone portrait, mouse-driven narrow dockable windows, and full-width headers unchanged", () => {
+    const safeArea = { top: 32, right: 0, bottom: 0, left: 0 };
+
+    const phone = solveShellLayout(
+      makeViewport({
+        width: 390,
+        height: 844,
+        safeArea: { top: 59, right: 0, bottom: 34, left: 0 },
+      }),
+      makeIntent({ leadingWantedDocked: true, touchPrimaryPointer: true }),
+    );
+    expect(phone.canDockSidebars).toBe(false);
+    expect(phone.center.chrome.headerVariant).toBe("compact");
+    expect(phone.center.chrome.headerHeight).toBe(59 + 8 + 56);
+
+    const pointerNarrow = solveShellLayout(
+      makeViewport({ width: 669, height: 564, safeArea }),
+      makeIntent({
+        leadingWantedDocked: true,
+        leadingPreferredWidth: 269,
+        touchPrimaryPointer: false,
+      }),
+    );
+    expect(pointerNarrow.canDockSidebars).toBe(true);
+    expect(pointerNarrow.center.width).toBe(400);
+    expect(pointerNarrow.center.chrome.headerVariant).toBe("compact");
+    expect(pointerNarrow.center.chrome.headerHeight).toBe(32 + 8 + 56);
+
+    const pointerWide = solveShellLayout(
+      makeViewport({ width: 1280, height: 800, safeArea }),
+      makeIntent({
+        leadingWantedDocked: true,
+        leadingPreferredWidth: 320,
+        touchPrimaryPointer: false,
+      }),
+    );
+    expect(pointerWide.center.chrome.headerVariant).toBe("full");
+    expect(pointerWide.center.chrome.headerHeight).toBe(32 + 36);
   });
 });

@@ -439,7 +439,7 @@ async function waitForProviderSubagentTerminal(
 }
 
 // Pulls the main agent's own assistant text via fetchAgentTimeline rather than the push
-// collector. Assistant text delivery is paced (docs/agent-stream-performance.md), so checking
+// collector. Assistant text delivery is paced (docs/chat-timeline.md), so checking
 // the collector immediately after waitForFinish resolves can still miss the final text; the
 // timeline fetch is authoritative and matches what the pre-existing tests in this file do.
 async function fetchAssistantTexts(
@@ -1070,7 +1070,7 @@ describe("daemon E2E (real claude) - send message during tool call", () => {
       );
       await within("wait for the PONG reply", 60_000, client.waitForFinish(agent.id, 50_000));
       // Pulled via fetchAgentTimeline, not the push collector: assistant text delivery is paced
-      // (docs/agent-stream-performance.md) and can trail waitForFinish's own completion signal,
+      // (docs/chat-timeline.md) and can trail waitForFinish's own completion signal,
       // so the collector can still be missing the final text the instant waitForFinish resolves.
       const pongTexts = await within(
         "fetch timeline for the PONG reply",

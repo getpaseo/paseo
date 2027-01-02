@@ -14,7 +14,7 @@ import {
   type ComposerControlItem,
 } from "@/composer/agent-controls/composer-control";
 import { useComposerLocked } from "@/composer/session";
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import { toErrorMessage } from "@/utils/error-messages";
 import { parsePluginIcon, pluginIconComponent } from "../icons";
 
@@ -139,7 +139,7 @@ export function Combobox<Item extends ComboboxItem>({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const settled = useDebounced(query);
-  const results = useFetchQuery({
+  const results = useLocalQuery({
     queryKey: ["plugin-combobox", instanceId, settled],
     queryFn: () => search({ query: settled }),
     dataShape: "list",

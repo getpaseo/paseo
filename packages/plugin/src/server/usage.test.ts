@@ -3,10 +3,22 @@ import {
   balanceToneFromRemaining,
   isWrapperLaunch,
   toneFromUsedPct,
+  UsageScopeSchema,
   usedPctOf,
   windowFromUsedPct,
   windowFromReportedDuration,
 } from "./usage.js";
+
+test("a session scope reaches a source with the provider instance it belongs to", () => {
+  const scope = {
+    kind: "session",
+    provider: "codex",
+    env: {},
+    instance: { id: "codex-work", label: "Codex (Work)", dir: "/homes/codex-work" },
+  };
+
+  expect(UsageScopeSchema.parse(scope)).toEqual(scope);
+});
 
 test("shared usage tones preserve the app threshold contract", () => {
   expect([null, 69.9, 70, 90, 90.1].map(toneFromUsedPct)).toEqual([

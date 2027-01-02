@@ -130,6 +130,9 @@ export interface WorkspaceDirectoryDeps {
   };
   getArchivingAt(workspaceId: string): string | null;
   listAgentPayloads(workspaceIds?: Iterable<string>): Promise<AgentSnapshotPayload[]>;
+  archivedAgentUpdates(
+    workspaceIds: readonly string[],
+  ): Promise<readonly { workspaceId: string; provider: string; updatedAt: string }[]>;
   workspaceLastUserMessageTimes(
     workspaceIds?: Iterable<string>,
   ): Promise<ReadonlyMap<string, string>>;
@@ -603,7 +606,7 @@ export class WorkspaceDirectory {
       });
     }
 
-    const enteredAtByWorkspaceId = this.updateBucketHistoryFromAggregation({
+    const enteredAtByWorkspaceId = await this.updateBucketHistoryFromAggregation({
       activeRecords: includedWorkspaces,
       statusHolders: aggregation.statusHolders,
       activityEntriesByWorkspaceId: aggregation.activityEntriesByWorkspaceId,
@@ -649,6 +652,8 @@ export class WorkspaceDirectory {
         !agent.background &&
         this.deps.isProviderVisibleToClient(agent.provider),
     );
+    const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
+    const resolveRoot = createWorkspaceRootResolver((id) => activeAgentsById.get(id));
     const statusHolders = new Map<string, WorkspaceStatusHolder>(
       input.records.map((workspace) => [
         workspace.workspaceId,
@@ -657,6 +662,7 @@ export class WorkspaceDirectory {
     );
     this.applyAgentBucketContributions({
       activeAgents,
+      resolveRoot,
       descriptorsByWorkspaceId: statusHolders,
     });
     const activityEntriesByWorkspaceId = this.applyTerminalContributions(
@@ -664,7 +670,8 @@ export class WorkspaceDirectory {
       statusHolders,
     );
     this.applyProviderSubagentContributions({
-      activeAgents,
+      activeAgentsById,
+      resolveRoot,
       providerSubagentActivity,
       descriptorsByWorkspaceId: statusHolders,
       activityEntriesByWorkspaceId,
@@ -692,13 +699,32 @@ export class WorkspaceDirectory {
     }
   }
 
-  private updateBucketHistoryFromAggregation(input: {
+  private async updateBucketHistoryFromAggregation(input: {
     activeRecords: PersistedWorkspaceRecord[];
     statusHolders: ReadonlyMap<string, { status: WorkspaceStateBucket }>;
     activityEntriesByWorkspaceId: ReadonlyMap<string, WorkspaceBucketTimestampEntry[]>;
     contributingAgentsByWorkspaceId: ReadonlyMap<string, AgentSnapshotPayload[]>;
     nowIso: string;
-  }): Map<string, string | null> {
+  }): Promise<Map<string, string | null>> {
+    // Only a fresh session with no current activity needs archived history.
+    const emptyIds = input.activeRecords
+      .map((w) => w.workspaceId)
+      .filter(
+        (id) =>
+          !this.bucketHistoryByWorkspaceId.has(id) &&
+          !input.contributingAgentsByWorkspaceId.get(id)?.length &&
+          !input.activityEntriesByWorkspaceId.get(id)?.length,
+      );
+    const archivedUpdates = new Map<string, string>();
+    if (emptyIds.length) {
+      for (const { workspaceId, provider, updatedAt } of await this.deps.archivedAgentUpdates(
+        emptyIds,
+      )) {
+        if (!this.deps.isProviderVisibleToClient(provider)) continue;
+        const latest = maxValidIsoTimestamp(archivedUpdates.get(workspaceId) ?? null, updatedAt);
+        if (latest) archivedUpdates.set(workspaceId, latest);
+      }
+    }
     const enteredAtByWorkspaceId = new Map<string, string | null>();
     for (const workspace of input.activeRecords) {
       const workspaceId = workspace.workspaceId;
@@ -709,7 +735,7 @@ export class WorkspaceDirectory {
         contributingAgents: input.contributingAgentsByWorkspaceId.get(workspaceId) ?? [],
         activityEntries: input.activityEntriesByWorkspaceId.get(workspaceId) ?? [],
         previous: this.bucketHistoryByWorkspaceId.get(workspaceId) ?? null,
-        workspaceCreatedAt: workspace.createdAt ?? null,
+        initialDoneAt: archivedUpdates.get(workspaceId) ?? workspace.createdAt ?? null,
         nowIso: input.nowIso,
       });
       enteredAtByWorkspaceId.set(workspaceId, result.statusEnteredAt);
@@ -723,18 +749,19 @@ export class WorkspaceDirectory {
   }
 
   private applyProviderSubagentContributions(params: {
-    activeAgents: AgentSnapshotPayload[];
+    activeAgentsById: ReadonlyMap<string, AgentSnapshotPayload>;
+    resolveRoot: (agent: AgentSnapshotPayload) => AgentSnapshotPayload | null;
     providerSubagentActivity: ProviderSubagentWorkspaceActivity[];
     descriptorsByWorkspaceId: Map<string, WorkspaceStatusHolder>;
     activityEntriesByWorkspaceId: Map<string, WorkspaceBucketTimestampEntry[]>;
   }): void {
     const {
-      activeAgents,
+      activeAgentsById,
+      resolveRoot,
       providerSubagentActivity,
       descriptorsByWorkspaceId,
       activityEntriesByWorkspaceId,
     } = params;
-    const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
 
     for (const subagent of providerSubagentActivity) {
       if (subagent.status !== "running") {
@@ -744,7 +771,7 @@ export class WorkspaceDirectory {
       if (!parent) {
         continue;
       }
-      const workspaceAgent = resolveWorkspaceRootAgent(parent, activeAgentsById);
+      const workspaceAgent = resolveRoot(parent);
       const workspaceId = workspaceAgent?.workspaceId;
       if (!workspaceId) {
         continue;
@@ -767,13 +794,13 @@ export class WorkspaceDirectory {
   // running (a turn) or waiting (background work) to the nearest ancestor in that workspace.
   private applyAgentBucketContributions(params: {
     activeAgents: AgentSnapshotPayload[];
+    resolveRoot: (agent: AgentSnapshotPayload) => AgentSnapshotPayload | null;
     descriptorsByWorkspaceId: Map<string, WorkspaceStatusHolder>;
   }): void {
-    const { activeAgents, descriptorsByWorkspaceId } = params;
-    const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
+    const { activeAgents, resolveRoot, descriptorsByWorkspaceId } = params;
 
     for (const agent of activeAgents) {
-      const workspaceAgent = resolveWorkspaceRootAgent(agent, activeAgentsById);
+      const workspaceAgent = resolveRoot(agent);
       if (!workspaceAgent) {
         continue;
       }
@@ -852,31 +879,25 @@ export class WorkspaceDirectory {
     contributingAgents: AgentSnapshotPayload[];
     activityEntries: WorkspaceBucketTimestampEntry[];
     previous: WorkspaceBucketHistoryEntry | null;
-    workspaceCreatedAt: string | null;
+    initialDoneAt: string | null;
     nowIso: string;
   }): {
     statusEnteredAt: string | null;
     recordUpdate?: WorkspaceBucketHistoryEntry;
     recordDelete?: true;
   } {
-    const {
-      winningBucket,
-      contributingAgents,
-      activityEntries,
-      previous,
-      workspaceCreatedAt,
-      nowIso,
-    } = params;
+    const { winningBucket, contributingAgents, activityEntries, previous, initialDoneAt, nowIso } =
+      params;
 
     if (contributingAgents.length === 0 && activityEntries.length === 0) {
       if (!previous) {
-        if (!workspaceCreatedAt) {
+        if (!initialDoneAt) {
           return { statusEnteredAt: null };
         }
 
         return {
-          statusEnteredAt: workspaceCreatedAt,
-          recordUpdate: { bucket: "done", enteredAt: workspaceCreatedAt },
+          statusEnteredAt: initialDoneAt,
+          recordUpdate: { bucket: "done", enteredAt: initialDoneAt },
         };
       }
 
@@ -1719,25 +1740,54 @@ export function resolveWorkspaceRootAgent(
   agent: AgentSnapshotPayload,
   activeAgentsById: ReadonlyMap<string, AgentSnapshotPayload>,
 ): AgentSnapshotPayload | null {
-  const seen = new Set<string>([agent.id]);
+  return walkWorkspaceParents(agent, (id) => activeAgentsById.get(id));
+}
+
+type LookupAgent = (id: string) => AgentSnapshotPayload | undefined;
+
+// Each resolver belongs to one active-agent snapshot.
+export function createWorkspaceRootResolver(lookup: LookupAgent) {
+  const roots = new Map<string, AgentSnapshotPayload | null>();
+  return (agent: AgentSnapshotPayload) => walkWorkspaceParents(agent, lookup, roots);
+}
+
+function walkWorkspaceParents(
+  agent: AgentSnapshotPayload,
+  lookup: LookupAgent,
+  roots?: Map<string, AgentSnapshotPayload | null>,
+): AgentSnapshotPayload | null {
+  let seen: Set<string> | undefined;
   let current = agent;
+  let root: AgentSnapshotPayload | null;
 
   while (true) {
+    const cached = roots?.get(current.id);
+    if (cached !== undefined) {
+      root = cached;
+      break;
+    }
     const parentAgentId = getParentAgentIdFromLabels(current.labels);
     if (!parentAgentId) {
-      return current;
+      root = current;
+      break;
     }
-    if (seen.has(parentAgentId)) {
-      return null;
+    if (parentAgentId === current.id || seen?.has(parentAgentId)) {
+      root = null;
+      break;
     }
-    const parent = activeAgentsById.get(parentAgentId);
+    const parent = lookup(parentAgentId);
     // A parent this daemon does not have, such as one on another host, leaves `current` as the root.
     if (!parent || parent.workspaceId !== current.workspaceId) {
-      return current;
+      root = current;
+      break;
     }
-    seen.add(parentAgentId);
+    (seen ??= new Set()).add(current.id);
     current = parent;
   }
+  if (roots && seen) {
+    for (const id of seen) roots.set(id, root);
+  }
+  return root;
 }
 
 export interface WorkspaceObservationPriorityInput {

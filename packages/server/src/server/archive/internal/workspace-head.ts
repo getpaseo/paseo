@@ -1,5 +1,6 @@
 import type { ArchivedWorkspaceHeadItem, ArchiveHeadMeta } from "../../messages.js";
 import type {
+  AgentHead,
   AgentRecordChange,
   AgentStorage,
   StoredAgentRecord,
@@ -24,7 +25,7 @@ import {
 export interface WorkspaceHeadSource {
   workspaceRegistry: Pick<WorkspaceRegistry, "listArchived">;
   projectRegistry: Pick<ProjectRegistry, "list">;
-  agentStorage: Pick<AgentStorage, "listByWorkspaces">;
+  agentStorage: Pick<AgentStorage, "listHeadsByWorkspaces">;
 }
 
 /**
@@ -32,9 +33,9 @@ export interface WorkspaceHeadSource {
  * nothing a query could match, so only the latest is kept for opening the workspace on it.
  */
 function headAgents(
-  agents: readonly StoredAgentRecord[],
+  agents: readonly AgentHead[],
   limit: number,
-): { agents: StoredAgentRecord[]; cut: boolean } {
+): { agents: AgentHead[]; cut: boolean } {
   const [latest, ...rest] = agents;
   if (!latest) return { agents: [], cut: false };
   const titled = rest.filter((agent) => agent.title);

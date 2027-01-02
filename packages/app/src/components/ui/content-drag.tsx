@@ -1,6 +1,7 @@
 import {
   createContext,
   forwardRef,
+  useCallback,
   useContext,
   useMemo,
   useState,
@@ -10,20 +11,21 @@ import {
 import type { AttachSheetContentDrag } from "./bottom-sheet-scope";
 
 /**
- * What a child that drags inside a scroll view needs to keep the touch: `setActive(true)` stops
- * the scroll until the drag ends, so the scroll view cannot take the finger once the drag has
- * armed. Inside a sheet the child also registers its drag gesture through `attach` so the sheet's
- * pan waits for it; outside a sheet there is no `attach`. Outside any scroll view that hosts
- * content drags, `setActive` does nothing.
+ * What a child that drags inside a scroll view needs to keep the touch: `lockScroll` stops the
+ * scroll so the scroll view cannot take the finger once the drag has armed, and returns the
+ * release for that one lock. The scroll resumes when every lock is released, so children that
+ * overlap cannot release each other's. Inside a sheet the child also registers its drag gesture
+ * through `attach` so the sheet's pan waits for it; outside a sheet there is no `attach`. Outside
+ * any scroll view that hosts content drags, `lockScroll` does nothing.
  */
 export interface ContentDrag {
   attach: AttachSheetContentDrag | undefined;
-  setActive: (active: boolean) => void;
+  lockScroll: () => () => void;
 }
 
 const ContentDragContext = createContext<ContentDrag | null>(null);
 
-const NO_CONTENT_DRAG: ContentDrag = { attach: undefined, setActive: () => {} };
+const NO_CONTENT_DRAG: ContentDrag = { attach: undefined, lockScroll: () => () => {} };
 
 export function useContentDrag(): ContentDrag {
   return useContext(ContentDragContext) ?? NO_CONTENT_DRAG;
@@ -34,7 +36,7 @@ function useNoAttach(): AttachSheetContentDrag | undefined {
 }
 
 /**
- * Makes a scroll view host content drags: it stops scrolling while a child drag is active. Without
+ * Makes a scroll view host content drags: it stops scrolling while a child drag holds a lock. Without
  * it, a vertical drag in a row of a scrolling page is taken by the page scroll once the finger
  * moves past the touch slop, before the row's drag gesture can activate. A sheet's scroll view
  * passes `useAttach` so its children can also register their gesture with the sheet.
@@ -48,12 +50,21 @@ export function withContentDrag<P extends { scrollEnabled?: boolean }, T>(
 ) {
   return forwardRef<T, P>(function ContentDragScrollView(props, ref) {
     const attach = useAttach();
-    const [dragging, setDragging] = useState(false);
-    const contentDrag = useMemo(() => ({ attach, setActive: setDragging }), [attach]);
+    const [lockCount, setLockCount] = useState(0);
+    const lockScroll = useCallback(() => {
+      let released = false;
+      setLockCount((count) => count + 1);
+      return () => {
+        if (released) return;
+        released = true;
+        setLockCount((count) => count - 1);
+      };
+    }, []);
+    const contentDrag = useMemo(() => ({ attach, lockScroll }), [attach, lockScroll]);
     // Overriding one prop of `P` keeps it a `P`; TypeScript cannot prove that for a generic.
     const scrollProps = {
       ...props,
-      scrollEnabled: !dragging && props.scrollEnabled !== false,
+      scrollEnabled: lockCount === 0 && props.scrollEnabled !== false,
     } as P;
     return (
       <ContentDragContext.Provider value={contentDrag}>

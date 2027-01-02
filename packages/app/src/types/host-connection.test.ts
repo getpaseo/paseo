@@ -524,18 +524,6 @@ describe("relay daemon identity", () => {
     expect(profile.connections).toEqual([direct, savedRelay]);
     expect(profile.password).toBe("saved-secret");
   });
-
-  it("clears the saved password when clearPassword is true", () => {
-    const {
-      profiles: [profile],
-    } = upsertHostConnectionInProfiles({
-      profiles: [saved],
-      serverId: "srv",
-      clearPassword: true,
-      connection: savedRelay,
-    });
-    expect(profile.password).toBeUndefined();
-  });
 });
 
 describe("relay endpoint security pin", () => {
@@ -689,74 +677,25 @@ describe("relay endpoint security pin", () => {
 });
 
 describe("resolveActiveHostServerId", () => {
-  it("uses the selected host when one is set", () => {
+  const hosts = [makeHost("srv_first"), makeHost("srv_second"), makeHost("srv_third")];
+
+  it("uses the first preferred host that is saved", () => {
+    expect(resolveActiveHostServerId({ preferred: ["srv_third", "srv_second"], hosts })).toBe(
+      "srv_third",
+    );
     expect(
-      resolveActiveHostServerId({
-        selectedServerId: "srv_selected",
-        localServerId: "srv_local",
-        hosts: [makeHost("srv_local"), makeHost("srv_selected")],
-        orderedHosts: [makeHost("srv_local"), makeHost("srv_selected")],
-      }),
-    ).toBe("srv_selected");
+      resolveActiveHostServerId({ preferred: ["srv_removed", null, "srv_second"], hosts }),
+    ).toBe("srv_second");
   });
 
-  it("falls back to the local host when it is connected", () => {
-    expect(
-      resolveActiveHostServerId({
-        selectedServerId: null,
-        localServerId: "srv_local",
-        hosts: [makeHost("srv_local"), makeHost("srv_remote")],
-        orderedHosts: [makeHost("srv_local"), makeHost("srv_remote")],
-      }),
-    ).toBe("srv_local");
+  it("falls back to the first saved host", () => {
+    expect(resolveActiveHostServerId({ preferred: [null, "srv_removed"], hosts })).toBe(
+      "srv_first",
+    );
   });
 
-  it("skips a stopped local daemon and uses the first connected host", () => {
-    // Regression: a stopped local daemon's serverId persists but isn't in `hosts`.
-    // Falling back to it would resolve the section to an unknown id ("host not found").
-    expect(
-      resolveActiveHostServerId({
-        selectedServerId: null,
-        localServerId: "srv_local_stopped",
-        hosts: [makeHost("srv_remote")],
-        orderedHosts: [makeHost("srv_remote")],
-      }),
-    ).toBe("srv_remote");
-  });
-
-  it("returns null when no hosts are connected", () => {
-    expect(
-      resolveActiveHostServerId({
-        selectedServerId: null,
-        localServerId: "srv_local_stopped",
-        hosts: [],
-        orderedHosts: [],
-      }),
-    ).toBeNull();
-  });
-
-  it("ignores a selected host that is not connected", () => {
-    // A stale selection (e.g. the host was removed) must not be used unless it is
-    // currently connected, or the section resolves to an unknown id ("host not found").
-    expect(
-      resolveActiveHostServerId({
-        selectedServerId: "srv_stale_selection",
-        localServerId: null,
-        hosts: [makeHost("srv_remote")],
-        orderedHosts: [makeHost("srv_remote")],
-      }),
-    ).toBe("srv_remote");
-  });
-
-  it("falls through a disconnected selection to the connected local host", () => {
-    expect(
-      resolveActiveHostServerId({
-        selectedServerId: "srv_stale_selection",
-        localServerId: "srv_local",
-        hosts: [makeHost("srv_local"), makeHost("srv_remote")],
-        orderedHosts: [makeHost("srv_local"), makeHost("srv_remote")],
-      }),
-    ).toBe("srv_local");
+  it("returns null when no hosts are saved", () => {
+    expect(resolveActiveHostServerId({ preferred: ["srv_removed"], hosts: [] })).toBeNull();
   });
 });
 

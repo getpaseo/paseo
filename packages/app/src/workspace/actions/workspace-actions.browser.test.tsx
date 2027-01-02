@@ -22,9 +22,9 @@ import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const WORKSPACE = workspaceRef("srv-actions", "ws-actions");
-const SPLIT_RIGHT = "paseo/workspace.pane.split.right";
-const SHOW_SETUP = "paseo/workspace.setup.show";
-const NEXT_TAB = "paseo/workspace.tab.next";
+const SPLIT_RIGHT = "paseo.workspace.pane.split.right";
+const SHOW_SETUP = "paseo.workspace.setup.show";
+const NEXT_TAB = "paseo.workspace.tab.next";
 
 const opened: string[] = [];
 const openSetupTab = () => {

@@ -12,7 +12,12 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
-import type { ProjectedTimelineRow, TimelineRetirement } from "../../timeline-projection.js";
+import type {
+  CommittedTimelineEntry,
+  ProjectedTimelineRow,
+  TimelineRetirement,
+} from "../../timeline-projection.js";
+export type { CommittedTimelineEntry };
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 
 /** Root history uses `agentId` alone; provider-child history adds the child's id. */
@@ -72,8 +77,8 @@ export interface TimelineHead {
  */
 export interface TimelineProviderSwitchIntent {
   id: string;
-  /** The clientMessageId of the prompt that triggered this switch. */
-  messageId: string;
+  /** Written by daemons before v0.23.0, which switched and sent a prompt together. Never read. */
+  messageId?: string;
   fromProvider: AgentProvider;
   fromPersistence: AgentPersistenceHandle | null;
   fromModel?: string | null;
@@ -99,8 +104,7 @@ export interface TimelineRewindIntent {
   cut?: ConversationRewindCut;
 }
 
-/** An active user prompt: what a rewind addresses. */
-/** What the timeline knows about an active prompt row; see `toTimelinePrompt`. */
+/** What the timeline knows about an active user prompt row; see `toTimelinePrompt`. */
 export interface TimelinePrompt {
   seqStart: number;
   messageId: string | undefined;
@@ -108,6 +112,23 @@ export interface TimelinePrompt {
   providerMessageId: string | undefined;
   /** Submitted by Paseo; the provider knows it only once `providerMessageId` is attached. */
   submitted: boolean;
+}
+
+export type PromptTimelineRow = ProjectedTimelineRow & {
+  item: Extract<AgentTimelineItem, { type: "user_message" }>;
+};
+
+export function isPromptRow(row: ProjectedTimelineRow): row is PromptTimelineRow {
+  return row.item.type === "user_message";
+}
+
+export function toTimelinePrompt(row: PromptTimelineRow): TimelinePrompt {
+  return {
+    seqStart: row.seqStart,
+    messageId: row.item.messageId,
+    providerMessageId: row.providerMessageId,
+    submitted: row.item.clientMessageId !== undefined,
+  };
 }
 
 /** A provider child of an agent: its listing, stored with the child's scope. */
@@ -125,8 +146,30 @@ export type RetiredChildSelector = (
   children: readonly TimelineChild[],
 ) => readonly string[];
 
+/** The ids delivered messages are recorded under. */
+export interface DeliveryKeys {
+  /** Matched against a user message's `clientMessageId` and `messageId`. */
+  messageIds: readonly string[];
+  /** Matched against a tool call's `callId`. */
+  callIds: readonly string[];
+}
+
+/** What a history shows of messages sent to its agent. */
+export interface DeliveryEvidence {
+  /** The active rows recorded under any of the keys, in display order. */
+  matches: AgentTimelineItem[];
+  /** The newest active user message, matched or not. */
+  lastPrompt: Extract<AgentTimelineItem, { type: "user_message" }> | null;
+}
+
+export interface TimelineAppendedRow {
+  row: AgentTimelineRow;
+  /** Canonical stored row anchor (`timeline_rows.seq_start`) that absorbed `row`. */
+  seqStart: number;
+}
+
 export interface TimelineBackendAppendResult {
-  rows: AgentTimelineRow[];
+  committed: TimelineAppendedRow[];
   head: TimelineHead;
 }
 
@@ -165,7 +208,7 @@ export interface AgentTimelineBackend {
   /** Whether a new entry would land on retired history (see `TimelineProjection.isRetired`). */
   isRetired(scope: TimelineScope, entry: TimelineEntry): MaybePromise<boolean>;
   /** Active user prompt rows in display order, read without the rest of the history. */
-  promptRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
+  promptRows(scope: TimelineScope): MaybePromise<PromptTimelineRow[]>;
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): MaybePromise<TimelineHead>;
   setProviderSwitch(
     scope: TimelineScope,
@@ -218,12 +261,37 @@ export interface AgentTimelineBackend {
     scope: TimelineScope,
     clientMessageId: string,
   ): MaybePromise<AgentTimelineRow | null>;
+  /** Reads across provider switches, without the rest of the history. */
+  findDeliveryEvidence(scope: TimelineScope, keys: DeliveryKeys): MaybePromise<DeliveryEvidence>;
   fetch(
     scope: TimelineScope,
     options: AgentTimelineFetchOptions,
   ): MaybePromise<AgentTimelineFetchResult>;
-  readRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
+  /**
+   * Active projected rows anchored strictly before `beforeSeq` (or from the newest row when
+   * omitted), newest first, up to `limit` rows.
+   */
+  rowsBefore(
+    scope: TimelineScope,
+    options: { beforeSeq?: number; limit: number },
+  ): MaybePromise<ProjectedTimelineRow[]>;
+  /**
+   * Active projected rows anchored strictly after `afterSeq` (or from the oldest row when omitted),
+   * oldest first, up to `limit` rows.
+   */
+  rowsAfter(
+    scope: TimelineScope,
+    options: { afterSeq?: number; limit: number },
+  ): MaybePromise<ProjectedTimelineRow[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
+  /**
+   * Walks active committed events in descending commit-sequence order, invoking `visit` until it
+   * returns `false` or active history is exhausted.
+   */
+  walkActiveCommitsBack(
+    scope: TimelineScope,
+    visit: (entry: CommittedTimelineEntry) => boolean,
+  ): MaybePromise<void>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */
   lastAssistantMessage(scope: TimelineScope, turnId?: string): MaybePromise<string | null>;
 }

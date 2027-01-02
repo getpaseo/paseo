@@ -1,6 +1,7 @@
 {
   "identifier": "sh.paseo.gpui",
   "icon": "../../../desktop/assets/icon.png",
+  "urlSchemes": ["paseo"],
   "window": {
     "title": "Paseo",
     "width": 1200,

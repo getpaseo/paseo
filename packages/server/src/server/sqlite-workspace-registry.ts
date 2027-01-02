@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import { DatabaseClosedError, type DaemonDatabase } from "./database/index.js";
 import {
   existsLegacyWorkspaceRegistry,
-  readWorkspaceRegistryTombstone,
+  assertWorkspaceRegistryNotMigrated,
   loadWorkspaceRecords,
   retireLegacyWorkspaceRegistry,
   WorkspaceRegistryStorageError,
@@ -21,8 +21,10 @@ import {
   type ArchivedWorkspaceRecord,
   type PersistedWorkspaceRecord,
   type WorkspaceArchiveContext,
+  type WorkspaceIdFilter,
   type WorkspaceLabelCommit,
   type WorkspaceLabelRegistry,
+  type WorkspaceListMetadata,
   type WorkspaceMutation,
   type WorkspaceMutationContext,
   type WorkspaceRegistry,
@@ -93,6 +95,43 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
   async listArchived(query: ArchivedWorkspaceQuery): Promise<ArchivedWorkspaceRecord[]> {
     await this.initialize();
     return this.table.readArchived(query);
+  }
+
+  async listMetadataByIds(
+    workspaceIds: readonly string[],
+  ): Promise<Map<string, WorkspaceListMetadata>> {
+    await this.initialize();
+    const result = new Map<string, WorkspaceListMetadata>();
+    if (workspaceIds.length === 0) return result;
+    const active = this.requireActive();
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    for (const workspaceId of workspaceIds) {
+      if (seen.has(workspaceId)) continue;
+      seen.add(workspaceId);
+      const cached = active.get(workspaceId);
+      if (cached) {
+        result.set(workspaceId, {
+          workspaceId: cached.workspaceId,
+          projectId: cached.projectId,
+          background: cached.background,
+          archivedAt: cached.archivedAt,
+        });
+      } else {
+        missing.push(workspaceId);
+      }
+    }
+    if (missing.length > 0) {
+      for (const [id, metadata] of this.table.readMetadataByIds(missing)) {
+        result.set(id, metadata);
+      }
+    }
+    return result;
+  }
+
+  async listWorkspaceIdsByFilter(filter: WorkspaceIdFilter): Promise<string[]> {
+    await this.initialize();
+    return this.table.readWorkspaceIdsByFilter(filter);
   }
 
   async listUntrusted(): Promise<PersistedWorkspaceRecord[]> {
@@ -455,9 +494,7 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
 
   private async load(): Promise<void> {
     const imported = this.table.readLegacyImport() ?? (await this.importLegacyRecords());
-    if (imported.legacyFiles === "pending") {
-      await this.retireLegacyFiles(imported);
-    }
+    await this.retireLegacyFiles(imported);
     this.active = byWorkspaceId(this.table.readActive());
   }
 
@@ -465,10 +502,7 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
   // upgrades from a daemon that kept workspaces in JSON.
   private async importLegacyRecords(): Promise<LegacyImport> {
     const { filePath } = this.legacyFiles;
-    const tombstone = await readWorkspaceRegistryTombstone(filePath);
-    if (tombstone) {
-      throw new WorkspaceRegistryStorageError(filePath, "already_migrated", tombstone);
-    }
+    await assertWorkspaceRegistryNotMigrated(filePath);
     const legacy = await loadWorkspaceRecords({
       ...this.legacyFiles,
       schema: PersistedWorkspaceRecordSchema,
@@ -492,7 +526,8 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
   // The database is authoritative from the import on, so a failure here only delays the cleanup.
   private async retireLegacyFiles(imported: LegacyImport): Promise<void> {
     try {
-      await retireLegacyWorkspaceRegistry(this.legacyFiles);
+      await retireLegacyWorkspaceRegistry(this.legacyFiles, imported.legacyFiles);
+      if (imported.legacyFiles === "retired") return;
       this.table.markLegacyImport({ ...imported, legacyFiles: "retired" });
     } catch (error) {
       this.logger.warn(

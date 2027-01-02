@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { z } from "zod";
 import { WorkspaceLayoutPersistedStateSchema } from "../../../src/stores/workspace-layout-storage";
 import { openTabInLayoutFocused } from "../../../src/stores/workspace-layout-actions";
@@ -42,6 +42,13 @@ export async function seedForeignPinnedAgentTab(
   );
 }
 
+const SAVED_DRAFT_PREFIX = "draft_saved_";
+
+/** The rendered tabs for the drafts `seedCorruptedWorkspaceLayout` saves. */
+export function savedExplorerDraftTabs(page: Page): Locator {
+  return page.locator(`[data-testid^="workspace-tab-${SAVED_DRAFT_PREFIX}"]`);
+}
+
 /** Seed the reported hidden Explorer-only layout with 2,250 saved agent draft tabs. */
 export async function seedCorruptedWorkspaceLayout(page: Page, workspaceId: string): Promise<void> {
   const raw = await page.evaluate(() => localStorage.getItem("workspace-layout-state"));
@@ -64,8 +71,8 @@ export async function seedCorruptedWorkspaceLayout(page: Page, workspaceId: stri
     ...Array.from(
       { length: 2250 },
       (_, index): WorkspaceTab => ({
-        tabId: `draft_saved_${index}`,
-        target: { kind: "draft", draftId: `draft_saved_${index}` },
+        tabId: `${SAVED_DRAFT_PREFIX}${index}`,
+        target: { kind: "draft", draftId: `${SAVED_DRAFT_PREFIX}${index}` },
         createdAt: index + 2,
       }),
     ),

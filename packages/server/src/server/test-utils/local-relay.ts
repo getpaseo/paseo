@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
+import { forwardClose } from "./forward-close.js";
 
 export interface LocalRelayBridge {
   port: number;
@@ -13,19 +14,7 @@ export interface LocalRelayBridge {
  * A relay on 127.0.0.1 for tests: it pairs each client socket with a daemon data socket and forwards
  * frames without reading them, so a real daemon and a real client run their own relay E2EE over it.
  */
-/** Codes a socket reports for a close it never received; `close()` throws if asked to send one. */
-const UNSENDABLE_CLOSE_CODES = new Set([1005, 1006, 1015]);
-
-function forwardClose(target: WebSocket, code: number, reason: Buffer): void {
-  if (target.readyState !== WebSocket.OPEN) return;
-  if (UNSENDABLE_CLOSE_CODES.has(code)) {
-    target.terminate();
-    return;
-  }
-  target.close(code, reason.toString());
-}
-
-export async function startLocalRelayBridge(): Promise<LocalRelayBridge> {
+export async function startLocalRelayBridge(listenPort = 0): Promise<LocalRelayBridge> {
   const server = createServer();
   const wss = new WebSocketServer({ server, path: "/ws" });
 
@@ -103,7 +92,7 @@ export async function startLocalRelayBridge(): Promise<LocalRelayBridge> {
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
+    server.listen(listenPort, "127.0.0.1", () => resolve());
   });
 
   return {

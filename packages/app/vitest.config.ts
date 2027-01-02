@@ -77,6 +77,26 @@ export default defineConfig({
           ),
         ].join("\n");
       },
+      transform(source, id) {
+        if (
+          path.resolve(id.split("?")[0]) !==
+          path.resolve(__dirname, "src/plugins/lucide-catalog/catalog.ts")
+        ) {
+          return;
+        }
+        // Metro resolves literal requires lazily; Vite leaves them to Node CJS, which would hit
+        // react-native's Flow entrypoint. Substitute the same per-icon stub and validate paths.
+        const lucideRoot = resolvePackageEntry("lucide-react-native");
+        const rewritten = source.replace(
+          /require\("lucide-react-native\/icons\/([\w-]+)"\)/g,
+          (_, name: string) => {
+            const file = path.resolve(lucideRoot, `dist/esm/icons/${name}.mjs`);
+            if (!fs.existsSync(file)) throw new Error(`lucide-react-native has no icon "${name}"`);
+            return `lucideIconStub(${JSON.stringify(name)})`;
+          },
+        );
+        return { code: `${LUCIDE_STUB_SOURCE}\n${rewritten}`, map: null };
+      },
     },
     {
       name: "bundle-expo-runtime",
@@ -135,12 +155,14 @@ export default defineConfig({
       name: "compile-react-components",
       enforce: "pre",
       transform(source, id) {
-        // Exercise compiler-sensitive labels, overlay lifetime and timeline row revisions in the same
-        // form as Expo.
+        // Exercise compiler-sensitive labels, overlay lifetime, timeline row revisions and themed
+        // sidebar styles in the same form as Expo.
         const usageComponent = id.includes("/src/usage/") && id.endsWith(".tsx");
         const overlayLayer = id.endsWith("/src/lib/overlay-root.ts");
         const streamRow = id.endsWith("/src/agent-stream/stream-row.tsx");
-        if ((!usageComponent && !overlayLayer && !streamRow) || id.includes(".test.")) return;
+        const sidebarSurface = id.endsWith("/src/components/sidebar-surface.tsx");
+        const compiled = usageComponent || overlayLayer || streamRow || sidebarSurface;
+        if (!compiled || id.includes(".test.")) return;
         const result = transformSync(source, {
           filename: id,
           babelrc: false,
@@ -183,11 +205,14 @@ export default defineConfig({
           include: [
             "src/**/*.{test,spec}.{ts,tsx}",
             "modules/**/*.{test,spec}.{ts,tsx}",
+            "bundler/**/*.{test,spec}.{ts,tsx}",
             "plugins/**/*.{test,spec}.{ts,tsx}",
             "native-release-version.test.ts",
             "app.config.test.ts",
             "vitest-environment.test.ts",
             "android-markdown-keep-rules.test.ts",
+            "gpui/adapters/lucide-create-icon.test.ts",
+            "gpui/adapters/sqlite.test.ts",
           ],
           setupFiles: [path.resolve(__dirname, "vitest.setup.ts")],
           exclude: [...configDefaults.exclude, "e2e/**", "src/**/*.browser.{test,spec}.{ts,tsx}"],
@@ -299,8 +324,16 @@ export default defineConfig({
       // Dynamically imported by the excluded react-native-enriched-markdown package;
       // pre-optimizing avoids mid-suite Vite re-optimization invalidating browser imports.
       "katex",
+      // Dynamically imported by the Fabric list-ready browser test to mirror React Native's
+      // nativeRuntimeScheduler priority ordering ahead of passive effects.
+      "scheduler",
     ],
     exclude: [
+      // Native only, and faked by the one test that loads the native text input. Bundling it fails
+      // on its imports of React Native internals.
+      "@mattermost/react-native-paste-input",
+      // GPUI-only package installed under packages/app/gpui, not app node_modules.
+      "@react-native-gpui/core/desktop",
       "react-native-enriched-markdown",
       "react-native-reanimated",
       "react-native-gesture-handler",

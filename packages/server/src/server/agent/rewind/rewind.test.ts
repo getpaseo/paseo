@@ -1,11 +1,13 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
 import { AgentManager, type AgentManagerEvent } from "../agent-manager.js";
+import { createIdleRuntimeSweep } from "../../test-utils/idle-runtime-sweep.js";
 import {
   RewindNotAppliedError,
   type AgentClient,
@@ -16,7 +18,7 @@ import {
 } from "../agent-sdk-types.js";
 import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { AgentTimeline } from "../timeline/index.js";
-import { DeferredTimelineBackend } from "../timeline/testing.js";
+import { DeferredTimelineBackend, readAllAgentTimelineItems } from "../timeline/testing.js";
 import { FakeRewindSession, REWIND_TEST_CAPABILITIES } from "./test-rewind-session.js";
 
 class FakeRewindClient implements AgentClient {
@@ -442,7 +444,7 @@ describe("AgentManager conversation rewind", () => {
       },
     ];
     expect(await reloadAgent(restarted, agentId)).toEqual({ kind: "appended" });
-    expect((await restarted.getTimeline(agentId)).slice(-2)).toMatchObject([
+    expect((await readAllAgentTimelineItems(restarted, agentId)).slice(-2)).toMatchObject([
       { type: "user_message", text: "C" },
       { type: "assistant_message", text: "continued outside Paseo" },
     ]);
@@ -781,5 +783,109 @@ describe("AgentManager rewind run ownership", () => {
 
     release();
     await rewind;
+  });
+});
+
+describe("AgentManager rewind after idle runtime collection", () => {
+  /** Sweeps the manager's runtimes after advancing the idle clock past the collection hour. */
+  function collectIdleRuntimes(manager: AgentManager) {
+    const sweep = createIdleRuntimeSweep(manager, createTestLogger());
+    onTestFinished(() => sweep.close());
+    return async () => {
+      const swept = await sweep.sweep();
+      expect(swept.failures).toEqual([]);
+      return swept;
+    };
+  }
+
+  test("rewinds a conversation whose runtime idle cleanup collected", async () => {
+    const registry = await createFlakyStorage();
+    const harness = await createConversationHarness({ registry });
+    const { manager, agentId, session, client } = harness;
+    await harness.prompt("A");
+    await harness.prompt("B");
+    const before = await manager.fetchTimeline(agentId, { limit: 0 });
+
+    const swept = await collectIdleRuntimes(manager)();
+    expect(swept.collected.map((entry) => entry.agentId)).toEqual([agentId]);
+    expect(manager.getAgent(agentId)).toBeNull();
+
+    // Reading the stored history alone leaves the runtime asleep.
+    expect(await manager.fetchTimeline(agentId, { limit: 0 })).toEqual(before);
+    expect(
+      await loadAgentHistory(agentId, {
+        agentManager: manager,
+        agentStorage: registry,
+        logger: createTestLogger(),
+      }),
+    ).toMatchObject({ kind: "stored" });
+    expect(manager.getAgent(agentId)).toBeNull();
+    expect(client.resumedSessionIds).toEqual([]);
+
+    await manager.rewind(agentId, "B", "conversation");
+    await harness.prompt("C");
+
+    expect(session.recordedRewinds).toEqual([{ mode: "conversation", messageId: "provider-2" }]);
+    expect(client.resumedSessionIds).toEqual(["fake-rewind-session"]);
+    expect(await harness.activeTexts()).toEqual(["A", "reply to A", "C", "reply to C"]);
+    expect(harness.retirements()).toEqual([
+      expect.objectContaining({ epoch: before.epoch, retireFromSeq: before.rows[2]!.seqStart }),
+    ]);
+  });
+
+  test("rewinding an agent that does not exist still reports Unknown agent", async () => {
+    const registry = await createFlakyStorage();
+    const harness = await createConversationHarness({ registry });
+    const missing = randomUUID();
+
+    await expect(harness.manager.rewind(missing, "B", "conversation")).rejects.toThrow(
+      `Unknown agent '${missing}'`,
+    );
+  });
+
+  test("rewinding an archived agent refuses without resuming its provider", async () => {
+    const registry = await createFlakyStorage();
+    const harness = await createConversationHarness({ registry });
+    const { manager, agentId, client } = harness;
+    await harness.prompt("A");
+    await manager.archiveAgent(agentId);
+    expect(manager.getAgent(agentId)).toBeNull();
+
+    await expect(manager.rewind(agentId, "A", "conversation")).rejects.toThrow(
+      `Agent is archived: ${agentId}`,
+    );
+    expect(client.resumedSessionIds).toEqual([]);
+  });
+
+  test("rewind queues behind a runtime collection that is closing the resident session", async () => {
+    const registry = await createFlakyStorage();
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    const harness = await createConversationHarness({ registry });
+    const { manager, agentId, session, client } = harness;
+    const baseClose = session.close.bind(session);
+    session.close = async () => {
+      await closeGate;
+      await baseClose();
+    };
+    await harness.prompt("A");
+    await harness.prompt("B");
+
+    // The sweep keeps the agent in the live map while the gated close is in flight.
+    const candidate = manager.getRuntimeCleanupCandidates().find((c) => c.agentId === agentId);
+    expect(candidate).toBeDefined();
+    const closing = candidate!.closeIfEligible(() => true);
+    const rewinding = manager.rewind(agentId, "B", "conversation");
+
+    releaseClose();
+    await expect(closing).resolves.toBe(true);
+    await rewinding;
+    await harness.prompt("C");
+
+    expect(session.recordedRewinds).toEqual([{ mode: "conversation", messageId: "provider-2" }]);
+    expect(client.resumedSessionIds).toEqual(["fake-rewind-session"]);
+    expect(await harness.activeTexts()).toEqual(["A", "reply to A", "C", "reply to C"]);
   });
 });

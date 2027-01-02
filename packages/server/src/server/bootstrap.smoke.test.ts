@@ -23,7 +23,7 @@ import {
   createPersistedWorkspaceRecord,
 } from "./workspace-registry.js";
 import { parseStoredAgentRecord, type StoredAgentRecord } from "./agent/agent-storage.js";
-import { withHomeAgentStorage } from "./test-utils/agent-storage.js";
+import { readAllHomeAgentRecords, withHomeAgentStorage } from "./test-utils/agent-storage.js";
 import { ensureAgentLoaded, loadAgentHistory } from "./agent/agent-loading.js";
 import { AgentManagerShuttingDownError } from "./agent/agent-manager.js";
 import { generateLocalPairingOffer } from "./pairing-offer.js";
@@ -143,6 +143,16 @@ async function leavePendingHubEnrollment(
     async revoke(_input: HubRevocation): Promise<void> {},
     openSocket(_input: HubSocketCredentials, _events: HubSocketEvents): HubSocketConnection {
       return { close: () => undefined };
+    },
+  };
+}
+
+/** Speech starts last, so this fails a startup that has already done everything else. */
+function speechFailingToStart(): SpeechService {
+  return {
+    ...createSpeechService({ logger: pino({ level: "silent" }) }),
+    start: () => {
+      throw new Error("speech failed to start");
     },
   };
 }
@@ -1171,7 +1181,8 @@ describe("paseo daemon bootstrap", () => {
 
   test("a failed startup keeps the resumes it had not started for the next start", async () => {
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-resume-rollback-"));
-    onTestFinished(() => rm(paseoHomeRoot, { recursive: true, force: true }));
+    // The resumed agents start git here, and Windows cannot remove the folder until it exits.
+    onTestFinished(() => rm(paseoHomeRoot, { recursive: true, force: true, maxRetries: 10 }));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
     const agentStoragePath = path.join(paseoHome, "agents");
     const createdAt = "2026-07-31T00:00:00.000Z";
@@ -1200,13 +1211,6 @@ describe("paseo daemon bootstrap", () => {
     });
     // Rollback shuts providers down, which lets the resumes it interrupted finish.
     codex.shutdown = async () => loads.release();
-    const speechService: SpeechService = {
-      ...createSpeechService({ logger: pino({ level: "silent" }) }),
-      // Speech starts last, so this fails a startup that has already begun its resumes.
-      start: () => {
-        throw new Error("speech failed to start");
-      },
-    };
     const daemon = await createPaseoDaemon(
       {
         listen: "127.0.0.1:0",
@@ -1223,7 +1227,7 @@ describe("paseo daemon bootstrap", () => {
       {
         builtinPlugins: new BuiltinPluginLoader(undefined, []),
         lazyTerminalWorker: true,
-        speechService,
+        speechService: speechFailingToStart(),
         // Startup waits for this enrollment, so every resume slot is taken when it goes on.
         hubRelationshipRemote: await leavePendingHubEnrollment(paseoHome, () => loads.entered),
       },
@@ -1236,9 +1240,91 @@ describe("paseo daemon bootstrap", () => {
 
     await expect(daemon.start()).rejects.toThrow("speech failed to start");
 
-    const stored = await withHomeAgentStorage(paseoHome, (storage) => storage.listAll());
+    const stored = await readAllHomeAgentRecords(paseoHome);
     expect(stored.filter((record) => record.resumeOnStartup)).toHaveLength(2);
   });
+
+  test.each(["a failed start", "stop"] as const)(
+    "%s waits for the checkout read under way",
+    async (ending) => {
+      const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-git-teardown-"));
+      onTestFinished(() => rm(paseoHomeRoot, { recursive: true, force: true }));
+      const paseoHome = path.join(paseoHomeRoot, ".paseo");
+      const createdAt = "2026-07-31T00:00:00.000Z";
+      // A stored agent gives startup a project, whose checkout it then reads in the background.
+      await withHomeAgentStorage(paseoHome, (storage) =>
+        storage.upsert(
+          parseStoredAgentRecord({
+            id: randomUUID(),
+            provider: "codex",
+            cwd: paseoHomeRoot,
+            createdAt,
+            updatedAt: createdAt,
+          }),
+        ),
+      );
+      const read = gate();
+      const disposal = gate();
+      const daemon = await createPaseoDaemon(
+        {
+          listen: "127.0.0.1:0",
+          paseoHome,
+          corsAllowedOrigins: [],
+          mcpEnabled: false,
+          agentClients: createTestAgentClients(),
+          agentStoragePath: path.join(paseoHome, "agents"),
+          relayEnabled: false,
+          appBaseUrl: "https://app.paseo.sh",
+        },
+        pino({ level: "silent" }),
+        {
+          builtinPlugins: new BuiltinPluginLoader(undefined, []),
+          lazyTerminalWorker: true,
+          reconciliationCheckouts: {
+            getCheckout: async (cwd, options) => {
+              options?.signal?.addEventListener("abort", () => disposal.enter());
+              await read.pass();
+              return {
+                cwd,
+                isGit: false,
+                currentBranch: null,
+                remoteUrl: null,
+                worktreeRoot: null,
+                isPaseoOwnedWorktree: false,
+                mainRepoRoot: null,
+              };
+            },
+          },
+          speechService:
+            ending === "stop"
+              ? createSpeechService({ logger: pino({ level: "silent" }) })
+              : speechFailingToStart(),
+        },
+      );
+      onTestFinished(async () => {
+        read.release();
+        await Promise.allSettled([daemon.stop()]);
+      });
+      await read.entered;
+
+      let ended = false;
+      const teardown = (async () => {
+        if (ending === "stop") {
+          await daemon.start();
+          await daemon.stop();
+        } else {
+          await expect(daemon.start()).rejects.toThrow("speech failed to start");
+        }
+        ended = true;
+      })();
+      // Teardown has asked for the read to stop. Give it time to finish if it is not waiting.
+      await disposal.entered;
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(ended).toBe(false);
+      read.release();
+      await teardown;
+    },
+  );
 
   test("stops new connections and agent registrations before closing agents", async () => {
     const shutdown = await beginDaemonShutdownWithAgentClosing();
@@ -1767,15 +1853,17 @@ test("disabled recovery closes stale active records without resuming sessions", 
         ? { ...record, resumeOnStartup: false, lastStatus: "closed" as const }
         : record,
     );
+    const sortedExpected = expected.sort((a, b) => a.id.localeCompare(b.id));
+    expect(await handle.daemon.agentStorage.countAll()).toBe(sortedExpected.length);
     expect(
-      (await handle.daemon.agentStorage.listAll()).sort((a, b) => a.id.localeCompare(b.id)),
-    ).toEqual(expected.sort((a, b) => a.id.localeCompare(b.id)));
+      Array.from(
+        (await handle.daemon.agentStorage.getMany(records.map((record) => record.id))).values(),
+      ).sort((a, b) => a.id.localeCompare(b.id)),
+    ).toEqual(sortedExpected);
     // A fresh reader proves the repaired states were written, rather than projected only in memory.
     expect(
-      (await withHomeAgentStorage(paseoHome, (storage) => storage.listAll())).sort((a, b) =>
-        a.id.localeCompare(b.id),
-      ),
-    ).toEqual(expected);
+      (await readAllHomeAgentRecords(paseoHome)).sort((a, b) => a.id.localeCompare(b.id)),
+    ).toEqual(sortedExpected);
     expect(handle.daemon.agentManager.listAgents()).toEqual([]);
     expect(sessionsCreated).toBe(0);
     expect(sessionsResumed).toBe(0);
@@ -1892,7 +1980,6 @@ test.each(["reject", "stall"] as const)(
       },
     });
     const handle = await createTestPaseoDaemon({ agentClients: { claude, codex: peers.codex } });
-    let stopped = false;
     let run: Promise<unknown> | undefined;
     let peerRun: Promise<unknown> | undefined;
     try {
@@ -1913,7 +2000,6 @@ test.each(["reject", "stall"] as const)(
       await peerReady;
       armed = true;
       await handle.daemon.stop();
-      stopped = true;
       // Windows taskkill is forceful on the first signal; POSIX escalates after SIGTERM.
       expect(child!.exitCode !== null || child!.signalCode !== null).toBe(true);
       expect((await handle.daemon.agentStorage.get(agent.id))?.lastStatus).toBe("closed");
@@ -1926,10 +2012,8 @@ test.each(["reject", "stall"] as const)(
         child.kill("SIGKILL");
         await exited;
       }
-      if (!stopped) await handle.daemon.stop();
+      await handle.close();
       await Promise.all([run, peerRun]);
-      await rm(path.dirname(handle.paseoHome), { recursive: true, force: true });
-      await rm(handle.workDir, { recursive: true, force: true });
     }
   },
   30_000,

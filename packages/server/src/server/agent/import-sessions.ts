@@ -1,3 +1,4 @@
+import { normalizeImportSessionQuery } from "@getpaseo/plugin/internal/session-search";
 import type { z } from "zod";
 import type { Logger } from "pino";
 import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
@@ -45,7 +46,7 @@ export type ImportSessionAgentManager = AgentLoaderManager &
     AgentManager,
     | "archiveSnapshot"
     | "closeAgent"
-    | "getTimeline"
+    | "describeTimeline"
     | "hasStoredHistory"
     | "importProviderSession"
     | "notifyAgentState"
@@ -208,11 +209,6 @@ export async function listImportableProviderSessions(
   };
 }
 
-function normalizeImportSessionQuery(query: string | undefined): string | null {
-  const normalized = query?.trim().toLowerCase();
-  return normalized ? normalized : null;
-}
-
 export async function importProviderSession(
   input: ImportProviderSessionInput,
 ): Promise<ImportProviderSessionResult> {
@@ -228,7 +224,8 @@ export async function importProviderSession(
         requestedWorkspaceId: input.request.workspaceId,
         newWorkspace: input.request.newWorkspace,
       },
-      (workspace) => importProviderSessionNow(input, cwd, workspace.workspaceId),
+      (workspace, assertActive) =>
+        importProviderSessionNow(input, cwd, workspace.workspaceId, assertActive),
       {
         resolveTitle: (imported) =>
           resolveImportedWorkspaceTitle(input.agentStorage, imported.snapshot),
@@ -253,6 +250,7 @@ async function importProviderSessionNow(
   input: ImportProviderSessionInput,
   cwd: string,
   workspaceId: string,
+  assertActive: () => Promise<void>,
 ): Promise<ImportedProviderSession> {
   const { provider, providerHandleId, labels } = input.request;
 
@@ -298,7 +296,7 @@ async function importProviderSessionNow(
       }
       return {
         snapshot: input.agentManager.getAgent(archivedRecord.id) ?? snapshot,
-        timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
+        timelineSize: (await input.agentManager.describeTimeline(snapshot.id)).size,
       };
     } catch (error) {
       await rollbackArchivedImport(input, archivedRecord, archivedRecord.archivedAt);
@@ -312,12 +310,12 @@ async function importProviderSessionNow(
     cwd,
     workspaceId,
     labels,
+    assertWorkspaceActive: assertActive,
   });
-  await unarchiveAgentState(input.agentStorage, input.agentManager, snapshot.id);
 
   return {
     snapshot,
-    timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
+    timelineSize: (await input.agentManager.describeTimeline(snapshot.id)).size,
   };
 }
 

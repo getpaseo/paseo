@@ -19,6 +19,7 @@ import {
   resolveWorkspaceRecencyMs,
 } from "../workspace-directory.js";
 import { compareAgentListItems, resolveAgentListActivityTime } from "./agent-projections.js";
+import { compareUtf8Binary } from "../pagination/sortable-pager.js";
 import { agentQueryMatchClass, matchesAgentSnapshotFilters } from "./directory.js";
 import { AgentStatusEnum } from "./mcp-shared.js";
 
@@ -336,7 +337,7 @@ export function selectCompatAgentMcpList(
       const classDelta = compareMatchClasses(left.matchClass, right.matchClass);
       if (classDelta !== 0) return classDelta;
       if (right.recencyMs !== left.recencyMs) return right.recencyMs - left.recencyMs;
-      return left.agent.id.localeCompare(right.agent.id);
+      return compareUtf8Binary(left.agent.id, right.agent.id);
     }
     return compareAgentListItems(left.agent, right.agent);
   });

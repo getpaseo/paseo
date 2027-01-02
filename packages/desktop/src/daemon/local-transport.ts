@@ -1,7 +1,9 @@
 import { validatePort, validateSshHost } from "@getpaseo/protocol/ssh-transport";
-import { readDaemonInstance, resolvePaseoHome } from "@getpaseo/server/daemon-files";
+import { readDaemonInstance } from "@getpaseo/server/daemon-files";
 import { connect } from "node:net";
 import type { WebContents } from "electron";
+import { getPaseoHome } from "../paseo-home.js";
+import { onWebContentsDocumentEnd } from "../window/document-lifetime.js";
 import { WebSocket, type RawData } from "ws";
 import {
   buildSshProxyArgs,
@@ -178,7 +180,7 @@ export async function resolveLocalTransportSocketPath(
   readCurrentInstance: () => Promise<{
     serverId?: string | null;
     ownerEndpoint?: string;
-  } | null> = () => readDaemonInstance(resolvePaseoHome(process.env)),
+  } | null> = async () => readDaemonInstance(await getPaseoHome()),
 ): Promise<string> {
   if (
     target.transportType !== "pipe" ||
@@ -492,13 +494,9 @@ export function registerTransportWindow(contents: WebContents): void {
   windowTransports.set(id, manager);
 
   // The main process owns the sockets, but their client lives only as long as this document.
-  contents.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
-    if (isMainFrame && !isSameDocument) manager.closeAll();
-  });
-  contents.on("render-process-gone", manager.closeAll);
+  onWebContentsDocumentEnd(contents, manager.closeAll);
   contents.once("destroyed", () => {
     windowTransports.delete(id);
-    manager.closeAll();
   });
 }
 

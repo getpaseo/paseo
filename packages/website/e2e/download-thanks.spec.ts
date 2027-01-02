@@ -23,6 +23,8 @@ async function clickAppleSilicon(page: Page) {
 
 test("a download button opens the thanks page and requests the file", async ({ page }) => {
   await openDownloadPage(page);
+  // The seeded release, not whatever GitHub publishes today: tests must not depend on the live API.
+  await expect(page.getByText("v0.15.0")).toBeVisible();
 
   const fileRequest = page.waitForRequest(APPLE_SILICON_DMG);
   await clickAppleSilicon(page);
@@ -36,8 +38,7 @@ test("a download button opens the thanks page and requests the file", async ({ p
   );
 });
 
-test("the thanks page starts a browser download", async ({ page, browserName }) => {
-  test.skip(browserName === "webkit", "WebKit reports no download event for a stubbed response");
+test("the thanks page starts a browser download", async ({ page }) => {
   await openDownloadPage(page);
 
   const download = page.waitForEvent("download");
