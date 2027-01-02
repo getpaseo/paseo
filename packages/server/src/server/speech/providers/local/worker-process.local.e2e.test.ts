@@ -9,7 +9,7 @@ import { expect, onTestFinished, test } from "vitest";
 
 import { parsePcm16MonoWav, wordSimilarity } from "../../../test-utils/dictation-e2e.js";
 import { ensureLocalSpeechModels } from "./models.js";
-import { hasTinyAsr, tinyAsrModel } from "./tinyasr-model.js";
+import { hasTinyAsr } from "./tinyasr-model.js";
 import pino from "pino";
 import { applySherpaLoaderEnv } from "./sherpa/sherpa-runtime-env.js";
 import type {
@@ -78,7 +78,7 @@ function forkWorker(): ChildProcess {
 
 for (const { modelId, installed } of [
   { modelId: "parakeet-tdt-0.6b-v2-int8", installed: hasParakeetModel(modelsDir) },
-  { modelId: tinyAsrModel.id, installed: await hasTinyAsr(modelsDir) },
+  { modelId: "tinyasr-en-ru-uk", installed: await hasTinyAsr(modelsDir, "tinyasr-en-ru-uk") },
 ] as const) {
   test.skipIf(!installed && !shouldDownload)(
     `transcribes PCM through the real local speech worker process with ${modelId}`,
@@ -156,7 +156,7 @@ for (const { modelId, installed } of [
       const finalTranscript = await waitForFinalTranscript(worker, messages, sessionId, stderr);
       const baseline = await readFile(fixturePath("recording.baseline.txt"), "utf8");
       expect(wordSimilarity(finalTranscript, baseline)).toBeGreaterThan(0.45);
-      if (modelId === tinyAsrModel.id) {
+      if (modelId === "tinyasr-en-ru-uk") {
         const result = await sendRequest(
           worker,
           messages,

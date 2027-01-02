@@ -6,7 +6,12 @@ import { z } from "zod";
 import { Pcm16MonoResampler } from "../../../agent/pcm16-resampler.js";
 import { decodePcm16AudioInput, pcm16leToFloat32 } from "../../audio.js";
 import type { StreamingTranscriptionSession, TranscriptionResult } from "../../speech-provider.js";
-import { tinyAsrModel, tinyAsrWasmHash } from "./tinyasr-model.js";
+import {
+  getTinyAsrModel,
+  type TinyAsrId,
+  type TinyAsrModel,
+  tinyAsrWasmHash,
+} from "./tinyasr-model.js";
 
 const rate = 16000;
 const words = z.array(z.object({ text: z.string() })).default([]);
@@ -54,37 +59,46 @@ interface TinyExports extends WebAssembly.Exports {
 
 export class TinyAsr {
   private readonly wasm: TinyExports;
+  private readonly spec: TinyAsrModel;
   private readonly model: number;
   private readonly lid: number;
 
-  static async load(dir: string) {
+  static async load(dir: string, id: TinyAsrId) {
+    const spec = getTinyAsrModel(id);
     const read = (name: string) => readFile(path.join(dir, name));
     const [code, weights, vad, lid] = await Promise.all([
       read("tinyasr.wasm"),
-      read("en-ru-uk.tzf"),
+      read(spec.weights),
       read("silero_vad.onnx"),
-      read("tinylid.bin"),
+      spec.codes.length > 1 ? read("tinylid.bin") : undefined,
     ]);
-    return new TinyAsr(code, weights, vad, lid);
+    return new TinyAsr(spec, code, weights, vad, lid);
   }
 
   private constructor(
+    spec: TinyAsrModel,
     code: Uint8Array<ArrayBuffer>,
     weights: Uint8Array,
     vadData: Uint8Array,
-    lidData: Uint8Array,
+    lidData: Uint8Array | undefined,
   ) {
-    if (createHash("sha256").update(code).digest("hex") !== tinyAsrWasmHash)
+    this.spec = spec;
+    const hash = createHash("sha256").update(code).digest("hex");
+    // The original multilingual bundle shipped with the v10 runtime and identical weights.
+    const previous =
+      spec.id === "tinyasr-en-ru-uk" &&
+      hash === "feaf674f85b66ff80243397f3c10f103d5eef92ffae277490601ea45af2eb0e7";
+    if (hash !== tinyAsrWasmHash && !previous)
       throw new Error("Invalid TinyASR runtime. Download the model again.");
     // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
     this.wasm = new WebAssembly.Instance(new WebAssembly.Module(code), {
       env: { now: () => performance.now() / 1000 },
     }).exports as TinyExports;
     const w = this.wasm;
-    this.lid = this.withBytes(lidData, (data, len) => w.tinylid_load(data, len));
-    if (!this.lid) throw new Error("Cannot load TinyLID");
+    this.lid = lidData ? this.withBytes(lidData, (data, len) => w.tinylid_load(data, len)) : 0;
+    if (lidData && !this.lid) throw new Error("Cannot load TinyLID");
     this.model = this.withBytes(vadData, (vad, vadLen) => {
-      if (w.tinylid_set_vad(this.lid, vad, vadLen) !== 0)
+      if (this.lid && w.tinylid_set_vad(this.lid, vad, vadLen) !== 0)
         throw new Error("Cannot load TinyLID VAD");
       return this.withBytes(weights, (data, len) =>
         this.checked((err, n) => w.tinyasr_load(data, len, vad, vadLen, err, n)),
@@ -121,7 +135,7 @@ export class TinyAsr {
   }
 
   free() {
-    this.wasm.tinylid_free(this.lid);
+    if (this.lid) this.wasm.tinylid_free(this.lid);
     this.wasm.tinyasr_free(this.model);
   }
 
@@ -150,7 +164,10 @@ export class TinyAsr {
     };
     const consume = (ptr: number) => {
       for (const event of events.parse(JSON.parse(this.readString(ptr)))) {
-        if (event.type === "commit") {
+        if (event.type === "replace") {
+          committed = event.words.map((word) => word.text);
+          partial = [];
+        } else if (event.type === "commit") {
           committed.push(...event.words.map((word) => word.text));
           partial = [];
         } else if (event.type === "partial") {
@@ -158,18 +175,20 @@ export class TinyAsr {
         }
       }
     };
+    const start = (ptr: number) => {
+      language = this.readString(ptr);
+      // Use greedy decoding and low-CPU streaming in the single-threaded worker.
+      session = this.checked((err, n) => w.tinyasr_session_new(this.model, ptr, 0, 1, 1, err, n));
+    };
     const detect = (data: number, length: number) => {
-      const candidates = Buffer.from(tinyAsrModel.languages.join(",") + "\0");
+      const candidates = Buffer.from(this.spec.codes.join(",") + "\0");
+      if (!this.lid) return this.withBytes(candidates, start);
       this.withBytes(candidates, (list) =>
         this.withBytes(Buffer.alloc(32), (out, size) => {
           const status = w.tinylid_detect(this.lid, data, length, list, out, size, 0);
           if (status < 0) throw new Error("TinyLID detection failed");
           if (status === 0) return;
-          language = this.readString(out);
-          // Use greedy decoding and low-CPU streaming in the single-threaded worker.
-          session = this.checked((err, n) =>
-            w.tinyasr_session_new(this.model, out, 0, 1, 1, err, n),
-          );
+          start(out);
         }),
       );
     };
@@ -188,6 +207,7 @@ export class TinyAsr {
       pending = [];
       bytes = 0;
     };
+    const needsDetection = Boolean(this.lid);
     return {
       requiredSampleRate: rate,
       async connect() {},
@@ -195,7 +215,7 @@ export class TinyAsr {
         try {
           // TinyLID needs a speech prefix. Replay it once, then stream in the chosen language.
           if (!chunk.length) return;
-          if (!session) {
+          if (!session && needsDetection) {
             pending.push(chunk);
             bytes += chunk.length;
             if (bytes < rate * 2 * 2) return;

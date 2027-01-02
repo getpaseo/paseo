@@ -1,5 +1,5 @@
 import { TinyAsr } from "./tinyasr.js";
-import { tinyAsrModel } from "./tinyasr-model.js";
+import { isTinyAsrId, type TinyAsrId } from "./tinyasr-model.js";
 import type pino from "pino";
 
 import type { StreamingTranscriptionSession } from "../../speech-provider.js";
@@ -175,7 +175,7 @@ export class LocalSpeechWorkerRuntime {
 
   private getSttEngine(
     modelsDir: string,
-    modelId: Exclude<LocalSttModelId, typeof tinyAsrModel.id>,
+    modelId: Exclude<LocalSttModelId, TinyAsrId>,
   ): LocalSttEngine {
     const key = sttEngineKey(modelsDir, modelId);
     const existing = this.sttEngines.get(key);
@@ -208,16 +208,17 @@ export class LocalSpeechWorkerRuntime {
     model: "voice" | "dictation",
   ): Promise<SherpaOnnxParakeetSTT | TinyAsr> {
     const modelId = sttModelId(config, model);
-    if (modelId === tinyAsrModel.id) {
-      const cached = this.tinyEngines.get(modelsDir);
+    if (isTinyAsrId(modelId)) {
+      const key = sttEngineKey(modelsDir, modelId);
+      const cached = this.tinyEngines.get(key);
       if (cached) return cached;
-      const load = TinyAsr.load(getLocalSpeechModelDir(modelsDir, modelId)).catch(
+      const load = TinyAsr.load(getLocalSpeechModelDir(modelsDir, modelId), modelId).catch(
         (error: unknown) => {
-          this.tinyEngines.delete(modelsDir);
+          this.tinyEngines.delete(key);
           throw error;
         },
       );
-      this.tinyEngines.set(modelsDir, load);
+      this.tinyEngines.set(key, load);
       return load;
     }
     const key = `${sttEngineKey(modelsDir, modelId)}:${model}`;
