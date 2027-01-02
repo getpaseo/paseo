@@ -1,3 +1,4 @@
+import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -578,7 +579,7 @@ const TINY_PNG = Buffer.from(
 );
 
 const HOST_UI_PLUGIN_SOURCE = `import { usePaseo } from "@getpaseo/plugin/client";
-import { Icon, Modal, ProviderIcon, useToast, Markdown } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal, Markdown, ProviderIcon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import React, { useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -613,6 +614,8 @@ function Surface({ host, theme, playAudio }) {
     catch { setAudioStatus("Audio rejected"); }
   }
   const [open, setOpen] = useState(false);
+  const [sizingOpen, setSizingOpen] = useState(false);
+  const [long, setLong] = useState(false);
   return <View>
     <View testID="plugin-provider-icon-builtin">
       <ProviderIcon provider="codex" size={18} color={theme.colors.foreground} />
@@ -628,6 +631,19 @@ function Surface({ host, theme, playAudio }) {
     </View>
     <Text>{audioStatus}</Text>
     <Markdown>{"![Before](" + SCREENSHOT_PATH + ")\\n\\n![After](" + SCREENSHOT_FILE_URL + ")"}</Markdown>
+    <Pressable accessibilityRole="button" onPress={() => setSizingOpen(true)}><Text>Open sized modal</Text></Pressable>
+    <Modal title="Sized modal" open={sizingOpen} onOpenChange={setSizingOpen}>
+      <Modal.Content scrollable={false} desktopSizing="content" contentContainerStyle={{ flexShrink: 1, minHeight: 0, padding: 0, gap: 0 }}>
+        <View style={{ flexShrink: 1, minHeight: 0 }}>
+          <ScrollView testID="sized-scroll" style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={{ padding: 16 }}>
+            <Pressable accessibilityRole="button" onPress={() => setLong(!long)}><Text>Toggle length</Text></Pressable>
+            <View style={{ height: long ? 1600 : 100 }}><Text>Question content</Text></View>
+            <TextInput testID="sized-input" multiline style={{ height: 60, resize: "vertical" }} />
+          </ScrollView>
+          <View testID="sized-actions" style={{ height: 56 }}><Text>Fixed actions</Text></View>
+        </View>
+      </Modal.Content>
+    </Modal>
     <Pressable accessibilityRole="button" onPress={() => play(AUDIO_BASE64)}><Text>Play plugin audio</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={() => play("UklGRg==")}><Text>Play invalid audio</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={() => setOpen(true)}>
@@ -1769,6 +1785,24 @@ test("plugin host UI renders provider icons, Markdown images, audio playback, an
           await expect(dialog).not.toBeVisible();
         });
 
+        await test.step("content-sized dialogs grow to the limit and keep actions visible", async () => {
+          await page.getByRole("button", { name: "Open sized modal" }).click();
+          const dialog = page.getByRole("dialog");
+          const actions = page.getByTestId("sized-actions");
+          const scroll = page.getByTestId("sized-scroll");
+          const shortHeight = (await dialog.boundingBox())!.height;
+          expect(shortHeight).toBeLessThan(500);
+          await expect(page.getByTestId("sized-input")).toHaveCSS("resize", "vertical");
+          await page.getByRole("button", { name: "Toggle length" }).click();
+          const longHeight = (await dialog.boundingBox())!.height;
+          expect(longHeight).toBeGreaterThan(shortHeight);
+          expect(longHeight).toBeLessThanOrEqual(800 * 0.85 + 1);
+          await expect(actions).toBeVisible();
+          await expectPinnedModalActions(scroll, actions);
+          await expect(page.getByTestId("sized-input")).toBeVisible();
+          await dialog.getByRole("button", { name: "Close", exact: true }).click();
+        });
+
         await test.step("compact layouts preserve host contexts inside a sheet", async () => {
           await page.setViewportSize({ width: 390, height: 844 });
           await page.getByRole("button", { name: "Open plugin modal", exact: true }).click();
@@ -1782,6 +1816,19 @@ test("plugin host UI renders provider icons, Markdown images, audio playback, an
           await expect(
             page.getByText("Plugin modal contexts ready", { exact: true }),
           ).not.toBeVisible();
+        });
+        await test.step("compact sheets keep sized modal scrolling and actions visible", async () => {
+          await page.getByRole("button", { name: "Open sized modal" }).click();
+          const title = page.getByText("Sized modal", { exact: true });
+          await expect(title).toBeInViewport();
+          await waitForSettledPosition(title);
+          const actions = page.getByTestId("sized-actions");
+          const scroll = page.getByTestId("sized-scroll");
+          await expect(actions).toBeInViewport();
+          await expectPinnedModalActions(scroll, actions);
+          await expect(page.getByTestId("sized-input")).toBeInViewport();
+          await page.getByRole("button", { name: "Close", exact: true }).last().click();
+          await expect(title).not.toBeVisible();
         });
       },
     );
@@ -1846,3 +1893,12 @@ test("retains plugin state offline and reconciles settings, changed code and rem
     });
   });
 });
+
+async function expectPinnedModalActions(scroll: Locator, actions: Locator) {
+  const before = (await actions.boundingBox())!.y;
+  await scroll.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  expect(await scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  expect((await actions.boundingBox())!.y).toBe(before);
+}
