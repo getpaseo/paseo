@@ -480,20 +480,42 @@ describe("terminal emulator runtime in a real browser", () => {
       pendingModifiers: { ctrl: false, alt: false, shift: false },
     });
 
-    // Active IME composition (isComposing / keyCode 229) stays with xterm's CompositionHelper.
+    // Active IME composition (either isComposing or keyCode 229 independently) stays on xterm's
+    // keydown path so CompositionHelper continues handling the session.
+    mac.inputs.length = 0;
+    expect(dispatchTerminalKey({ host: mac.host, key: ".", keyCode: 190, isComposing: true })).toBe(
+      false,
+    );
+    expect(mac.inputs).toEqual(["."]);
+
     mac.inputs.length = 0;
     const textarea = mac.host.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
-    let textareaSawComposingKeydown = false;
+    let textareaSawKeyCode229 = false;
     textarea.addEventListener(
       "keydown",
       () => {
-        textareaSawComposingKeydown = true;
+        textareaSawKeyCode229 = true;
       },
       { once: true },
     );
-    dispatchTerminalKey({ host: mac.host, key: ".", keyCode: 229, isComposing: true });
-    expect(textareaSawComposingKeydown).toBe(true);
+    dispatchTerminalKey({ host: mac.host, key: ".", keyCode: 229, isComposing: false });
+    expect(textareaSawKeyCode229).toBe(true);
     expect(mac.inputs).toEqual([]);
+  });
+
+  it("keeps iPad Safari reporting a Mac platform on xterm's keydown path", async () => {
+    await page.viewport(900, 600);
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+    );
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    vi.spyOn(navigator, "maxTouchPoints", "get").mockReturnValue(5);
+
+    const ipad = createTerminalHost({ width: 720, height: 360 });
+    await waitFor({ predicate: () => window.__paseoTerminal !== undefined });
+
+    expect(dispatchTerminalKey({ host: ipad.host, key: ".", keyCode: 190 })).toBe(false);
+    expect(ipad.inputs).toEqual(["."]);
   });
 
   it("updates scrollback on the mounted xterm", async () => {

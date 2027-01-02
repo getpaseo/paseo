@@ -38,6 +38,7 @@ import type {
   TerminalResizeEvent,
 } from "@/components/terminal-emulator-contract";
 import { isFindShortcut, type FindShortcutPlatform } from "@/pane-find/find-shortcut";
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { isMacUserAgent } from "@/utils/mac-user-agent";
 import { resolveTerminalFontFamily, resolveTerminalFontSize } from "./terminal-font";
 import { imageExtension, readTerminalFile, type TerminalFile } from "../file-paste";
@@ -129,13 +130,20 @@ declare global {
   }
 }
 
-const isAppleHandheld =
-  typeof navigator !== "undefined" &&
-  isAppleHandheldPlatform({
+export interface TerminalEmulatorRuntimePlatform extends FindShortcutPlatform {
+  isAppleHandheld?: boolean;
+}
+
+function detectAppleHandheldPlatform(): boolean {
+  if (typeof navigator === "undefined") {
+    return false;
+  }
+  return isAppleHandheldPlatform({
     userAgent: navigator.userAgent,
     platform: (navigator as Navigator & { platform?: string }).platform,
     maxTouchPoints: navigator.maxTouchPoints,
   });
+}
 
 const FIT_TIMEOUT_DELAYS_MS = [0, 16, 48, 120, 250, 500, 1_000, 2_000];
 const OUTPUT_OPERATION_TIMEOUT_MS = 5_000;
@@ -266,10 +274,16 @@ function applyCharacterWidths(terminal: Terminal, widths: TerminalCharacterWidth
 }
 
 export class TerminalEmulatorRuntime {
+  private readonly isAppleHandheld: boolean;
+
   constructor(
-    private readonly options: FindShortcutPlatform = { isMac: isMacUserAgent() },
+    private readonly options: TerminalEmulatorRuntimePlatform = {
+      isMac: isMacUserAgent(),
+    },
     private readonly clipboard: TerminalClipboard = browserClipboard,
-  ) {}
+  ) {
+    this.isAppleHandheld = options.isAppleHandheld ?? detectAppleHandheldPlatform();
+  }
 
   private callbacks: TerminalEmulatorRuntimeCallbacks = {};
   private pendingModifiers: PendingTerminalModifiers = {
@@ -451,7 +465,7 @@ export class TerminalEmulatorRuntime {
           metaKey: event.metaKey,
           pendingModifiers: this.pendingModifiers,
           enhancedInputActive: this.inputModeTracker.supportsModifiedEnter(),
-          isAppleHandheld,
+          isAppleHandheld: this.isAppleHandheld,
         })
       ) {
         return true;
@@ -1220,12 +1234,11 @@ export class TerminalEmulatorRuntime {
   }
 
   private shouldDeferMacImePunctuation(event: KeyboardEvent): boolean {
-    if (!this.options.isMac) {
+    if (!this.options.isMac || this.isAppleHandheld) {
       return false;
     }
     if (
-      event.isComposing ||
-      event.keyCode === 229 ||
+      isImeComposingKeyboardEvent(event) ||
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
