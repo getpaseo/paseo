@@ -1,3 +1,4 @@
+import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { createPluginReferenceApi } from "@getpaseo/plugin/client/host";
 import { router } from "expo-router";
 import { i18n } from "@/i18n/i18next";
@@ -21,6 +22,19 @@ export function getPluginClientApi(plugin: InstalledPlugin): InstallationApi {
   if (cached) return cached;
   const state = createPluginClientStateSource();
   const hosts = createPluginHosts(getHostRuntimeStore(), plugin.lifetime.signal);
+  const openProject: PluginSidebarViewProps["navigation"]["openProject"] = (ref) => {
+    const project = state.getProject(ref);
+    if (!project) throw new Error(i18n.t("sidebar.view.projectUnavailable"));
+    usePanelStore.getState().showMobileAgent();
+    router.push(
+      buildNewWorkspaceRoute({
+        serverId: ref.hostId,
+        projectId: ref.id,
+        sourceDirectory: project.rootPath,
+        displayName: project.displayName,
+      }),
+    );
+  };
   const paseo = createPluginReferenceApi({
     paseo: plugin.paseo,
     resolveHost: hosts.getPaseoClient,
@@ -47,16 +61,17 @@ export function getPluginClientApi(plugin: InstalledPlugin): InstallationApi {
           target: { kind: "terminal", terminalId: ref.id },
         });
       },
-      openProject(ref) {
-        const project = state.getProject(ref);
-        if (!project) throw new Error(i18n.t("sidebar.view.projectUnavailable"));
+      openProject,
+      openNewWorkspace(options) {
+        if (options?.project) {
+          openProject(options.project);
+          return;
+        }
         usePanelStore.getState().showMobileAgent();
         router.push(
           buildNewWorkspaceRoute({
-            serverId: ref.hostId,
-            projectId: ref.id,
-            sourceDirectory: project.rootPath,
-            displayName: project.displayName,
+            serverId: options?.hostId,
+            noProject: options?.project === null,
           }),
         );
       },

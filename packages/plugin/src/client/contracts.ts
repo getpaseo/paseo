@@ -145,6 +145,13 @@ export interface PluginSidebarItemContribution<Text extends PluginText = string>
   Component: ComponentType<PluginSidebarItemProps>;
 }
 
+export interface PluginOpenNewWorkspaceOptions {
+  /** Target host ID. Ignored when `project` is provided (uses `project.hostId`). */
+  hostId?: string;
+  /** Project to preselect, or `null` to explicitly start with "No project". */
+  project?: ProjectRef | null;
+}
+
 export interface PluginSidebarViewProps extends Pick<PluginHostProps, "theme" | "layout"> {
   active: { workspace: WorkspaceRef | null; agent: AgentRef | null };
   navigation: {
@@ -152,6 +159,7 @@ export interface PluginSidebarViewProps extends Pick<PluginHostProps, "theme" | 
     openAgent(ref: AgentRef): void;
     openTerminal(ref: TerminalRef): void;
     openProject(ref: ProjectRef): void;
+    openNewWorkspace(options?: PluginOpenNewWorkspaceOptions): void;
   };
   dismiss(): void;
 }

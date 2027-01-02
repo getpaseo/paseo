@@ -1,6 +1,7 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { router } from "expo-router";
 import React, { act, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Text, View } from "react-native";
@@ -14,6 +15,7 @@ import {
   type HostRuntimeController,
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
 import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
@@ -382,5 +384,131 @@ describe("SidebarViewSlot bottom inset", () => {
     expect(desktopFooterRect.bottom).toBeCloseTo(desktopSlotRect.bottom, 0.5);
 
     await defaultSidebarViewSelectionStore.setSelection("default");
+  });
+});
+
+describe("SidebarViewSlot navigation.openNewWorkspace", () => {
+  it("routes default, host-targeted, no-project, and project-targeted flows and dismisses", async () => {
+    seedConfiguredHosts([HOST_ID]);
+    const client = createFakeClient();
+    setHostRuntimeSnapshot(HOST_ID, { client, connectionStatus: "online" });
+    useSessionStore.getState().setProjects(HOST_ID, [
+      {
+        projectId: "proj-1",
+        projectDisplayName: "Paseo",
+        projectCustomName: null,
+        projectRootPath: "/repo/paseo",
+        projectKind: "git",
+      },
+    ]);
+    pluginExecutionApprovals.setDecision(HOST_ID, PLUGIN_ID, "approved");
+
+    const ref = (id: string) => ({
+      kind: "project",
+      hostId: HOST_ID,
+      id,
+      key: JSON.stringify([HOST_ID, id]),
+    });
+    const cases: Array<{ id: string; args?: unknown; expectedRoute: string | null }> = [
+      { id: "default", expectedRoute: "/new" },
+      { id: "host", args: { hostId: HOST_ID }, expectedRoute: `/new?serverId=${HOST_ID}` },
+      {
+        id: "no-project",
+        args: { hostId: HOST_ID, project: null },
+        expectedRoute: `/new?serverId=${HOST_ID}&noProject=1`,
+      },
+      {
+        id: "project",
+        args: { project: ref("proj-1") },
+        expectedRoute: `/new?serverId=${HOST_ID}&dir=%2Frepo%2Fpaseo&name=Paseo&projectId=proj-1`,
+      },
+      { id: "missing", args: { project: ref("missing") }, expectedRoute: null },
+    ];
+
+    pluginRegistry.installCatalog(
+      HOST_ID,
+      [
+        catalogFixture({
+          id: PLUGIN_ID,
+          requirements: { paseo: ">=0.8.0" },
+          clientBundle: `(function(require) {
+            const React = require("react");
+            const { Pressable, View } = require("react-native");
+            const cases = ${JSON.stringify(cases)};
+            return { default: function(client) {
+              client.addSidebarView({
+                id: "nav-test",
+                title: "Nav Test",
+                Component: function NavView({ navigation }) {
+                  return React.createElement(
+                    View,
+                    null,
+                    cases.map((c) =>
+                      React.createElement(Pressable, {
+                        key: c.id,
+                        testID: "open-" + c.id,
+                        onPress: () =>
+                          c.args === undefined
+                            ? navigation.openNewWorkspace()
+                            : navigation.openNewWorkspace(c.args),
+                      }),
+                    ),
+                  );
+                },
+              });
+              return function() {};
+            }};
+          })`,
+        }),
+      ],
+      { client, audio: { play: async () => 0 } },
+    );
+    pluginRegistry.setCatalogStatus(HOST_ID, "ready");
+    await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/nav-test`);
+
+    const pushSpy = vi.spyOn(router, "push").mockImplementation(() => {});
+    const dismissSpy = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root?.render(
+          <QueryClientProvider client={queryClient}>
+            <CoreRegistriesProvider>
+              <ToastProvider>
+                <SidebarViewSlot dismiss={dismissSpy}>
+                  <DefaultSidebar />
+                </SidebarViewSlot>
+              </ToastProvider>
+            </CoreRegistriesProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await expect
+        .poll(() => container?.querySelector('[data-testid="open-default"]'))
+        .not.toBeNull();
+
+      for (const { id, expectedRoute } of cases) {
+        pushSpy.mockClear();
+        dismissSpy.mockClear();
+        await act(async () => {
+          container?.querySelector<HTMLElement>(`[data-testid="open-${id}"]`)?.click();
+        });
+        if (expectedRoute) {
+          expect(pushSpy).toHaveBeenCalledWith(expectedRoute);
+          expect(dismissSpy).toHaveBeenCalledTimes(1);
+        } else {
+          expect(pushSpy).not.toHaveBeenCalled();
+          expect(dismissSpy).not.toHaveBeenCalled();
+        }
+      }
+    } finally {
+      pushSpy.mockRestore();
+      useSessionStore.getState().setProjects(HOST_ID, []);
+      await defaultSidebarViewSelectionStore.setSelection("default");
+    }
   });
 });

@@ -2278,6 +2278,30 @@ describe("plugin agent snapshot SDK boundary", () => {
 });
 
 describe("project icon SDK boundary", () => {
+  it("exposes openNewWorkspace on sidebar view navigation with optional hostId and project", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginOpenNewWorkspaceOptions,
+        PluginSidebarViewProps,
+        ProjectRef,
+      } from "@getpaseo/plugin/client";
+
+      function check(navigation: PluginSidebarViewProps["navigation"], project: ProjectRef) {
+        const opts: PluginOpenNewWorkspaceOptions = { hostId: "host-a", project: null };
+        navigation.openNewWorkspace();
+        navigation.openNewWorkspace({});
+        navigation.openNewWorkspace({ hostId: "host-a" });
+        navigation.openNewWorkspace(opts);
+        navigation.openNewWorkspace({ project });
+        // @ts-expect-error project must be a ProjectRef or null
+        navigation.openNewWorkspace({ project: "proj-1" });
+      }
+      void check;
+    `),
+    ).toEqual([]);
+  });
+
   it("exposes ProjectIcon and ProjectIconProps from client UI", () => {
     expect(
       typeErrors(`
