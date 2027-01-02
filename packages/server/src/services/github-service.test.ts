@@ -2836,7 +2836,6 @@ describe("ForgeService", () => {
   });
 
   it("recovers healthy aliases from a partially failed batch response", async () => {
-    let now = 0;
     const partialBody = batchPollStatusJson({
       t0: batchPollRepositoryJson([
         batchPollPrNodeJson({
@@ -2848,70 +2847,53 @@ describe("ForgeService", () => {
       ]),
       t1: null,
     });
-    const runner = createScriptedRunner([
-      {
-        error: Object.assign(new Error("gh exited 1"), {
-          code: 1,
-          stdout: partialBody,
-          stderr: "GraphQL: Could not resolve to a Repository",
+    const fixture = createWorkspacePollBatchFixture({
+      steps: [
+        {
+          error: Object.assign(new Error("gh exited 1"), {
+            code: 1,
+            stdout: partialBody,
+            stderr: "GraphQL: Could not resolve to a Repository",
+          }),
+        },
+        batchPollStatusJson({
+          t0: batchPollChecksAliasJson([
+            { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+          ]),
         }),
-      },
-      batchPollStatusJson({
-        t0: batchPollChecksAliasJson([
-          { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
-        ]),
-      }),
-      {
-        error: new GitHubCommandError({
-          args: ["pr", "view", "--json", CURRENT_PR_STATUS_FIELDS],
+        {
+          error: new GitHubCommandError({
+            args: ["pr", "view", "--json", CURRENT_PR_STATUS_FIELDS],
+            cwd: "/ws-b",
+            exitCode: 1,
+            stderr: "GraphQL: Could not resolve to a Repository with the name 'acme/missing'.",
+          }),
+        },
+      ],
+      slugs: { "/ws-a": "acme/widgets", "/ws-b": "acme/missing" },
+      targets: [
+        { cwd: "/ws-a", headRef: "feat-a", headSha: "oid-a" },
+        { cwd: "/ws-b", headRef: "feat-b" },
+      ],
+    });
+    try {
+      await fixture.runBatch();
+
+      expect(fixture.runner.calls).toHaveLength(3);
+      expect(fixture.runner.calls[2]).toEqual(
+        expect.objectContaining({
           cwd: "/ws-b",
-          exitCode: 1,
-          stderr: "GraphQL: Could not resolve to a Repository with the name 'acme/missing'.",
+          args: expect.arrayContaining(["pr", "view"]),
         }),
-      },
-    ]);
-    const slugs: Record<string, string> = { "/ws-a": "acme/widgets", "/ws-b": "acme/missing" };
-    const service = createGitHubService({
-      ttlMs: 0,
-      runner: runner.runner,
-      resolveGhPath: async () => "/usr/bin/gh",
-      resolveRepoHost: async () => null,
-      resolveRepoSlug: async (cwd) => slugs[cwd] ?? null,
-      now: () => now,
-    });
-    const statuses: Array<CurrentPullRequestStatus | null> = [];
-    const errors: unknown[] = [];
-
-    const subscriptionA = service.retainCurrentPullRequestStatusPoll?.({
-      cwd: "/ws-a",
-      headRef: "feat-a",
-      headSha: "oid-a",
-      onStatus: (status) => statuses.push(status),
-    });
-    const subscriptionB = service.retainCurrentPullRequestStatusPoll?.({
-      cwd: "/ws-b",
-      headRef: "feat-b",
-      onError: (error) => errors.push(error),
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    await flushMicrotasks();
-
-    expect(runner.calls).toHaveLength(3);
-    expect(runner.calls[2]).toEqual(
-      expect.objectContaining({
-        cwd: "/ws-b",
-        args: expect.arrayContaining(["pr", "view"]),
-      }),
-    );
-    expect(statuses).toEqual([
-      expect.objectContaining({ number: 41, state: "merged", checksStatus: "success" }),
-    ]);
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toBeInstanceOf(GitHubCommandError);
-
-    subscriptionA?.unsubscribe();
-    subscriptionB?.unsubscribe();
-    service.dispose?.();
+      );
+      expect(fixture.results[0]?.statuses).toEqual([
+        expect.objectContaining({ number: 41, state: "merged", checksStatus: "success" }),
+      ]);
+      expect(fixture.results[1]?.errors).toHaveLength(1);
+      expect(fixture.results[1]?.errors[0]).toBeInstanceOf(GitHubCommandError);
+    } finally {
+      fixture.dispose();
+    }
   });
 
   it("fetches PR reviews and issue comments with one GraphQL call sorted chronologically", async () => {

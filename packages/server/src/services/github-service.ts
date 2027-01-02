@@ -958,51 +958,17 @@ function extractGraphqlBatchAliases(body: unknown): Record<string, unknown> | nu
   return data as Record<string, unknown>;
 }
 
-function parseGraphqlBatchAliases(stdout: string): Record<string, unknown> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout || "{}");
-  } catch {
-    return {};
-  }
-  return extractGraphqlBatchAliases(parsed) ?? {};
+interface ParsedGraphqlPollBody {
+  aliases: Record<string, unknown>;
+  errors: GraphqlBatchErrors;
+  rateLimit: z.infer<typeof GitHubGraphqlRateLimitSchema> | null;
 }
 
-// gh exits non-zero when any aliased sub-query errors but still prints the
-// response body, so the healthy aliases in a batch are recoverable.
-function extractGraphqlBatchAliasesFromError(error: unknown): Record<string, unknown> | null {
-  if (!(error instanceof GitHubCommandError) || !error.stdout) {
-    return null;
-  }
-  try {
-    return extractGraphqlBatchAliases(JSON.parse(error.stdout));
-  } catch {
-    return null;
-  }
-}
-
-function shouldRetryMissingBatchRepository(input: {
-  aliasValue: unknown;
-  entryCwd: string;
-  batchCwd: string;
-  allowMissingRepoFallback: boolean;
-}): boolean {
-  return (
-    input.aliasValue === null && input.allowMissingRepoFallback && input.entryCwd !== input.batchCwd
-  );
-}
-
-function classifyGraphqlBatchErrors(stdout: string): GraphqlBatchErrors {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout || "{}");
-  } catch {
+function classifyGraphqlBatchErrors(body: unknown): GraphqlBatchErrors {
+  if (!body || typeof body !== "object") {
     return { hasGlobalError: true, aliasErrors: new Set() };
   }
-  if (!parsed || typeof parsed !== "object") {
-    return { hasGlobalError: true, aliasErrors: new Set() };
-  }
-  const rawErrors = (parsed as Record<string, unknown>).errors;
+  const rawErrors = (body as Record<string, unknown>).errors;
   if (rawErrors === undefined) {
     return { hasGlobalError: false, aliasErrors: new Set() };
   }
@@ -1023,16 +989,60 @@ function classifyGraphqlBatchErrors(stdout: string): GraphqlBatchErrors {
   return { hasGlobalError, aliasErrors };
 }
 
-function parseGraphqlBatchRateLimit(
-  stdout: string,
-): z.infer<typeof GitHubGraphqlRateLimitSchema> | null {
+function buildParsedGraphqlPollBody(
+  body: unknown,
+  aliases: Record<string, unknown>,
+): ParsedGraphqlPollBody {
+  const rateLimit = GitHubGraphqlRateLimitSchema.safeParse(aliases.rateLimit);
+  return {
+    aliases,
+    errors: classifyGraphqlBatchErrors(body),
+    rateLimit: rateLimit.success ? rateLimit.data : null,
+  };
+}
+
+function parseGraphqlPollBody(stdout: string): ParsedGraphqlPollBody {
+  let parsed: unknown;
   try {
-    const aliases = extractGraphqlBatchAliases(JSON.parse(stdout));
-    const parsed = GitHubGraphqlRateLimitSchema.safeParse(aliases?.rateLimit);
-    return parsed.success ? parsed.data : null;
+    parsed = JSON.parse(stdout || "{}");
+  } catch {
+    return {
+      aliases: {},
+      errors: { hasGlobalError: true, aliasErrors: new Set() },
+      rateLimit: null,
+    };
+  }
+  return buildParsedGraphqlPollBody(parsed, extractGraphqlBatchAliases(parsed) ?? {});
+}
+
+// gh exits non-zero when any aliased sub-query errors but still prints the
+// response body, so the healthy aliases in a batch are recoverable.
+function extractGraphqlPollBodyFromError(error: unknown): ParsedGraphqlPollBody | null {
+  if (!(error instanceof GitHubCommandError) || !error.stdout) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(error.stdout);
   } catch {
     return null;
   }
+  const aliases = extractGraphqlBatchAliases(parsed);
+  if (!aliases) {
+    return null;
+  }
+  return buildParsedGraphqlPollBody(parsed, aliases);
+}
+
+function shouldRetryMissingBatchRepository(input: {
+  aliasValue: unknown;
+  entryCwd: string;
+  batchCwd: string;
+  allowMissingRepoFallback: boolean;
+}): boolean {
+  return (
+    input.aliasValue === null && input.allowMissingRepoFallback && input.entryCwd !== input.batchCwd
+  );
 }
 
 interface CacheEntry {
@@ -2279,25 +2289,20 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     readReset: () => Promise<string>,
   ) {
     return queueHostPoll(host, async () => {
-      let stdout: string;
-      let aliases: Record<string, unknown>;
+      let body: ParsedGraphqlPollBody;
       try {
-        stdout = await query();
-        aliases = parseGraphqlBatchAliases(stdout);
+        body = parseGraphqlPollBody(await query());
       } catch (error) {
         if (isGitHubRateLimitError(error)) {
           await pauseGitHubPollAfterLimitError(host, readReset);
           throw error;
         }
-        const partial = extractGraphqlBatchAliasesFromError(error);
+        const partial = extractGraphqlPollBodyFromError(error);
         if (!partial) throw error;
-        stdout = error instanceof GitHubCommandError ? (error.stdout ?? "") : "";
-        aliases = partial;
+        body = partial;
       }
-      const errors = classifyGraphqlBatchErrors(stdout);
-      const rateLimit = parseGraphqlBatchRateLimit(stdout);
-      const paused = rateLimit ? pauseGitHubPollsAtReserve(host, rateLimit) : false;
-      return { cwd, aliases, errors, rateLimit, paused };
+      const paused = body.rateLimit ? pauseGitHubPollsAtReserve(host, body.rateLimit) : false;
+      return { cwd, ...body, paused };
     });
   }
 
@@ -2642,6 +2647,13 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     });
   }
 
+  function isCacheEntryNewerThanPollCycle(
+    entry: CacheEntry | undefined,
+    startedAt: number,
+  ): entry is CacheEntry {
+    return entry !== undefined && entry.expiresAt - ttlMs > startedAt;
+  }
+
   function finalizeBatchPollTarget(input: {
     entry: GitHubBatchPollEntry;
     node: BatchPollPrNode | null;
@@ -2680,7 +2692,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     // its checks query returning. Its cache write is newer than this cycle, so
     // converge on it instead of overwriting fresher data with the batch's.
     const existing = cache.get(cacheKey);
-    if (existing && existing.expiresAt - ttlMs > input.startedAt) {
+    if (isCacheEntryNewerThanPollCycle(existing, input.startedAt)) {
       updatePollTargetAfterSuccess({
         ...entry.target,
         status: existing.value as CurrentPullRequestStatus | null,
@@ -2708,8 +2720,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         // (30s). Drop a pre-cycle cache entry so due per-target polls and batch
         // fallbacks actually re-read from this checkout instead of replaying
         // stale status, while preserving any fresher direct read started later.
-        const cachedEntry = cache.get(cacheKey);
-        if (cachedEntry && cachedEntry.expiresAt - ttlMs <= startedAt) {
+        if (!isCacheEntryNewerThanPollCycle(cache.get(cacheKey), startedAt)) {
           cache.delete(cacheKey);
         }
         try {
