@@ -104,6 +104,23 @@ describe("resolveArchiveSubagentDialog", () => {
     });
   });
 
+  it("uses running copy for an idle subagent waiting on other agents", () => {
+    expect(
+      resolveArchiveSubagentDialog({
+        title: "Review branch",
+        status: "idle",
+        waitingOn: 2,
+      }),
+    ).toEqual({
+      title: "Archive running subagent?",
+      message:
+        "Review branch is still running. Archiving it will stop the subagent and remove it from the track.",
+      confirmLabel: "Archive",
+      cancelLabel: "Cancel",
+      destructive: true,
+    });
+  });
+
   it("falls back to this subagent when the title is not displayable", () => {
     expect(
       resolveArchiveSubagentDialog({
@@ -180,6 +197,137 @@ describe("requestArchiveSubagent", () => {
       resolveArchiveSubagentDialog({ title: undefined, status: undefined }),
     ]);
     expect(env.recordedArchives).toEqual([]);
+  });
+
+  it("re-asks with running copy when the subagent starts running during the first dialog", async () => {
+    const env = createFakeEnv({
+      confirmResult: true,
+      initialSubagents: [
+        {
+          id: "child-agent",
+          snapshot: { title: "Review branch", status: "idle" },
+        },
+      ],
+    });
+    const events: string[] = [];
+    let confirmCalls = 0;
+    env.deps.confirm = async (dialog) => {
+      confirmCalls++;
+      env.recordedConfirmInputs.push(dialog);
+      events.push(`confirm:${confirmCalls}`);
+      if (confirmCalls === 1) {
+        env.setSubagent("child-agent", { title: "Review branch", status: "running" });
+      }
+      return true;
+    };
+    env.deps.archiveAgent = async (input) => {
+      events.push("archive");
+      env.recordedArchives.push(input);
+    };
+
+    await requestArchiveSubagent({ serverId: "server-1", subagentId: "child-agent" }, env.deps);
+
+    expect(env.recordedConfirmInputs).toEqual([
+      resolveArchiveSubagentDialog({ title: "Review branch", status: "idle" }),
+      resolveArchiveSubagentDialog({ title: "Review branch", status: "running" }),
+    ]);
+    expect(events).toEqual(["confirm:1", "confirm:2", "archive"]);
+    expect(env.recordedArchives).toEqual([{ serverId: "server-1", agentId: "child-agent" }]);
+  });
+
+  it("does not archive when the user cancels the second dialog after background work starts", async () => {
+    const env = createFakeEnv({
+      confirmResult: true,
+      initialSubagents: [
+        {
+          id: "child-agent",
+          snapshot: { title: "Review branch", status: "idle" },
+        },
+      ],
+    });
+    let confirmCalls = 0;
+    env.deps.confirm = async (dialog) => {
+      confirmCalls++;
+      env.recordedConfirmInputs.push(dialog);
+      if (confirmCalls === 1) {
+        env.setSubagent("child-agent", {
+          title: "Review branch",
+          status: "idle",
+          backgroundWork: { count: 1, runningCount: 0 },
+        });
+        return true;
+      }
+      return false;
+    };
+
+    await requestArchiveSubagent({ serverId: "server-1", subagentId: "child-agent" }, env.deps);
+
+    expect(env.recordedConfirmInputs).toHaveLength(2);
+    expect(env.recordedConfirmInputs[1]).toMatchObject({
+      message: expect.stringContaining("will stop its background work"),
+    });
+    expect(env.recordedArchives).toEqual([]);
+  });
+
+  it("re-asks when waitingOn appears during the first dialog", async () => {
+    const env = createFakeEnv({
+      confirmResult: true,
+      initialSubagents: [
+        {
+          id: "child-agent",
+          snapshot: { title: "Review branch", status: "idle", waitingOn: 0 },
+        },
+      ],
+    });
+    let confirmCalls = 0;
+    env.deps.confirm = async (dialog) => {
+      confirmCalls++;
+      env.recordedConfirmInputs.push(dialog);
+      if (confirmCalls === 1) {
+        env.setSubagent("child-agent", { title: "Review branch", status: "idle", waitingOn: 1 });
+      }
+      return true;
+    };
+
+    await requestArchiveSubagent({ serverId: "server-1", subagentId: "child-agent" }, env.deps);
+
+    expect(env.recordedConfirmInputs).toEqual([
+      resolveArchiveSubagentDialog({ title: "Review branch", status: "idle", waitingOn: 0 }),
+      resolveArchiveSubagentDialog({ title: "Review branch", status: "idle", waitingOn: 1 }),
+    ]);
+    expect(env.recordedArchives).toEqual([{ serverId: "server-1", agentId: "child-agent" }]);
+  });
+
+  it("does not re-ask when background work starts while the subagent is already running", async () => {
+    const env = createFakeEnv({
+      confirmResult: true,
+      initialSubagents: [
+        {
+          id: "child-agent",
+          snapshot: { title: "Review branch", status: "running" },
+        },
+      ],
+    });
+    let confirmCalls = 0;
+    env.deps.confirm = async (dialog) => {
+      confirmCalls++;
+      env.recordedConfirmInputs.push(dialog);
+      if (confirmCalls === 1) {
+        env.setSubagent("child-agent", {
+          title: "Review branch",
+          status: "running",
+          backgroundWork: { count: 2 },
+        });
+      }
+      return true;
+    };
+
+    await requestArchiveSubagent({ serverId: "server-1", subagentId: "child-agent" }, env.deps);
+
+    expect(env.recordedConfirmInputs).toEqual([
+      resolveArchiveSubagentDialog({ title: "Review branch", status: "running" }),
+    ]);
+    expect(env.recordedArchives).toEqual([{ serverId: "server-1", agentId: "child-agent" }]);
   });
 
   it("reports archive errors after the user confirms", async () => {
