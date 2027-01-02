@@ -483,7 +483,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     patchTelemetry({ ...INITIAL_TELEMETRY });
   }
 
-  function reconcileCue(): void {
+  function reconcileCue(firstDelayMs = THINKING_TONE_MIN_SILENCE_MS): void {
     if (!canPlayCue()) {
       stopCue();
       return;
@@ -518,7 +518,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         });
     };
 
-    cue.timeout = setTimeout(playNext, THINKING_TONE_MIN_SILENCE_MS);
+    cue.timeout = setTimeout(playNext, firstDelayMs);
   }
 
   const uploader: ContinuousVoiceUploader = {
@@ -958,6 +958,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         return;
       }
 
+      const speechEnded = state.serverSpeechDetected && !isSpeaking;
       state.serverSpeechDetected = isSpeaking;
       state.serverSpeechStartedAt = isSpeaking ? (state.serverSpeechStartedAt ?? Date.now()) : null;
       if (isSpeaking) {
@@ -976,6 +977,12 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         isSpeaking,
       }));
       reconcileSegmentDurationTimer();
+      // The user has just stopped talking: say "heard you" now, not after transcription and another silence.
+      if (speechEnded && playback.groups.size === 0) {
+        patchSnapshot((prev) => ({ ...prev, phase: "waiting" }));
+        reconcileCue(0);
+        return;
+      }
       reconcileCue();
     },
 
