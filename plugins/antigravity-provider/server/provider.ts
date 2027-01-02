@@ -79,11 +79,18 @@ const antigravity: AcpTransformer = {
     };
   },
   async configure(change, { apply, catalog }) {
+    const current = catalog();
+    if (
+      (change.target === "model" && change.value === current.defaultModel) ||
+      (change.target === "thinking" && change.value === current.defaultThinkingOption)
+    ) {
+      return "handled";
+    }
     // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
     if (change.target === "model" && change.value) {
       const legacyModel = /^(.*)-(xhigh|high|medium|low|minimal)$/.exec(change.value);
       if (legacyModel) {
-        const { models } = catalog();
+        const { models } = current;
         const [, model, effort] = legacyModel;
         if (
           !models.some((option) => option.id === change.value) &&
