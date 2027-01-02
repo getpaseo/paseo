@@ -220,5 +220,18 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     ) => ipcRenderer.invoke("paseo:browser:capture-element", browserId, rect),
     copyElement: (payload: { text?: string; imageDataUrl?: string }) =>
       ipcRenderer.invoke("paseo:browser:copy-element", payload),
+    listDownloads: () => ipcRenderer.invoke("paseo:browser-download:list"),
+    getDownloadSettings: () => ipcRenderer.invoke("paseo:browser-download:get-settings"),
+    setDownloadSettings: (input: { folderPath: string | null; askWhere: boolean }) =>
+      ipcRenderer.invoke("paseo:browser-download:set-settings", input),
+    pickDownloadFolder: () => ipcRenderer.invoke("paseo:browser-download:pick-folder"),
+    actOnDownload: (input: { id: string; action: string }) =>
+      ipcRenderer.invoke("paseo:browser-download:act", input),
+    replyBasicAuthChallenge: (input: {
+      challengeId: string;
+      username?: string;
+      password?: string;
+      cancelled?: boolean;
+    }) => ipcRenderer.invoke("paseo:browser-auth:reply", input) as Promise<boolean>,
   },
 });

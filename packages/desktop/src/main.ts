@@ -11,13 +11,14 @@ import { createBrowserProfileCatalog } from "./features/browser-profile-catalog.
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import {
   app,
   autoUpdater as electronAutoUpdater,
   BrowserWindow,
   ClipboardItem,
   clipboard,
+  dialog,
   Menu,
   ipcMain,
   nativeImage,
@@ -98,6 +99,18 @@ import {
   installBrowserWebviewSessionPermissions,
   resolveAppTrustedOrigin,
 } from "./features/session-permissions.js";
+import {
+  BrowserBasicAuthHandler,
+  installBrowserBasicAuthOnWebContents,
+} from "./features/browser-basic-auth.js";
+import {
+  BrowserDownloadManager,
+  createFileBrowserDownloadSettingsStore,
+  installBrowserDownloads,
+  readBrowserDownloadActionInput,
+  readBrowserDownloadSettingsInput,
+} from "./features/browser-downloads.js";
+import type { BrowserDownloadEventPayload } from "./features/browser-downloads.js";
 import {
   applyProxiedWebContentsPolicy,
   createElectronBrowserProxyController,
@@ -719,6 +732,173 @@ ipcMain.handle("paseo:browser:copy-element", (_event, payload: unknown) =>
   browserCapture.copy(payload),
 );
 
+// --- Browser downloads + Basic Auth (per-partition session handlers) ---
+
+// Partition string per Electron session, captured in will-attach-webview so
+// did-attach can bind the guest's login handler to its partition.
+const browserPartitionBySession = new WeakMap<object, string>();
+
+function sendToBrowserHostWindow(
+  browserId: string | null,
+  channel: string,
+  payload: unknown,
+): boolean {
+  if (!browserId) {
+    // Never broadcast download names/paths to every window: without an
+    // owning browser the event is dropped (panes recover state from the
+    // list snapshot on mount).
+    return false;
+  }
+  const guest = webContents
+    .getAllWebContents()
+    .find(
+      (contents) =>
+        !contents.isDestroyed() && getPaseoBrowserIdForWebContents(contents) === browserId,
+    );
+  const host = (guest as Electron.WebContents | undefined)?.hostWebContents;
+  if (host && !host.isDestroyed()) {
+    host.send(channel, payload);
+    return true;
+  }
+  return false;
+}
+
+function sendBrowserDownloadEvent(
+  payload: BrowserDownloadEventPayload,
+  hostWebContentsId?: number | null,
+): void {
+  // Prefer the host captured from the guest at will-download time; fall
+  // back to the registry lookup by browserId. Never broadcast.
+  const host = hostWebContentsId ? webContents.fromId(hostWebContentsId) : null;
+  if (host && !host.isDestroyed()) {
+    host.send("paseo:event:browser-download-state", payload);
+    return;
+  }
+  sendToBrowserHostWindow(payload.browserId, "paseo:event:browser-download-state", payload);
+}
+
+const browserDownloads = new BrowserDownloadManager({
+  getDefaultDownloadsDir: () => app.getPath("downloads"),
+  settingsStore: createFileBrowserDownloadSettingsStore(app.getPath("userData")),
+  resolveBrowserId: (contents) => getPaseoBrowserIdForWebContents(contents),
+  resolveWindow: (contents) => {
+    const host = contents.hostWebContents;
+    return (
+      (host ? BrowserWindow.fromWebContents(host) : null) ?? BrowserWindow.fromWebContents(contents)
+    );
+  },
+  showSaveDialogSync: ({ window, defaultPath }) =>
+    window
+      ? dialog.showSaveDialogSync(window, { defaultPath })
+      : dialog.showSaveDialogSync({ defaultPath }),
+  resolveHostWebContentsId: (contents) => contents.hostWebContents?.id ?? null,
+  emit: sendBrowserDownloadEvent,
+  shell: {
+    openPath: (target) => shell.openPath(target),
+    showItemInFolder: (target) => shell.showItemInFolder(target),
+  },
+});
+void browserDownloads.loadSettings();
+
+const browserBasicAuth = new BrowserBasicAuthHandler({
+  resolveBinding: (contents) => {
+    if (contents.id <= 0) {
+      return null;
+    }
+    const guest = webContents.fromId(contents.id);
+    if (!guest || guest.isDestroyed()) {
+      return null;
+    }
+    const browserId = getPaseoBrowserIdForWebContents(guest);
+    const registration = getPaseoBrowserWebviewRegistry().getRegistrationForWebContents(
+      contents.id,
+    );
+    if (browserId && registration) {
+      return { browserId, hostWebContentsId: registration.hostWebContentsId };
+    }
+    return null;
+  },
+  pushChallenge: (hostWebContentsId, payload) => {
+    const host = webContents.fromId(hostWebContentsId);
+    if (!host || host.isDestroyed()) {
+      return false;
+    }
+    host.send("paseo:event:browser-auth-challenge", payload);
+    return true;
+  },
+  notifyOutcome: (hostWebContentsId, payload) => {
+    const host = webContents.fromId(hostWebContentsId);
+    if (host && !host.isDestroyed()) {
+      host.send("paseo:event:browser-auth-outcome", payload);
+    }
+  },
+});
+
+ipcMain.handle("paseo:browser-download:list", () => browserDownloads.listDownloads());
+
+ipcMain.handle("paseo:browser-download:get-settings", () => ({
+  ...browserDownloads.getSettings(),
+  defaultFolderPath: app.getPath("downloads"),
+}));
+
+ipcMain.handle("paseo:browser-download:set-settings", async (_event, rawInput: unknown) => {
+  const input = readBrowserDownloadSettingsInput(rawInput);
+  if (!input) {
+    return { ok: false, code: "invalid" };
+  }
+  const ok = await browserDownloads.setSettings(input);
+  return { ok, code: ok ? "saved" : "io" };
+});
+
+ipcMain.handle("paseo:browser-download:pick-folder", async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const current = browserDownloads.getSettings().folderPath ?? app.getPath("downloads");
+  const result = win
+    ? await dialog.showOpenDialog(win, {
+        properties: ["openDirectory", "createDirectory"],
+        defaultPath: current,
+      })
+    : await dialog.showOpenDialog({
+        properties: ["openDirectory", "createDirectory"],
+        defaultPath: current,
+      });
+  if (result.canceled || result.filePaths.length === 0) {
+    return { ok: false, code: "cancelled", folderPath: null };
+  }
+  const folderPath = result.filePaths[0] ?? null;
+  if (!folderPath) {
+    return { ok: false, code: "cancelled", folderPath: null };
+  }
+  try {
+    if (!statSync(folderPath).isDirectory()) {
+      return { ok: false, code: "invalid_folder", folderPath: null };
+    }
+  } catch {
+    return { ok: false, code: "invalid_folder", folderPath: null };
+  }
+  const ok = await browserDownloads.setSettings({
+    folderPath,
+    askWhere: browserDownloads.getSettings().askWhere,
+  });
+  return { ok, code: ok ? "saved" : "io", folderPath: ok ? folderPath : null };
+});
+
+ipcMain.handle("paseo:browser-download:act", async (_event, rawInput: unknown) => {
+  const input = readBrowserDownloadActionInput(rawInput);
+  if (!input) {
+    return { ok: false, code: "invalid" };
+  }
+  // Open/show resolve the path from the manager registry in main; the
+  // renderer-supplied id can never steer shell to an arbitrary path.
+  return browserDownloads.act(input);
+});
+
+ipcMain.handle("paseo:browser-auth:reply", (event, rawInput: unknown) => {
+  // Sender binding is enforced inside the handler by host webContents id;
+  // unknown/stale challenges are dropped, never applied to another tab.
+  return browserBasicAuth.reply(rawInput, event.sender.id);
+});
+
 protocol.registerSchemesAsPrivileged([APP_PRIVILEGED_SCHEME]);
 
 // ---------------------------------------------------------------------------
@@ -1004,7 +1184,12 @@ async function createWindow(
       return;
     }
     if (params.partition) {
-      installBrowserWebviewSessionPermissions(session.fromPartition(params.partition));
+      const partitionSession = session.fromPartition(params.partition);
+      browserPartitionBySession.set(partitionSession, params.partition);
+      installBrowserWebviewSessionPermissions(partitionSession);
+      installBrowserDownloads(partitionSession, params.partition, browserDownloads);
+      // Electron 44: Session has no `login` event. Basic Auth is bound per
+      // guest WebContents in did-attach-webview below.
     }
     webPreferences.nodeIntegration = false;
     // The sandboxed keyboard preload must run in every frame so focused iframes keep
@@ -1023,6 +1208,10 @@ async function createWindow(
     webPreferences.preload = getBrowserKeyboardPreloadPath();
   });
   mainWindow.webContents.on("did-attach-webview", (_event, contents) => {
+    const guestPartition = browserPartitionBySession.get(contents.session);
+    if (guestPartition) {
+      installBrowserBasicAuthOnWebContents(contents as never, browserBasicAuth, guestPartition);
+    }
     applyProxiedWebContentsPolicy(contents, browserProxy.manager);
     preparePaseoBrowserWebContents(contents);
     contents.once("destroyed", () => {

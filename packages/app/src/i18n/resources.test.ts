@@ -429,6 +429,8 @@ describe("translation resources", () => {
         "settings.voice.providers.openai",
         "sidebar.help.appName",
         "sidebar.help.discord",
+        "workspace.browser.auth.originRealm",
+        "workspace.browser.downloads.progress",
         "workspaceSwitcher.hints.cycleKey",
       ].sort(),
     );
