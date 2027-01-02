@@ -147,6 +147,10 @@ function resolvePluginStatus(input: {
   return input.running ? "running" : "failed";
 }
 
+function isSourceEnabledRequired(source: PluginSource | undefined): boolean {
+  return source !== undefined && source.enabled !== false && source.required === true;
+}
+
 const USAGE_DISCOVERY_TTL_MS = 60_000;
 
 export class PluginService {
@@ -471,7 +475,7 @@ export class PluginService {
     this.started = true;
     const config = this.configStore.get();
     const enabledRequired = Object.entries(config.plugins ?? {})
-      .filter(([, source]) => source.enabled !== false && source.required === true)
+      .filter(([, source]) => isSourceEnabledRequired(source))
       .map(([pluginId]) => pluginId)
       .sort((left, right) => left.localeCompare(right));
     this.globalStartsBlocked = config.pluginsEnabled !== true;
@@ -1647,8 +1651,7 @@ export class PluginService {
   }
 
   private isEnabledRequired(pluginId: string): boolean {
-    const source = this.configStore.get().plugins?.[pluginId];
-    return source !== undefined && source.enabled !== false && source.required === true;
+    return isSourceEnabledRequired(this.configStore.get().plugins?.[pluginId]);
   }
 
   private async rollbackRequiredEnable(pluginId: string): Promise<void> {
@@ -1656,9 +1659,7 @@ export class PluginService {
     if (!this.isEnabledRequired(pluginId)) return;
     try {
       await this.patchSource(pluginId, (source) =>
-        source.enabled !== false && source.required === true
-          ? { ...source, enabled: false }
-          : source,
+        isSourceEnabledRequired(source) ? { ...source, enabled: false } : source,
       );
     } catch (rollbackError) {
       if (await this.shouldFailClosedAfterRestartError(pluginId)) {
