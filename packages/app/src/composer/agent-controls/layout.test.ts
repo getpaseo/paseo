@@ -481,6 +481,36 @@ describe("resolveHasAnyControl", () => {
     expect(
       resolveHasAnyControl({
         canSelectModel: false,
+        hasThinking: true,
+        hasFeatureControls: false,
+        hasMode: false,
+        pluginItemCount: 0,
+        isCompact: false,
+      }),
+    ).toBe(true);
+    expect(
+      resolveHasAnyControl({
+        canSelectModel: false,
+        hasThinking: false,
+        hasFeatureControls: true,
+        hasMode: false,
+        pluginItemCount: 0,
+        isCompact: false,
+      }),
+    ).toBe(true);
+    expect(
+      resolveHasAnyControl({
+        canSelectModel: false,
+        hasThinking: false,
+        hasFeatureControls: false,
+        hasMode: true,
+        pluginItemCount: 0,
+        isCompact: false,
+      }),
+    ).toBe(true);
+    expect(
+      resolveHasAnyControl({
+        canSelectModel: false,
         hasThinking: false,
         hasFeatureControls: false,
         hasMode: false,

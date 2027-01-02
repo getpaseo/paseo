@@ -21,6 +21,10 @@ import { layoutDelivery } from "@/test/resize";
 import { isShown } from "@/test/visibility";
 import { CommandCenterProvider, useCommandCenterContributions } from "@/command-center/provider";
 import { ComposerKeyboardScopeProvider } from "@/composer/keyboard-scope";
+import { ComposerInputProvider, type ComposerInput } from "@/composer/session";
+import { catalogFixture } from "@/plugins/catalog-fixture";
+import { pluginExecutionApprovals } from "@/plugins/execution-approval";
+import { pluginRegistry } from "@/plugins/registry";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import { createTestIdleAgent } from "@/test/agent";
@@ -538,6 +542,23 @@ const DRAFT_MODE_OPTIONS = [{ id: "default", label: "Default", description: "" }
 const DRAFT_THINKING_OPTIONS = [{ id: "high", label: "High" }];
 const EMPTY_DRAFT_OPTIONS = {};
 const SELECT_PROVIDER_AND_MODEL = () => true;
+const PLUGIN_TEST_COMPOSER_INPUT: ComposerInput = {
+  locked: false,
+  isLocked: () => false,
+  isLive: () => true,
+  revealed: true,
+  isRevealed: () => true,
+  isFocused: () => false,
+  focus: async () => undefined,
+  textSource: {
+    getSnapshot: () => "",
+    subscribe: () => NOOP,
+  },
+  setText: NOOP,
+  insertText: NOOP,
+  attachments: [],
+  changeAttachments: NOOP,
+};
 
 describe("lazy AgentSettingsDrawer and compact AgentControls", () => {
   afterEach(() => {
@@ -801,5 +822,127 @@ describe("lazy AgentSettingsDrawer and compact AgentControls", () => {
     await nextPaint();
     expect(queryTestId("agent-controls-model-sheet")).toBeNull();
     expect(shownText("combined-model-selector-model-label")).toBe("Opus 4");
+  });
+
+  it("keeps plugin composer controls accessible in the compact sheet and inline on wide layouts", async () => {
+    const serverId = "srv-plugin-composer-controls";
+    const pluginId = "plugin-composer-controls-test";
+    const driver = createSwitchDriver(workspaceRef(serverId, "ws-plugin"));
+    const client = createConnectedHostClient({ serverId });
+
+    pluginExecutionApprovals.setDecision(serverId, pluginId, "approved");
+    pluginRegistry.installCatalog(
+      serverId,
+      [
+        catalogFixture({
+          id: pluginId,
+          requirements: { paseo: ">=0.8.0" },
+          clientBundle: `(function(require) {
+            const React = require("react");
+            const { useComposer } = require("@getpaseo/plugin/client");
+            const { Toggle } = require("@getpaseo/plugin/client/ui");
+            function Observer() {
+              useComposer();
+              return null;
+            }
+            function FlagToggle() {
+              const [value, setValue] = React.useState(false);
+              return React.createElement(Toggle, {
+                title: "Plugin flag",
+                icon: "Lock",
+                value,
+                onValueChange: ({ value: next }) => setValue(next),
+              });
+            }
+            return {
+              default: function(pluginClient) {
+                pluginClient.addComposerItem({ id: "observer", Component: Observer });
+                pluginClient.addComposerItem({ id: "flag", Component: FlagToggle });
+                return function() {};
+              },
+            };
+          })`,
+        }),
+      ],
+      { client, audio: { play: async () => 0 } },
+    );
+
+    const renderDraft = (isCompactLayout: boolean) => (
+      <driver.Provider>
+        <CommandCenterProvider>
+          <ComposerKeyboardScopeProvider
+            isPaneFocused
+            isActiveComposer
+            isCommandCenterTarget={false}
+          >
+            <ComposerInputProvider value={PLUGIN_TEST_COMPOSER_INPUT}>
+              <DraftAgentControls
+                showToolbar
+                isCompactLayout={isCompactLayout}
+                draftId="draft-plugin"
+                serverId={serverId}
+                modelSelectorServerId={serverId}
+                providerDefinitions={DRAFT_PROVIDER_DEFINITIONS}
+                selectedProvider="claude"
+                modeOptions={DRAFT_MODE_OPTIONS}
+                selectedMode="default"
+                onSelectMode={NOOP}
+                models={DRAFT_MODELS}
+                selectedModel="claude-sonnet-4-6"
+                effectiveModelId="claude-sonnet-4-6"
+                onSelectModel={NOOP}
+                isModelLoading={false}
+                modelSelectorProviders={PROVIDERS}
+                isAllModelsLoading={false}
+                onSelectProviderAndModel={SELECT_PROVIDER_AND_MODEL}
+                thinkingOptions={DRAFT_THINKING_OPTIONS}
+                selectedThinkingOptionId="high"
+                onSelectThinkingOption={NOOP}
+                onApplyAgentProfile={NOOP}
+                options={EMPTY_DRAFT_OPTIONS}
+                onSetOption={NOOP}
+                metadata={EMPTY_DRAFT_OPTIONS}
+                onSetMetadata={NOOP}
+              />
+            </ComposerInputProvider>
+          </ComposerKeyboardScopeProvider>
+        </CommandCenterProvider>
+      </driver.Provider>
+    );
+
+    try {
+      await page.viewport(820, 1180);
+      mount(renderDraft(true));
+      await nextPaint();
+      expect(queryTestId("agent-controls-toolbar")).not.toBeNull();
+      expect(queryTestId("plugin-toolbar-items")).toBeNull();
+
+      act(() => requireTestId("combined-model-selector").click());
+      await vi.waitFor(() => {
+        const sheet = queryTestId("agent-controls-model-sheet");
+        expect(sheet).not.toBeNull();
+        expect(queryTestId("agent-controls-model")).not.toBeNull();
+        expect(queryTestId("mode-control")).not.toBeNull();
+        expect(sheet?.querySelector('[role="button"][aria-label^="Plugin flag"]')).not.toBeNull();
+      });
+
+      await page.viewport(1280, 800);
+      if (container) {
+        container.style.width = "900px";
+      }
+      rerender(renderDraft(false));
+      await vi.waitFor(() => {
+        const slot = queryTestId("plugin-toolbar-items");
+        expect(slot).not.toBeNull();
+        const toggle = slot?.querySelector<HTMLElement>(
+          '[role="button"][aria-label^="Plugin flag"]',
+        );
+        expect(toggle).not.toBeNull();
+        expect(toggle ? isShown(toggle) : false).toBe(true);
+      });
+    } finally {
+      pluginRegistry.removeHost(serverId);
+      pluginExecutionApprovals.clearHost(serverId);
+    }
   });
 });

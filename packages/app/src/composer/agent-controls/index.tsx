@@ -675,7 +675,7 @@ function ControlledAgentControls({
 
   const hasAnyControl = resolveHasAnyControl({
     canSelectModel,
-    hasThinking: Boolean(thinkingOptions?.length),
+    hasThinking: canSelectThinking,
     hasFeatureControls: Boolean(optionControls?.controls?.length),
     hasMode: modeControl !== null && modeControl !== undefined,
     pluginItemCount,
