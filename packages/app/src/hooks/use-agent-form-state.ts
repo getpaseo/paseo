@@ -95,6 +95,7 @@ const EMPTY_CATALOG: AgentFormCatalog = {
   selectableProviders: new Map(),
   resolvableProviders: new Map(),
   models: new Map(),
+  providerModelsByProvider: new Map(),
   providerPreferences: () => undefined,
 };
 
@@ -287,6 +288,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
     selectableProviders: selectableProviderDefinitionMap,
     resolvableProviders: snapshotResolvableProviderDefinitionMap,
     models: allProviderModels,
+    providerModelsByProvider: snapshotProviderModelsByProvider,
     providerPreferences: (provider) =>
       preferenceOverlayRef.current.current().providerPreferences?.[provider],
   };
@@ -330,16 +332,12 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
 
   useEffect(() => {
     const applied = formStore.syncInputs({
-      type: "INPUTS_CHANGED",
       serverId,
       isVisible,
       isCreateFlow,
       isPreferencesLoading,
-      hasSnapshot: snapshotEntries !== undefined,
       initialValues,
       preferences,
-      providerModelsByProvider: snapshotProviderModelsByProvider,
-      allowedProviderMap: snapshotResolvableProviderDefinitionMap,
     });
     if (applied) {
       commitAppliedProfile(applied);

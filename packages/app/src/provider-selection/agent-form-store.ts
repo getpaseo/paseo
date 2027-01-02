@@ -1,5 +1,5 @@
-import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 import type { AgentModelDefinition, AgentProvider } from "@getpaseo/protocol/agent-types";
+import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 import type { MaterializedAgentProfile } from "@/agent-profiles";
 import type { FormPreferences } from "@/hooks/use-form-preferences";
 import {
@@ -9,22 +9,35 @@ import {
   type AgentFormAction,
   type AgentFormInputs,
   type AgentFormReducerState,
+  type FormInitialValues,
   type FormState,
+  type ProviderModelsByProvider,
 } from "@/provider-selection/resolve-agent-form";
 
 /** What the host offers right now. The store reads it when a command runs, never earlier. */
 export interface AgentFormCatalog {
-  /** Whether the host has delivered a providers snapshot yet. Defaults to true when omitted. */
-  hasSnapshot?: boolean;
+  /** Whether the host has delivered a providers snapshot yet. */
+  hasSnapshot: boolean;
   /** The providers the host can run right now. */
   selectableProviders: ReadonlyMap<AgentProvider, AgentProviderDefinition>;
   /** Providers the host is offering or still loading. */
-  resolvableProviders?: ReadonlyMap<AgentProvider, AgentProviderDefinition>;
+  resolvableProviders: ReadonlyMap<AgentProvider, AgentProviderDefinition>;
   /** Each provider's selectable models; empty when the host has listed none. */
   models: ReadonlyMap<string, AgentModelDefinition[]>;
+  /** Ready providers' selectable models (`null` while loading). */
+  providerModelsByProvider: ProviderModelsByProvider;
   providerPreferences: (
     provider: AgentProvider,
   ) => NonNullable<FormPreferences["providerPreferences"]>[AgentProvider] | undefined;
+}
+
+export interface AgentFormSyncInputs {
+  serverId: string | null;
+  isVisible: boolean;
+  isCreateFlow: boolean;
+  isPreferencesLoading: boolean;
+  initialValues: FormInitialValues | undefined;
+  preferences: FormPreferences | null;
 }
 
 export interface AppliedAgentProfile {
@@ -33,6 +46,8 @@ export interface AppliedAgentProfile {
   form: FormState;
 }
 
+export type AgentFormStoreAction = Exclude<AgentFormAction, AgentFormInputs>;
+
 /**
  * The draft form as a plain model: `resolveAgentForm` applied synchronously. A command reads
  * `getState()` and the catalog when it runs, so the one after `await setProvider(...)` sees the
@@ -40,7 +55,7 @@ export interface AppliedAgentProfile {
  */
 export interface AgentFormStore {
   getState: () => AgentFormReducerState;
-  dispatch: (action: AgentFormAction) => void;
+  dispatch: (action: AgentFormStoreAction) => void;
   subscribe: (listener: () => void) => () => void;
   /** `false` when the provider is unknown or not ready; the form is left as it was. */
   setProviderAndModel: (provider: AgentProvider, modelId: string) => boolean;
@@ -52,8 +67,8 @@ export interface AgentFormStore {
    */
   applyProfile: (profile: MaterializedAgentProfile) => AppliedAgentProfile | null;
   clearPendingProfile: () => void;
-  /** Applies new inputs and resolves any pending profile whose provider settled. */
-  syncInputs: (action: AgentFormInputs) => AppliedAgentProfile | null;
+  /** Applies new inputs using the current catalog and resolves any pending profile whose provider settled. */
+  syncInputs: (inputs: AgentFormSyncInputs) => AppliedAgentProfile | null;
 }
 
 function buildApplyProfileAction(
@@ -88,7 +103,7 @@ export function openAgentForm(catalog: () => AgentFormCatalog): AgentFormStore {
     state = next;
     for (const listener of listeners) listener();
   }
-  function dispatch(action: AgentFormAction): void {
+  function dispatch(action: AgentFormStoreAction): void {
     commit(resolveAgentForm(state, action));
   }
   return {
@@ -125,8 +140,7 @@ export function openAgentForm(catalog: () => AgentFormCatalog): AgentFormStore {
       const host = catalog();
       const providerDef = host.selectableProviders.get(provider);
       if (!providerDef) {
-        const isLoading =
-          host.hasSnapshot === false || Boolean(host.resolvableProviders?.has(provider));
+        const isLoading = !host.hasSnapshot || host.resolvableProviders.has(provider);
         dispatch(
           isLoading
             ? { type: "QUEUE_PENDING_PROFILE_FROM_USER", profile }
@@ -141,20 +155,26 @@ export function openAgentForm(catalog: () => AgentFormCatalog): AgentFormStore {
     clearPendingProfile: () => {
       dispatch({ type: "CLEAR_PENDING_PROFILE_FROM_USER" });
     },
-    syncInputs: (action) => {
-      let next = resolveAgentForm(state, action);
+    syncInputs: (inputs) => {
+      const host = catalog();
+      let next = resolveAgentForm(state, {
+        type: "INPUTS_CHANGED",
+        ...inputs,
+        hasSnapshot: host.hasSnapshot,
+        providerModelsByProvider: host.providerModelsByProvider,
+        allowedProviderMap: host.resolvableProviders,
+      });
       let applied: AppliedAgentProfile | null = null;
       const pending = next.pendingProfile ?? null;
       if (pending) {
-        const active = action.isVisible && action.isCreateFlow;
+        const active = inputs.isVisible && inputs.isCreateFlow;
         const provider = pending.provider as AgentProvider;
-        const host = catalog();
         const providerDef = active ? host.selectableProviders.get(provider) : undefined;
         if (providerDef) {
           const previousProvider = next.form.provider;
           next = resolveAgentForm(next, buildApplyProfileAction(pending, providerDef, host));
           applied = { profile: pending, previousProvider, form: next.form };
-        } else if (!active || (action.hasSnapshot && !action.allowedProviderMap.has(provider))) {
+        } else if (!active || (host.hasSnapshot && !host.resolvableProviders.has(provider))) {
           next = resolveAgentForm(next, { type: "CLEAR_PENDING_PROFILE_FROM_USER" });
         }
       }

@@ -2,8 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentModelDefinition, AgentProvider } from "@getpaseo/protocol/agent-types";
 import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 import type { MaterializedAgentProfile } from "@/agent-profiles";
-import { openAgentForm, type AgentFormCatalog } from "./agent-form-store";
-import type { AgentFormInputs } from "./resolve-agent-form";
+import { openAgentForm, type AgentFormCatalog, type AgentFormSyncInputs } from "./agent-form-store";
 
 function providerDef(
   id: string,
@@ -64,24 +63,50 @@ const DIRECTOR: MaterializedAgentProfile = {
   systemPrompt: "You are the director.",
 };
 
-function makeInputs(overrides: Partial<AgentFormInputs> = {}): AgentFormInputs {
+const LOADING_CATALOG: AgentFormCatalog = {
+  hasSnapshot: true,
+  selectableProviders: new Map([["claude", CLAUDE]]),
+  resolvableProviders: new Map([
+    ["claude", CLAUDE],
+    ["gemini", GEMINI],
+  ]),
+  models: new Map([["claude", CLAUDE_MODELS]]),
+  providerModelsByProvider: new Map<AgentProvider, AgentModelDefinition[] | null>([
+    ["claude", CLAUDE_MODELS],
+    ["gemini", null],
+  ]),
+  providerPreferences: () => undefined,
+};
+
+const READY_CATALOG: AgentFormCatalog = {
+  hasSnapshot: true,
+  selectableProviders: new Map([
+    ["claude", CLAUDE],
+    ["gemini", GEMINI],
+  ]),
+  resolvableProviders: new Map([
+    ["claude", CLAUDE],
+    ["gemini", GEMINI],
+  ]),
+  models: new Map([
+    ["claude", CLAUDE_MODELS],
+    ["gemini", GEMINI_MODELS],
+  ]),
+  providerModelsByProvider: new Map<AgentProvider, AgentModelDefinition[] | null>([
+    ["claude", CLAUDE_MODELS],
+    ["gemini", GEMINI_MODELS],
+  ]),
+  providerPreferences: () => undefined,
+};
+
+function makeInputs(overrides: Partial<AgentFormSyncInputs> = {}): AgentFormSyncInputs {
   return {
-    type: "INPUTS_CHANGED",
     serverId: "host-1",
     isVisible: true,
     isCreateFlow: true,
     isPreferencesLoading: false,
-    hasSnapshot: true,
     initialValues: undefined,
     preferences: { provider: "claude", providerPreferences: { claude: { model: "haiku" } } },
-    providerModelsByProvider: new Map<AgentProvider, AgentModelDefinition[] | null>([
-      ["claude", CLAUDE_MODELS],
-      ["gemini", null],
-    ]),
-    allowedProviderMap: new Map([
-      ["claude", CLAUDE],
-      ["gemini", GEMINI],
-    ]),
     ...overrides,
   };
 }
@@ -93,50 +118,23 @@ describe("openAgentForm pending profile lifecycle", () => {
       selectableProviders: new Map(),
       resolvableProviders: new Map(),
       models: new Map(),
+      providerModelsByProvider: new Map(),
       providerPreferences: () => undefined,
     };
     const store = openAgentForm(() => catalog);
-    store.syncInputs(
-      makeInputs({
-        hasSnapshot: false,
-        providerModelsByProvider: new Map(),
-        allowedProviderMap: new Map(),
-      }),
-    );
+    store.syncInputs(makeInputs());
 
     expect(store.applyProfile(DIRECTOR)).toBeNull();
     expect(store.getState().pendingProfile).toEqual(DIRECTOR);
 
-    catalog = {
-      hasSnapshot: true,
-      selectableProviders: new Map([
-        ["claude", CLAUDE],
-        ["gemini", GEMINI],
-      ]),
-      resolvableProviders: new Map([
-        ["claude", CLAUDE],
-        ["gemini", GEMINI],
-      ]),
-      models: new Map([
-        ["claude", CLAUDE_MODELS],
-        ["gemini", GEMINI_MODELS],
-      ]),
-      providerPreferences: () => undefined,
-    };
+    catalog = READY_CATALOG;
 
     let notifications = 0;
     store.subscribe(() => {
       notifications += 1;
     });
 
-    const applied = store.syncInputs(
-      makeInputs({
-        providerModelsByProvider: new Map([
-          ["claude", CLAUDE_MODELS],
-          ["gemini", GEMINI_MODELS],
-        ]),
-      }),
-    );
+    const applied = store.syncInputs(makeInputs());
 
     expect(notifications).toBe(1);
     expect(applied).toMatchObject({
@@ -153,57 +151,22 @@ describe("openAgentForm pending profile lifecycle", () => {
     expect(store.getState().resolution).toEqual({ status: "completed" });
   });
 
-  it("clears pending profile when serverId or initialValues change", () => {
-    const loadingCatalog: AgentFormCatalog = {
-      hasSnapshot: true,
-      selectableProviders: new Map([["claude", CLAUDE]]),
-      resolvableProviders: new Map([
-        ["claude", CLAUDE],
-        ["gemini", GEMINI],
-      ]),
-      models: new Map([["claude", CLAUDE_MODELS]]),
-      providerPreferences: () => undefined,
-    };
-    const readyCatalog: AgentFormCatalog = {
-      hasSnapshot: true,
-      selectableProviders: new Map([
-        ["claude", CLAUDE],
-        ["gemini", GEMINI],
-      ]),
-      resolvableProviders: new Map([
-        ["claude", CLAUDE],
-        ["gemini", GEMINI],
-      ]),
-      models: new Map([
-        ["claude", CLAUDE_MODELS],
-        ["gemini", GEMINI_MODELS],
-      ]),
-      providerPreferences: () => undefined,
-    };
+  it.each([
+    ["serverId", makeInputs({ serverId: "host-2" })],
+    ["initialValues", makeInputs({ initialValues: { provider: "claude", model: "haiku" } })],
+  ])("clears pending profile when %s changes", (_label, nextInputs) => {
+    let catalog = LOADING_CATALOG;
+    const store = openAgentForm(() => catalog);
+    store.syncInputs(makeInputs());
+    expect(store.applyProfile(DIRECTOR)).toBeNull();
+    expect(store.getState().pendingProfile).toEqual(DIRECTOR);
 
-    for (const nextInputs of [
-      makeInputs({ serverId: "host-2" }),
-      makeInputs({ initialValues: { provider: "claude", model: "haiku" } }),
-    ]) {
-      let catalog = loadingCatalog;
-      const store = openAgentForm(() => catalog);
-      store.syncInputs(makeInputs());
-      expect(store.applyProfile(DIRECTOR)).toBeNull();
-      expect(store.getState().pendingProfile).toEqual(DIRECTOR);
+    catalog = READY_CATALOG;
+    const applied = store.syncInputs(nextInputs);
 
-      catalog = readyCatalog;
-      const applied = store.syncInputs({
-        ...nextInputs,
-        providerModelsByProvider: new Map([
-          ["claude", CLAUDE_MODELS],
-          ["gemini", GEMINI_MODELS],
-        ]),
-      });
-
-      expect(applied).toBeNull();
-      expect(store.getState().pendingProfile).toBeNull();
-      expect(store.getState().form.provider).toBe("claude");
-    }
+    expect(applied).toBeNull();
+    expect(store.getState().pendingProfile).toBeNull();
+    expect(store.getState().form.provider).toBe("claude");
   });
 
   it("does not queue a profile for a provider already unavailable in the loaded snapshot", () => {
@@ -212,28 +175,19 @@ describe("openAgentForm pending profile lifecycle", () => {
       selectableProviders: new Map([["claude", CLAUDE]]),
       resolvableProviders: new Map([["claude", CLAUDE]]),
       models: new Map([["claude", CLAUDE_MODELS]]),
+      providerModelsByProvider: new Map([["claude", CLAUDE_MODELS]]),
       providerPreferences: () => undefined,
     };
     const store = openAgentForm(() => catalog);
-    store.syncInputs(makeInputs({ allowedProviderMap: new Map([["claude", CLAUDE]]) }));
+    store.syncInputs(makeInputs());
 
     expect(store.applyProfile(DIRECTOR)).toBeNull();
     expect(store.getState().pendingProfile).toBeNull();
   });
 
   it("keeps pending profile state isolated per store instance", () => {
-    const catalog: AgentFormCatalog = {
-      hasSnapshot: true,
-      selectableProviders: new Map([["claude", CLAUDE]]),
-      resolvableProviders: new Map([
-        ["claude", CLAUDE],
-        ["gemini", GEMINI],
-      ]),
-      models: new Map([["claude", CLAUDE_MODELS]]),
-      providerPreferences: () => undefined,
-    };
-    const first = openAgentForm(() => catalog);
-    const second = openAgentForm(() => catalog);
+    const first = openAgentForm(() => LOADING_CATALOG);
+    const second = openAgentForm(() => LOADING_CATALOG);
     first.syncInputs(makeInputs());
     second.syncInputs(makeInputs());
 

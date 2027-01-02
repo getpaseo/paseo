@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
-import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import type { AgentOptionControl, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { act, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { MaterializedAgentProfile } from "@/agent-profiles";
@@ -13,6 +13,12 @@ import { useAgentInputDraft } from "./input-draft";
 
 const SERVER_ID = "srv-draft-profile-pending";
 const CWD = "/repo";
+
+const WEB_SEARCH_CONTROL: AgentOptionControl = {
+  type: "toggle",
+  key: "web_search",
+  label: "Web search",
+};
 
 const CLAUDE_READY: ProviderSnapshotEntry = {
   provider: "claude",
@@ -149,11 +155,11 @@ function snapshotPayload(entries: ProviderSnapshotEntry[]) {
   };
 }
 
-function providerStatus(
+function providerEntry(
   entries: ProviderSnapshotEntry[] | undefined,
   provider: string,
-): ProviderSnapshotEntry["status"] | undefined {
-  return entries?.find((entry) => entry.provider === provider)?.status;
+): ProviderSnapshotEntry | undefined {
+  return entries?.find((entry) => entry.provider === provider);
 }
 
 function publishSnapshot(serverId: string, entries: ProviderSnapshotEntry[]) {
@@ -176,8 +182,8 @@ async function setupDraft(input: {
       getProvidersSnapshot: async () => snapshotPayload(currentEntries),
       listProviderControls: async (draftConfig) => ({
         provider: draftConfig.provider,
-        controls: [],
-        options: {},
+        controls: draftConfig.provider === "claude" ? [WEB_SEARCH_CONTROL] : [],
+        options: draftConfig.providerOptions ?? {},
         error: null,
         fetchedAt: "2027-01-02T00:00:00.000Z",
         requestId: "controls",
@@ -374,88 +380,99 @@ describe("pending agent profile selection in draft composer", () => {
     );
   });
 
-  it("does not clobber a newer explicit thinking, option, model, mode, provider, or profile choice made before loading finishes", async () => {
-    const overrides: Array<{
-      name: string;
-      run: (composer: NonNullable<ReturnType<typeof useAgentInputDraft>["composerState"]>) => void;
-      expectState: Record<string, unknown>;
-    }> = [
-      {
-        name: "thinking option",
-        run: (c) => c.setThinkingOptionFromUser("low"),
-        expectState: {
-          selectedProvider: "claude",
-          selectedThinkingOptionId: "low",
-          selectedSystemPrompt: "",
-        },
+  const overrideScenarios: Array<{
+    name: string;
+    needsToolbarControls?: boolean;
+    run: (composer: NonNullable<ReturnType<typeof useAgentInputDraft>["composerState"]>) => void;
+    expectState: Record<string, unknown>;
+  }> = [
+    {
+      name: "thinking option",
+      run: (c) => c.setThinkingOptionFromUser("low"),
+      expectState: {
+        selectedProvider: "claude",
+        selectedThinkingOptionId: "low",
+        selectedSystemPrompt: "",
       },
-      {
-        name: "feature option toggle",
-        run: (c) => c.agentControls.onSetOption("web_search", true),
-        expectState: {
-          selectedProvider: "claude",
-          providerOptions: { web_search: true },
-          selectedSystemPrompt: "",
-        },
+    },
+    {
+      name: "toolbar option control toggle",
+      needsToolbarControls: true,
+      run: (c) => c.agentControls.optionControls!.onSetOption("web_search", true),
+      expectState: {
+        selectedProvider: "claude",
+        providerOptions: { web_search: true },
+        selectedSystemPrompt: "",
       },
-      {
-        name: "model choice",
-        run: (c) => c.setModelFromUser("opus-5.5"),
-        expectState: {
-          selectedProvider: "claude",
-          selectedModel: "opus-5.5",
-          selectedSystemPrompt: "",
-        },
+    },
+    {
+      name: "agentControls feature option toggle",
+      run: (c) => c.agentControls.onSetOption("web_search", true),
+      expectState: {
+        selectedProvider: "claude",
+        providerOptions: { web_search: true },
+        selectedSystemPrompt: "",
       },
-      {
-        name: "mode choice",
-        run: (c) => c.setModeFromUser("plan"),
-        expectState: {
-          selectedProvider: "claude",
-          selectedMode: "plan",
-          selectedSystemPrompt: "",
-        },
+    },
+    {
+      name: "model choice",
+      run: (c) => c.setModelFromUser("opus-5.5"),
+      expectState: {
+        selectedProvider: "claude",
+        selectedModel: "opus-5.5",
+        selectedSystemPrompt: "",
       },
-      {
-        name: "provider and model choice",
-        run: (c) => c.setProviderAndModelFromUser("codex", "gpt-5.4"),
-        expectState: {
-          selectedProvider: "codex",
-          selectedModel: "gpt-5.4",
-          selectedSystemPrompt: "",
-        },
+    },
+    {
+      name: "mode choice",
+      run: (c) => c.setModeFromUser("plan"),
+      expectState: {
+        selectedProvider: "claude",
+        selectedMode: "plan",
+        selectedSystemPrompt: "",
       },
-      {
-        name: "ready profile choice",
-        run: (c) => c.agentControls.onApplyAgentProfile(CLAUDE_PLAN_PROFILE),
-        expectState: {
-          selectedProvider: "claude",
-          selectedModel: "opus-5.5",
-          selectedMode: "plan",
-          selectedSystemPrompt: "Plan before editing.",
-          providerOptions: { web_search: true },
-        },
+    },
+    {
+      name: "provider and model choice",
+      run: (c) => c.setProviderAndModelFromUser("codex", "gpt-5.4"),
+      expectState: {
+        selectedProvider: "codex",
+        selectedModel: "gpt-5.4",
+        selectedSystemPrompt: "",
       },
-      {
-        name: "clear provider choice",
-        run: (c) => c.clearProviderSelectionFromUser(),
-        expectState: {
-          selectedProvider: null,
-          selectedModel: "",
-          selectedSystemPrompt: "",
-        },
+    },
+    {
+      name: "ready profile choice",
+      run: (c) => c.agentControls.onApplyAgentProfile(CLAUDE_PLAN_PROFILE),
+      expectState: {
+        selectedProvider: "claude",
+        selectedModel: "opus-5.5",
+        selectedMode: "plan",
+        selectedSystemPrompt: "Plan before editing.",
+        providerOptions: { web_search: true },
       },
-    ];
+    },
+    {
+      name: "clear provider choice",
+      run: (c) => c.clearProviderSelectionFromUser(),
+      expectState: {
+        selectedProvider: null,
+        selectedModel: "",
+        selectedSystemPrompt: "",
+      },
+    },
+  ];
 
-    for (const [index, override] of overrides.entries()) {
+  it.each(overrideScenarios)(
+    "does not clobber a newer explicit $name made before loading finishes",
+    async ({ name, needsToolbarControls, run, expectState }) => {
       await createAgentPreferencesService.update(() => ({
         provider: "claude",
         providerPreferences: { claude: { model: "haiku-5.5", mode: "auto" } },
       }));
-      queryClient.clear();
 
       const { view, setEntries } = await setupDraft({
-        serverId: `srv-override-${index}`,
+        serverId: `srv-override-${name.replace(/\s+/g, "-")}`,
         initialEntries: [CLAUDE_READY, CODEX_READY, GEMINI_LOADING],
       });
 
@@ -465,24 +482,29 @@ describe("pending agent profile selection in draft composer", () => {
           selectedModel: "haiku-5.5",
         }),
       );
+      if (needsToolbarControls) {
+        await waitFor(() =>
+          expect(view.result.current.composerState!.agentControls.optionControls).toBeDefined(),
+        );
+      }
 
       act(() => {
         view.result.current.composerState!.agentControls.onApplyAgentProfile(DIRECTOR_PROFILE);
       });
       act(() => {
-        override.run(view.result.current.composerState!);
+        run(view.result.current.composerState!);
       });
 
       setEntries([CLAUDE_READY, CODEX_READY, GEMINI_READY]);
 
       await waitFor(() =>
-        expect(view.result.current.composerState!.providerDefinitionMap.has("gemini")).toBe(true),
+        expect(
+          providerEntry(view.result.current.composerState!.allProviderEntries, "gemini")?.status,
+        ).toBe("ready"),
       );
-      expect(view.result.current.composerState, `override: ${override.name}`).toMatchObject(
-        override.expectState,
-      );
-    }
-  });
+      expect(view.result.current.composerState).toMatchObject(expectState);
+    },
+  );
 
   it("lets a second pending profile replace an earlier pending profile", async () => {
     await createAgentPreferencesService.update(() => ({
@@ -505,9 +527,9 @@ describe("pending agent profile selection in draft composer", () => {
     // Gemini finishes first: must NOT apply because Codex replaced it.
     setEntries([CLAUDE_READY, GEMINI_READY, CODEX_LOADING]);
     await waitFor(() =>
-      expect(providerStatus(view.result.current.composerState!.allProviderEntries, "gemini")).toBe(
-        "ready",
-      ),
+      expect(
+        providerEntry(view.result.current.composerState!.allProviderEntries, "gemini")?.status,
+      ).toBe("ready"),
     );
     expect(view.result.current.composerState!.selectedProvider).toBe("claude");
 
@@ -525,38 +547,43 @@ describe("pending agent profile selection in draft composer", () => {
     );
   });
 
-  it("clears pending profile when the provider fails, becomes unavailable, is disabled, or the form closes", async () => {
-    const failureTransitions: Array<{
-      name: string;
-      failedEntry: ProviderSnapshotEntry | null;
-    }> = [
-      {
-        name: "error",
-        failedEntry: { provider: "gemini", label: "Gemini", status: "error", enabled: true },
-      },
-      {
-        name: "unavailable",
-        failedEntry: { provider: "gemini", label: "Gemini", status: "unavailable", enabled: true },
-      },
-      {
-        name: "disabled while loading",
-        failedEntry: { provider: "gemini", label: "Gemini", status: "loading", enabled: false },
-      },
-      {
-        name: "removed from snapshot",
-        failedEntry: null,
-      },
-    ];
+  const cleanupScenarios: Array<{
+    name: string;
+    failedEntry: ProviderSnapshotEntry | null;
+    expectCleared: (entry: ProviderSnapshotEntry | undefined) => void;
+  }> = [
+    {
+      name: "error",
+      failedEntry: { provider: "gemini", label: "Gemini", status: "error", enabled: true },
+      expectCleared: (entry) => expect(entry?.status).toBe("error"),
+    },
+    {
+      name: "unavailable",
+      failedEntry: { provider: "gemini", label: "Gemini", status: "unavailable", enabled: true },
+      expectCleared: (entry) => expect(entry?.status).toBe("unavailable"),
+    },
+    {
+      name: "disabled while loading",
+      failedEntry: { provider: "gemini", label: "Gemini", status: "loading", enabled: false },
+      expectCleared: (entry) => expect(entry?.enabled).toBe(false),
+    },
+    {
+      name: "removed from snapshot",
+      failedEntry: null,
+      expectCleared: (entry) => expect(entry).toBeUndefined(),
+    },
+  ];
 
-    for (const [index, scenario] of failureTransitions.entries()) {
+  it.each(cleanupScenarios)(
+    "clears pending profile when the provider becomes $name",
+    async ({ name, failedEntry, expectCleared }) => {
       await createAgentPreferencesService.update(() => ({
         provider: "claude",
         providerPreferences: { claude: { model: "haiku-5.5", mode: "auto" } },
       }));
-      queryClient.clear();
 
       const { view, setEntries } = await setupDraft({
-        serverId: `srv-cleanup-${index}`,
+        serverId: `srv-cleanup-${name.replace(/\s+/g, "-")}`,
         initialEntries: [CLAUDE_READY, GEMINI_LOADING],
       });
 
@@ -568,34 +595,34 @@ describe("pending agent profile selection in draft composer", () => {
         view.result.current.composerState!.agentControls.onApplyAgentProfile(DIRECTOR_PROFILE);
       });
 
-      // Provider fails / becomes unavailable / disabled / removed.
-      setEntries(scenario.failedEntry ? [CLAUDE_READY, scenario.failedEntry] : [CLAUDE_READY]);
+      setEntries(failedEntry ? [CLAUDE_READY, failedEntry] : [CLAUDE_READY]);
       await waitFor(() =>
-        expect(
-          providerStatus(view.result.current.composerState!.allProviderEntries, "gemini"),
-        ).toBe(scenario.failedEntry?.status),
+        expectCleared(
+          providerEntry(view.result.current.composerState!.allProviderEntries, "gemini"),
+        ),
       );
 
       // Even if the provider later becomes ready (e.g. after manual retry), stale pending profile must not hijack.
       setEntries([CLAUDE_READY, GEMINI_READY]);
       await waitFor(() =>
         expect(
-          providerStatus(view.result.current.composerState!.allProviderEntries, "gemini"),
+          providerEntry(view.result.current.composerState!.allProviderEntries, "gemini")?.status,
         ).toBe("ready"),
       );
-      expect(view.result.current.composerState, `cleanup: ${scenario.name}`).toMatchObject({
+      expect(view.result.current.composerState).toMatchObject({
         selectedProvider: "claude",
         selectedModel: "haiku-5.5",
         selectedSystemPrompt: "",
       });
-    }
+    },
+  );
 
-    // Form closes and reopens once Gemini is ready: pending profile must not leak into later open.
+  it("clears pending profile when the form closes so it does not leak into later opens", async () => {
     await createAgentPreferencesService.update(() => ({
       provider: "claude",
       providerPreferences: { claude: { model: "haiku-5.5", mode: "auto" } },
     }));
-    queryClient.clear();
+
     const reopened = await setupDraft({
       serverId: "srv-cleanup-reopen",
       initialEntries: [CLAUDE_READY, GEMINI_LOADING],
@@ -614,7 +641,10 @@ describe("pending agent profile selection in draft composer", () => {
     reopened.setProps({ isVisible: true });
 
     await waitFor(() =>
-      expect(reopened.view.result.current.composerState!.selectedProvider).toBe("claude"),
+      expect(
+        providerEntry(reopened.view.result.current.composerState!.allProviderEntries, "gemini")
+          ?.status,
+      ).toBe("ready"),
     );
     expect(reopened.view.result.current.composerState).toMatchObject({
       selectedProvider: "claude",

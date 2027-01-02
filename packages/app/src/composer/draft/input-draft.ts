@@ -351,7 +351,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     optionControls: draftOptionControls,
     options: draftOptions,
     shownOptions: draftShownOptions,
-    setOption: setDraftOptionRaw,
+    setOption: setDraftOption,
     retainLegacyUltracode,
     applyProfile: applyProfileOptions,
   } = useDraftProviderOptions({
@@ -363,17 +363,10 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     modelId: effectiveModelId,
     thinkingOptionId: effectiveThinkingOptionId,
     initialOptions: composerOptions?.initialProviderOptions,
+    onUserOptionEdit: formState.clearPendingProfile,
   });
   applyProfileOptionsRef.current = applyProfileOptions;
 
-  const clearPendingProfile = formState.clearPendingProfile;
-  const setDraftOption = useCallback(
-    (key: string, value: unknown) => {
-      clearPendingProfile();
-      setDraftOptionRaw(key, value);
-    },
-    [clearPendingProfile, setDraftOptionRaw],
-  );
   const setDraftThinking = useCallback(
     (thinkingOptionId: string) =>
       formState.setThinkingOptionFromUser(thinkingOptionId, retainLegacyUltracode()),

@@ -81,7 +81,7 @@ export interface AgentFormInputs {
   initialValues: FormInitialValues | undefined;
   preferences: FormPreferences | null;
   providerModelsByProvider: ProviderModelsByProvider;
-  allowedProviderMap: Map<AgentProvider, AgentProviderDefinition>;
+  allowedProviderMap: ReadonlyMap<AgentProvider, AgentProviderDefinition>;
 }
 
 export type AgentFormAction =
@@ -92,7 +92,7 @@ export type AgentFormAction =
       initialValues: FormInitialValues | undefined;
       preferences: FormPreferences | null;
       providerModelsByProvider: ProviderModelsByProvider;
-      allowedProviderMap: Map<AgentProvider, AgentProviderDefinition>;
+      allowedProviderMap: ReadonlyMap<AgentProvider, AgentProviderDefinition>;
     }
   | {
       type: "SET_PROVIDER_AND_MODEL_FROM_USER";
@@ -386,7 +386,7 @@ export function resolveFormState(
   availableModels: AgentModelDefinition[] | null,
   userModified: UserModifiedFields,
   currentState: FormState,
-  allowedProviderMap: Map<AgentProvider, AgentProviderDefinition>,
+  allowedProviderMap: ReadonlyMap<AgentProvider, AgentProviderDefinition>,
 ): FormState {
   const result = { ...currentState };
 
@@ -455,7 +455,7 @@ export function resolveFormStateFromProviderModels(
   providerModelsByProvider: ProviderModelsByProvider,
   userModified: UserModifiedFields,
   currentState: FormState,
-  allowedProviderMap: Map<AgentProvider, AgentProviderDefinition>,
+  allowedProviderMap: ReadonlyMap<AgentProvider, AgentProviderDefinition>,
 ): FormState {
   const providerResolved = resolveFormState(
     initialValues,
