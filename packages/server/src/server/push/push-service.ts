@@ -23,11 +23,10 @@ interface ExpoPushTicket {
 }
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
-const MAX_BATCH_SIZE = 100;
 
 /**
  * Service for sending Expo push notifications.
- * Handles batching and invalid token removal.
+ * Handles delivery and invalid token removal.
  */
 export class PushService {
   private readonly logger: pino.Logger;
@@ -61,16 +60,12 @@ export class PushService {
       priority: "high",
     }));
 
-    // Batch tokens (max 100 per request per Expo limits)
-    const batches: ExpoPushMessage[][] = [];
-    for (let i = 0; i < messages.length; i += MAX_BATCH_SIZE) {
-      batches.push(messages.slice(i, i + MAX_BATCH_SIZE));
-    }
-
-    await Promise.all(batches.map((batch) => this.sendBatch(batch)));
+    // One request per phone. Expo rejects a whole request that mixes phones from different Expo
+    // projects, and a token does not say which project it belongs to.
+    await Promise.all(messages.map((message) => this.sendMessage(message)));
   }
 
-  private async sendBatch(messages: ExpoPushMessage[]): Promise<void> {
+  private async sendMessage(message: ExpoPushMessage): Promise<void> {
     try {
       const response = await this.sendRequest(EXPO_PUSH_URL, {
         method: "POST",
@@ -78,7 +73,7 @@ export class PushService {
           "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: JSON.stringify(messages),
+        body: JSON.stringify([message]),
       });
 
       if (!response.ok) {
@@ -90,30 +85,28 @@ export class PushService {
       }
 
       const result = (await response.json()) as { data: ExpoPushTicket[] };
-      this.handleTickets(messages, result.data);
+      const [ticket] = result.data;
+      if (ticket) {
+        this.handleTicket(message, ticket);
+      }
     } catch (error) {
-      this.logger.error({ err: error }, "Failed to send push notifications");
+      this.logger.error({ err: error }, "Failed to send push notification");
     }
   }
 
-  private handleTickets(messages: ExpoPushMessage[], tickets: ExpoPushTicket[]): void {
-    for (let i = 0; i < tickets.length; i++) {
-      const ticket = tickets[i];
-      const message = messages[i];
+  private handleTicket(message: ExpoPushMessage, ticket: ExpoPushTicket): void {
+    if (ticket.status === "error") {
+      this.logger.error(
+        { token: message.to, message: ticket.message, details: ticket.details },
+        "Push failed for token",
+      );
 
-      if (ticket.status === "error") {
-        this.logger.error(
-          { token: message.to, message: ticket.message, details: ticket.details },
-          "Push failed for token",
-        );
-
-        // Remove invalid tokens
-        if (
-          ticket.details?.error === "DeviceNotRegistered" ||
-          ticket.details?.error === "InvalidCredentials"
-        ) {
-          this.revokeToken(message.to);
-        }
+      // Remove invalid tokens
+      if (
+        ticket.details?.error === "DeviceNotRegistered" ||
+        ticket.details?.error === "InvalidCredentials"
+      ) {
+        this.revokeToken(message.to);
       }
     }
   }
