@@ -579,6 +579,43 @@ describe("searchDirectoryEntries", () => {
     ).resolves.toEqual([]);
   });
 
+  it("finds files 12 directories deep by default while bounding deeper levels", async () => {
+    const deepRoot = path.join(searchRoot, "default-depth");
+    const twelveDirs = Array.from({ length: 12 }, (_, index) => `d${index + 1}`);
+    const thirteenDirs = [...twelveDirs, "d13"];
+    const depth13File = [...twelveDirs, "deep-target.ts"].join("/");
+    const depth14File = [...thirteenDirs, "deep-target.ts"].join("/");
+    mkdirSync(path.join(deepRoot, ...thirteenDirs), { recursive: true });
+    writeFileSync(path.join(deepRoot, depth13File), "");
+    writeFileSync(path.join(deepRoot, depth14File), "");
+
+    await expect(
+      searchRelativeDirectoryEntries({
+        cwd: deepRoot,
+        query: "deep-target.ts",
+        includeFiles: true,
+        includeDirectories: false,
+      }),
+    ).resolves.toEqual([{ path: depth13File, kind: "file" }]);
+  });
+
+  it.skipIf(isWindows)("terminates safely on symlink cycles within the default depth", async () => {
+    const cycleRoot = path.join(searchRoot, "symlink-cycle");
+    const nested = path.join(cycleRoot, "a", "b");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(path.join(nested, "leaf.ts"), "");
+    symlinkSync(path.join(cycleRoot, "a"), path.join(nested, "loop-to-a"));
+
+    await expect(
+      searchRelativeDirectoryEntries({
+        cwd: cycleRoot,
+        query: "leaf.ts",
+        includeFiles: true,
+        includeDirectories: false,
+      }),
+    ).resolves.toEqual([{ path: "a/b/leaf.ts", kind: "file" }]);
+  });
+
   it("does not spend the scan budget on excluded entry kinds", async () => {
     const budgetRoot = path.join(searchRoot, "kind-budget");
     const target = path.join(budgetRoot, "z-projects", "paseo-target");
