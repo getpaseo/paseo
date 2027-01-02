@@ -9573,6 +9573,35 @@ process.stdin.on("data", (chunk) => {
     ]);
   });
 
+  function createChildSubAgentEventCollector(childThreadId: string) {
+    const providerSubagentIds = new Set<string>();
+    const childTimelineItems: AgentTimelineItem[] = [];
+    return {
+      record(event: AgentStreamEvent) {
+        if (event.type !== "provider_subagent") return;
+        if (event.event.type === "upsert") {
+          providerSubagentIds.add(event.event.id);
+        } else if (event.event.type === "timeline" && event.event.id === childThreadId) {
+          childTimelineItems.push(event.event.item);
+        }
+      },
+      expectOnlyChildWithParentInteraction(callId: string) {
+        expect(providerSubagentIds).toEqual(new Set([childThreadId]));
+        expect(childTimelineItems).toContainEqual(
+          expect.objectContaining({
+            type: "tool_call",
+            callId,
+            detail: expect.objectContaining({
+              type: "sub_agent",
+              subAgentType: "Interacted with parent",
+              description: "",
+            }),
+          }),
+        );
+      },
+    };
+  }
+
   test("does not import a parent interaction from child history as another sub-agent", async () => {
     const appServer = createFakeCodexAppServer({
       "thread/read": (params) => {
@@ -9625,33 +9654,12 @@ process.stdin.on("data", (chunk) => {
     try {
       await session.connect();
 
-      const providerSubagentIds = new Set<string>();
-      const childTimelineItems: unknown[] = [];
+      const collector = createChildSubAgentEventCollector("child-thread");
       for await (const event of session.streamHistory()) {
-        if (event.type === "provider_subagent" && event.event.type === "upsert") {
-          providerSubagentIds.add(event.event.id);
-        }
-        if (
-          event.type === "provider_subagent" &&
-          event.event.type === "timeline" &&
-          event.event.id === "child-thread"
-        ) {
-          childTimelineItems.push(event.event.item);
-        }
+        collector.record(event);
       }
 
-      expect(providerSubagentIds).toEqual(new Set(["child-thread"]));
-      expect(childTimelineItems).toContainEqual(
-        expect.objectContaining({
-          type: "tool_call",
-          callId: "parent-interacted",
-          detail: expect.objectContaining({
-            type: "sub_agent",
-            subAgentType: "Interacted with parent",
-            description: "",
-          }),
-        }),
-      );
+      collector.expectOnlyChildWithParentInteraction("parent-interacted");
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -9666,20 +9674,8 @@ process.stdin.on("data", (chunk) => {
       createTestLogger(),
       async () => appServer.child,
     );
-    const providerSubagentIds = new Set<string>();
-    const childTimelineItems: unknown[] = [];
-    session.subscribe((event) => {
-      if (event.type === "provider_subagent" && event.event.type === "upsert") {
-        providerSubagentIds.add(event.event.id);
-      }
-      if (
-        event.type === "provider_subagent" &&
-        event.event.type === "timeline" &&
-        event.event.id === "child-thread"
-      ) {
-        childTimelineItems.push(event.event.item);
-      }
-    });
+    const collector = createChildSubAgentEventCollector("child-thread");
+    session.subscribe((event) => collector.record(event));
 
     try {
       const resultPromise = session.run("Delegate the investigation.");
@@ -9705,18 +9701,7 @@ process.stdin.on("data", (chunk) => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       await resultPromise;
 
-      expect(providerSubagentIds).toEqual(new Set(["child-thread"]));
-      expect(childTimelineItems).toContainEqual(
-        expect.objectContaining({
-          type: "tool_call",
-          callId: "parent-interacted",
-          detail: expect.objectContaining({
-            type: "sub_agent",
-            subAgentType: "Interacted with parent",
-            description: "",
-          }),
-        }),
-      );
+      collector.expectOnlyChildWithParentInteraction("parent-interacted");
       appServer.assertNoErrors();
     } finally {
       await session.close();
