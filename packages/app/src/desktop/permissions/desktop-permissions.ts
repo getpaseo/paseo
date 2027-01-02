@@ -53,6 +53,7 @@ export interface DesktopPermissionEnvironment {
 }
 
 export interface DesktopPermissions {
+  getNotificationPermissionStatus: () => Promise<DesktopPermissionStatus>;
   shouldShowDesktopPermissionSection: () => boolean;
   getDesktopPermissionSnapshot: () => Promise<DesktopPermissionSnapshot>;
   requestDesktopPermission: (input: {
@@ -135,6 +136,18 @@ export function createDesktopPermissions(env: DesktopPermissionEnvironment): Des
     }
 
     const desktopHost = env.getDesktopHost();
+    if (desktopHost?.platform === "darwin") {
+      try {
+        const permission = await desktopHost.notification?.getPermission?.();
+        if (permission === "denied")
+          return { state: "denied", detail: i18n.t("desktop.permissions.notifications.macDenied") };
+        if (permission && permission !== "unknown")
+          return mapNotificationPermissionString(permission);
+      } catch {
+        // Electron support and browser grants say nothing about macOS authorization.
+      }
+      return { state: "unknown", detail: i18n.t("desktop.permissions.notifications.macUnknown") };
+    }
     if (desktopHost && typeof desktopHost.notification?.isSupported === "function") {
       try {
         const supported = await desktopHost.notification.isSupported();
@@ -241,6 +254,17 @@ export function createDesktopPermissions(env: DesktopPermissionEnvironment): Des
       });
     }
 
+    const desktopHost = env.getDesktopHost();
+    if (desktopHost?.platform === "darwin") {
+      const current = await getNotificationPermissionStatus();
+      if (current.state === "prompt") {
+        await desktopHost.notification?.requestPermission?.();
+      } else {
+        await desktopHost.notification?.openSettings?.();
+      }
+      return getNotificationPermissionStatus();
+    }
+
     const NotificationConstructor = env.getNotification();
     if (
       NotificationConstructor &&
@@ -336,6 +360,7 @@ export function createDesktopPermissions(env: DesktopPermissionEnvironment): Des
   }
 
   return {
+    getNotificationPermissionStatus,
     shouldShowDesktopPermissionSection,
     getDesktopPermissionSnapshot,
     requestDesktopPermission,
@@ -374,6 +399,8 @@ const realDesktopPermissions = createDesktopPermissions({
   getNavigator: getRealNavigator,
 });
 
+export const getNotificationPermissionStatus =
+  realDesktopPermissions.getNotificationPermissionStatus;
 export const shouldShowDesktopPermissionSection =
   realDesktopPermissions.shouldShowDesktopPermissionSection;
 export const getDesktopPermissionSnapshot = realDesktopPermissions.getDesktopPermissionSnapshot;

@@ -1988,6 +1988,9 @@ export const ar: TranslationResources = {
     },
     permissions: {
       notifications: {
+        macDenied: "إشعارات Paseo متوقفة في macOS. اسمح بها في إعدادات النظام ← الإشعارات ← Paseo.",
+        macUnknown: "تعذّر التحقق من إذن macOS. تحقق من إعدادات النظام ← الإشعارات ← Paseo.",
+        macSettings: "فتح إعدادات النظام",
         allowed: "يسمح نظام التشغيل بالإشعارات.",
         denied: "تم رفض الإخطارات في إعدادات النظام.",
         notGranted: "لم يتم منح الإخطارات بعد.",
@@ -3388,8 +3391,8 @@ export const ar: TranslationResources = {
       permissionRequired: "اسمح بالوصول إلى الإشعارات قبل الاختبار",
       send: "إرسال",
       sending: "جارٍ الإرسال...",
-      sentTitle: "تم إرسال إشعار الاختبار",
-      sentDescription: "سلّم Paseo الإشعار إلى نظام التشغيل.",
+      sentTitle: "طُلب إشعار تجريبي",
+      sentDescription: "يقرر النظام ما إذا كان سيعرض الإشعار.",
       sendFailedTitle: "تعذر إرسال إشعار الاختبار",
     },
     hostSections: {

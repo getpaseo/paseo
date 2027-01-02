@@ -6,6 +6,7 @@ import { SettingsCard, SettingsRow, SettingsSection } from "@/components/setting
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { getDesktopHost } from "@/desktop/host";
 import { DesktopPermissionRow } from "@/desktop/components/desktop-permission-row";
 import { useDesktopPermissions } from "@/desktop/permissions/use-desktop-permissions";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
@@ -67,13 +68,20 @@ export function DesktopNotificationsSection({ title }: { title?: string } = {}) 
     ),
     [handleRefreshPress, isPermissionBusy, isRefreshing, refreshIcon, t],
   );
+  const host = getDesktopHost();
+  const opensSettings =
+    host?.platform === "darwin" &&
+    !!host.notification?.openSettings &&
+    snapshot?.notifications.state !== "prompt";
   const permissionLabels = useMemo(
     () => ({
       granted: t("settings.permissions.actions.granted"),
-      request: t("settings.permissions.actions.request"),
+      request: opensSettings
+        ? t("desktop.permissions.notifications.macSettings")
+        : t("settings.permissions.actions.request"),
       requesting: t("settings.permissions.actions.requesting"),
     }),
-    [t],
+    [opensSettings, t],
   );
 
   if (!isDesktopApp) {
@@ -91,7 +99,7 @@ export function DesktopNotificationsSection({ title }: { title?: string } = {}) 
         <DesktopPermissionRow
           title={t("settings.notifications.permission")}
           status={snapshot?.notifications ?? null}
-          isRequesting={requestingPermission === "notifications"}
+          isRequesting={isPermissionBusy || !snapshot}
           onRequest={handleRequestNotifications}
           labels={permissionLabels}
         />

@@ -1946,6 +1946,11 @@ export const en = {
     },
     permissions: {
       notifications: {
+        macDenied:
+          "macOS has turned off notifications for Paseo. Allow them in System Settings → Notifications → Paseo.",
+        macUnknown:
+          "Couldn’t check macOS permission. Check System Settings → Notifications → Paseo.",
+        macSettings: "Open System Settings",
         allowed: "Notifications are allowed by the OS.",
         denied: "Notifications are denied in system settings.",
         notGranted: "Notifications have not been granted yet.",
@@ -3340,8 +3345,8 @@ export const en = {
       permissionRequired: "Allow notification access before testing",
       send: "Send",
       sending: "Sending...",
-      sentTitle: "Test notification sent",
-      sentDescription: "Paseo handed the notification to the operating system.",
+      sentTitle: "Test notification requested",
+      sentDescription: "Your system decides whether to show the notification.",
       sendFailedTitle: "Unable to send test notification",
     },
     hostSections: {

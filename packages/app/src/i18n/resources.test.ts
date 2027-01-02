@@ -681,7 +681,7 @@ describe("translation resources", () => {
     expect(en.settings.integrations.commandLine.title).toBe("Command line");
     expect(en.settings.notifications.playSound).toBe("Play sound");
     expect(en.settings.notifications.permission).toBe("Notification permission");
-    expect(en.settings.notifications.sentTitle).toBe("Test notification sent");
+    expect(en.settings.notifications.sentTitle).toBe("Test notification requested");
     expect(en.settings.permissions.actions.request).toBe("Request");
   });
 

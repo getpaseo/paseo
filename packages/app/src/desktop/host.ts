@@ -57,6 +57,9 @@ export interface DesktopDialogBridge {
 }
 
 export interface DesktopNotificationBridge {
+  getPermission?: () => Promise<DesktopNotificationPermission | "unknown">;
+  requestPermission?: () => Promise<DesktopNotificationPermission | "unknown">;
+  openSettings?: () => Promise<void>;
   isSupported?: () => Promise<boolean>;
   sendNotification?: (
     payload: string | { title: string; body?: string; data?: Record<string, unknown> },

@@ -1945,6 +1945,11 @@ export const ja: TranslationResources = {
     },
     permissions: {
       notifications: {
+        macDenied:
+          "macOS で Paseo の通知がオフです。「システム設定」→「通知」→「Paseo」で許可してください。",
+        macUnknown:
+          "macOS の通知権限を確認できません。「システム設定」→「通知」→「Paseo」を確認してください。",
+        macSettings: "システム設定を開く",
         allowed: "通知はOSによって許可されています。",
         denied: "通知はシステム設定で拒否されています。",
         notGranted: "通知はまだ許可されていません。",
@@ -3321,8 +3326,8 @@ export const ja: TranslationResources = {
       permissionRequired: "テストする前に通知へのアクセスを許可してください",
       send: "送信",
       sending: "送信中...",
-      sentTitle: "テスト通知を送信しました",
-      sentDescription: "Paseo が通知をオペレーティングシステムに渡しました。",
+      sentTitle: "テスト通知をリクエストしました",
+      sentDescription: "通知が表示されるかどうかはシステム設定によります。",
       sendFailedTitle: "テスト通知を送信できません",
     },
     hostSections: {

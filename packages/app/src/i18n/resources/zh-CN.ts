@@ -1936,6 +1936,9 @@ export const zhCN: TranslationResources = {
     },
     permissions: {
       notifications: {
+        macDenied: "macOS 已关闭 Paseo 通知。请在“系统设置”→“通知”→“Paseo”中允许通知。",
+        macUnknown: "无法检查 macOS 通知权限。请查看“系统设置”→“通知”→“Paseo”。",
+        macSettings: "打开系统设置",
         allowed: "系统已允许通知。",
         denied: "系统设置中已拒绝通知。",
         notGranted: "通知权限尚未授予。",
@@ -3306,8 +3309,8 @@ export const zhCN: TranslationResources = {
       permissionRequired: "测试前请允许访问通知",
       send: "发送",
       sending: "正在发送...",
-      sentTitle: "测试通知已发送",
-      sentDescription: "Paseo 已将通知交给操作系统。",
+      sentTitle: "已请求发送测试通知",
+      sentDescription: "系统将决定是否显示通知。",
       sendFailedTitle: "无法发送测试通知",
     },
     hostSections: {

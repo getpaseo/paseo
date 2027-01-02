@@ -20,6 +20,7 @@ import { useUsageInSidebar } from "@/usage";
 import { ComposerEditingSessionsProvider } from "@/composer/editing-session";
 import { AppSurfaceStack } from "@/components/app-surface-stack";
 import { DictationFloatingPill } from "@/components/dictation-floating-pill";
+import { NotificationPermissionNotice } from "@/desktop/components/notification-permission-notice";
 import { DictationToasts } from "@/components/dictation-toasts";
 import "@/styles/unistyles";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
@@ -87,7 +88,7 @@ import {
   useIsCompactFormFactor,
 } from "@/constants/layout";
 import { resolveSidebarActivity } from "@/components/desktop-sidebar-layout";
-import { isWeb } from "@/constants/platform";
+import { getIsElectronMac, isWeb } from "@/constants/platform";
 import { HorizontalScrollProvider } from "@/contexts/horizontal-scroll-context";
 import { SessionProvider } from "@/contexts/session-context";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
@@ -916,6 +917,7 @@ function RootOverlayProviders({ children }: { children: ReactNode }) {
             {children}
             <WorkspaceTabCloseErrorToasts />
             <DictationToasts />
+            {getIsElectronMac() ? <NotificationPermissionNotice /> : null}
           </BottomSheetModalProvider>
           <PortalHost name="root" />
         </DragProvider>

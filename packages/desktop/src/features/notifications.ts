@@ -1,6 +1,7 @@
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { existsSync } from "node:fs";
-import { app, BrowserWindow, Notification, ipcMain, nativeImage } from "electron";
+import { app, BrowserWindow, Notification, ipcMain, nativeImage, shell } from "electron";
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
 
 interface NotificationInput {
@@ -78,7 +79,35 @@ export function ensureNotificationCenterRegistration(): void {
   probe.show();
 }
 
+type MacPermission = "granted" | "denied" | "default" | "unknown";
+
+async function macPermission(request: boolean): Promise<MacPermission> {
+  if (process.platform !== "darwin" || !Notification.isSupported()) return "unknown";
+  try {
+    const permission = require("../notification-permission.node") as (
+      request: boolean,
+      done: (state: MacPermission) => void,
+    ) => void;
+    return await Promise.race([
+      new Promise<MacPermission>((resolve) => permission(request, resolve)),
+      delay(request ? 60_000 : 3_000, "unknown" as const, { ref: false }),
+    ]);
+  } catch {
+    return "unknown";
+  }
+}
+
 export function registerNotificationHandlers(): void {
+  ipcMain.handle("paseo:notification:permission", () => macPermission(false));
+  ipcMain.handle("paseo:notification:request", () => macPermission(true));
+  ipcMain.handle("paseo:notification:settings", async () => {
+    if (process.platform === "darwin") {
+      await shell.openExternal(
+        "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
+      );
+    }
+  });
+
   ipcMain.handle("paseo:notification:isSupported", () => {
     return Notification.isSupported();
   });

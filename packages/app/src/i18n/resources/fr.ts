@@ -1971,6 +1971,11 @@ export const fr: TranslationResources = {
     },
     permissions: {
       notifications: {
+        macDenied:
+          "Les notifications de Paseo sont désactivées dans macOS. Autorisez-les dans Réglages Système → Notifications → Paseo.",
+        macUnknown:
+          "Impossible de vérifier l’autorisation macOS. Consultez Réglages Système → Notifications → Paseo.",
+        macSettings: "Ouvrir Réglages Système",
         allowed: "Les notifications sont autorisées par le système.",
         denied: "Les notifications sont refusées dans les paramètres système.",
         notGranted: "Les notifications n’ont pas encore été autorisées.",
@@ -3412,8 +3417,8 @@ export const fr: TranslationResources = {
       permissionRequired: "Autorisez les notifications avant de tester",
       send: "Envoyer",
       sending: "Envoi…",
-      sentTitle: "Notification de test envoyée",
-      sentDescription: "Paseo a transmis la notification au système d’exploitation.",
+      sentTitle: "Notification de test demandée",
+      sentDescription: "Votre système décide si la notification s’affiche.",
       sendFailedTitle: "Impossible d’envoyer la notification de test",
     },
     hostSections: {
