@@ -1842,41 +1842,71 @@ export class VoiceAssistantWebSocketServer {
   public async close(): Promise<void> {
     this.prepareForShutdown();
     const cleanupErrors: unknown[] = [];
-    const collectCleanupError = (error: unknown): void => {
-      cleanupErrors.push(error);
+    const runSync = (step: () => void): void => {
+      try {
+        step();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
     };
-    this.networkTunnel.close();
-    this.agentQueue.close();
-    this.archiveHeads.close();
-    this.liveHeartbeats.close();
-    this.connectedClientsNotifier.close();
-    await this.agentMessages.close().catch(collectCleanupError);
-    await this.connectedHosts.close().catch(collectCleanupError);
-    this.unsubscribeSpeechReadiness?.();
+    const runAsync = async (step: () => Promise<void> | void): Promise<void> => {
+      try {
+        await step();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    };
+    const runUnsubscribe = (unsubscribe: (() => void) | null): void => {
+      if (!unsubscribe) return;
+      runSync(unsubscribe);
+    };
+
+    runSync(() => this.networkTunnel.close());
+    runSync(() => this.agentQueue.close());
+    runSync(() => this.archiveHeads.close());
+    runSync(() => this.liveHeartbeats.close());
+    runSync(() => this.connectedClientsNotifier.close());
+    await runAsync(() => this.agentMessages.close());
+    await runAsync(() => this.connectedHosts.close());
+
+    const unsubscribeSpeechReadiness = this.unsubscribeSpeechReadiness;
     this.unsubscribeSpeechReadiness = null;
-    this.unsubscribeDaemonConfigChange?.();
+    runUnsubscribe(unsubscribeSpeechReadiness);
+
+    const unsubscribeDaemonConfigChange = this.unsubscribeDaemonConfigChange;
     this.unsubscribeDaemonConfigChange = null;
-    this.unsubscribePasswordChange?.();
+    runUnsubscribe(unsubscribeDaemonConfigChange);
+
+    const unsubscribePasswordChange = this.unsubscribePasswordChange;
     this.unsubscribePasswordChange = null;
-    this.unsubscribeAccessChange?.();
+    runUnsubscribe(unsubscribePasswordChange);
+
+    const unsubscribeAccessChange = this.unsubscribeAccessChange;
     this.unsubscribeAccessChange = null;
-    this.unsubscribeTerminalActivity?.();
+    runUnsubscribe(unsubscribeAccessChange);
+
+    const unsubscribeTerminalActivity = this.unsubscribeTerminalActivity;
     this.unsubscribeTerminalActivity = null;
-    this.unsubscribeWorkspaceMutations?.();
+    runUnsubscribe(unsubscribeTerminalActivity);
+
+    const unsubscribeWorkspaceMutations = this.unsubscribeWorkspaceMutations;
     this.unsubscribeWorkspaceMutations = null;
+    runUnsubscribe(unsubscribeWorkspaceMutations);
+
     if (this.runtimeMetricsInterval) {
       clearInterval(this.runtimeMetricsInterval);
       this.runtimeMetricsInterval = null;
-      this.suspendGapDetector.stop();
+      runSync(() => this.suspendGapDetector.stop());
     }
     if (this.applicationSocketLeaseInterval) {
       clearInterval(this.applicationSocketLeaseInterval);
       this.applicationSocketLeaseInterval = null;
     }
     this.applicationSocketLease.clear();
-    this.flushRuntimeMetrics({ final: true });
-    this.eventLoopDelayMonitor?.stop();
+    runSync(() => this.flushRuntimeMetrics({ final: true }));
+    const eventLoopDelayMonitor = this.eventLoopDelayMonitor;
     this.eventLoopDelayMonitor = null;
+    runSync(() => eventLoopDelayMonitor?.stop());
 
     const uniqueConnections = this.snapshotSessionConnections();
 
@@ -1890,6 +1920,10 @@ export class VoiceAssistantWebSocketServer {
 
     const cleanupPromises: Promise<void>[] = [];
     for (const connection of uniqueConnections) {
+      if (connection.expiryTimer) {
+        clearTimeout(connection.expiryTimer);
+        connection.expiryTimer = null;
+      }
       if (connection.lifecycle === "reconnectable" && connection.externalDisconnectCleanupTimeout) {
         clearTimeout(connection.externalDisconnectCleanupTimeout);
         connection.externalDisconnectCleanupTimeout = null;
@@ -1908,7 +1942,12 @@ export class VoiceAssistantWebSocketServer {
     await this.finishClose(cleanupPromises, cleanupErrors);
     if (cleanupErrors.length > 0) {
       this.logger.error(
-        { err: cleanupErrors.length === 1 ? cleanupErrors[0] : cleanupErrors },
+        {
+          err:
+            cleanupErrors.length === 1
+              ? cleanupErrors[0]
+              : new AggregateError(cleanupErrors, "WebSocket server close finished with errors"),
+        },
         "WebSocket server close finished with errors",
       );
     }
@@ -1922,41 +1961,36 @@ export class VoiceAssistantWebSocketServer {
     cleanupPromises: Promise<void>[],
     cleanupErrors: unknown[],
   ): Promise<void> {
+    const runSync = (step: () => void): void => {
+      try {
+        step();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    };
+    const runAsync = async (step: () => Promise<void>): Promise<void> => {
+      try {
+        await step();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    };
+
     const cleanupResults = await Promise.allSettled(cleanupPromises);
     for (const result of cleanupResults) {
       if (result.status === "rejected") {
         cleanupErrors.push(result.reason);
       }
     }
-    try {
-      this.closeReceiptStores();
-    } catch (error) {
-      cleanupErrors.push(error);
-    }
-    try {
-      this.providerSnapshotManager.destroy();
-    } catch (error) {
-      cleanupErrors.push(error);
-    }
-    try {
-      await this.checkoutDiffManager.dispose();
-    } catch (error) {
-      cleanupErrors.push(error);
-    }
-    try {
-      await this.workspaceGitService.dispose();
-    } catch (error) {
-      cleanupErrors.push(error);
-    }
+    runSync(() => this.closeReceiptStores());
+    runSync(() => this.providerSnapshotManager.destroy());
+    await runAsync(() => this.checkoutDiffManager.dispose());
+    await runAsync(() => this.workspaceGitService.dispose());
     this.pendingConnections.clear();
     this.sessions.clear();
     this.socketIdentities.clear();
     this.externalSessionsByKey.clear();
-    try {
-      this.wss.close();
-    } catch (error) {
-      cleanupErrors.push(error);
-    }
+    runSync(() => this.wss.close());
   }
 
   private async closeSocketForShutdown(ws: WebSocketLike): Promise<void> {
@@ -2962,6 +2996,8 @@ export class VoiceAssistantWebSocketServer {
       params.existingBeforeAdmit?.session.getSessionId(),
     );
     if (!finalAdmitted) return;
+    if (this.pendingConnections.get(params.ws) !== params.pending) return;
+    if (this.rejectHelloIfServerShuttingDown(params.ws, params.pending)) return;
     this.finishFinalizeHello({ ...params, admitted: finalAdmitted });
   }
 
@@ -3066,14 +3102,18 @@ export class VoiceAssistantWebSocketServer {
     this.scheduleSessionExpiry(connection);
   }
 
+  private isRejectingTrafficForLifecycle(ws: WebSocketLike): boolean {
+    return (
+      this.connectionLifecycle === "stopping" ||
+      (this.connectionLifecycle === "starting" && !this.isAnyPluginSocket(ws))
+    );
+  }
+
   // Admission may have been in flight while close() ran: never attach a session
   // after shutdown started, or it would miss the cleanup snapshot entirely.
   // Plugin sockets admitted during startup keep the handleRawMessage exemption.
   private rejectHelloIfServerShuttingDown(ws: WebSocketLike, pending: PendingConnection): boolean {
-    if (
-      this.connectionLifecycle !== "stopping" &&
-      !(this.connectionLifecycle === "starting" && !this.isAnyPluginSocket(ws))
-    ) {
+    if (!this.isRejectingTrafficForLifecycle(ws)) {
       return false;
     }
     this.clearPendingConnection(ws);
@@ -5287,10 +5327,7 @@ export class VoiceAssistantWebSocketServer {
     ws: WebSocketLike,
     data: Buffer | ArrayBuffer | Buffer[] | string,
   ): void {
-    if (
-      this.connectionLifecycle === "stopping" ||
-      (this.connectionLifecycle === "starting" && !this.isAnyPluginSocket(ws))
-    ) {
+    if (this.isRejectingTrafficForLifecycle(ws)) {
       return;
     }
 

@@ -8,30 +8,24 @@ import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { ScheduleService } from "./schedule/service.js";
-import { hashDaemonPassword, type DaemonAuthConfig } from "./auth.js";
+import { hashDaemonPassword } from "./auth.js";
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
+import { gate } from "./test-utils/gate.js";
 import {
   createProviderSnapshotManagerStub,
-  createTestProjectConfigResources,
+  createTestServerAuth,
+  createTestServerResources,
 } from "./test-utils/session-stubs.js";
 import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
-import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
+import {
+  VoiceAssistantWebSocketServer,
+  type WebSocketServerPluginRuntime,
+} from "./websocket-server.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 
-interface Deferred<T = void> {
-  promise: Promise<T>;
-  resolve: (value: T | PromiseLike<T>) => void;
-}
-
-function createDeferred<T = void>(): Deferred<T> {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  const promise = new Promise<T>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
+const WS_CLOSE_SERVER_SHUTDOWN = 1001;
 
 interface CleanupServerInternals {
   sessions: Map<unknown, unknown>;
@@ -40,24 +34,57 @@ interface CleanupServerInternals {
   wss: { close: (callback?: (error?: Error) => void) => void };
 }
 
+interface LoggedErrorRecord {
+  level?: number;
+  msg?: string;
+  err?: {
+    type?: string;
+    message?: string;
+    aggregateErrors?: Array<{ message?: string }>;
+  };
+}
+
 interface Harness {
   server: VoiceAssistantWebSocketServer;
   httpServer: HTTPServer;
-  port: number;
   paseoHome: string;
+  database: ReturnType<typeof createTestServerResources>["database"];
   checkoutDiffDispose: ReturnType<typeof vi.fn>;
   providerSnapshotDestroy: ReturnType<typeof vi.fn>;
   wssCloseCalls: () => number;
+  errorLogs: LoggedErrorRecord[];
 }
 
-function createCleanupServer(options?: { auth?: DaemonAuthConfig }): Harness {
+function createCleanupServer(options?: {
+  password?: string;
+  passwordStore?: DaemonPasswordStore;
+  checkoutDiffDispose?: () => Promise<void>;
+  pluginRuntime?: WebSocketServerPluginRuntime;
+}): Harness {
   const paseoHome = createTempDirSync("paseo-ws-cleanup-", { cleanup: "manual" });
   const httpServer = createServer((_req, res) => {
     res.end();
   });
-  const logger = pino({ level: "silent" });
-  const checkoutDiffDispose = vi.fn(async () => {});
+  const errorLogs: LoggedErrorRecord[] = [];
+  const logger = pino(
+    { level: "error" },
+    {
+      write(chunk: string) {
+        const parsed = JSON.parse(chunk) as LoggedErrorRecord;
+        errorLogs.push(parsed);
+      },
+    },
+  );
+  const checkoutDiffDispose = vi.fn(options?.checkoutDiffDispose ?? (async () => {}));
   const providerSnapshot = createProviderSnapshotManagerStub();
+  const resources = createTestServerResources();
+  const auth = createTestServerAuth({
+    database: resources.database,
+    paseoHome,
+    serverId: "srv-cleanup-test",
+    password: options?.password,
+    passwordStore: options?.passwordStore,
+  });
 
   const agentManager = {
     subscribe: vi.fn(() => () => {}),
@@ -103,14 +130,14 @@ function createCleanupServer(options?: { auth?: DaemonAuthConfig }): Harness {
     null,
     {
       allowedOrigins: new Set(),
-      ...createTestProjectConfigResources(),
-    } as never,
+      ...resources,
+    },
     createStub<WorkspaceAutoName>({
       scheduleForWorktree: () => {},
       scheduleForDirectory: () => {},
     }),
     createWorkspaceRuntimeStore(),
-    options?.auth,
+    auth,
     undefined,
     undefined,
     undefined,
@@ -118,7 +145,9 @@ function createCleanupServer(options?: { auth?: DaemonAuthConfig }): Harness {
     undefined,
     undefined,
     undefined,
-    createStub<ScheduleService>({}),
+    createStub<ScheduleService>({
+      onLiveHeartbeatsChanged: () => () => {},
+    }),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
       scheduleRefreshForCwd: vi.fn(),
@@ -137,8 +166,12 @@ function createCleanupServer(options?: { auth?: DaemonAuthConfig }): Harness {
     undefined,
     undefined,
     undefined,
-    undefined,
     providerSnapshot.manager,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    options?.pluginRuntime,
   );
 
   let wssCloseCalls = 0;
@@ -152,11 +185,12 @@ function createCleanupServer(options?: { auth?: DaemonAuthConfig }): Harness {
   return {
     server,
     httpServer,
-    port: 0,
     paseoHome,
+    database: resources.database,
     checkoutDiffDispose,
     providerSnapshotDestroy: providerSnapshot.destroy,
     wssCloseCalls: () => wssCloseCalls,
+    errorLogs,
   };
 }
 
@@ -184,9 +218,28 @@ function insertFakeConnection(
   return { ws };
 }
 
-async function flushMacrotasks(): Promise<void> {
-  await new Promise((resolve) => setImmediate(resolve));
-  await new Promise((resolve) => setImmediate(resolve));
+async function connectClient(port: number): Promise<{
+  client: WebSocket;
+  received: string[];
+  firstMessage: Promise<string>;
+  closed: Promise<{ code: number; reason: string }>;
+}> {
+  const client = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+  const received: string[] = [];
+  const firstMessageDeferred = Promise.withResolvers<string>();
+  client.on("message", (data) => {
+    const text = data.toString("utf8");
+    received.push(text);
+    firstMessageDeferred.resolve(text);
+  });
+  const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+    client.once("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    client.once("open", resolve);
+    client.once("error", reject);
+  });
+  return { client, received, firstMessage: firstMessageDeferred.promise, closed };
 }
 
 describe("websocket server shutdown cleanup", () => {
@@ -199,11 +252,12 @@ describe("websocket server shutdown cleanup", () => {
       const harness = harnesses.pop()!;
       await harness.server.close().catch(() => undefined);
       await new Promise<void>((resolve) => harness.httpServer.close(() => resolve()));
+      harness.database.close();
       removeTempDirSync(harness.paseoHome);
     }
   });
 
-  test("close() runs the final disposes and clears state even when a session cleanup rejects", async () => {
+  test("close() runs the final disposes, clears state, and logs errors when a session cleanup rejects", async () => {
     const harness = createCleanupServer();
     harnesses.push(harness);
     const cleanupError = new Error("session cleanup failed");
@@ -219,48 +273,53 @@ describe("websocket server shutdown cleanup", () => {
     const internals = asInternals<CleanupServerInternals>(harness.server);
     expect(internals.sessions.size).toBe(0);
     expect(internals.externalSessionsByKey.size).toBe(0);
+    expect(harness.errorLogs).toHaveLength(1);
+    expect(harness.errorLogs[0]?.err?.message).toBe("session cleanup failed");
   });
 
-  test("a hello admitted while close() is in flight creates no session and receives no server_info", async () => {
-    const verifyStarted = createDeferred();
-    const verifyGate = createDeferred();
+  test("close() logs all failures via AggregateError when multiple shutdown steps reject", async () => {
+    const harness = createCleanupServer({
+      checkoutDiffDispose: async () => {
+        throw new Error("checkout diff dispose failed");
+      },
+    });
+    harnesses.push(harness);
+    insertFakeConnection(harness.server, async () => {
+      throw new Error("session cleanup failed");
+    });
+
+    await harness.server.close();
+
+    expect(harness.providerSnapshotDestroy).toHaveBeenCalledOnce();
+    expect(harness.checkoutDiffDispose).toHaveBeenCalledOnce();
+    expect(harness.wssCloseCalls()).toBe(1);
+    expect(harness.errorLogs).toHaveLength(1);
+    expect(harness.errorLogs[0]?.err?.type).toBe("AggregateError");
+    expect(harness.errorLogs[0]?.err?.aggregateErrors?.map((error) => error.message)).toEqual([
+      "session cleanup failed",
+      "checkout diff dispose failed",
+    ]);
+  });
+
+  test("a hello whose password admission finishes after shutdown starts creates no session and closes with 1001", async () => {
+    const verifyGate = gate();
+    pendingGates.push(() => verifyGate.release());
     const initialHash = hashDaemonPassword("secret-123");
     const passwordStore = new DaemonPasswordStore({
       initialHash,
       comparePassword: async (candidate) => {
-        verifyStarted.resolve();
-        await verifyGate.promise;
+        await verifyGate.pass();
         return candidate === "secret-123";
       },
     });
     const harness = createCleanupServer({
-      auth: { password: initialHash, passwordStore },
+      password: initialHash,
+      passwordStore,
     });
     harnesses.push(harness);
     const port = await listen(harness.httpServer);
 
-    // Blocker session: its deferred cleanup holds close() after the connection snapshot.
-    const cleanupStarted = createDeferred();
-    const cleanupGate = createDeferred();
-    pendingGates.push(
-      () => verifyGate.resolve(),
-      () => cleanupGate.resolve(),
-    );
-    insertFakeConnection(harness.server, async () => {
-      cleanupStarted.resolve();
-      await cleanupGate.promise;
-    });
-
-    const client = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-    const received: string[] = [];
-    client.on("message", (data) => received.push(data.toString("utf8")));
-    const clientClosed = new Promise<{ code: number }>((resolve) => {
-      client.once("close", (code) => resolve({ code }));
-    });
-    await new Promise<void>((resolve, reject) => {
-      client.once("open", resolve);
-      client.once("error", reject);
-    });
+    const { client, received, firstMessage, closed } = await connectClient(port);
     client.send(
       JSON.stringify({
         type: "hello",
@@ -270,22 +329,96 @@ describe("websocket server shutdown cleanup", () => {
         auth: { kind: "password", password: "secret-123" },
       }),
     );
-    await verifyStarted.promise;
+    await verifyGate.entered;
 
-    const closePromise = harness.server.close();
-    await cleanupStarted.promise;
+    // Shutdown starts while password verification is still in flight.
+    harness.server.prepareForShutdown();
+    verifyGate.release();
 
-    // Password verification finishes while close() is past its snapshot, blocked on cleanup.
-    verifyGate.resolve();
-    await flushMacrotasks();
-
+    const outcome = await Promise.race([
+      closed.then((event) => ({ kind: "closed" as const, ...event })),
+      firstMessage.then((message) => ({ kind: "message" as const, message })),
+    ]);
+    expect(outcome).toEqual({
+      kind: "closed",
+      code: WS_CLOSE_SERVER_SHUTDOWN,
+      reason: "Server shutting down",
+    });
+    expect(received).toEqual([]);
     const internals = asInternals<CleanupServerInternals>(harness.server);
-    expect(internals.sessions.size).toBe(1);
-    expect(received.join("")).not.toContain("server_info");
+    expect(internals.sessions.size).toBe(0);
+    expect(internals.pendingConnections.size).toBe(0);
+    expect(client.readyState).toBe(WebSocket.CLOSED);
+  });
 
-    cleanupGate.resolve();
-    await closePromise;
-    await clientClosed;
+  test("a hello whose access.admit.before hook finishes after shutdown starts creates no session and closes with 1001", async () => {
+    const admitGate = gate();
+    pendingGates.push(() => admitGate.release());
+    const pluginRuntime: WebSocketServerPluginRuntime = {
+      listPlugins: async () => [],
+      getLogs: () => [],
+      installDirectory: async () => {
+        throw new Error("not used");
+      },
+      inspectDirectory: async () => {
+        throw new Error("not used");
+      },
+      reloadPlugin: async () => {
+        throw new Error("not used");
+      },
+      enablePlugin: async () => {
+        throw new Error("not used");
+      },
+      disablePlugin: async () => {
+        throw new Error("not used");
+      },
+      setPluginRequired: async () => {
+        throw new Error("not used");
+      },
+      removePlugin: async () => {},
+      subscribe: () => () => {},
+      catalog: () => [],
+      invokePluginRpc: async () => {
+        throw new Error("not used");
+      },
+      listUsageReports: async () => [],
+      listLegacyUsage: async () => ({ fetchedAt: new Date(0).toISOString(), providers: [] }),
+      checkAccessAdmitBefore: async () => {
+        await admitGate.pass();
+        return { outcome: "allow" };
+      },
+    };
+    const harness = createCleanupServer({ pluginRuntime });
+    harnesses.push(harness);
+    const port = await listen(harness.httpServer);
+
+    const { client, received, firstMessage, closed } = await connectClient(port);
+    client.send(
+      JSON.stringify({
+        type: "hello",
+        clientId: "shutdown-admit-race-client",
+        clientType: "browser",
+        protocolVersion: 1,
+      }),
+    );
+    await admitGate.entered;
+
+    harness.server.prepareForShutdown();
+    admitGate.release();
+
+    const outcome = await Promise.race([
+      closed.then((event) => ({ kind: "closed" as const, ...event })),
+      firstMessage.then((message) => ({ kind: "message" as const, message })),
+    ]);
+    expect(outcome).toEqual({
+      kind: "closed",
+      code: WS_CLOSE_SERVER_SHUTDOWN,
+      reason: "Server shutting down",
+    });
+    expect(received).toEqual([]);
+    const internals = asInternals<CleanupServerInternals>(harness.server);
+    expect(internals.sessions.size).toBe(0);
+    expect(internals.pendingConnections.size).toBe(0);
     expect(client.readyState).toBe(WebSocket.CLOSED);
   });
 });

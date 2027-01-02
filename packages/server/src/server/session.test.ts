@@ -812,6 +812,59 @@ test("cleanup runs every dispose step even when delivery.close rejects, then pro
   ]);
 });
 
+test("cleanup clears unsubscribe handles and throws AggregateError when multiple steps fail", async () => {
+  const session = createSessionForTest();
+  const internals = asSessionInternalsHelper<SessionCleanupInternals>(session);
+  const calls: string[] = [];
+
+  const deliveryError = new Error("delivery close failed");
+  const unsubscribeError = new Error("agent events unsubscribe failed");
+  const terminalError = new Error("terminal dispose failed");
+
+  session.delivery.close = async () => {
+    calls.push("delivery");
+    throw deliveryError;
+  };
+  internals.unsubscribeAgentEvents = () => {
+    calls.push("unsubscribeAgentEvents");
+    throw unsubscribeError;
+  };
+  const terminalDispose = internals.terminalController.dispose.bind(internals.terminalController);
+  internals.terminalController.dispose = () => {
+    calls.push("terminalController");
+    terminalDispose();
+    throw terminalError;
+  };
+  const workspaceObservationDispose = internals.workspaceObservation.dispose.bind(
+    internals.workspaceObservation,
+  );
+  internals.workspaceObservation.dispose = () => {
+    calls.push("workspaceObservation");
+    workspaceObservationDispose();
+  };
+
+  let caught: unknown;
+  try {
+    await session.cleanup();
+  } catch (error) {
+    caught = error;
+  }
+
+  expect(caught).toBeInstanceOf(AggregateError);
+  expect((caught as AggregateError).errors).toEqual([
+    deliveryError,
+    unsubscribeError,
+    terminalError,
+  ]);
+  expect(internals.unsubscribeAgentEvents).toBeNull();
+  expect(calls).toEqual([
+    "delivery",
+    "unsubscribeAgentEvents",
+    "terminalController",
+    "workspaceObservation",
+  ]);
+});
+
 test("pushes reports the daemon updates on its own only while a source asks for them", async () => {
   const messages: SessionOutboundMessage[] = [];
   const listeners = new Set<(report: UsageReportEntry) => void>();

@@ -11843,70 +11843,75 @@ export class Session {
     // rejecting delivery.close() cannot leak the subscriptions and controllers
     // below. Failures are reported only after all steps have run.
     const errors: unknown[] = [];
-    const runStep = async (step: () => void | Promise<void>): Promise<void> => {
+    const runSync = (step: () => void): void => {
+      try {
+        step();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
+    const runAsync = async (step: () => Promise<void> | undefined): Promise<void> => {
       try {
         await step();
       } catch (error) {
         errors.push(error);
       }
     };
+    const runUnsubscribe = (unsubscribe: (() => void) | null): void => {
+      if (!unsubscribe) return;
+      runSync(unsubscribe);
+    };
 
-    await runStep(() => this.unsubscribeSetupObservation());
-    await runStep(() => this.delivery.close());
-    await runStep(() => {
-      if (this.unsubscribeAgentEvents) {
-        this.unsubscribeAgentEvents();
-        this.unsubscribeAgentEvents = null;
-      }
-    });
-    await runStep(() => {
-      if (this.ownsAgentQueue) {
-        this.agentQueue.close();
-      }
-    });
-    await runStep(() => {
-      if (this.ownsArchiveHeads) {
-        this.archiveHeads.close();
-      }
-    });
-    await runStep(() => {
-      this.unsubscribeProjectMutations?.();
-      this.unsubscribeProjectMutations = null;
-    });
-    await runStep(() => {
-      this.unsubscribePluginChanges?.();
-      this.unsubscribePluginChanges = null;
-    });
-    await runStep(() => {
-      this.unsubscribeUsageReports?.();
-      this.unsubscribeUsageReports = null;
-    });
-    await runStep(() => {
-      this.unsubscribeWorkspaceMutations?.();
-      this.unsubscribeWorkspaceMutations = null;
-    });
-    await runStep(() => {
-      this.unsubscribeBeforeWorkspacePublish?.();
-      this.unsubscribeBeforeWorkspacePublish = null;
-    });
-    await runStep(() => this.agentUpdates.dispose());
-    await runStep(() => this.hubExecutionController?.cleanup());
-    await runStep(() => {
-      if (this.unsubscribeTerminalWorkspaceContributionEvents) {
-        this.unsubscribeTerminalWorkspaceContributionEvents();
-        this.unsubscribeTerminalWorkspaceContributionEvents = null;
-      }
-    });
-    await runStep(() => {
-      if (this.unsubscribeProjectConfigChanges) {
-        this.unsubscribeProjectConfigChanges();
-        this.unsubscribeProjectConfigChanges = null;
-      }
-    });
-    await runStep(() => this.providerCatalogSession.dispose());
-    await runStep(() => this.terminalController.dispose());
-    await runStep(() => this.checkoutSession.cleanup());
-    await runStep(() => this.workspaceObservation.dispose());
+    runSync(() => this.unsubscribeSetupObservation());
+    await runAsync(() => this.delivery.close());
+
+    const unsubscribeAgentEvents = this.unsubscribeAgentEvents;
+    this.unsubscribeAgentEvents = null;
+    runUnsubscribe(unsubscribeAgentEvents);
+
+    if (this.ownsAgentQueue) {
+      runSync(() => this.agentQueue.close());
+    }
+    if (this.ownsArchiveHeads) {
+      runSync(() => this.archiveHeads.close());
+    }
+
+    const unsubscribeProjectMutations = this.unsubscribeProjectMutations;
+    this.unsubscribeProjectMutations = null;
+    runUnsubscribe(unsubscribeProjectMutations);
+
+    const unsubscribePluginChanges = this.unsubscribePluginChanges;
+    this.unsubscribePluginChanges = null;
+    runUnsubscribe(unsubscribePluginChanges);
+
+    const unsubscribeUsageReports = this.unsubscribeUsageReports;
+    this.unsubscribeUsageReports = null;
+    runUnsubscribe(unsubscribeUsageReports);
+
+    const unsubscribeWorkspaceMutations = this.unsubscribeWorkspaceMutations;
+    this.unsubscribeWorkspaceMutations = null;
+    runUnsubscribe(unsubscribeWorkspaceMutations);
+
+    const unsubscribeBeforeWorkspacePublish = this.unsubscribeBeforeWorkspacePublish;
+    this.unsubscribeBeforeWorkspacePublish = null;
+    runUnsubscribe(unsubscribeBeforeWorkspacePublish);
+
+    runSync(() => this.agentUpdates.dispose());
+    await runAsync(() => this.hubExecutionController?.cleanup());
+
+    const unsubscribeTerminalWorkspaceContributionEvents =
+      this.unsubscribeTerminalWorkspaceContributionEvents;
+    this.unsubscribeTerminalWorkspaceContributionEvents = null;
+    runUnsubscribe(unsubscribeTerminalWorkspaceContributionEvents);
+
+    const unsubscribeProjectConfigChanges = this.unsubscribeProjectConfigChanges;
+    this.unsubscribeProjectConfigChanges = null;
+    runUnsubscribe(unsubscribeProjectConfigChanges);
+
+    runSync(() => this.providerCatalogSession.dispose());
+    runSync(() => this.terminalController.dispose());
+    runSync(() => this.checkoutSession.cleanup());
+    runSync(() => this.workspaceObservation.dispose());
 
     if (errors.length === 1) {
       throw errors[0];
