@@ -210,12 +210,6 @@ impl SharedPromptLayoutCache {
     pub(crate) fn total_bytes(&self) -> usize {
         self.total_bytes
     }
-
-    #[cfg(test)]
-    pub(crate) fn clear(&mut self) {
-        self.entries.clear();
-        self.total_bytes = 0;
-    }
 }
 
 fn estimate_layout_bytes(doc: &LaidOutPrompt) -> usize {
@@ -378,7 +372,49 @@ impl PromptTextStyle {
     }
 }
 
-/// `TextMeasurer` backed by GPUI's `TextSystem` via a lightweight `WindowTextSystem`.
+/// `TextMeasurer` borrowing a `WindowTextSystem` (used directly during paint and wrapped
+/// by [`GpuiTextSystemMeasurer`] for input/selection handlers outside a `Window`).
+struct WindowTextMeasurer<'a> {
+    wts: &'a WindowTextSystem,
+    font: &'a Font,
+    font_size: Pixels,
+    color: Hsla,
+}
+
+impl WindowTextMeasurer<'_> {
+    fn shape(&self, text: &str) -> gpui::ShapedLine {
+        shape_with_wts(self.wts, self.font, self.font_size, self.color, text)
+    }
+}
+
+impl TextMeasurer for WindowTextMeasurer<'_> {
+    fn measure_advance(&self, text: &str) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        f32::from(self.shape(text).width)
+    }
+
+    fn closest_byte_index(&self, text: &str, x: f32) -> usize {
+        if text.is_empty() || x <= 0.0 {
+            return 0;
+        }
+        self.shape(text).closest_index_for_x(px(x))
+    }
+
+    fn x_for_byte_index(&self, text: &str, byte_offset: usize) -> f32 {
+        if text.is_empty() || byte_offset == 0 {
+            return 0.0;
+        }
+        let mut clamped = byte_offset.min(text.len());
+        while clamped > 0 && !text.is_char_boundary(clamped) {
+            clamped -= 1;
+        }
+        f32::from(self.shape(text).x_for_index(clamped))
+    }
+}
+
+/// Owned `TextMeasurer` backed by GPUI's `TextSystem` via a lightweight `WindowTextSystem`.
 pub struct GpuiTextSystemMeasurer {
     wts: WindowTextSystem,
     pub font: Font,
@@ -397,8 +433,13 @@ impl GpuiTextSystemMeasurer {
         }
     }
 
-    fn shape(&self, text: &str) -> gpui::ShapedLine {
-        shape_with_wts(&self.wts, &self.font, self.font_size, self.color, text)
+    fn as_measurer(&self) -> WindowTextMeasurer<'_> {
+        WindowTextMeasurer {
+            wts: &self.wts,
+            font: &self.font,
+            font_size: self.font_size,
+            color: self.color,
+        }
     }
 }
 
@@ -418,45 +459,6 @@ fn shape_with_wts(
         strikethrough: None,
     };
     wts.shape_line(SharedString::from(text.to_string()), font_size, &[run], None)
-}
-
-/// Zero-allocation `TextMeasurer` borrowing the window's persistent `WindowTextSystem`.
-struct BorrowedWtsMeasurer<'a> {
-    wts: &'a WindowTextSystem,
-    font: &'a Font,
-    font_size: Pixels,
-    color: Hsla,
-}
-
-impl TextMeasurer for BorrowedWtsMeasurer<'_> {
-    fn measure_advance(&self, text: &str) -> f32 {
-        if text.is_empty() {
-            return 0.0;
-        }
-        f32::from(shape_with_wts(self.wts, self.font, self.font_size, self.color, text).width)
-    }
-
-    fn closest_byte_index(&self, text: &str, x: f32) -> usize {
-        if text.is_empty() || x <= 0.0 {
-            return 0;
-        }
-        shape_with_wts(self.wts, self.font, self.font_size, self.color, text)
-            .closest_index_for_x(px(x))
-    }
-
-    fn x_for_byte_index(&self, text: &str, byte_offset: usize) -> f32 {
-        if text.is_empty() || byte_offset == 0 {
-            return 0.0;
-        }
-        let mut clamped = byte_offset.min(text.len());
-        while clamped > 0 && !text.is_char_boundary(clamped) {
-            clamped -= 1;
-        }
-        f32::from(
-            shape_with_wts(self.wts, self.font, self.font_size, self.color, text)
-                .x_for_index(clamped),
-        )
-    }
 }
 
 /// Fast `LineWrapBackend` over GPUI's built-in `LineWrapper` + local char-width cache.
@@ -551,28 +553,15 @@ impl LineWrapBackend for GpuiLineWrapBackend {
 
 impl TextMeasurer for GpuiTextSystemMeasurer {
     fn measure_advance(&self, text: &str) -> f32 {
-        if text.is_empty() {
-            return 0.0;
-        }
-        f32::from(self.shape(text).width)
+        self.as_measurer().measure_advance(text)
     }
 
     fn closest_byte_index(&self, text: &str, x: f32) -> usize {
-        if text.is_empty() || x <= 0.0 {
-            return 0;
-        }
-        self.shape(text).closest_index_for_x(px(x))
+        self.as_measurer().closest_byte_index(text, x)
     }
 
     fn x_for_byte_index(&self, text: &str, byte_offset: usize) -> f32 {
-        if text.is_empty() || byte_offset == 0 {
-            return 0.0;
-        }
-        let mut clamped = byte_offset.min(text.len());
-        while clamped > 0 && !text.is_char_boundary(clamped) {
-            clamped -= 1;
-        }
-        f32::from(self.shape(text).x_for_index(clamped))
+        self.as_measurer().x_for_byte_index(text, byte_offset)
     }
 }
 
@@ -662,7 +651,7 @@ pub struct PromptTextRegistry {
 #[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PaintCullStats {
-    pub(crate) painted_lines: std::ops::Range<usize>,
+    pub(crate) visited_lines: Vec<usize>,
     pub(crate) prepainted_pills: usize,
 }
 
@@ -742,22 +731,22 @@ impl PromptTextRegistry {
             .entry(tag)
             .and_modify(|s| s.prepainted_pills = count)
             .or_insert(PaintCullStats {
-                painted_lines: 0..0,
+                visited_lines: Vec::new(),
                 prepainted_pills: count,
             });
     }
 
     #[cfg(test)]
-    fn record_painted_lines(&self, tag: i32, range: std::ops::Range<usize>) {
+    fn record_painted_lines(&self, tag: i32, visited: Vec<usize>) {
         let mut stats = self
             .last_paint_stats
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         stats
             .entry(tag)
-            .and_modify(|s| s.painted_lines = range.clone())
+            .and_modify(|s| s.visited_lines = visited.clone())
             .or_insert(PaintCullStats {
-                painted_lines: range,
+                visited_lines: visited,
                 prepainted_pills: 0,
             });
     }
@@ -895,11 +884,11 @@ fn paint_prompt_text_runs(
         f32::from(mask.origin.y),
         f32::from(mask.origin.y + mask.size.height),
     );
-    #[cfg(test)]
-    registry.record_painted_lines(tag, visible.clone());
-    #[cfg(not(test))]
-    let _ = registry;
     if visible.is_empty() {
+        #[cfg(test)]
+        registry.record_painted_lines(tag, Vec::new());
+        #[cfg(not(test))]
+        let _ = registry;
         return;
     }
 
@@ -913,7 +902,7 @@ fn paint_prompt_text_runs(
     let text_offset_y = ((lh - (ascent + descent)) * 0.5).max(0.0);
     let selected_range = selection.selected_range(tag, doc);
     let paint_measurer = (!doc.highlights.is_empty() || selected_range.is_some()).then_some(
-        BorrowedWtsMeasurer {
+        WindowTextMeasurer {
             wts: &wts,
             font: &font,
             font_size: font_size_px,
@@ -921,7 +910,13 @@ fn paint_prompt_text_runs(
         },
     );
 
-    for line in &doc.lines[visible] {
+    #[cfg(test)]
+    let mut visited_lines: Vec<usize> = Vec::new();
+    for (offset, line) in doc.lines[visible.clone()].iter().enumerate() {
+        #[cfg(test)]
+        visited_lines.push(visible.start + offset);
+        #[cfg(not(test))]
+        let _ = offset;
         let row_y = f32::from(bounds.origin.y) + line.y;
         for run in &line.runs {
             let LaidOutRun::Text { range, x, .. } = run else {
@@ -967,6 +962,10 @@ fn paint_prompt_text_runs(
             );
         }
     }
+    #[cfg(test)]
+    registry.record_painted_lines(tag, visited_lines);
+    #[cfg(not(test))]
+    let _ = registry;
 }
 
 /// `ComponentRenderer` wiring `PaseoPromptTextView` into `rn-gpui`'s window-wide
@@ -1328,23 +1327,19 @@ impl Element for PromptTextElement {
     }
 }
 
-struct CachedPromptProps {
+/// Parsed tokens depend only on `(source, tokens_json)`. Layout and highlight validity
+/// live in `PromptTextElement::prepaint()` against `PromptLayoutKey`.
+struct CachedPromptTokens {
     source: Arc<str>,
     tokens_json: Arc<str>,
     tokens: Arc<Vec<ResolvedToken>>,
-    highlights_json: Arc<str>,
-    active_index: i32,
-    font_family: String,
-    default_font: String,
-    font_size_bits: u32,
-    line_height_bits: u32,
 }
 
 /// Lean `PaseoPromptTextView` host component instance.
 pub struct PromptTextView {
     tag: i32,
     registry: Arc<PromptTextRegistry>,
-    cached: Option<CachedPromptProps>,
+    cached_tokens: Option<CachedPromptTokens>,
     layout_cache: Rc<RefCell<Option<CachedLayout>>>,
 }
 
@@ -1395,7 +1390,7 @@ impl PaseoPromptTextViewSpec for PromptTextView {
         Self {
             tag: cx.host().tag,
             registry: shared_registry().clone(),
-            cached: None,
+            cached_tokens: None,
             layout_cache: Rc::new(RefCell::new(None)),
         }
     }
@@ -1406,31 +1401,12 @@ impl PaseoPromptTextViewSpec for PromptTextView {
         _changed: PaseoPromptTextViewChanged,
         _cx: &mut PaseoPromptTextViewContext,
     ) {
-        let Some(cached) = self.cached.as_mut() else {
-            self.layout_cache.replace(None);
-            return;
-        };
-        let style = PromptTextStyle::from_props(props);
-        let default_font = effective_default_font_family();
-        let font_size_bits = style.effective_font_size().to_bits();
-        let line_height_bits = style.effective_line_height().to_bits();
-        let geometry_changed = cached.source.as_ref() != props.source()
-            || cached.tokens_json.as_ref() != props.tokens_json()
-            || cached.font_family != style.font_family
-            || cached.default_font != default_font
-            || cached.font_size_bits != font_size_bits
-            || cached.line_height_bits != line_height_bits;
-        if geometry_changed {
-            self.cached = None;
-            self.layout_cache.replace(None);
-            return;
-        }
-        let highlights_changed = cached.highlights_json.as_ref() != props.highlight_ranges_json()
-            || cached.active_index != props.active_highlight_index();
-        if highlights_changed {
-            cached.highlights_json = Arc::from(props.highlight_ranges_json());
-            cached.active_index = props.active_highlight_index();
-            self.layout_cache.replace(None);
+        let tokens_changed = self.cached_tokens.as_ref().is_some_and(|cached| {
+            cached.source.as_ref() != props.source()
+                || cached.tokens_json.as_ref() != props.tokens_json()
+        });
+        if tokens_changed {
+            self.cached_tokens = None;
         }
     }
 
@@ -1445,47 +1421,27 @@ impl PaseoPromptTextViewSpec for PromptTextView {
         };
         let source_str = props.source();
         let tokens_json = props.tokens_json();
-        let highlights_str = props.highlight_ranges_json();
+        let highlights_json: Arc<str> = Arc::from(props.highlight_ranges_json());
         let active_idx = props.active_highlight_index();
         let style = PromptTextStyle::from_props(props);
-        let default_font = effective_default_font_family();
-        let font_size_bits = style.effective_font_size().to_bits();
-        let line_height_bits = style.effective_line_height().to_bits();
 
-        let (source, tokens, highlights_json) = match &self.cached {
+        let (source, tokens) = match &self.cached_tokens {
             Some(cached)
                 if cached.source.as_ref() == source_str
-                    && cached.tokens_json.as_ref() == tokens_json
-                    && cached.highlights_json.as_ref() == highlights_str
-                    && cached.active_index == active_idx
-                    && cached.font_family == style.font_family
-                    && cached.default_font == default_font
-                    && cached.font_size_bits == font_size_bits
-                    && cached.line_height_bits == line_height_bits =>
+                    && cached.tokens_json.as_ref() == tokens_json =>
             {
-                (
-                    cached.source.clone(),
-                    cached.tokens.clone(),
-                    cached.highlights_json.clone(),
-                )
+                (cached.source.clone(), cached.tokens.clone())
             }
             _ => {
                 let src: Arc<str> = Arc::from(source_str);
                 let toks_json: Arc<str> = Arc::from(tokens_json);
                 let toks = Arc::new(resolve_tokens_json(source_str, tokens_json));
-                let hl: Arc<str> = Arc::from(highlights_str);
-                self.cached = Some(CachedPromptProps {
+                self.cached_tokens = Some(CachedPromptTokens {
                     source: src.clone(),
                     tokens_json: toks_json,
                     tokens: toks.clone(),
-                    highlights_json: hl.clone(),
-                    active_index: active_idx,
-                    font_family: style.font_family.clone(),
-                    default_font,
-                    font_size_bits,
-                    line_height_bits,
                 });
-                (src, toks, hl)
+                (src, toks)
             }
         };
 
@@ -1515,10 +1471,12 @@ impl PaseoPromptTextViewSpec for PromptTextView {
     }
 }
 
+pub(crate) fn capture_app_text_system(cx: &mut App) {
+    let _ = APP_TEXT_SYSTEM.set(cx.text_system().clone());
+}
+
 pub fn register() {
-    react_native_gpui::register_app_init(Arc::new(|cx: &mut App| {
-        let _ = APP_TEXT_SYSTEM.set(cx.text_system().clone());
-    }));
+    react_native_gpui::register_app_init(Arc::new(capture_app_text_system));
     register_component(paseo_prompt_text_view_component::<PromptTextView>());
     register_component_renderer(
         "PaseoPromptTextView",

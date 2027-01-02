@@ -531,6 +531,67 @@ fn layout_text_segment(
     }
 }
 
+/// Returns `(end_byte_offset, is_whitespace)` for the next contiguous whitespace or
+/// non-whitespace chunk starting at `pos` inside non-empty `slice[pos..]`.
+fn next_text_chunk(slice: &str, pos: usize) -> (usize, bool) {
+    let first = slice[pos..].chars().next().expect("non-empty slice");
+    let is_space = first.is_whitespace();
+    let mut end = pos + first.len_utf8();
+    while end < slice.len() {
+        let ch = slice[end..].chars().next().expect("valid boundary");
+        if ch.is_whitespace() != is_space {
+            break;
+        }
+        end += ch.len_utf8();
+    }
+    (end, is_space)
+}
+
+/// Shared word/whitespace fitting logic up to the first wrap on a continuation line
+/// (after an inline pill), returning `Some(next_start)` when a wrap occurred so the caller
+/// can hand the entire remainder to GPUI's `LineWrapper` in O(N).
+#[allow(clippy::too_many_arguments)]
+fn fit_continuation_until_wrap(
+    source: &str,
+    range: Range<usize>,
+    max_width: f32,
+    line_height: f32,
+    measure_chunk: &mut dyn FnMut(&str) -> f32,
+    lines: &mut Vec<LaidOutLine>,
+    current_runs: &mut Vec<LaidOutRun>,
+    cursor_x: &mut f32,
+    line_start_offset: &mut usize,
+) -> Option<usize> {
+    let slice = &source[range.clone()];
+    let mut pos = 0usize;
+    let mut batch_w = 0.0f32;
+    while pos < slice.len() {
+        let (end, is_space) = next_text_chunk(slice, pos);
+        let chunk_w = measure_chunk(&slice[pos..end]);
+        if !is_space && *cursor_x + batch_w + chunk_w > max_width {
+            let wrap_at = range.start + pos;
+            if wrap_at > range.start {
+                push_text_run(current_runs, cursor_x, range.start..wrap_at, batch_w);
+            }
+            finish_line(
+                lines,
+                current_runs,
+                cursor_x,
+                line_start_offset,
+                wrap_at,
+                line_height,
+            );
+            return Some(wrap_at);
+        }
+        batch_w += chunk_w;
+        pos = end;
+    }
+    if range.start < range.end {
+        push_text_run(current_runs, cursor_x, range, batch_w);
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_hard_line_with_wrapper(
     source: &str,
@@ -549,78 +610,26 @@ fn layout_hard_line_with_wrapper(
         return;
     };
 
-    let mut rem_start = range.start;
-    if !current_runs.is_empty() {
-        // Continuing a line after an inline pill: keep leading spaces on this line and
-        // advance word-by-word only until the first wrap, then hand the entire remainder
-        // to `wrap_plain_line` in O(N).
-        let rem = &source[rem_start..range.end];
-        let mut pos = 0usize;
-        while pos < rem.len() {
-            let ch = rem[pos..].chars().next().expect("non-empty slice");
-            if !ch.is_whitespace() {
-                break;
-            }
-            pos += ch.len_utf8();
-        }
-        if pos > 0 {
-            let ws_range = rem_start..(rem_start + pos);
-            let ws_w = wrapper.measure_chars_width(&source[ws_range.clone()]);
-            push_text_run(current_runs, cursor_x, ws_range, ws_w);
-            rem_start += pos;
-        }
-        if rem_start >= range.end {
+    let rem_start = if !current_runs.is_empty() {
+        // Continuing a line after an inline pill: reuse the shared chunk/fit rules until
+        // the first wrap, then hand the entire remainder to `wrap_plain_line` in O(N).
+        let Some(next_start) = fit_continuation_until_wrap(
+            source,
+            range.clone(),
+            mw,
+            line_height,
+            &mut |chunk| wrapper.measure_chars_width(chunk),
+            lines,
+            current_runs,
+            cursor_x,
+            line_start_offset,
+        ) else {
             return;
-        }
-
-        let avail = (mw - *cursor_x).max(0.0);
-        let tail = &source[rem_start..range.end];
-        let mut scan = 0usize;
-        let mut used_w = 0.0f32;
-        let mut wrapped = false;
-        while scan < tail.len() {
-            let first = tail[scan..].chars().next().expect("non-empty slice");
-            let is_space = first.is_whitespace();
-            let mut end = scan + first.len_utf8();
-            while end < tail.len() {
-                let ch = tail[end..].chars().next().expect("valid boundary");
-                if ch.is_whitespace() != is_space {
-                    break;
-                }
-                end += ch.len_utf8();
-            }
-            let chunk_w = wrapper.measure_chars_width(&tail[scan..end]);
-            if is_space {
-                used_w += chunk_w;
-                scan = end;
-                continue;
-            }
-            if used_w + chunk_w > avail {
-                if scan > 0 {
-                    let prefix_range = rem_start..(rem_start + scan);
-                    push_text_run(current_runs, cursor_x, prefix_range, used_w);
-                    rem_start += scan;
-                }
-                finish_line(
-                    lines,
-                    current_runs,
-                    cursor_x,
-                    line_start_offset,
-                    rem_start,
-                    line_height,
-                );
-                wrapped = true;
-                break;
-            }
-            used_w += chunk_w;
-            scan = end;
-        }
-        if !wrapped {
-            let fit_range = rem_start..range.end;
-            push_text_run(current_runs, cursor_x, fit_range, used_w);
-            return;
-        }
-    }
+        };
+        next_start
+    } else {
+        range.start
+    };
 
     if rem_start >= range.end {
         return;
@@ -667,16 +676,7 @@ fn layout_inline_text(
     let slice = &source[range.clone()];
     let mut pos = 0usize;
     while pos < slice.len() {
-        let first = slice[pos..].chars().next().expect("non-empty slice");
-        let is_space = first.is_whitespace();
-        let mut end = pos + first.len_utf8();
-        while end < slice.len() {
-            let ch = slice[end..].chars().next().expect("valid boundary");
-            if ch.is_whitespace() != is_space {
-                break;
-            }
-            end += ch.len_utf8();
-        }
+        let (end, is_space) = next_text_chunk(slice, pos);
         let chunk_range = (range.start + pos)..(range.start + end);
         let chunk_text = &source[chunk_range.clone()];
         let chunk_w = measurer.measure_advance(chunk_text);

@@ -15,8 +15,10 @@ use crate::core::{
 use crate::prompt_text::{
     GpuiLineWrapBackend, GpuiTextSystemMeasurer, MAX_CACHE_BYTES, MAX_CACHE_ENTRIES,
     PaintCullStats, PromptLayoutKey, PromptTextElement, PromptTextRegistry, PromptTextRenderer,
-    PromptTextStyle, SharedPromptLayoutCache, build_pill_content, get_or_layout_shared_prompt,
+    PromptTextStyle, PromptTextView, SharedPromptLayoutCache, build_pill_content,
+    capture_app_text_system, shared_layout_cache,
 };
+use crate::{PaseoPromptTextViewProps, PaseoPromptTextViewSpec};
 use crate::text_core::{
     HighlightSpan, LaidOutRun, PromptSegment, RunHighlight, SelectionState, TextMeasurer,
     build_segments, expand_highlights_to_pills, layout_prompt_text,
@@ -1273,7 +1275,7 @@ fn clip_culled_paint_only_paints_visible_lines_and_pills(cx: &mut TestAppContext
     assert_eq!(
         registry.paint_stats_of(77),
         Some(PaintCullStats {
-            painted_lines: 0..5,
+            visited_lines: vec![0, 1, 2, 3, 4],
             prepainted_pills: 1,
         }),
         "expected only lines 0..5 and 1 visible pill to be visited"
@@ -1330,25 +1332,42 @@ fn shared_lru_cache_enforces_entry_and_byte_bounds_and_lru_order() {
     assert_eq!(cache.len(), MAX_CACHE_ENTRIES);
     assert_eq!(cache.total_bytes(), bytes_before);
 
-    // Byte cap: enforce <= MAX_CACHE_BYTES even with few huge prompts.
-    cache.clear();
-    let big_src = "a".repeat(6 * 1024 * 1024);
-    let big1 = make_doc(&format!("1{big_src}"));
-    let big2 = make_doc(&format!("2{big_src}"));
-    let big3 = make_doc(&format!("3{big_src}"));
-    cache.insert(make_key(&big1), big1.clone());
-    cache.insert(make_key(&big2), big2.clone());
-    assert!(cache.total_bytes() <= MAX_CACHE_BYTES);
-    cache.insert(make_key(&big3), big3.clone());
-    assert!(cache.total_bytes() <= MAX_CACHE_BYTES);
-    assert!(cache.get_verified(&make_key(&big1), &big1.source, &big1.tokens).is_none());
-    assert!(cache.get_verified(&make_key(&big3), &big3.source, &big3.tokens).is_some());
+    // Production constants stay locked at 64 entries / 16 MiB.
+    assert_eq!(MAX_CACHE_ENTRIES, 64);
+    assert_eq!(MAX_CACHE_BYTES, 16 * 1024 * 1024);
 
-    // Single entry exceeding MAX_CACHE_BYTES is skipped cleanly.
-    let huge = make_doc(&"h".repeat(MAX_CACHE_BYTES + 1024));
-    cache.insert(make_key(&huge), huge.clone());
-    assert!(cache.total_bytes() <= MAX_CACHE_BYTES);
-    assert!(cache.get_verified(&make_key(&huge), &huge.source, &huge.tokens).is_none());
+    // Byte cap: test with a compact budget and short documents (~1.5 KiB each).
+    let byte_budget = 4_096;
+    let mut byte_cache = SharedPromptLayoutCache::new(MAX_CACHE_ENTRIES, byte_budget);
+    let body = "a".repeat(1_500);
+    let big1 = make_doc(&format!("1{body}"));
+    let big2 = make_doc(&format!("2{body}"));
+    let big3 = make_doc(&format!("3{body}"));
+    byte_cache.insert(make_key(&big1), big1.clone());
+    byte_cache.insert(make_key(&big2), big2.clone());
+    assert!(byte_cache.total_bytes() <= byte_budget);
+    byte_cache.insert(make_key(&big3), big3.clone());
+    assert!(byte_cache.total_bytes() <= byte_budget);
+    assert!(
+        byte_cache
+            .get_verified(&make_key(&big1), &big1.source, &big1.tokens)
+            .is_none()
+    );
+    assert!(
+        byte_cache
+            .get_verified(&make_key(&big3), &big3.source, &big3.tokens)
+            .is_some()
+    );
+
+    // Single entry exceeding byte budget is skipped cleanly.
+    let huge = make_doc(&"h".repeat(byte_budget + 256));
+    byte_cache.insert(make_key(&huge), huge.clone());
+    assert!(byte_cache.total_bytes() <= byte_budget);
+    assert!(
+        byte_cache
+            .get_verified(&make_key(&huge), &huge.source, &huge.tokens)
+            .is_none()
+    );
 }
 
 #[test]
@@ -1401,23 +1420,59 @@ fn shared_lru_cache_is_safe_under_hash_collisions() {
 fn shared_lru_cache_reuses_layout_from_measure_to_prepaint_and_layers_highlights(
     cx: &mut TestAppContext,
 ) {
-    let ts = cx.update(|app| app.text_system().clone());
+    cx.update(capture_app_text_system);
     let style = PromptTextStyle {
         font_size: 15.0,
         line_height: 21.0,
         ..Default::default()
     };
-    let default_font = react_native_gpui::default_font_family()
-        .unwrap_or_else(|| if cfg!(target_os = "macos") { ".AppleSystemUIFont".into() } else { "Inter".into() });
+    let default_font = react_native_gpui::default_font_family().unwrap_or_else(|| {
+        if cfg!(target_os = "macos") {
+            ".AppleSystemUIFont".into()
+        } else {
+            "Inter".into()
+        }
+    });
     let source = "unique-measure-prepaint-reuse needle text for cache test";
-    let measured_arc = get_or_layout_shared_prompt(
-        &ts,
-        source,
-        &[],
+    let key = PromptLayoutKey::new(
+        crate::text_core::prompt_content_hash(source, &[]),
+        Some(320.0),
         &style,
         &default_font,
-        Some(320.0),
     );
+    assert!(
+        shared_layout_cache()
+            .lock()
+            .unwrap()
+            .get_verified(&key, source, &[])
+            .is_none(),
+        "entry must not exist before PromptTextView::measure"
+    );
+
+    // Exercise the registered component measure path directly with JSON props and constraint.
+    let mut prop_map = serde_json::Map::new();
+    prop_map.insert("source".to_string(), serde_json::json!(source));
+    prop_map.insert("tokensJson".to_string(), serde_json::json!("[]"));
+    prop_map.insert("fontFamily".to_string(), serde_json::json!(style.font_family));
+    prop_map.insert("fontSize".to_string(), serde_json::json!(style.font_size));
+    prop_map.insert("lineHeight".to_string(), serde_json::json!(style.line_height));
+    let props = PaseoPromptTextViewProps::from_json(&prop_map);
+    let constraint = react_native_gpui::host_component::MeasureConstraint {
+        min_width: 0.0,
+        min_height: 0.0,
+        max_width: 320.0,
+        max_height: f32::INFINITY,
+    };
+    let measured_size = <PromptTextView as PaseoPromptTextViewSpec>::measure(&props, &constraint)
+        .expect("PromptTextView::measure must return MeasuredSize");
+
+    let measured_arc = shared_layout_cache()
+        .lock()
+        .unwrap()
+        .get_verified(&key, source, &[])
+        .expect("PromptTextView::measure must populate shared LRU cache");
+    assert_eq!(measured_size.width, measured_arc.width);
+    assert_eq!(measured_size.height, measured_arc.height);
     assert!(measured_arc.highlights.is_empty());
 
     // Prepaint without highlights must reuse the exact same Arc pointer (zero re-layout).
