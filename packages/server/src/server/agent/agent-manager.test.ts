@@ -15155,6 +15155,275 @@ test("respondToPermission emits refreshed state before permission_resolved", asy
   expect(resolvedIndex).toBeGreaterThan(refreshedStateIndex);
 });
 
+function createTestPermissionCaller(id: string) {
+  return {
+    account: {
+      id,
+      service: false,
+      label: id,
+      permissions: [] as const,
+      metadata: {},
+    },
+    origin: {},
+  };
+}
+
+async function setupPendingPermissionForRejectionTest(request: AgentPermissionRequest) {
+  const callerA = createTestPermissionCaller("caller-a");
+  const callerB = createTestPermissionCaller("caller-b");
+  const resolvedCallers: Array<{ requestId: string; accountId: string | undefined }> = [];
+  const pluginLifecycle: PluginLifecycle = {
+    wait: async () => undefined,
+    before: async (_name, payload) => payload,
+    emit: (name, payload, context) => {
+      if (name === "agent.permission.after") {
+        resolvedCallers.push({
+          requestId: (payload as { requestId: string }).requestId,
+          accountId: context?.account?.id,
+        });
+      }
+    },
+  };
+  const harness = await createPersistenceHarness({ pluginLifecycle });
+  const { manager, storage, agentId, session } = harness;
+  const turnId = `turn-${request.id}`;
+  session.startTurn = async () => {
+    session.pushEvent({ type: "turn_started", provider: "codex", turnId });
+    session.pendingRequests.push(request);
+    session.pushEvent({ type: "permission_requested", provider: "codex", request, turnId });
+    return { turnId };
+  };
+  const stream = manager.streamAgent(agentId, "start turn with permission", { caller: callerA });
+  const streamDone = (async () => {
+    while (!(await stream.next()).done) {
+      // Drain turn stream
+    }
+  })();
+  await expect.poll(() => manager.getAgent(agentId)?.pendingPermissions.has(request.id)).toBe(true);
+  await manager.flush();
+  await storage.flush();
+
+  return {
+    ...harness,
+    callerA,
+    callerB,
+    resolvedCallers,
+    finishTurn: async () => {
+      session.pushEvent({ type: "turn_completed", provider: "codex", turnId });
+      await streamDone;
+    },
+  };
+}
+
+test("a failed question response keeps the request and restores caller when the provider still has it", async () => {
+  const question: AgentPermissionRequest = {
+    id: "question-1",
+    provider: "codex",
+    name: "request_user_input",
+    kind: "question",
+    input: {},
+  };
+  const { manager, storage, agentId, session, writesDuring, callerB, resolvedCallers, finishTurn } =
+    await setupPendingPermissionForRejectionTest(question);
+  const storedUpdatedAtBefore = (await storage.get(agentId))?.updatedAt;
+
+  session.respondToPermission = async () => {
+    throw new Error("Answer rejected");
+  };
+
+  const advertised: boolean[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.id === agentId) {
+        advertised.push(event.agent.pendingPermissions.has(question.id));
+      }
+    },
+    { replayState: false },
+  );
+
+  const writes = await writesDuring(async () => {
+    await expect(
+      manager.respondToPermission(agentId, question.id, { behavior: "allow" }, { caller: callerB }),
+    ).rejects.toThrow("Answer rejected");
+  });
+
+  expect(manager.getAgent(agentId)?.pendingPermissions.has(question.id)).toBe(true);
+  expect(advertised).toEqual([]);
+  expect(writes).toBe(0);
+  expect((await storage.get(agentId))?.updatedAt).toBe(storedUpdatedAtBefore);
+
+  // Finish the turn so turn-caller fallback cannot mask permissionCallers: an independent
+  // resolution after a transient rejection must still carry callerA.
+  await finishTurn();
+  session.pendingRequests.splice(0);
+  session.pushEvent({
+    type: "permission_resolved",
+    provider: "codex",
+    requestId: question.id,
+    resolution: { behavior: "deny" },
+  });
+  await expect.poll(() => resolvedCallers.length).toBe(1);
+  expect(resolvedCallers).toEqual([{ requestId: question.id, accountId: "caller-a" }]);
+});
+
+test("a failed question response clears the stale request, persists once, and drops caller when the provider no longer has it", async () => {
+  const question: AgentPermissionRequest = {
+    id: "question-1",
+    provider: "codex",
+    name: "request_user_input",
+    kind: "question",
+    input: {},
+  };
+  const { manager, storage, agentId, session, writesDuring, callerB, resolvedCallers, finishTurn } =
+    await setupPendingPermissionForRejectionTest(question);
+
+  session.respondToPermission = async () => {
+    session.pendingRequests.splice(0);
+    throw new Error("Answer rejected");
+  };
+
+  const advertised: boolean[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.id === agentId) {
+        advertised.push(event.agent.pendingPermissions.has(question.id));
+      }
+    },
+    { replayState: false },
+  );
+
+  const writes = await writesDuring(async () => {
+    await expect(
+      manager.respondToPermission(agentId, question.id, { behavior: "allow" }, { caller: callerB }),
+    ).rejects.toThrow("Answer rejected");
+  });
+
+  const agent = manager.getAgent(agentId)!;
+  expect(agent.pendingPermissions.has(question.id)).toBe(false);
+  expect(advertised).toEqual([false]);
+  expect(writes).toBe(1);
+  expect((await storage.get(agentId))?.updatedAt).toBe(agent.updatedAt.toISOString());
+
+  // Finish the turn so turn-caller fallback cannot mask permissionCallers: after a stale clear,
+  // callerA must be removed so a late resolution falls back to system.
+  await finishTurn();
+  session.pushEvent({
+    type: "permission_resolved",
+    provider: "codex",
+    requestId: question.id,
+    resolution: { behavior: "deny" },
+  });
+  await expect.poll(() => resolvedCallers.length).toBe(1);
+  expect(resolvedCallers).toEqual([{ requestId: question.id, accountId: "system" }]);
+});
+
+test("a failed permission response keeps the request and restores caller when getPendingPermissions throws", async () => {
+  const request: AgentPermissionRequest = {
+    id: "perm-unconfirmed-1",
+    provider: "codex",
+    name: "Bash",
+    kind: "tool",
+  };
+  const { manager, agentId, session, callerB, resolvedCallers, finishTurn } =
+    await setupPendingPermissionForRejectionTest(request);
+
+  session.getPendingPermissions = () => {
+    throw new Error("provider unavailable");
+  };
+  session.respondToPermission = async () => {
+    throw new Error("Transient failure");
+  };
+
+  const stateUpdates: boolean[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.id === agentId) {
+        stateUpdates.push(event.agent.pendingPermissions.has(request.id));
+      }
+    },
+    { replayState: false },
+  );
+
+  await expect(
+    manager.respondToPermission(agentId, request.id, { behavior: "allow" }, { caller: callerB }),
+  ).rejects.toThrow("Transient failure");
+
+  expect(manager.getAgent(agentId)?.pendingPermissions.has(request.id)).toBe(true);
+  expect(stateUpdates).toEqual([]);
+
+  await finishTurn();
+  session.getPendingPermissions = () => [];
+  session.pendingRequests.splice(0);
+  session.pushEvent({
+    type: "permission_resolved",
+    provider: "codex",
+    requestId: request.id,
+    resolution: { behavior: "deny" },
+  });
+  await expect.poll(() => resolvedCallers.length).toBe(1);
+  expect(resolvedCallers).toEqual([{ requestId: request.id, accountId: "caller-a" }]);
+});
+
+test("a failed permission response that already emitted permission_resolved flushes state before the resolution with the response caller", async () => {
+  const request: AgentPermissionRequest = {
+    id: "perm-buffered-reject-1",
+    provider: "codex",
+    name: "Bash",
+    kind: "tool",
+  };
+  const { manager, agentId, session, callerB, resolvedCallers, finishTurn } =
+    await setupPendingPermissionForRejectionTest(request);
+  const rejectResponse = deferred<void>();
+
+  session.respondToPermission = async () => {
+    session.pendingRequests.splice(0);
+    session.pushEvent({
+      type: "permission_resolved",
+      provider: "codex",
+      requestId: request.id,
+      resolution: { behavior: "deny", interrupt: true },
+    });
+    await rejectResponse.promise;
+  };
+
+  const seen: string[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.id === agentId) {
+        seen.push(`state:${String(event.agent.pendingPermissions.has(request.id))}`);
+        return;
+      }
+      if (
+        event.type === "agent_stream" &&
+        event.agentId === agentId &&
+        event.event.type === "permission_resolved"
+      ) {
+        seen.push(`resolved:${event.event.requestId}`);
+      }
+    },
+    { replayState: false },
+  );
+
+  const responsePromise = manager.respondToPermission(
+    agentId,
+    request.id,
+    { behavior: "deny", interrupt: true },
+    { caller: callerB },
+  );
+  // Wait until the session's permission_resolved event is processed and buffered while in flight.
+  await expect
+    .poll(() => manager.getAgent(agentId)?.pendingPermissions.has(request.id))
+    .toBe(false);
+  rejectResponse.reject(new Error("cancel notification failed"));
+
+  await expect(responsePromise).rejects.toThrow("cancel notification failed");
+
+  expect(manager.getAgent(agentId)?.pendingPermissions.has(request.id)).toBe(false);
+  expect(seen).toEqual(["state:false", `resolved:${request.id}`]);
+  expect(resolvedCallers).toEqual([{ requestId: request.id, accountId: "caller-b" }]);
+  await finishTurn();
+});
+
 test("close during in-flight stream does not clear persistence sessionId", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");
@@ -24358,7 +24627,10 @@ describe("AgentManager.applyAgentConfig", () => {
   });
 });
 
-async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) {
+async function createPersistenceHarness(options?: {
+  timeline?: AgentTimeline;
+  pluginLifecycle?: PluginLifecycle;
+}) {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-persistence-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   class ControlsSession extends TestAgentSession {
@@ -24399,6 +24671,7 @@ async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) 
     clients: { codex: new ControlsClient() },
     registry: storage,
     timeline: options?.timeline,
+    pluginLifecycle: options?.pluginLifecycle,
     logger,
   });
   const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {

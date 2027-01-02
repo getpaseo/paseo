@@ -6,9 +6,17 @@ import {
 import { createTestPaseoDaemon } from "./paseo-daemon.js";
 
 const firstResponse = Promise.withResolvers<void>();
+let shouldDropPendingOnNextFailure = false;
 
 class RetryQuestionSession extends MockLoadTestAgentSession {
   private attempts = 0;
+  private droppedRequestIds = new Set<string>();
+
+  override getPendingPermissions() {
+    return super
+      .getPendingPermissions()
+      .filter((request) => !this.droppedRequestIds.has(request.id));
+  }
 
   override async respondToPermission(
     requestId: string,
@@ -16,6 +24,11 @@ class RetryQuestionSession extends MockLoadTestAgentSession {
   ) {
     this.attempts += 1;
     process.send?.({ type: "attempt", requestId, response, sessionId: this.id });
+    if (shouldDropPendingOnNextFailure) {
+      shouldDropPendingOnNextFailure = false;
+      this.droppedRequestIds.add(requestId);
+      throw new Error(`No pending permission request with id '${requestId}'`);
+    }
     if (this.attempts === 1) {
       await firstResponse.promise;
       throw new Error("Synthetic question response failure");
@@ -51,6 +64,7 @@ async function main(): Promise<void> {
   });
   process.on("message", (message: unknown) => {
     if (message === "release") firstResponse.resolve();
+    if (message === "drop-next") shouldDropPendingOnNextFailure = true;
   });
   const shutdown = async () => {
     firstResponse.resolve();

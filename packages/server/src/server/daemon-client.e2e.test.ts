@@ -2734,3 +2734,83 @@ test("supports git and file operations", async () => {
   await ctx.client.deleteAgent(agent.id);
   rmSync(cwd, { recursive: true, force: true });
 }, 120000);
+
+test("connected client clears a stale pending permission when the provider rejects the response without permission_resolved", async () => {
+  const staleRequest = {
+    id: "stale-perm-1",
+    provider: "codex" as const,
+    name: "Bash",
+    kind: "tool" as const,
+    input: { command: "echo hi" },
+  };
+  let pending = [staleRequest];
+
+  const sessionOptions = {
+    sessionId: "stale-permission-session",
+    supportsStreaming: true,
+  };
+
+  class StalePermissionSession extends StubAgentSession {
+    override getPendingPermissions() {
+      return pending;
+    }
+
+    override async respondToPermission(requestId: string): Promise<void> {
+      pending = [];
+      throw new Error(`No pending permission request with id '${requestId}'`);
+    }
+  }
+
+  class StalePermissionClient extends StubAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return new StalePermissionSession(sessionOptions);
+    }
+  }
+
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { codex: new StalePermissionClient(sessionOptions) },
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+  });
+  const cwd = tmpCwd();
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const agent = await client.createAgent({ provider: "codex", cwd, title: "Stale permission" });
+    expect(agent.pendingPermissions.map((request) => request.id)).toEqual([staleRequest.id]);
+
+    const resolvedEvents: string[] = [];
+    const unsubscribeResolved = client.on("agent_permission_resolved", (message) => {
+      if (message.type === "agent_permission_resolved" && message.payload.agentId === agent.id) {
+        resolvedEvents.push(message.payload.requestId);
+      }
+    });
+    const clearedUpdate = waitForSignal<number>(10_000, (resolve) =>
+      client.on("agent_update", (message) => {
+        if (
+          message.type === "agent_update" &&
+          message.payload.kind === "upsert" &&
+          message.payload.agent.id === agent.id &&
+          message.payload.agent.pendingPermissions.length === 0
+        ) {
+          resolve(message.payload.agent.pendingPermissions.length);
+        }
+      }),
+    );
+
+    await expect(
+      client.respondToPermissionAndWait(agent.id, staleRequest.id, { behavior: "allow" }),
+    ).rejects.toThrow(`No pending permission request with id '${staleRequest.id}'`);
+
+    await expect(clearedUpdate).resolves.toBe(0);
+    expect(resolvedEvents).toEqual([]);
+    const fetched = await client.fetchAgent(agent.id);
+    expect(fetched.agent.pendingPermissions).toEqual([]);
+    unsubscribeResolved();
+  } finally {
+    await client.close();
+    await daemon.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
