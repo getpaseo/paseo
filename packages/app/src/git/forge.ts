@@ -124,3 +124,34 @@ export function buildForgeSignInCommand(forge: string, host: string | null): str
   }
   return signIn.command;
 }
+
+/** Unknown hosts are not labeled Forgejo or Gitea; the hint names every CLI. */
+export const UNRESOLVED_HOST_SIGN_IN_COMMAND = "gh auth login, glab auth login, or tea login add";
+
+export function buildForgeSetupMessageText(input: {
+  action: "install_cli" | "sign_in" | null;
+  forge: string;
+  host: string | null;
+  t: (key: string, options?: Record<string, unknown>) => string;
+}): string | null {
+  if (!input.action) {
+    return null;
+  }
+  const { brandLabel, signInCli } = getForgePresentation(input.forge);
+  if (signInCli === null) {
+    if (input.action === "sign_in") {
+      return input.t("workspace.git.forgeSetup.signIn", {
+        command: UNRESOLVED_HOST_SIGN_IN_COMMAND,
+        brand: brandLabel,
+      });
+    }
+    return input.t("workspace.git.forgeSetup.generic", { brand: brandLabel });
+  }
+  if (input.action === "install_cli") {
+    return input.t("workspace.git.forgeSetup.installCli", { cli: signInCli, brand: brandLabel });
+  }
+  return input.t("workspace.git.forgeSetup.signIn", {
+    command: buildForgeSignInCommand(input.forge, input.host),
+    brand: brandLabel,
+  });
+}
