@@ -584,11 +584,56 @@ describe("stdin failure before exit", () => {
     expect(events).toEqual([]);
     child.stderr.write("Error: Unknown option: --invalid-option\n");
     child.emit("exit", 1, null);
+    child.stderr.end();
     const { error } = await exit;
     expect(error.message).toContain("Error: Unknown option: --invalid-option");
     for (const outcome of outcomes) expect(await outcome).toBe(error);
     expect(events).toEqual(["exit", "rejected", "rejected"]);
     expect(transport.closed.aborted).toBe(true);
+    expect(transport.closed.reason).toBe(error);
+  });
+
+  test("drains late stderr arriving after exit before finalizing requests and closed", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+    const exit = nextExit(transport);
+    const rejected = vi.fn((error: Error) => error);
+    const outcome = transport.request({ type: "get_state" }, 10).catch(rejected);
+
+    child.emit("exit", 1, null);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(rejected).not.toHaveBeenCalled();
+    expect(transport.closed.aborted).toBe(false);
+
+    child.stderr.write("Error: Unknown option: --invalid-option\n");
+    child.stderr.end();
+    const { error } = await exit;
+    expect(error.message).toContain("Error: Unknown option: --invalid-option");
+    expect(await outcome).toBe(error);
+    expect(rejected).toHaveBeenCalledTimes(1);
+    expect(transport.closed.reason).toBe(error);
+  });
+
+  test("bounds stderr drain after exit when stderr stays open", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+    const exit = nextExit(transport);
+    const rejected = vi.fn((error: Error) => error);
+    const outcome = transport.request({ type: "get_state" }, null).catch(rejected);
+
+    child.stderr.write("partial diagnostic\n");
+    child.emit("exit", 1, null);
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(rejected).not.toHaveBeenCalled();
+    expect(transport.closed.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(50);
+    const { error } = await exit;
+    expect(error.message).toContain("exited with code 1 and signal null");
+    expect(error.message).toContain("partial diagnostic");
+    expect(await outcome).toBe(error);
+    expect(rejected).toHaveBeenCalledTimes(1);
     expect(transport.closed.reason).toBe(error);
   });
 
@@ -600,6 +645,7 @@ describe("stdin failure before exit", () => {
     const request = transport.request({ type: "hang" }, null);
     child.stdin.emit("error", failure);
     child.emit("exit", 1, null);
+    child.stderr.end();
     const { error } = await exit;
     expect(error.message).toContain("exited with code 1 and signal null");
     await expect(request).rejects.toBe(error);
@@ -627,6 +673,7 @@ describe("stdin failure before exit", () => {
     expect(transport.closed.aborted).toBe(false);
 
     child.emit("exit", null, "SIGKILL");
+    child.stderr.end();
     const { error, stopTimedOut } = await exit;
     await expect(stopped).resolves.toBeUndefined();
     expect(stopTimedOut).toBe(true);
@@ -746,6 +793,40 @@ describe.runIf(process.platform === "linux")("Linux ProcessLauncher proxy startu
         expect((transport.closed.reason as Error).message).toContain(
           "Error: Unknown option: --invalid-option",
         );
+      } finally {
+        await transport.close();
+      }
+    } finally {
+      await launcher.close();
+    }
+  });
+
+  test("fails a no-timeout request when a proxied child closes stdin with unread input and stays alive", async () => {
+    const launcher = createProcessLauncher({ mode: "proxy" });
+    await launcher.start();
+    try {
+      const transport = new JsonlRpcProcess({
+        launch: {
+          command: process.execPath,
+          args: [
+            "-e",
+            'const fs = require("node:fs"); setTimeout(() => { fs.closeSync(0); }, 25); setInterval(() => {}, 1_000);',
+          ],
+          cwd: process.cwd(),
+        },
+        logger: pino({ level: "silent" }),
+        diagnosticName: "Pi RPC",
+        spawn: (launch) =>
+          launcher.spawn(launch.command, launch.args, {
+            cwd: launch.cwd,
+            stdio: ["pipe", "pipe", "pipe"],
+          }) as ChildProcessWithoutNullStreams,
+      });
+      try {
+        await expect(transport.request({ type: "prompt" }, null)).rejects.toThrow(
+          /Pi RPC stdin (closed|is not writable)|EPIPE/,
+        );
+        expect(transport.closed.aborted).toBe(true);
       } finally {
         await transport.close();
       }
