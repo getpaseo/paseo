@@ -26,7 +26,7 @@ import type { EnrichedMarkdownTextProps as WebMarkdownTextProps } from '../types
  */
 type NativeOnlyPropName = Exclude<
   keyof NativeMarkdownTextProps,
-  keyof WebMarkdownTextProps | keyof ViewProps
+  keyof WebMarkdownTextProps | keyof ViewProps | 'ref'
 >;
 
 export const NATIVE_ONLY_PROP_NAMES: Record<NativeOnlyPropName, true> = {
@@ -55,6 +55,9 @@ export const NATIVE_ONLY_PROP_NAMES: Record<NativeOnlyPropName, true> = {
   findQuery: true,
   findActiveIndex: true,
   onFindResult: true,
+  onImageContextMenu: true,
+  onLinkContextMenu: true,
+  onLinkHover: true,
 };
 
 const NATIVE_ONLY_PROPS = new Set<string>(Object.keys(NATIVE_ONLY_PROP_NAMES));
