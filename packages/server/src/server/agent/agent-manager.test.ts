@@ -13268,6 +13268,214 @@ describe("native archive across Codex profiles sharing a thread", () => {
     expect(f.work.unarchivedHandles).toEqual([f.shared, f.shared]);
     expect((await f.storage.get(f.second))?.archivedAt).toBeNull();
   });
+
+  test("live agent archive serializes with restore without blocking unrelated providers or another manager", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agent-shared-live-"));
+    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const paused = deferred<void>();
+    const resume = deferred<void>();
+    onTestFinished(() => resume.resolve());
+
+    class LiveSharedProfileClient extends NativeArchiveRecordingClient {
+      nativeSessionStoreKey() {
+        return "codex:shared";
+      }
+
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        const provider = this.provider;
+        return new (class extends TestAgentSession {
+          override describePersistence(): AgentPersistenceHandle {
+            return { provider, sessionId: "live-session", nativeHandle: "shared" };
+          }
+        })(config);
+      }
+
+      override async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
+        if (handle.nativeHandle === "shared") {
+          paused.resolve();
+          await resume.promise;
+        }
+        await super.archiveNativeSession(handle);
+      }
+    }
+
+    const storage = new AgentStorage(join(cwd, "agents"), logger);
+    const personal = new LiveSharedProfileClient("codex");
+    const work = new (class extends NativeArchiveRecordingClient {
+      nativeSessionStoreKey() {
+        return "codex:shared";
+      }
+    })("codex-work");
+    const unrelatedProvider = new NativeArchiveRecordingClient("opencode");
+    const manager = new AgentManager({
+      clients: { codex: personal, "codex-work": work, opencode: unrelatedProvider },
+      registry: storage,
+      logger,
+    });
+
+    // Separate AgentManager instance in the same process sharing the same store+thread key.
+    const otherStorage = new AgentStorage(join(cwd, "other-agents"), logger);
+    const otherClient = new (class extends NativeArchiveRecordingClient {
+      nativeSessionStoreKey() {
+        return "codex:shared";
+      }
+    })("codex");
+    const otherManager = new AgentManager({
+      clients: { codex: otherClient },
+      registry: otherStorage,
+      logger,
+    });
+
+    const live = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    expect(manager.getAgent(live.id)).not.toBeNull();
+
+    const stamp = "2026-01-01T00:00:00.000Z";
+    const base = {
+      cwd,
+      createdAt: stamp,
+      updatedAt: stamp,
+      labels: {},
+      metadata: {},
+      lastStatus: "closed",
+    } as const;
+    const second = randomUUID();
+    const shared = { provider: work.provider, sessionId: "work-session", nativeHandle: "shared" };
+    await storage.upsert({
+      ...base,
+      id: second,
+      archivedAt: stamp,
+      provider: work.provider,
+      persistence: shared,
+    });
+    const unrelated = randomUUID();
+    await storage.upsert({
+      ...base,
+      id: unrelated,
+      provider: unrelatedProvider.provider,
+      persistence: { provider: unrelatedProvider.provider, sessionId: "opencode-session" },
+    });
+    const otherManagerAgent = randomUUID();
+    await otherStorage.upsert({
+      ...base,
+      id: otherManagerAgent,
+      provider: otherClient.provider,
+      persistence: {
+        provider: otherClient.provider,
+        sessionId: "other-manager-session",
+        nativeHandle: "shared",
+      },
+    });
+
+    const archive = manager.archiveAgent(live.id);
+    await paused.promise;
+    const restore = manager.unarchiveSnapshot(second);
+
+    // Unrelated provider (no nativeSessionStoreKey) and a separate AgentManager instance proceed immediately.
+    await manager.archiveAgent(unrelated);
+    await otherManager.archiveAgent(otherManagerAgent);
+
+    const duringArchive = await storage.get(second);
+    const earlyRestores = [...work.unarchivedHandles];
+    resume.resolve();
+    await Promise.all([archive, restore]);
+
+    expect(unrelatedProvider.archivedHandles).toEqual([
+      { provider: "opencode", sessionId: "opencode-session" },
+    ]);
+    expect(otherClient.archivedHandles).toEqual([
+      { provider: "codex", sessionId: "other-manager-session", nativeHandle: "shared" },
+    ]);
+    expect(duringArchive?.archivedAt).toEqual(expect.any(String));
+    expect(earlyRestores).toEqual([]);
+    expect(personal.archivedHandles).toEqual([
+      expect.objectContaining({
+        provider: "codex",
+        sessionId: "live-session",
+        nativeHandle: "shared",
+      }),
+    ]);
+    expect(work.unarchivedHandles).toEqual([shared]);
+    expect((await storage.get(live.id))?.archivedAt).toEqual(expect.any(String));
+    expect((await storage.get(second))?.archivedAt).toBeNull();
+  });
+
+  test("opposite-order shared threads serialize without deadlocking", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agent-shared-order-"));
+    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const paused = deferred<void>();
+    const resume = deferred<void>();
+    onTestFinished(() => resume.resolve());
+
+    class PausingProfileClient extends NativeArchiveRecordingClient {
+      nativeSessionStoreKey() {
+        return "codex:shared";
+      }
+
+      override async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
+        if (handle.nativeHandle === "thread-a") {
+          paused.resolve();
+          await resume.promise;
+        }
+        await super.archiveNativeSession(handle);
+      }
+    }
+
+    const storage = new AgentStorage(join(cwd, "agents"), logger);
+    const personal = new PausingProfileClient("codex");
+    const work = new PausingProfileClient("codex-work");
+    const manager = new AgentManager({
+      clients: { codex: personal, "codex-work": work },
+      registry: storage,
+      logger,
+    });
+    const stamp = "2026-01-01T00:00:00.000Z";
+    const base = {
+      cwd,
+      createdAt: stamp,
+      updatedAt: stamp,
+      labels: {},
+      metadata: {},
+      lastStatus: "closed",
+    } as const;
+    const first = randomUUID();
+    const second = randomUUID();
+    const threadA = { provider: "codex", sessionId: "a-1", nativeHandle: "thread-a" };
+    const threadB = { provider: "codex-work", sessionId: "b-1", nativeHandle: "thread-b" };
+    await storage.upsert({
+      ...base,
+      id: first,
+      provider: "codex",
+      persistence: threadA,
+      previousSessions: [threadB],
+    });
+    await storage.upsert({
+      ...base,
+      id: second,
+      archivedAt: stamp,
+      provider: "codex-work",
+      persistence: { provider: "codex-work", sessionId: "b-2", nativeHandle: "thread-b" },
+      previousSessions: [{ provider: "codex", sessionId: "a-2", nativeHandle: "thread-a" }],
+    });
+
+    const archive = manager.archiveAgent(first);
+    await paused.promise;
+    const restore = manager.unarchiveSnapshot(second);
+    const earlyRestores = [...work.unarchivedHandles, ...personal.unarchivedHandles];
+    resume.resolve();
+    await Promise.all([archive, restore]);
+
+    expect(earlyRestores).toEqual([]);
+    expect((await storage.get(first))?.archivedAt).toEqual(expect.any(String));
+    expect((await storage.get(second))?.archivedAt).toBeNull();
+    expect(work.unarchivedHandles).toEqual([
+      { provider: "codex-work", sessionId: "b-2", nativeHandle: "thread-b" },
+    ]);
+    expect(personal.unarchivedHandles).toEqual([
+      { provider: "codex", sessionId: "a-2", nativeHandle: "thread-a" },
+    ]);
+  });
 });
 
 test("unarchiveSnapshot skips native provider unarchive for active records", async () => {
