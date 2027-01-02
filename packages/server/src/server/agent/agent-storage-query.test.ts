@@ -84,8 +84,8 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
     pageQueries: readonly RecordedQuery[],
     after: AgentQueryPosition | undefined,
     label?: string,
+    maxQueries = after ? after.values.length + 1 : 1,
   ): void {
-    const maxQueries = after ? after.values.length + 1 : 1;
     expect(pageQueries.length, label).toBeGreaterThanOrEqual(1);
     expect(pageQueries.length, label).toBeLessThanOrEqual(maxQueries);
     for (const query of pageQueries) {
@@ -1203,10 +1203,9 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
     const page = await storage.queryRows({ filter, order, limit: 5 });
     expect(page.rows.map((row) => row.id)).toEqual(["z", "y", "x", "b", "a"]);
     expect(page.endPosition).toEqual({ values: [0], id: "a" });
-    expect(queries.length).toBeLessThanOrEqual(5);
+    assertBoundedPageQueries(queries, undefined, "descending first page", 5);
     for (const query of queries) {
-      expect(query.sql).toMatch(/ORDER BY id ASC LIMIT \?/i);
-      expect(selectsRawRecordJsonColumn(query.sql)).toBe(false);
+      expect(query.sql).toMatch(/\bORDER BY id ASC\b/i);
       expect(queryPlan(database, query).join("; ")).toContain(
         "USING INDEX idx_agents_status_priority",
       );
@@ -1223,7 +1222,11 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
       const after = { values: [priority], id: "z" };
       const batch = await storage.queryRows({ filter, order, after, limit: 2 });
       expect(batch.rows.map((row) => row.id)).toEqual(expected);
-      expect(queries.length).toBeLessThanOrEqual(5);
+      if (priority < 0) {
+        expect(queries).toHaveLength(0);
+      } else {
+        assertBoundedPageQueries(queries, after, `descending after priority ${priority}`, 5);
+      }
       for (const query of queries) {
         expect(queryPlan(database, query).join("; ")).not.toContain("TEMP B-TREE");
       }
@@ -1241,7 +1244,7 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
       });
       expect(batch.rows.map((row) => row.id)).toEqual(expected);
       expect(batch.endPosition).toBeNull();
-      expect(queries).toHaveLength(1);
+      assertBoundedPageQueries(queries, undefined, `requiresAttention=${requiresAttention}`, 1);
       expect(queryPlan(database, queries[0]!).join("; ")).toContain(
         "USING INDEX idx_agents_attention",
       );
@@ -1261,7 +1264,11 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
       });
       expect(batch.rows.map((row) => row.id)).toEqual(expected);
       expect(batch.endPosition).toBeNull();
-      expect(queries.length).toBeLessThanOrEqual(maxQueries);
+      if (maxQueries === 0) {
+        expect(queries).toHaveLength(0);
+      } else {
+        assertBoundedPageQueries(queries, undefined, JSON.stringify(criteria), maxQueries);
+      }
     }
   });
 

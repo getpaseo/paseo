@@ -657,6 +657,18 @@ function formatOrderBy(terms: readonly OrderTerm[]): string {
   ].join(", ");
 }
 
+function buildIdOrderedBranch(
+  conditions: readonly string[],
+  params: readonly SqlValue[],
+  afterId?: string,
+): PrefixSeekBranch {
+  return {
+    conditions: afterId === undefined ? [...conditions] : [...conditions, "id > ?"],
+    params: afterId === undefined ? [...params] : [...params, afterId],
+    orderBy: formatOrderBy([]),
+  };
+}
+
 function buildPageBranches(
   terms: readonly OrderTerm[],
   after: AgentQueryPosition | undefined,
@@ -678,13 +690,13 @@ function buildPageBranches(
     const afterPriority = Number(after?.values[0] ?? MAX_STATUS_PRIORITY);
     for (let priority = MAX_STATUS_PRIORITY; priority >= 0; priority--) {
       if (priority > afterPriority) continue;
-      const conditions = [`${STATUS_PRIORITY_SQL} = ?`];
-      const params: SqlValue[] = [priority];
-      if (after && priority === afterPriority) {
-        conditions.push("id > ?");
-        params.push(after.id);
-      }
-      branches.push({ conditions, params, orderBy: "id ASC" });
+      branches.push(
+        buildIdOrderedBranch(
+          [`${STATUS_PRIORITY_SQL} = ?`],
+          [priority],
+          after && priority === afterPriority ? after.id : undefined,
+        ),
+      );
     }
     return branches;
   }
@@ -713,9 +725,7 @@ function buildPrefixSeekBranches(
       params.push(after.values[i]!);
     }
     if (branch === terms.length) {
-      conditions.push("id > ?");
-      params.push(after.id);
-      branches.push({ conditions, params, orderBy: "id ASC" });
+      branches.push(buildIdOrderedBranch(conditions, params, after.id));
     } else {
       const term = terms[branch]!;
       const strictOp = term.direction === "asc" ? ">" : "<";
