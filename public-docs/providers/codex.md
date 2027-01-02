@@ -45,7 +45,7 @@ Run separate Codex accounts (such as multiple ChatGPT plans or an OpenAI Platfor
 4. Choose a **Credential source** (**CLI login** or **API key**), set a **Base URL** if you use an OpenAI-compatible endpoint, and select **Save**.
 5. If you chose **CLI login**, copy and run the command under **Sign in from a terminal** on the daemon host. When **Config folder** is **Managed** or **Custom**, Paseo pre-fills `CODEX_HOME` for `codex login` so the login applies only to that account. When **Config folder** is **Default**, the command runs plain `codex login` against your main `~/.codex` login.
 
-API keys entered in Settings are saved in `$PASEO_HOME/paseo.db`, not in `config.json`. Accounts with separate config folders track usage separately in Paseo.
+API keys entered in Settings are saved in `$PASEO_HOME/paseo.db`, not in `config.json`. Accounts signed into different CLI logins track usage separately in Paseo.
 
 For environment variables, renaming, removal, or `config.json` profiles, see [Multiple profiles](/docs/providers/custom#multiple-profiles).
 

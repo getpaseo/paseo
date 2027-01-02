@@ -32,7 +32,7 @@ Install the native iOS or Android app from [paseo.sh/download](https://paseo.sh/
 
 Because App Store, Google Play, and F-Droid builds go through store review or independent source builds, mobile releases can arrive after desktop and CLI releases.
 
-F-Droid builds and signs its APK from source with F-Droid's own signing key. Uninstall any existing Google Play or GitHub APK install before switching to F-Droid, or vice versa, because Android does not update across different signing keys.
+F-Droid builds and signs its APK from source with F-Droid's own signing key. Uninstall any existing Google Play or GitHub APK install before switching to F-Droid, or vice versa, because Android does not update across different signing keys. Uninstalling removes Paseo's local host connections and saved sign-ins, so have a pairing link or your daemon credentials ready before switching.
 
 The mobile app connects to any running Paseo daemon, whether on your laptop, a dev box, or a server. Pair it through **Settings → your host → Pair Device**, or enter your daemon address manually over Tailscale or another private network.
 

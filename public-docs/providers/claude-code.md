@@ -35,7 +35,7 @@ Run separate Claude accounts (such as work and personal subscriptions, or a sepa
 4. Choose a **Credential source** (**CLI login**, **API key**, or **OAuth token**), set a **Base URL** if you use an Anthropic-compatible endpoint, and select **Save**.
 5. If you chose **CLI login**, copy and run the command under **Sign in from a terminal** on the daemon host. When **Config folder** is **Managed** or **Custom**, Paseo pre-fills `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` for `claude auth login` so the login applies only to that account. When **Config folder** is **Default**, the command runs plain `claude auth login` against your main `~/.claude` login.
 
-API keys and OAuth tokens entered in Settings are saved in `$PASEO_HOME/paseo.db`, not in `config.json`. Accounts with separate config folders track usage separately in Paseo.
+API keys and OAuth tokens entered in Settings are saved in `$PASEO_HOME/paseo.db`, not in `config.json`. Accounts signed into different CLI logins track usage separately in Paseo.
 
 For environment variables, renaming, removal, or `config.json` profiles, see [Multiple profiles](/docs/providers/custom#multiple-profiles).
 

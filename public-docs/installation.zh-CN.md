@@ -31,7 +31,7 @@ Paseo 还提供实验性的原生桌面应用，使用 GPUI 而不是 Electron �
 
 由于 App Store、Google Play 和 F-Droid 版本需要经过商店审核或独立源码构建，移动端发布时间可能会晚于桌面端和 CLI。
 
-F-Droid 会从源码构建 APK 并使用 F-Droid 自己的密钥签名。由于 Android 不支持跨不同签名密钥就地升级，从 Google Play 或 GitHub APK 切换到 F-Droid（或反向切换）前，请先卸载已安装的应用。
+F-Droid 会从源码构建 APK 并使用 F-Droid 自己的密钥签名。由于 Android 不支持跨不同签名密钥就地升级，从 Google Play 或 GitHub APK 切换到 F-Droid（或反向切换）前，请先卸载已安装的应用。卸载会清除本地保存的主机连接和已保存的登录状态，切换前请准备好配对链接或 daemon 凭据。
 
 移动应用可以连接任何正在运行的 Paseo daemon，无论它位于笔记本电脑、开发机还是服务器上。通过 **设置 → 你的主机 → 配对设备** 完成配对，或通过 Tailscale 等私有网络手动输入 daemon 地址。
 

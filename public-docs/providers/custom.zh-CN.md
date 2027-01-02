@@ -14,7 +14,7 @@ nav: 自定义 Provider
 - **添加 ACP Agent**：在设置中从注册表安装或添加自定义命令，或在 `config.json` 中注册任何通过 stdio 使用 Agent Client Protocol 的 Agent。
 - **禁用**你不使用的 Provider。
 
-在 **设置 → 你的主机 → 提供商** 中做的更改会立即保存并生效。手动编辑 `~/.paseo/config.json` 后运行 `paseo reload`。Provider 的修改会应用到之后的启动，无需重启 daemon。
+在 **设置 → 你的主机 → 提供商** 中保存的更改会直接应用到之后的启动，无需重启 daemon。手动编辑 `~/.paseo/config.json` 后运行 `paseo reload`。
 
 Provider ID 必须是小写字母、数字和连字符（`/^[a-z][a-z0-9-]*$/`）。新的自定义 Provider 需要 `extends`（一个内置 Provider ID 或 `"acp"`）和 `label`。要覆盖内置的 Provider 插件，请使用它的 Provider ID 并省略 `extends`。对于 [Muse Code](/docs/providers/muse-code)，在 `agents.providers.muse` 下设置命令或环境变量覆盖。
 
@@ -118,18 +118,18 @@ Z.AI 通过兼容 Anthropic 的端点提供 GLM 模型。把 `ANTHROPIC_BASE_URL
 
 大多数场景下，可以直接在 **设置 → 你的主机 → 提供商** 中添加并管理额外账号：
 
-1. 选择 **添加提供商**，选择 **复制你的一个提供商**，选定 **提供商**，输入 **名称**，然后选择 **创建**。你也可以打开已有提供商的操作菜单并选择 **复制一份**。
-2. Paseo 会将新条目写入 `config.json` 并打开该提供商页面。
-3. 配置该提供商的设置并选择 **保存**。
+1. 选择 **添加提供商**，选择 **复制你的一个提供商**，选定 **提供商**，输入 **名称**，然后选择 **创建**。你也可以打开内置或插件 Provider 的操作菜单并选择 **复制一份**（ACP 命令 Provider 不提供 **复制一份**）。
+2. Paseo 会将新条目写入 `config.json` 并打开该 Provider 页面。
+3. 配置该 Provider 的设置并选择 **保存** 使其生效。
 
-**Claude** 和 **Codex** 实例在提供商页面中提供专门的多账号设置项：
+**Claude** 和 **Codex** 实例在 Provider 页面中提供专门的多账号设置项：
 
-- **Config folder**：需要独立 CLI 登录时，请选择 **托管**（在 `$PASEO_HOME/providers/<id>/` 创建独立目录，移除该提供商时由 Paseo 删除）或单独的 **自定义** 目录（使用你自行管理的目录路径，移除该提供商时会保留）。**默认** 会共享你的主 `~/.claude` 或 `~/.codex` 目录和登录态。
+- **Config folder**：需要独立 CLI 登录时，请选择 **托管**（在 `$PASEO_HOME/providers/<id>/` 创建独立目录，移除该 Provider 时由 Paseo 删除）或单独的 **自定义** 目录（使用你自行管理的目录路径，移除该 Provider 时会保留）。**默认** 会共享你的主 `~/.claude` 或 `~/.codex` 目录和登录态。
 - **Share instructions and skills**：将 **Config folder** 设为 **托管** 后显示。可将主配置中的说明、技能和规则链接到托管目录，同时不共享登录态或会话状态。
 - **Credential source** 与 **Base URL**：选择 **CLI login**、**API key** 或（仅 Claude）**OAuth token**，并可按需设置自定义端点。在设置中填写的 API key 和 OAuth token 保存在 `$PASEO_HOME/paseo.db` 中，不会写入 `config.json`。
 - **在终端中登录**：当 **Credential source** 为 **CLI login** 时，Paseo 会给出在 daemon 主机上运行的登录命令。使用 **托管** 或 **自定义** 时，命令会设置目录环境变量，登录仅作用于该账号。使用 **默认** 时，命令会直接运行普通 CLI 登录命令，并覆盖你的主 CLI 登录。
 
-你还可以在 **高级** 下添加环境变量、重命名或禁用该提供商，或在其菜单中选择 **移除**。移除提供商会删除其在 `config.json` 中的条目、在 `paseo.db` 中保存的密钥以及 `$PASEO_HOME/providers/<id>/` 下的托管目录（在 macOS 上移除托管的 Claude 实例时还会清理其钥匙串登录项）。
+你还可以在 **高级** 下添加环境变量，并在该 Provider 的操作菜单中选择 **重命名**、**禁用** 或 **移除**。移除 Provider 会删除其在 `config.json` 中的条目、在 `paseo.db` 中保存的密钥以及 `$PASEO_HOME/providers/<id>/` 下的托管目录（在 macOS 上移除托管的 Claude 实例时还会清理其钥匙串登录项）。
 
 各 Provider 的详细说明请参见[多个 Claude 账号](/docs/providers/claude-code#multiple-claude-accounts)和[多个 Codex 账号](/docs/providers/codex#multiple-codex-accounts)。
 
