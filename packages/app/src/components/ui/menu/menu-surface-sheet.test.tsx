@@ -9,7 +9,9 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { PointerCapabilitiesProvider } from "@/hooks/pointer-capabilities";
 import { RetainedPanelActivity } from "@/components/retained-panel";
+import { createControllablePointerSource } from "@/test/pointer-capabilities";
 import { PortalProbe, sheetRecorder } from "@/test/recording-bottom-sheet";
 
 vi.mock("@gorhom/portal", async () => (await import("@/test/recording-bottom-sheet")).portalModule);
@@ -146,6 +148,8 @@ describe("MenuSurface sheet lazy mount lifecycle", () => {
   });
 
   it("skips mounting ContextMenuContent and disables contextmenu trigger on touch-only web when enabledOnMobile={false}", () => {
+    const pointerControl = createControllablePointerSource();
+    pointerControl.setPointerMode("touch");
     const contentMounts = vi.fn();
     const onOpenChange = vi.fn();
     function Probe() {
@@ -154,26 +158,32 @@ describe("MenuSurface sheet lazy mount lifecycle", () => {
       }, []);
       return <ContextMenuItem>Edit</ContextMenuItem>;
     }
+    const renderTouchMenu = (menu: React.ReactElement) =>
+      act(() =>
+        root.render(
+          <I18nextProvider i18n={i18n}>
+            <SafeAreaProvider initialMetrics={SAFE_AREA}>
+              <CoreRegistriesProvider>
+                <PointerCapabilitiesProvider value={pointerControl.source}>
+                  {menu}
+                </PointerCapabilitiesProvider>
+              </CoreRegistriesProvider>
+            </SafeAreaProvider>
+          </I18nextProvider>,
+        ),
+      );
 
-    act(() =>
-      root.render(
-        <I18nextProvider i18n={i18n}>
-          <SafeAreaProvider initialMetrics={SAFE_AREA}>
-            <CoreRegistriesProvider>
-              <ContextMenu onOpenChange={onOpenChange}>
-                <View>
-                  <ContextMenuTrigger enabledOnMobile={false} testID="project-row-trigger">
-                    <Text>Project row</Text>
-                  </ContextMenuTrigger>
-                </View>
-                <ContextMenuContent>
-                  <Probe />
-                </ContextMenuContent>
-              </ContextMenu>
-            </CoreRegistriesProvider>
-          </SafeAreaProvider>
-        </I18nextProvider>,
-      ),
+    renderTouchMenu(
+      <ContextMenu onOpenChange={onOpenChange}>
+        <View>
+          <ContextMenuTrigger enabledOnMobile={false} testID="project-row-trigger">
+            <Text>Project row</Text>
+          </ContextMenuTrigger>
+        </View>
+        <ContextMenuContent>
+          <Probe />
+        </ContextMenuContent>
+      </ContextMenu>,
     );
 
     expect(sheetRecorder.stats).toEqual({ mounts: 0, unmounts: 0, events: [] });
@@ -197,23 +207,15 @@ describe("MenuSurface sheet lazy mount lifecycle", () => {
 
     // Enabled mobile context menu still opens on contextmenu and mounts lazily.
     onOpenChange.mockClear();
-    act(() =>
-      root.render(
-        <I18nextProvider i18n={i18n}>
-          <SafeAreaProvider initialMetrics={SAFE_AREA}>
-            <CoreRegistriesProvider>
-              <ContextMenu onOpenChange={onOpenChange}>
-                <ContextMenuTrigger testID="file-row-trigger">
-                  <Text>File row</Text>
-                </ContextMenuTrigger>
-                <ContextMenuContent>
-                  <Probe />
-                </ContextMenuContent>
-              </ContextMenu>
-            </CoreRegistriesProvider>
-          </SafeAreaProvider>
-        </I18nextProvider>,
-      ),
+    renderTouchMenu(
+      <ContextMenu onOpenChange={onOpenChange}>
+        <ContextMenuTrigger testID="file-row-trigger">
+          <Text>File row</Text>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <Probe />
+        </ContextMenuContent>
+      </ContextMenu>,
     );
 
     const enabledTrigger = container.querySelector('[data-testid="file-row-trigger"]');
