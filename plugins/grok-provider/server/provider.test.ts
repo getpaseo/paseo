@@ -13,6 +13,7 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { createGrokInstallation } from "./installation.js";
+import { resolveGrokContextWindow, resolveGrokModelSelection } from "./models.js";
 import { attachGrokSessionCleanup, createGrokProvider } from "./provider.js";
 import { checkGrokStatus } from "./status.js";
 import { createGrokTurnUsage } from "./turn-usage.js";
@@ -65,6 +66,10 @@ interface FakeGrok {
   promptResults?: Array<{ stopReason: string; _meta?: unknown }>;
   /** Notifications sent before the first `session/set_model` for a model answers. */
   modelSwitches?: Record<string, Array<{ method: string; params: unknown }>>;
+  /** Emit grok 2.0.31's post-reply `model_changed` and `config_option_update` echoing `_meta.contextWindow`. */
+  echoSetModelNotifications?: boolean;
+  /** Error returned by `session/set_model`. */
+  setModelError?: { code: number; message: string };
   /** Reply to `_x.ai/interject`; omitted means unknown method. */
   interject?: { result: unknown } | { error: { code: number; message: string } };
   /** Per-session setup and replies keyed by `sessionId` for `session/load`. */
@@ -189,6 +194,7 @@ function fakeGrokSource(grok: FakeGrok): string {
           });
         } else if (method === "session/load") {
           activeSessionId = params.sessionId;
+          if (grok.modelsUpdate) send({ method: "_x.ai/models/update", params: grok.modelsUpdate });
           const custom = sessionFor(params.sessionId);
           for (const note of custom?.replay ?? []) send(note);
           reply({
@@ -202,9 +208,44 @@ function fakeGrokSource(grok: FakeGrok): string {
           if ("error" in grok.interject) fail(grok.interject.error);
           else reply(grok.interject.result);
         } else if (method === "session/set_model") {
+          if (grok.setModelError) return fail(grok.setModelError);
           for (const note of grok.modelSwitches?.[params.modelId] ?? []) send(note);
           delete grok.modelSwitches?.[params.modelId];
           reply({});
+          if (grok.echoSetModelNotifications) {
+            send({
+              method: "_x.ai/session_notification",
+              params: {
+                sessionId: params.sessionId,
+                update: {
+                  sessionUpdate: "model_changed",
+                  model_id: params.modelId,
+                  ...(params._meta?.contextWindow
+                    ? { context_window_selection: params._meta.contextWindow }
+                    : {}),
+                },
+              },
+            });
+            send({
+              method: "session/update",
+              params: {
+                sessionId: params.sessionId,
+                update: {
+                  sessionUpdate: "config_option_update",
+                  configOptions: [
+                    {
+                      id: "model",
+                      name: "Model",
+                      category: "model",
+                      type: "select",
+                      currentValue: params.modelId,
+                      options: [{ value: params.modelId, name: params.modelId }],
+                    },
+                  ],
+                },
+              },
+            });
+          }
         } else if (method === "session/prompt") {
           if (grok.promptError) return fail(grok.promptError);
           for (const body of grok.toolUpdates ?? []) update(activeSessionId, body);
@@ -335,12 +376,14 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
   }
   async function open({
     sessionId = "session",
+    model,
     mode,
     systemPrompt,
     persistence,
     history = "skip",
   }: {
     sessionId?: string;
+    model?: string;
     mode?: string;
     systemPrompt?: string;
     persistence?: ProviderPersistence;
@@ -355,6 +398,7 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
         env: {},
         mcpServers: {},
         settings: {},
+        model,
         mode,
         systemPrompt,
         persist: false,
@@ -388,7 +432,33 @@ async function connect(grok: FakeGrok, env: Record<string, string> = {}) {
         events.indexOf(event) >= earlier,
     );
   }
-  return { connection, directory, events, until, discover, open, startPrompt, prompt };
+  async function promptAfterFailure(sessionId = "session") {
+    const turnDone = new Promise<Extract<ProviderEvent, { type: "session.turn" }>>((resolve) => {
+      const stop = connection.onEvent((event) => {
+        if (
+          event.type === "session.turn" &&
+          event.sessionId === sessionId &&
+          event.state !== "started"
+        ) {
+          stop();
+          resolve(event);
+        }
+      });
+    });
+    await startPrompt(sessionId);
+    return turnDone;
+  }
+  return {
+    connection,
+    directory,
+    events,
+    until,
+    discover,
+    open,
+    startPrompt,
+    prompt,
+    promptAfterFailure,
+  };
 }
 
 const grok5 = {
@@ -491,6 +561,7 @@ describe("Grok Build catalog", () => {
       ["default", undefined],
       ["grok-4.7", 256000],
       ["grok-5-beta", 256000],
+      ["grok-5-beta[576k]", 576000],
     ]);
     expect(catalog.models[1]).toMatchObject({ isDefault: true });
     expect(catalog.models[2]).toMatchObject({
@@ -503,6 +574,47 @@ describe("Grok Build catalog", () => {
         { id: "max", label: "Max" },
       ],
     });
+    expect(catalog.models[3]).toMatchObject({
+      label: "Grok 5 Beta 576k",
+      description: "Grok 5 Beta with 576k context window",
+      contextWindowMaxTokens: 576000,
+      defaultThinkingOptionId: "high",
+      thinkingOptions: [
+        { id: "minimal", label: "Minimal" },
+        { id: "high", label: "High", description: "Think longer", isDefault: true },
+        { id: "max", label: "Max" },
+      ],
+    });
+    expect(catalog.models[3]).not.toHaveProperty("isDefault");
+  });
+
+  it("deduplicates larger context windows, avoids suffix collisions, and uses 1M style labels", async () => {
+    const megaGrok = {
+      modelId: "grok-6",
+      name: "Grok 6",
+      _meta: {
+        totalContextTokens: 256000,
+        contextWindows: [1_000_000, 256000, 576000, 1_048_576, 1_000_000],
+      },
+    };
+    const session = await connect({
+      models: { currentModelId: "grok-6", availableModels: [grok47, megaGrok] },
+    });
+    const catalog = await session.discover();
+
+    expect(
+      catalog.models.map((model) => [model.id, model.label, model.contextWindowMaxTokens]),
+    ).toEqual([
+      ["grok-4.7", "Grok 4.7", 256000],
+      ["grok-6", "Grok 6", 256000],
+      ["grok-6[576k]", "Grok 6 576k", 576000],
+      ["grok-6[1m]", "Grok 6 1M", 1_000_000],
+      ["grok-6[1048576]", "Grok 6 1048576", 1_048_576],
+    ]);
+    expect(catalog.models[3]?.description).toBe("Grok 6 with 1M context window");
+    const baseModels = [{ id: "grok-6", label: "Grok 6", metadata: megaGrok._meta }];
+    expect(resolveGrokModelSelection("grok-6[1m]", baseModels)?.contextWindow).toBe(1_000_000);
+    expect(resolveGrokModelSelection("grok-6[1048576]", baseModels)?.contextWindow).toBe(1_048_576);
   });
 
   it("keeps the session's model list when the extension is unavailable", async () => {
@@ -2737,6 +2849,349 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
 
     expect(latestContextWindow(session.events, "session-a")).toBe(576000);
     expect(latestContextWindow(session.events, "session-b")).toBe(256000);
+  });
+
+  const latestConfig = (events: ProviderEvent[], sessionId = "session") =>
+    events
+      .filter((event) => event.type === "session.config")
+      .findLast((event) => event.sessionId === sessionId)?.config;
+
+  const setModelRequests = async (directory: string) =>
+    (await readLog(directory))
+      .filter((entry) => entry.method === "session/set_model")
+      .map((entry) => entry.params);
+
+  it("selects the 576k variant via session/set_model _meta.contextWindow and switches back cleanly", async () => {
+    const session = await connect({
+      models: { currentModelId: "grok-5-beta", availableModels: [grok47, grok5] },
+      sessions: {
+        saved: {
+          configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
+          promptResult: { stopReason: "end_turn", _meta: { totalTokens: 30000 } },
+        },
+      },
+      echoSetModelNotifications: true,
+    });
+    await session.discover();
+    await session.open({ persistence: persistence("saved") });
+
+    const switchTo = async (model: string, requestId: string) => {
+      await session.connection.send({
+        type: "session.configure",
+        requestId,
+        sessionId: "session",
+        changes: { model },
+      });
+      await session.until("request.completed", (event) => event.requestId === requestId);
+    };
+
+    await switchTo("grok-5-beta[576k]", "to-576k");
+    expect(await setModelRequests(session.directory)).toContainEqual({
+      sessionId: "saved",
+      modelId: "grok-5-beta",
+      _meta: { contextWindow: 576000 },
+    });
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta[576k]");
+    expect(latestConfig(session.events)?.models.map((m) => m.id)).toEqual([
+      "grok-5-beta",
+      "grok-5-beta[576k]",
+    ]);
+    await session.prompt();
+    expect(latestContextWindow(session.events)).toBe(576000);
+    // Keep 576k selected even after Grok emits config_option_update with the base model ID.
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta[576k]");
+
+    await switchTo("grok-5-beta", "to-256k");
+    expect(await setModelRequests(session.directory)).toEqual([
+      { sessionId: "saved", modelId: "grok-5-beta", _meta: { contextWindow: 576000 } },
+      { sessionId: "saved", modelId: "grok-5-beta", _meta: { contextWindow: 256000 } },
+    ]);
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta");
+    await session.prompt();
+    expect(latestContextWindow(session.events)).toBe(256000);
+  });
+
+  it("supports selecting the 576k variant during initial session.open", async () => {
+    const session = await connect({
+      models: { currentModelId: "grok-4.7", availableModels: [grok47, grok5] },
+      modelsUpdate: { currentModelId: "grok-4.7", availableModels: [grok47, grok5] },
+      sessions: {
+        saved: {
+          configOptions: modelOption("grok-4.7", "Grok 4.7", [
+            { value: "grok-5-beta", name: "Grok 5 Beta" },
+          ]),
+          promptResult: { stopReason: "end_turn", _meta: { totalTokens: 42000 } },
+        },
+      },
+    });
+    await session.open({ model: "grok-5-beta[576k]", persistence: persistence("saved") });
+
+    expect(await setModelRequests(session.directory)).toEqual([
+      { sessionId: "saved", modelId: "grok-5-beta", _meta: { contextWindow: 576000 } },
+    ]);
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta[576k]");
+    await session.prompt();
+    expect(latestContextWindow(session.events)).toBe(576000);
+  });
+
+  it("isolates 576k selection per session and rolls back on session/set_model failure", async () => {
+    const session = await connect({
+      models: { currentModelId: "grok-5-beta", availableModels: [grok5] },
+      sessions: {
+        "saved-a": onGrok5(),
+        "saved-b": onGrok5(),
+      },
+    });
+    await session.open({ sessionId: "session-a", persistence: persistence("saved-a") });
+    await session.open({ sessionId: "session-b", persistence: persistence("saved-b") });
+
+    await session.connection.send({
+      type: "session.configure",
+      requestId: "a-576k",
+      sessionId: "session-a",
+      changes: { model: "grok-5-beta[576k]" },
+    });
+    await session.until("request.completed", (event) => event.requestId === "a-576k");
+
+    await session.prompt("session-a");
+    await session.prompt("session-b");
+
+    expect(latestConfig(session.events, "session-a")?.model).toBe("grok-5-beta[576k]");
+    expect(latestConfig(session.events, "session-b")?.model).toBe("grok-5-beta");
+    expect(latestContextWindow(session.events, "session-a")).toBe(576000);
+    expect(latestContextWindow(session.events, "session-b")).toBe(256000);
+
+    const failing = await connect({
+      models: { currentModelId: "grok-5-beta", availableModels: [grok5] },
+      setModelError: { code: -32602, message: "unsupported context window" },
+      sessions: { saved: onGrok5() },
+    });
+    await failing.open({ persistence: persistence("saved") });
+    await failing.connection.send({
+      type: "session.configure",
+      requestId: "fail-576k",
+      sessionId: "session",
+      changes: { model: "grok-5-beta[576k]" },
+    });
+    const failed = await failing.until(
+      "request.failed",
+      (event) => event.requestId === "fail-576k",
+    );
+    expect(failed.error.message).toContain("unsupported context window");
+    expect(latestConfig(failing.events)?.model).toBe("grok-5-beta");
+    await failing.promptAfterFailure();
+    expect(latestContextWindow(failing.events)).toBe(256000);
+  });
+
+  it("exposes both windows when Grok already runs at 576k and supports reopening or switching back", async () => {
+    const session = await connect({
+      models: { currentModelId: "grok-5-beta", availableModels: [extendedGrok5] },
+      sessions: {
+        saved: {
+          configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
+          models: { currentModelId: "grok-5-beta", availableModels: [extendedGrok5] },
+          promptResult: { stopReason: "end_turn", _meta: { totalTokens: 30000 } },
+        },
+      },
+      echoSetModelNotifications: true,
+    });
+    await session.open({ model: "grok-5-beta[576k]", persistence: persistence("saved") });
+    expect(latestConfig(session.events)?.models.map((m) => m.id)).toEqual([
+      "grok-5-beta",
+      "grok-5-beta[576k]",
+    ]);
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta[576k]");
+
+    await session.connection.send({
+      type: "session.configure",
+      requestId: "back-to-256k",
+      sessionId: "session",
+      changes: { model: "grok-5-beta" },
+    });
+    await session.until("request.completed", (event) => event.requestId === "back-to-256k");
+    expect(await setModelRequests(session.directory)).toEqual([
+      { sessionId: "saved", modelId: "grok-5-beta", _meta: { contextWindow: 576000 } },
+      { sessionId: "saved", modelId: "grok-5-beta", _meta: { contextWindow: 256000 } },
+    ]);
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta");
+    await session.prompt();
+    expect(latestContextWindow(session.events)).toBe(256000);
+  });
+
+  it("does not leak a cached totalContextTokens window onto a session without inline metadata", async () => {
+    const session = await connect({
+      models: { currentModelId: "grok-5-beta", availableModels: [extendedGrok5] },
+      sessions: {
+        saved: {
+          configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
+          promptResult: { stopReason: "end_turn", _meta: { totalTokens: 30000 } },
+        },
+      },
+    });
+    await session.discover();
+    await session.open({ persistence: persistence("saved") });
+
+    expect(latestConfig(session.events)?.models.map((m) => m.id)).toEqual([
+      "grok-5-beta",
+      "grok-5-beta[576k]",
+    ]);
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta");
+    await session.prompt();
+    expect(latestContextWindow(session.events)).toBe(256000);
+  });
+
+  it("selects a discovered 576k model even when the session config only lists grok-4.7", async () => {
+    const session = await connect({
+      models: { currentModelId: "grok-4.7", availableModels: [grok47, grok5] },
+      modelsUpdate: { currentModelId: "grok-4.7", availableModels: [grok47] },
+      sessions: {
+        saved: {
+          configOptions: modelOption("grok-4.7", "Grok 4.7"),
+          promptResult: { stopReason: "end_turn", _meta: { totalTokens: 30000 } },
+        },
+      },
+      echoSetModelNotifications: true,
+    });
+    await session.open({ model: "grok-5-beta[576k]", persistence: persistence("saved") });
+    expect(await setModelRequests(session.directory)).toEqual([
+      { sessionId: "saved", modelId: "grok-5-beta", _meta: { contextWindow: 576000 } },
+    ]);
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta[576k]");
+  });
+
+  it("keeps consecutive handled selections without config_option_update echo", async () => {
+    const session = await connect({
+      models: { currentModelId: "grok-4.7", availableModels: [grok47, grok5] },
+      sessions: {
+        saved: {
+          configOptions: [],
+          models: { currentModelId: "grok-4.7", availableModels: [grok47, grok5] },
+          promptResult: { stopReason: "end_turn", _meta: { totalTokens: 30000 } },
+        },
+      },
+    });
+    await session.open({ persistence: persistence("saved") });
+
+    await session.connection.send({
+      type: "session.configure",
+      requestId: "first-576k",
+      sessionId: "session",
+      changes: { model: "grok-5-beta[576k]" },
+    });
+    await session.until("request.completed", (event) => event.requestId === "first-576k");
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta[576k]");
+
+    await session.connection.send({
+      type: "session.configure",
+      requestId: "second-256k",
+      sessionId: "session",
+      changes: { model: "grok-5-beta" },
+    });
+    await session.until("request.completed", (event) => event.requestId === "second-256k");
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta");
+    await session.prompt();
+    expect(latestContextWindow(session.events)).toBe(256000);
+  });
+
+  it("does not let auto_compact_started during set_model clobber the selected 576k window", async () => {
+    const session = await connect({
+      models: { currentModelId: "grok-5-beta", availableModels: [grok5] },
+      sessions: {
+        saved: onGrok5(),
+      },
+      modelSwitches: {
+        "grok-5-beta": [
+          sessionNote("saved", {
+            sessionUpdate: "auto_compact_started",
+            tokens_used: 200000,
+            context_window: 256000,
+          }),
+        ],
+      },
+    });
+    await session.open({ persistence: persistence("saved") });
+
+    await session.connection.send({
+      type: "session.configure",
+      requestId: "compact-race-576k",
+      sessionId: "session",
+      changes: { model: "grok-5-beta[576k]" },
+    });
+    await session.until("request.completed", (event) => event.requestId === "compact-race-576k");
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta[576k]");
+    await session.prompt();
+    expect(latestContextWindow(session.events)).toBe(576000);
+  });
+
+  it("resolves context window max for both base and synthetic variant model IDs", () => {
+    const baseModels = [{ id: "grok-5-beta", label: "Grok 5 Beta", metadata: grok5._meta }];
+    expect(resolveGrokContextWindow("grok-5-beta", baseModels)).toBe(256000);
+    expect(resolveGrokContextWindow("grok-5-beta[576k]", baseModels)).toBe(576000);
+
+    // Distinct fallback values prove session config takes precedence over fallback, and fallback resolves unlisted IDs.
+    const fallback = new Map([
+      ["grok-5-beta[576k]", 111000],
+      ["grok-fallback", 320000],
+    ]);
+    const usage = createGrokTurnUsage((modelId) => fallback.get(modelId ?? ""));
+    usage.recordSessionConfig("s", "grok-5-beta", [
+      { id: "grok-5-beta", label: "Grok 5 Beta", contextWindowMaxTokens: 256000 },
+      { id: "grok-5-beta[576k]", label: "Grok 5 Beta 576k", contextWindowMaxTokens: 576000 },
+    ]);
+
+    const maxFor = (modelId: string) => {
+      let maxTokens: number | undefined;
+      usage.turnEnd({
+        sessionId: "s",
+        stopReason: "end_turn",
+        resultMeta: { modelId, totalTokens: 10000 },
+        emit: (update) => {
+          if (update.type === "usage") maxTokens = update.usage.contextWindowMaxTokens;
+        },
+      });
+      return maxTokens;
+    };
+
+    expect(maxFor("grok-5-beta")).toBe(256000);
+    expect(maxFor("grok-5-beta[576k]")).toBe(576000);
+    expect(maxFor("grok-fallback")).toBe(320000);
+  });
+
+  it("reads updated _x.ai/models/update windows during configure without waiting for a config snapshot", async () => {
+    const updatedGrok5 = {
+      ...grok5,
+      _meta: { ...grok5._meta, contextWindows: [256000, 576000, 1_000_000] },
+    };
+    const session = await connect({
+      sessions: {
+        saved: {
+          configOptions: modelOption("grok-5-beta", "Grok 5 Beta"),
+          notifications: [
+            {
+              method: "_x.ai/models/update",
+              params: { currentModelId: "grok-5-beta", availableModels: [updatedGrok5] },
+            },
+          ],
+          promptResult: { stopReason: "end_turn", _meta: { totalTokens: 10000 } },
+        },
+      },
+      echoSetModelNotifications: true,
+    });
+    await session.open({ persistence: persistence("saved") });
+    await session.prompt();
+
+    await session.connection.send({
+      type: "session.configure",
+      requestId: "to-1m",
+      sessionId: "session",
+      changes: { model: "grok-5-beta[1m]" },
+    });
+    await session.until("request.completed", (event) => event.requestId === "to-1m");
+
+    expect(await setModelRequests(session.directory)).toEqual([
+      { sessionId: "saved", modelId: "grok-5-beta", _meta: { contextWindow: 1_000_000 } },
+    ]);
+    expect(latestConfig(session.events)?.model).toBe("grok-5-beta[1m]");
   });
 
   describe("compaction", () => {

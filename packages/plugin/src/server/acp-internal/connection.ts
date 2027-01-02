@@ -2199,6 +2199,7 @@ class AcpRuntime {
     }
     const context: AcpConfigureContext = {
       ...this.configContext(),
+      nativeSessionId: this.nativeSessionId,
       catalog: () => this.catalog(),
       apply: (nativeChange) => this.applyNativeConfigChange(nativeChange),
     };

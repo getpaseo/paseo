@@ -17,7 +17,14 @@ import { selectGrokAuthMethod } from "./auth.js";
 import { grokEnv } from "./cli.js";
 import { mapGrokError } from "./errors.js";
 import { createGrokInstallation } from "./installation.js";
-import { decorateGrokModel, readGrokModelList } from "./models.js";
+import {
+  expandGrokModel,
+  projectGrokModelId,
+  readGrokModelList,
+  reportedGrokContextWindow,
+  resolveGrokContextWindow,
+  resolveGrokModelSelection,
+} from "./models.js";
 import { approveGrokPlan, grokPlanTimeline } from "./plan.js";
 import { askGrokQuestions } from "./questions.js";
 import { checkGrokStatus } from "./status.js";
@@ -94,16 +101,32 @@ function createGrokTransformer() {
       if (model.metadata !== undefined) metadata.set(model.id, model.metadata);
     }
   }
-  function decorate(model: ProviderModel): ProviderModel {
-    const known = model.metadata ?? metadata.get(model.id);
-    return decorateGrokModel({ ...model, metadata: known });
+  function withKnownMetadata(models: readonly ProviderModel[]): ProviderModel[] {
+    return models.map((model) => ({
+      ...model,
+      metadata: model.metadata ?? metadata.get(model.id),
+    }));
+  }
+  function knownModels(): ProviderModel[] {
+    return [...metadata.entries()].map(([id, modelMeta]) => ({
+      id,
+      label: id,
+      metadata: modelMeta,
+    }));
   }
   function contextWindowFor(modelId: string | undefined): number | undefined {
     if (!modelId) return undefined;
-    const known = metadata.get(modelId);
-    if (!known) return undefined;
-    return decorateGrokModel({ id: modelId, label: modelId, metadata: known })
-      .contextWindowMaxTokens;
+    return resolveGrokContextWindow(modelId, knownModels());
+  }
+  async function fetchModelList(
+    request: (method: string, params: Record<string, never>) => Promise<unknown>,
+  ) {
+    const listed = await request("_x.ai/models/list", {})
+      .then((response) => readGrokModelList(extensionResultSchema.parse(response).result))
+      // The session's own model list stands in when the extension fails.
+      .catch(() => null);
+    if (listed?.length) remember(listed);
+    return listed;
   }
   const turnUsage = createGrokTurnUsage(contextWindowFor);
 
@@ -111,15 +134,43 @@ function createGrokTransformer() {
     sessionOpen: ({ persistence, systemPrompt }) =>
       !persistence && systemPrompt?.trim() ? { metadata: { rules: systemPrompt } } : {},
     async discover(catalog, { request }) {
-      const listed = await request("_x.ai/models/list", {})
-        .then((response) => readGrokModelList(extensionResultSchema.parse(response).result))
-        // The session's own model list stands in when the extension fails.
-        .catch(() => null);
-      if (listed?.length) remember(listed);
+      const listed = await fetchModelList(request);
       for (const model of listed ?? []) model.isDefault = model.id === catalog.defaultModel;
       const available = listed?.length ? listed : catalog.models;
-      const models = available.map(decorate);
+      const models = withKnownMetadata(available).flatMap(expandGrokModel);
       return { ...catalog, models };
+    },
+    async configure(change, context) {
+      if (change.target !== "model" || !change.value) return "pass";
+      const sessionCatalog = withKnownMetadata(context.catalog().models);
+      let target =
+        resolveGrokModelSelection(change.value, sessionCatalog) ??
+        resolveGrokModelSelection(change.value, knownModels());
+      if (!target && change.value.includes("[")) {
+        await fetchModelList(context.request);
+        target = resolveGrokModelSelection(change.value, knownModels());
+      }
+      if (!target) {
+        turnUsage.clearPendingModel(context.sessionId);
+        return "pass";
+      }
+      const selection = turnUsage.beginModelSelection(
+        context.sessionId,
+        target.baseModelId,
+        target.contextWindow,
+      );
+      try {
+        await context.request("session/set_model", {
+          sessionId: context.nativeSessionId,
+          modelId: target.baseModelId,
+          _meta: { contextWindow: target.contextWindow },
+        });
+      } catch (error) {
+        selection.rollback();
+        throw error;
+      }
+      selection.commit();
+      return "handled";
     },
     async request({ method, params }, context) {
       const answer = extensionRequests.get(method);
@@ -135,10 +186,28 @@ function createGrokTransformer() {
       return turnUsage.notification(notification, context);
     },
     config: (state, context) => {
-      const models = state.models.map(decorate);
+      const rawModels = withKnownMetadata(state.models);
+      const models = rawModels.flatMap(expandGrokModel);
+      // Only trust a live larger `_meta.totalContextTokens` when reported inline on this session.
+      const usageModels = [
+        ...models,
+        ...state.models.flatMap((entry) => {
+          const reported = reportedGrokContextWindow(entry);
+          return reported === undefined
+            ? []
+            : [{ id: entry.id, label: entry.label, contextWindowMaxTokens: reported }];
+        }),
+      ];
       // Keep session model metadata local so sibling sessions sharing a model ID never collide.
-      turnUsage.recordSessionConfig(context.sessionId, state.model, models);
-      return { ...state, models };
+      const { modelId, activeContextWindow } = turnUsage.recordSessionConfig(
+        context.sessionId,
+        state.model,
+        usageModels,
+      );
+      const inlineModel = state.models.find((entry) => entry.id === modelId);
+      const inlineReported = inlineModel ? reportedGrokContextWindow(inlineModel) : undefined;
+      const model = projectGrokModelId(modelId, activeContextWindow ?? inlineReported, rawModels);
+      return { ...state, model, models };
     },
     command: (command) => {
       const kind = builtInCommands.has(command.name) ? "command" : "skill";
