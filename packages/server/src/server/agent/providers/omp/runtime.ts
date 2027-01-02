@@ -58,7 +58,8 @@ export interface OmpRuntimeSession {
   readonly environment: Record<string, string>;
   onEvent(callback: (event: OmpRuntimeEvent) => void): () => void;
   // With streamingBehavior, a busy OMP queues the message instead of rejecting it, and an
-  // idle OMP starts a run with it.
+  // idle OMP starts a run with it. Omitting streamingBehavior defaults to "followUp" so a
+  // prompt racing an autonomous turn queues instead of failing.
   prompt(input: OmpPromptInput): Promise<OmpPromptAck>;
   compact(customInstructions?: string): Promise<void>;
   setAutoCompaction(enabled: boolean): Promise<void>;
