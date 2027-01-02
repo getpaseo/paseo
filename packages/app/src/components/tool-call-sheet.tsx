@@ -23,6 +23,7 @@ import { useOverlayKeyHandler, type KeyboardInputEvent } from "@/keyboard";
 import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { ICON_SIZE } from "@/styles/theme";
 import type { ToolCallImageStatus } from "@/tool-calls/images";
+import type { ToolCallPresentation } from "@/tool-calls/presentation";
 import type { ToolCallIconComponent } from "@/utils/tool-call-icon";
 import { ToolCallDetailsContent } from "./tool-call-details";
 import {
@@ -48,6 +49,52 @@ export interface ToolCallSheetData {
   errorText?: string;
   icon: ToolCallIconComponent;
   showLoadingSkeleton?: boolean;
+}
+
+export function buildToolCallSheetData(input: {
+  itemId?: string;
+  toolName: string;
+  mcp?: McpToolIdentity;
+  images?: readonly ToolCallImage[];
+  status?: ToolCallImageStatus;
+  presentation: Pick<
+    ToolCallPresentation,
+    "displayName" | "summary" | "detail" | "errorText" | "icon" | "isLoadingDetails"
+  >;
+  serverId?: string;
+  cwd?: string;
+  occurrenceKey?: string;
+  itemTimestampMs?: number;
+}): ToolCallSheetData {
+  return {
+    itemId: input.itemId,
+    toolName: input.toolName,
+    mcp: input.mcp,
+    displayName: input.presentation.displayName,
+    summary: input.presentation.summary,
+    detail: input.presentation.detail,
+    images: input.images,
+    status: input.status,
+    serverId: input.serverId,
+    cwd: input.cwd,
+    occurrenceKey: input.occurrenceKey,
+    itemTimestampMs: input.itemTimestampMs,
+    errorText: input.presentation.errorText,
+    icon: input.presentation.icon,
+    showLoadingSkeleton: input.presentation.isLoadingDetails,
+  };
+}
+
+function resolveActiveSheetData(input: {
+  isSheetOpen: boolean;
+  sheetData: ToolCallSheetData | null;
+  resolveLiveToolCall?: (itemId: string) => ToolCallSheetData | null;
+}): ToolCallSheetData | null {
+  const { isSheetOpen, sheetData, resolveLiveToolCall } = input;
+  if (!isSheetOpen || !sheetData?.itemId || !resolveLiveToolCall) {
+    return sheetData;
+  }
+  return resolveLiveToolCall(sheetData.itemId) ?? sheetData;
 }
 
 interface ToolCallSheetContextValue {
@@ -208,10 +255,11 @@ export function ToolCallSheetProvider({
     [panelActive, registerNestedOverlay, sheetLayer],
   );
 
-  const activeSheetData =
-    isSheetOpen && sheetData?.itemId && resolveLiveToolCall
-      ? (resolveLiveToolCall(sheetData.itemId) ?? sheetData)
-      : sheetData;
+  const activeSheetData = resolveActiveSheetData({
+    isSheetOpen,
+    sheetData,
+    resolveLiveToolCall,
+  });
 
   const contextValue = useMemo(
     () => ({ openToolCall, closeToolCall }),

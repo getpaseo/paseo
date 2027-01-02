@@ -36,7 +36,6 @@ interface AcquiredPreviewImage {
 
 const MAX_DECODED_IMAGE_URLS = 256;
 const MAX_DECODED_CACHE_KEY_LENGTH = 4096;
-const MAX_REMOTE_RASTER_IMAGE_BYTES = 20 * 1024 * 1024;
 const decodedImageDimensions = new Map<string, RasterImageDimensions>();
 
 function rememberDecodedImageDimensions(input: {
@@ -192,11 +191,7 @@ async function fetchAndPersistRemoteRasterImage(input: {
     throw new Error(unavailableMessage);
   }
   const bytes = new Uint8Array(await response.arrayBuffer());
-  if (
-    bytes.byteLength === 0 ||
-    bytes.byteLength > MAX_REMOTE_RASTER_IMAGE_BYTES ||
-    isXmlOrSvgPayload(bytes)
-  ) {
+  if (bytes.byteLength === 0 || isXmlOrSvgPayload(bytes)) {
     throw new Error(unavailableMessage);
   }
   const dimensions = parseRasterImageDimensions(bytes) ?? undefined;
@@ -267,22 +262,6 @@ export function useAcquiredImages(options: UseAcquiredImagesOptions): AcquiredIm
     ephemeral === true || explicitOccurrence === undefined || occurrenceContext.ephemeral === true;
   const occurrenceKey = explicitOccurrence ?? ownOccurrence;
   const fileTargetCache = isEphemeral ? ephemeralUrls : urls;
-  const hasRemoteRasterRequest =
-    rasterOnly &&
-    requests.some((request) => request.kind === "direct" && REMOTE_HTTPS_SCHEME.test(request.url));
-
-  useEffect(
-    () => (isEphemeral ? retainEphemeralImageOccurrence(occurrenceKey) : undefined),
-    [isEphemeral, occurrenceKey],
-  );
-  useEffect(
-    () =>
-      hasRemoteRasterRequest && (!isEphemeral || occurrenceKey !== ownOccurrence)
-        ? retainEphemeralImageOccurrence(ownOccurrence)
-        : undefined,
-    [hasRemoteRasterRequest, isEphemeral, occurrenceKey, ownOccurrence],
-  );
-
   const itemTimestampMs = options.itemTimestampMs ?? occurrenceContext.itemTimestampMs;
 
   const acquisitions: Array<ImageAcquisitionPlan | null> = requests.map((request) => {
@@ -340,6 +319,24 @@ export function useAcquiredImages(options: UseAcquiredImagesOptions): AcquiredIm
     }
     return null;
   });
+
+  const ephemeralScopeSet = new Set<string>();
+  if (isEphemeral) {
+    ephemeralScopeSet.add(occurrenceKey);
+  }
+  for (const plan of acquisitions) {
+    if (plan?.scopeKey) {
+      ephemeralScopeSet.add(plan.scopeKey);
+    }
+  }
+  const ephemeralScopes = [...ephemeralScopeSet];
+  const ephemeralScopesKey = ephemeralScopes.join("\0");
+
+  useEffect(() => {
+    if (!ephemeralScopesKey) return undefined;
+    const releases = ephemeralScopesKey.split("\0").map(retainEphemeralImageOccurrence);
+    return () => releases.forEach((release) => release());
+  }, [ephemeralScopesKey]);
 
   const results = useLocalQueries(
     acquisitions.map((acquisition, index) => {

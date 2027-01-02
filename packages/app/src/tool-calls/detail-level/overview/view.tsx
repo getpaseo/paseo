@@ -5,10 +5,15 @@ import { StyleSheet } from "react-native-unistyles";
 import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
+import type { StreamPresentation } from "@/agent-stream/presentation";
 import { IndentRail } from "@/components/indent-rail";
 import { ExpandableBadge } from "@/components/message";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
-import { useToolCallSheet, type ToolCallSheetData } from "@/components/tool-call-sheet";
+import {
+  buildToolCallSheetData,
+  useToolCallSheet,
+  type ToolCallSheetData,
+} from "@/components/tool-call-sheet";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import { useToolCallExpanded, useToolCallExpansion } from "@/tool-calls/expansion-context";
@@ -145,44 +150,16 @@ function useToolCallRunPresentation(input: {
   };
 }
 
-function buildLoneToolCallSheetData(input: {
+export function resolveLiveToolCallFromPresentation(input: {
+  presentation: Pick<StreamPresentation, "findProjectedToolCall">;
   itemId: string;
-  descriptor: ReturnType<typeof getLoneItemDescriptor>;
-  presentation: ToolCallRowPresentation;
-  serverId: string | undefined;
-  cwd: string | undefined;
-  occurrenceKey: string | undefined;
-  itemTimestampMs: number;
-}): ToolCallSheetData {
-  return {
-    itemId: input.itemId,
-    toolName: input.descriptor.toolName,
-    mcp: input.descriptor.mcp,
-    displayName: input.presentation.displayName,
-    summary: input.presentation.summary,
-    detail: input.presentation.detail,
-    images: input.descriptor.images,
-    status: input.descriptor.status,
-    serverId: input.serverId,
-    cwd: input.cwd,
-    occurrenceKey: input.occurrenceKey,
-    itemTimestampMs: input.itemTimestampMs,
-    errorText: input.presentation.errorText,
-    icon: input.presentation.icon,
-    showLoadingSkeleton: input.presentation.isLoadingDetails,
-  };
-}
-
-export function buildToolCallSheetDataFromStreamItem(input: {
-  item: ToolCallItem | ThoughtItem;
   agentId?: string;
   cwd?: string;
   serverId?: string;
-}): ToolCallSheetData {
-  const descriptor = getLoneItemDescriptor(
-    input.item,
-    input.item.kind === "thought" ? input.item.text : "",
-  );
+}): ToolCallSheetData | null {
+  const item = input.presentation.findProjectedToolCall(input.itemId);
+  if (!item) return null;
+  const descriptor = getLoneItemDescriptor(item, item.kind === "thought" ? item.text : "");
   const presentation = buildToolCallPresentation({
     toolName: descriptor.toolName,
     mcp: descriptor.mcp,
@@ -195,25 +172,20 @@ export function buildToolCallSheetDataFromStreamItem(input: {
     resolveIcon: resolveToolCallIcon,
   });
   const occurrenceKey = input.agentId
-    ? createAssistantImageOccurrenceKey({ agentId: input.agentId, itemId: input.item.id })
+    ? createAssistantImageOccurrenceKey({ agentId: input.agentId, itemId: item.id })
     : undefined;
-  return {
-    itemId: input.item.id,
+  return buildToolCallSheetData({
+    itemId: item.id,
     toolName: descriptor.toolName,
     mcp: descriptor.mcp,
-    displayName: presentation.displayName,
-    summary: presentation.summary,
-    detail: presentation.detail,
     images: descriptor.images,
     status: descriptor.status,
+    presentation,
     serverId: input.serverId,
     cwd: input.cwd,
     occurrenceKey,
-    itemTimestampMs: input.item.timestamp.getTime(),
-    errorText: presentation.errorText,
-    icon: presentation.icon,
-    showLoadingSkeleton: presentation.isLoadingDetails,
-  };
+    itemTimestampMs: item.timestamp.getTime(),
+  });
 }
 
 function resolveRowExpansionState(input: {
@@ -300,9 +272,12 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
 
   const loneSheetData = useMemo(
     () =>
-      buildLoneToolCallSheetData({
+      buildToolCallSheetData({
         itemId: item.id,
-        descriptor: loneDescriptor,
+        toolName: loneDescriptor.toolName,
+        mcp: loneDescriptor.mcp,
+        images: loneDescriptor.images,
+        status: loneDescriptor.status,
         presentation: lonePresentation,
         serverId,
         cwd,

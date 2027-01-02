@@ -100,7 +100,7 @@ import { getTurnDurationLabel } from "./assistant-turn-footer-label";
 import { getCompactionMarkerLabel } from "./message-compaction-label";
 import { PlanCard } from "./plan-card";
 import { ToolCallDetailsContent } from "./tool-call-details";
-import { useToolCallSheet } from "./tool-call-sheet";
+import { buildToolCallSheetData, useToolCallSheet } from "./tool-call-sheet";
 export type { InlinePathTarget } from "@/assistant-file-links";
 export type { AssistantForkTarget };
 
@@ -2216,23 +2216,19 @@ export const ToolCall = memo(function ToolCall({
   }, [presentation.openFilePath, onOpenFilePath]);
 
   const sheetData = useMemo(
-    () => ({
-      itemId,
-      toolName,
-      mcp,
-      displayName: presentation.displayName,
-      summary: presentation.summary,
-      detail: presentation.detail,
-      images,
-      status,
-      serverId,
-      cwd,
-      occurrenceKey,
-      itemTimestampMs,
-      errorText: presentation.errorText,
-      icon: presentation.icon,
-      showLoadingSkeleton: presentation.isLoadingDetails,
-    }),
+    () =>
+      buildToolCallSheetData({
+        itemId,
+        toolName,
+        mcp,
+        images,
+        status,
+        presentation,
+        serverId,
+        cwd,
+        occurrenceKey,
+        itemTimestampMs,
+      }),
     [
       cwd,
       images,
@@ -2240,12 +2236,7 @@ export const ToolCall = memo(function ToolCall({
       itemTimestampMs,
       mcp,
       occurrenceKey,
-      presentation.detail,
-      presentation.displayName,
-      presentation.errorText,
-      presentation.icon,
-      presentation.isLoadingDetails,
-      presentation.summary,
+      presentation,
       serverId,
       status,
       toolName,

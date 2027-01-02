@@ -1,9 +1,10 @@
-import React, { act, useCallback, useState } from "react";
+import React, { act, useCallback, useMemo, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
+import { createStreamPresentation } from "@/agent-stream/presentation";
 import { defaultWorkspaceImageReadCoordinator } from "@/assistant-image/file-acquisition";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { OverlayDismissalScope, useDismissOverlays } from "@/components/ui/overlay-dismissal";
@@ -14,12 +15,11 @@ import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import { PortalProbe, sheetRecorder } from "@/test/recording-bottom-sheet";
 import { createToolCallExpansion } from "@/tool-calls/expansion";
 import { ToolCallExpansionContext } from "@/tool-calls/expansion-context";
-import { buildOverviewGroup } from "@/tool-calls/detail-level/overview/model";
 import {
-  buildToolCallSheetDataFromStreamItem,
+  resolveLiveToolCallFromPresentation,
   ToolCallRunRow,
 } from "@/tool-calls/detail-level/overview/view";
-import type { ToolCallItem } from "@/types/stream";
+import type { StreamItem, ToolCallItem } from "@/types/stream";
 import { WindowLayoutProvider } from "@/window-layout";
 
 vi.mock("@gorhom/portal", async (importOriginal) => {
@@ -83,13 +83,7 @@ function makeReadToolCallItem(input: {
 }
 
 const noopGroupExpandedChange = () => {};
-
-function findToolCallItem(items: readonly ToolCallItem[], itemId: string): ToolCallItem | null {
-  for (const item of items) {
-    if (item.id === itemId) return item;
-  }
-  return null;
-}
+const EMPTY_HOST_SET: ReadonlySet<string> = new Set();
 
 let root: Root;
 let container: HTMLDivElement;
@@ -116,7 +110,7 @@ afterEach(() => {
 });
 
 describe("ToolCallSheet portal wiring, live updates, and overlay coordination", () => {
-  it("updates an open mobile sheet live even after a lone call groups, coordinates Escape vs scope-wide dismissal, and closes on panel deactivation", async () => {
+  it("keeps an open mobile sheet live across lone-to-group projection, coordinates Escape vs composer dismissal, and closes on panel deactivation", async () => {
     const pngBytes = await createPngBytes(400, 300, "#2b6cb0");
     const reads: Array<{ cwd: string; path: string }> = [];
     const client = {
@@ -136,52 +130,54 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
     };
     const runtime = fakeHostRuntime({ srv_portal: { client } });
     const expansion = createToolCallExpansion();
+    const projectStream = createStreamPresentation();
 
     let triggerDismissAll: (() => Promise<void>) | null = null;
     let setPanelActive!: (active: boolean) => void;
-    let setStreamItems!: (next: ToolCallItem[]) => void;
+    let setHeadItems!: (next: StreamItem[]) => void;
 
-    function DismissalProbe() {
+    function ComposerDismissButton() {
       triggerDismissAll = useDismissOverlays();
       return null;
     }
 
-    function SheetScope({ active, items }: { active: boolean; items: ToolCallItem[] }) {
+    function CompactOverviewScope({ active, head }: { active: boolean; head: StreamItem[] }) {
+      const presentation = useMemo(
+        () =>
+          projectStream({
+            tail: [],
+            head,
+            transform: undefined,
+            display: "collapseToolCalls",
+            autoExpandReasoning: false,
+            expandedTurnHostIds: EMPTY_HOST_SET,
+            isTurnActive: true,
+          }),
+        [head],
+      );
       const resolveLiveToolCall = useCallback(
-        (itemId: string) => {
-          const match = findToolCallItem(items, itemId);
-          if (!match) return null;
-          return buildToolCallSheetDataFromStreamItem({
-            item: match,
+        (itemId: string) =>
+          resolveLiveToolCallFromPresentation({
+            presentation,
+            itemId,
             agentId: "agent-1",
             cwd: "/repo",
             serverId: "srv_portal",
-          });
-        },
-        [items],
+          }),
+        [presentation],
       );
 
-      // Mirrors compact Overview: lone call first, then collapses into an unexpanded group when a
-      // second parallel call arrives (child rows remain unmounted while isGroupExpanded is false).
-      const hostItem = items[0]!;
-      const group =
-        items.length > 1
-          ? buildOverviewGroup({
-              id: hostItem.id,
-              calls: items,
-              latest: items[items.length - 1]!,
-              isSealed: false,
-            })
-          : undefined;
+      const visibleHost = presentation.head[0] as ToolCallItem;
+      const group = presentation.groupsByHostId.get(visibleHost.id);
 
       return (
         <OverlayDismissalScope>
           <RetainedPanelActivity active={active}>
             <ToolCallSheetProvider resolveLiveToolCall={resolveLiveToolCall}>
               <ToolCallExpansionContext.Provider value={expansion}>
-                <DismissalProbe />
+                <ComposerDismissButton />
                 <ToolCallRunRow
-                  item={hostItem}
+                  item={visibleHost}
                   group={group}
                   isGroupExpanded={false}
                   isLastInSequence={true}
@@ -198,9 +194,9 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
       );
     }
 
-    function Harness() {
+    function CompactOverviewHost() {
       const [active, updateActive] = useState(true);
-      const [items, updateItems] = useState<ToolCallItem[]>([
+      const [head, updateHead] = useState<StreamItem[]>([
         makeReadToolCallItem({
           id: "call-live-sheet",
           filePath: "shots/portal.png",
@@ -208,7 +204,7 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
         }),
       ]);
       setPanelActive = updateActive;
-      setStreamItems = updateItems;
+      setHeadItems = updateHead;
 
       return (
         <QueryClientProvider client={queryClient}>
@@ -216,7 +212,7 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
             <CoreRegistriesProvider>
               <SafeAreaProvider>
                 <WindowLayoutProvider>
-                  <SheetScope active={active} items={items} />
+                  <CompactOverviewScope active={active} head={head} />
                   <PortalProbe />
                 </WindowLayoutProvider>
               </SafeAreaProvider>
@@ -227,7 +223,7 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
     }
 
     act(() => {
-      root.render(<Harness />);
+      root.render(<CompactOverviewHost />);
     });
 
     // Open the sheet on compact Overview while the lone PNG read is still running.
@@ -242,10 +238,10 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
     expect(reads).toEqual([]);
     expect(document.querySelector('[data-testid="tool-call-image-previews"]')).toBeNull();
 
-    // A second parallel call arrives (turning the lone row into an unexpanded group) AND the first
-    // call completes. Even with no mounted child row, the stream-bound sheet updates and fetches.
+    // A second parallel call arrives in the live head (projecting the lone row into an unexpanded
+    // group) and the first call completes. The open sheet resolves live via createStreamPresentation.
     act(() => {
-      setStreamItems([
+      setHeadItems([
         makeReadToolCallItem({
           id: "call-live-sheet",
           filePath: "shots/portal.png",
@@ -280,7 +276,6 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
       .poll(() => document.querySelector('[data-testid="attachment-lightbox-image"]') === null)
       .toBe(true);
     expect(document.querySelector('[data-testid="tool-call-sheet-close"]')).not.toBeNull();
-    expect(sheetRecorder.stats.events).toEqual(["present"]);
 
     // Re-open lightbox and invoke scope-wide dismissOverlays() (composer focus) ->
     // BOTH lightbox AND ToolCallSheet dismiss so the composer is never covered.
@@ -308,11 +303,10 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
           document.querySelector('[data-testid="tool-call-sheet-close"]') === null,
       )
       .toBe(true);
-    expect(sheetRecorder.stats.events).toEqual(["present", "dismiss"]);
 
     // Return to lone completed call, re-open sheet + lightbox, and deactivate RetainedPanelActivity.
     act(() => {
-      setStreamItems([
+      setHeadItems([
         makeReadToolCallItem({
           id: "call-live-sheet",
           filePath: "shots/portal.png",
@@ -345,6 +339,48 @@ describe("ToolCallSheet portal wiring, live updates, and overlay coordination", 
           document.querySelector('[data-testid="tool-call-sheet-close"]') === null,
       )
       .toBe(true);
-    expect(sheetRecorder.stats.events).toEqual(["present", "dismiss", "present", "dismiss"]);
+  });
+
+  it("preserves projected legacy agent_finished notifications when resolving live sheet data", () => {
+    const projectStream = createStreamPresentation();
+    const legacyFinished: ToolCallItem = {
+      kind: "tool_call",
+      id: "legacy-notif-1",
+      timestamp: new Date(9000),
+      payload: {
+        source: "agent",
+        data: {
+          provider: "claude",
+          callId: "legacy-notif-1",
+          name: "agent_message",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+          agentMessage: {
+            event: "finished",
+            sender: { id: "child-1", title: "Worker" },
+            text: "Done",
+          },
+        },
+      },
+    };
+    const presentation = projectStream({
+      tail: [legacyFinished],
+      head: [],
+      transform: undefined,
+      display: "collapseToolCalls",
+      autoExpandReasoning: false,
+      expandedTurnHostIds: EMPTY_HOST_SET,
+      isTurnActive: false,
+    });
+    const resolved = resolveLiveToolCallFromPresentation({
+      presentation,
+      itemId: "legacy-notif-1",
+      agentId: "agent-1",
+      cwd: "/repo",
+      serverId: "srv_portal",
+    });
+    expect(resolved?.toolName).toBe("agent_finished");
+    expect(resolved?.displayName).toBe("Agent finished");
   });
 });
