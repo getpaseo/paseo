@@ -20,7 +20,10 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
-import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
+import {
+  DomOverlayScrollbar,
+  type DomOverlayScrollbarHandle,
+} from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
 import { estimateStreamItemHeight } from "./web-virtualization";
 import { createReadingAnchor } from "./reading-anchor";
 import { useStreamTopClearance } from "./top-overlay";
@@ -586,9 +589,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const rowsHostRef = useRef<HTMLDivElement | null>(null);
   const virtualSpacerRef = useRef<HTMLDivElement | null>(null);
   const auxiliaryRef = useRef<HTMLDivElement | null>(null);
+  const overlayScrollbarRef = useRef<DomOverlayScrollbarHandle | null>(null);
   const isActiveRef = useRef(isActive);
   const scrollContainerRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLElement | null>(null);
+  const layoutObserverRef = useRef<ResizeObserver | null>(null);
+  const layoutNodesRef = useRef<Set<HTMLElement>>(new Set());
   const handleScrollContainerRef = useCallback((node: HTMLElement | null) => {
     scrollContainerRef.current = node;
   }, []);
@@ -901,13 +907,26 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       }),
     [measureVirtualizedRows],
   );
+  const observeLayoutElement = useCallback((node: HTMLElement | null) => {
+    if (!node) return;
+    layoutNodesRef.current.add(node);
+    layoutObserverRef.current?.observe(node);
+    return () => {
+      layoutNodesRef.current.delete(node);
+      layoutObserverRef.current?.unobserve(node);
+    };
+  }, []);
   const measureVirtualizedRowElement = useCallback(
     (node: HTMLDivElement | null) => {
       if (!node) return;
       virtualRowObserver.observe(node, { box: "border-box" });
-      return () => virtualRowObserver.unobserve(node);
+      const layoutCleanup = observeLayoutElement(node);
+      return () => {
+        virtualRowObserver.unobserve(node);
+        if (typeof layoutCleanup === "function") layoutCleanup();
+      };
     },
-    [virtualRowObserver],
+    [virtualRowObserver, observeLayoutElement],
   );
   useEffect(() => () => virtualRowObserver.disconnect(), [virtualRowObserver]);
 
@@ -1077,7 +1096,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     }
     syncNearBottom(scrollContainer, onNearBottomChange);
     reportReadingPosition();
-  }, [onNearBottomChange, reportReadingPosition]);
+    overlayScrollbarRef.current?.sync();
+  }, [onNearBottomChange, reportReadingPosition, overlayScrollbarRef]);
 
   const { isJumpSettling, scrollToMessage } = useScrollToMessage({
     active: isActive,
@@ -1480,6 +1500,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       return;
     }
     const scrollContainer = scrollContainerRef.current;
+    const auxiliaryNode = auxiliaryRef.current;
     const contentNode = contentRef.current;
     if (!scrollContainer || typeof ResizeObserver === "undefined") {
       return;
@@ -1529,9 +1550,13 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       // the newly grown row at the old offset for one painted frame.
       forceStickToBottom();
     });
+    layoutObserverRef.current = observer;
     observer.observe(scrollContainer);
-    if (contentNode) {
-      observer.observe(contentNode);
+    if (auxiliaryNode) {
+      observer.observe(auxiliaryNode);
+    }
+    for (const node of layoutNodesRef.current) {
+      observer.observe(node);
     }
     // Paced reveal commits inside a message without rerendering this viewport.
     // Observe those commits too, so the next frame sees the grown content at the
@@ -1542,6 +1567,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     if (contentNode)
       contentChanges.observe(contentNode, { childList: true, characterData: true, subtree: true });
     return () => {
+      layoutObserverRef.current = null;
       observer.disconnect();
       contentChanges.disconnect();
     };
@@ -1864,6 +1890,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         data-history-row-id={item.id}
         data-message-id={getStreamItemMessageId(item)}
         data-plugin-row={item.kind === "plugin" ? "true" : undefined}
+        ref={observeLayoutElement}
         style={streamRowStyle}
       >
         <StreamRowContent
@@ -1874,7 +1901,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         />
       </div>
     ));
-  }, [renderHistoryMountedRow, segments.historyMounted]);
+  }, [observeLayoutElement, renderHistoryMountedRow, segments.historyMounted]);
   const liveHeadRows = useMemo(() => {
     return segments.liveHead.map((item, index) => (
       <div
@@ -1882,6 +1909,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         data-history-row-id={item.id}
         data-message-id={getStreamItemMessageId(item)}
         data-plugin-row={item.kind === "plugin" ? "true" : undefined}
+        ref={observeLayoutElement}
         style={streamRowStyle}
       >
         <StreamRowContent
@@ -1893,7 +1921,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         />
       </div>
     ));
-  }, [liveHeadRowRevision, renderLiveHeadRow, segments.liveHead]);
+  }, [observeLayoutElement, liveHeadRowRevision, renderLiveHeadRow, segments.liveHead]);
   const mountedRows = useMemo(
     () => [...mountedHistoryRows, ...liveHeadRows],
     [liveHeadRows, mountedHistoryRows],
@@ -1974,8 +2002,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       </div>
       {scrollEnabled && !isMobileBreakpoint ? (
         <DomOverlayScrollbar
+          ref={overlayScrollbarRef}
           scrollContainerRef={scrollContainerRef}
           onUserScrollUp={stopFollowingOutputFromUserIntent}
+          observeContent={false}
         />
       ) : null}
     </div>
