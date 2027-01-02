@@ -315,6 +315,20 @@ impl LayoutEngine<'_> {
             Self::Wrapper(w) => w.measure_exact_advance(text),
         }
     }
+
+    /// Pill label width must satisfy both shaped advance and GPUI `LineWrapper::truncate_line`'s
+    /// unkerned char-width sum, ceiled to whole DIPs so Taffy layout rounding never spuriously
+    /// triggers `text_ellipsis()` on kerning-tight labels such as `/plan` or `file.ts`.
+    fn measure_pill_label(&mut self, text: &str) -> f32 {
+        match self {
+            Self::Measurer(m) => m.measure_advance(text).ceil(),
+            Self::Wrapper(w) => {
+                let exact = w.measure_exact_advance(text);
+                let chars = w.measure_chars_width(text);
+                exact.max(chars).ceil()
+            }
+        }
+    }
 }
 
 /// Lays out `source` and `tokens` into exact `line_height` rows with inline pill wrapping
@@ -416,7 +430,7 @@ fn layout_prompt_text_inner(
                 } else {
                     0.0
                 };
-                let label_w = engine.measure_exact(&tok.label);
+                let label_w = engine.measure_pill_label(&tok.label);
                 let pill_w = (PILL_PADDING_X * 2.0 + icon_w + label_w).min(max_pill_w);
                 if let Some(mw) = wrap_width {
                     if !current_runs.is_empty() && cursor_x + pill_w > mw {

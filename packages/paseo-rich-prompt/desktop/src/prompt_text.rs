@@ -723,10 +723,33 @@ pub struct PromptTextRegistry {
 }
 
 #[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PaintedTextRunStats {
+    pub(crate) line_index: usize,
+    pub(crate) origin_y: f32,
+    pub(crate) line_height: f32,
+    pub(crate) ascent: f32,
+    pub(crate) descent: f32,
+    pub(crate) baseline_y: f32,
+    pub(crate) font_family: String,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PrepaintedPillRunStats {
+    pub(crate) line_index: usize,
+    pub(crate) origin_y: f32,
+    pub(crate) pill_height: f32,
+    pub(crate) font_family: String,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PaintCullStats {
     pub(crate) visited_lines: Vec<usize>,
     pub(crate) prepainted_pills: usize,
+    pub(crate) painted_text_runs: Vec<PaintedTextRunStats>,
+    pub(crate) prepainted_pill_runs: Vec<PrepaintedPillRunStats>,
 }
 
 struct MountedPrompt {
@@ -796,32 +819,52 @@ impl PromptTextRegistry {
     }
 
     #[cfg(test)]
-    fn record_prepainted_pills(&self, tag: i32, count: usize) {
+    fn record_prepainted_pills(
+        &self,
+        tag: i32,
+        count: usize,
+        pill_runs: Vec<PrepaintedPillRunStats>,
+    ) {
         let mut stats = self
             .last_paint_stats
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         stats
             .entry(tag)
-            .and_modify(|s| s.prepainted_pills = count)
+            .and_modify(|s| {
+                s.prepainted_pills = count;
+                s.prepainted_pill_runs = pill_runs.clone();
+            })
             .or_insert(PaintCullStats {
                 visited_lines: Vec::new(),
                 prepainted_pills: count,
+                painted_text_runs: Vec::new(),
+                prepainted_pill_runs: pill_runs,
             });
     }
 
     #[cfg(test)]
-    fn record_painted_lines(&self, tag: i32, visited: Vec<usize>) {
+    fn record_painted_lines(
+        &self,
+        tag: i32,
+        visited: Vec<usize>,
+        text_runs: Vec<PaintedTextRunStats>,
+    ) {
         let mut stats = self
             .last_paint_stats
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         stats
             .entry(tag)
-            .and_modify(|s| s.visited_lines = visited.clone())
+            .and_modify(|s| {
+                s.visited_lines = visited.clone();
+                s.painted_text_runs = text_runs.clone();
+            })
             .or_insert(PaintCullStats {
                 visited_lines: visited,
                 prepainted_pills: 0,
+                painted_text_runs: text_runs,
+                prepainted_pill_runs: Vec::new(),
             });
     }
 
@@ -864,10 +907,24 @@ impl Render for PillTooltip {
 
 /// Builds the styled pill content with prompt typography, highlight overlay, and optional
 /// full-path tooltip, using its natural shaped width (no outer fixed width).
+#[cfg(test)]
 pub(crate) fn build_pill_content(
     tag: i32,
     doc: &LaidOutPrompt,
     style: &PromptTextStyle,
+    selection: &SelectionState,
+    token_index: usize,
+    max_width: f32,
+) -> Option<AnyElement> {
+    let font = resolve_font(&style.font_family, &effective_default_font_family());
+    build_pill_content_with_font(tag, doc, style, &font, selection, token_index, max_width)
+}
+
+fn build_pill_content_with_font(
+    tag: i32,
+    doc: &LaidOutPrompt,
+    style: &PromptTextStyle,
+    font: &Font,
     selection: &SelectionState,
     token_index: usize,
     max_width: f32,
@@ -900,7 +957,7 @@ pub(crate) fn build_pill_content(
         div()
             .id(id)
             .h(pill_height(px(lh)))
-            .font_family(style.font_family.clone())
+            .font(font.clone())
             .text_size(px(font_size))
             .line_height(px(lh))
             .child(pill_el)
@@ -919,19 +976,21 @@ pub(crate) fn build_pill_content(
     )
 }
 
-/// Wraps [`build_pill_content`] to the exact width computed by `layout_prompt_text` so
+/// Wraps pill content to the exact width computed by `layout_prompt_text` so
 /// hit targets and tooltips stay flush with adjacent text runs.
 fn build_pill_wrapper(
     tag: i32,
     doc: &LaidOutPrompt,
     style: &PromptTextStyle,
+    font: &Font,
     selection: &SelectionState,
     token_index: usize,
     pill_width: f32,
     max_width: f32,
 ) -> Option<AnyElement> {
     let clamped_w = pill_width.max(0.0).min(clamp_pill_max_width(max_width));
-    let content = build_pill_content(tag, doc, style, selection, token_index, max_width)?;
+    let content =
+        build_pill_content_with_font(tag, doc, style, font, selection, token_index, max_width)?;
     Some(div().w(px(clamped_w)).child(content).into_any_element())
 }
 
@@ -944,7 +1003,6 @@ fn paint_prompt_text_runs(
     style: &PromptTextStyle,
     selection: &SelectionState,
     registry: &PromptTextRegistry,
-    text_system: &Arc<TextSystem>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -960,7 +1018,7 @@ fn paint_prompt_text_runs(
     );
     if visible.is_empty() {
         #[cfg(test)]
-        registry.record_painted_lines(tag, Vec::new());
+        registry.record_painted_lines(tag, Vec::new(), Vec::new());
         #[cfg(not(test))]
         let _ = registry;
         return;
@@ -970,10 +1028,6 @@ fn paint_prompt_text_runs(
     let font_size_px = px(font_size);
     let font = resolve_font(&style.font_family, &effective_default_font_family());
     let wts = window.text_system().clone();
-    let font_id = text_system.resolve_font(&font);
-    let ascent = f32::from(text_system.ascent(font_id, font_size_px));
-    let descent = f32::from(text_system.descent(font_id, font_size_px)).abs();
-    let text_offset_y = ((lh - (ascent + descent)) * 0.5).max(0.0);
     let selected_range = selection.selected_range(tag, doc);
     let paint_measurer = (!doc.highlights.is_empty() || selected_range.is_some()).then_some(
         WindowTextMeasurer {
@@ -986,11 +1040,14 @@ fn paint_prompt_text_runs(
 
     #[cfg(test)]
     let mut visited_lines: Vec<usize> = Vec::new();
+    #[cfg(test)]
+    let mut painted_text_runs: Vec<PaintedTextRunStats> = Vec::new();
     for (offset, line) in doc.lines[visible.clone()].iter().enumerate() {
+        let line_index = visible.start + offset;
         #[cfg(test)]
-        visited_lines.push(visible.start + offset);
+        visited_lines.push(line_index);
         #[cfg(not(test))]
-        let _ = offset;
+        let _ = line_index;
         let row_y = f32::from(bounds.origin.y) + line.y;
         for run in &line.runs {
             let LaidOutRun::Text { range, x, .. } = run else {
@@ -1026,8 +1083,28 @@ fn paint_prompt_text_runs(
                 continue;
             }
             let shaped = shape_with_wts(&wts, &font, font_size_px, style.text_color, slice_str);
+            // `ShapedLine::paint` already adds half-leading `(line_height - ascent - descent) / 2`
+            // from `origin.y`. Pass `row_y` (line-box top) so plain text shares the exact same
+            // baseline as inline pills (`row_y + (lh - pill_h) / 2` with `line_height = pill_h`)
+            // and `PaseoPromptEditorView`.
+            #[cfg(test)]
+            {
+                let shaped_ascent = f32::from(shaped.ascent);
+                let shaped_descent = f32::from(shaped.descent);
+                let baseline_y =
+                    row_y + (lh - shaped_ascent - shaped_descent) * 0.5 + shaped_ascent;
+                painted_text_runs.push(PaintedTextRunStats {
+                    line_index,
+                    origin_y: row_y,
+                    line_height: lh,
+                    ascent: shaped_ascent,
+                    descent: shaped_descent,
+                    baseline_y,
+                    font_family: font.family.to_string(),
+                });
+            }
             let _ = shaped.paint(
-                point(px(run_x), px(row_y + text_offset_y)),
+                point(px(run_x), px(row_y)),
                 px(lh),
                 TextAlign::Left,
                 None,
@@ -1037,7 +1114,7 @@ fn paint_prompt_text_runs(
         }
     }
     #[cfg(test)]
-    registry.record_painted_lines(tag, visited_lines);
+    registry.record_painted_lines(tag, visited_lines, painted_text_runs);
     #[cfg(not(test))]
     let _ = registry;
 }
@@ -1344,8 +1421,14 @@ impl Element for PromptTextElement {
         );
         let pill_h = pill_height(px(lh));
         let pill_offset_y = ((lh - f32::from(pill_h)) * 0.5).max(0.0);
+        let pill_font = OnceCell::new();
         let mut pills = Vec::new();
-        for line in &doc.lines[visible] {
+        #[cfg(test)]
+        let mut prepainted_pill_runs = Vec::new();
+        for (offset, line) in doc.lines[visible.clone()].iter().enumerate() {
+            let line_index = visible.start + offset;
+            #[cfg(not(test))]
+            let _ = line_index;
             for run in &line.runs {
                 let LaidOutRun::Pill {
                     token_index,
@@ -1357,10 +1440,13 @@ impl Element for PromptTextElement {
                 else {
                     continue;
                 };
+                let font =
+                    pill_font.get_or_init(|| resolve_font(&self.style.font_family, &default_font));
                 let Some(mut wrapper) = build_pill_wrapper(
                     self.tag,
                     &doc,
                     &self.style,
+                    font,
                     self.registry.selection(),
                     *token_index,
                     *width,
@@ -1378,11 +1464,19 @@ impl Element for PromptTextElement {
                     bounds.origin.y + px(line.y + pill_offset_y),
                 );
                 wrapper.prepaint_at(origin, window, cx);
+                #[cfg(test)]
+                prepainted_pill_runs.push(PrepaintedPillRunStats {
+                    line_index,
+                    origin_y: f32::from(origin.y),
+                    pill_height: f32::from(pill_h),
+                    font_family: font.family.to_string(),
+                });
                 pills.push(wrapper);
             }
         }
         #[cfg(test)]
-        self.registry.record_prepainted_pills(self.tag, pills.len());
+        self.registry
+            .record_prepainted_pills(self.tag, pills.len(), prepainted_pill_runs);
         PromptTextPrepaintState { doc, pills }
     }
 
@@ -1402,7 +1496,6 @@ impl Element for PromptTextElement {
             &self.style,
             self.registry.selection(),
             &self.registry,
-            &self.text_system,
             bounds,
             window,
             cx,
