@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { MoveAgentSheet } from "./move-agent-sheet";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
 import { useNavigateToImportedAgent } from "@/hooks/use-import-session";
 import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
@@ -18,14 +19,17 @@ export function WorkspaceDialogs({ visible }: { visible: boolean }) {
   const { dialogs } = useWorkspaceScreenModel();
   const state = useSyncExternalStore(dialogs.subscribe, dialogs.getSnapshot);
   return (
-    <AfterWorkspaceSwitch needed={state.isImportSheetOpen || state.renamingTab !== null}>
+    <AfterWorkspaceSwitch
+      needed={!!state.movingAgentId || state.isImportSheetOpen || state.renamingTab !== null}
+    >
       <Dialogs visible={visible} state={state} />
     </AfterWorkspaceSwitch>
   );
 }
 
 function Dialogs({ visible, state }: { visible: boolean; state: WorkspaceDialogsState }) {
-  const { serverId, workspaceId } = useWorkspaceRef();
+  const workspace = useWorkspaceRef();
+  const { serverId, workspaceId } = workspace;
   const { commands, dialogs } = useWorkspaceScreenModel();
   const client = useHostRuntimeClient(serverId);
   const directory = getWorkspaceDirectory(useWorkspace(serverId, workspaceId));
@@ -47,6 +51,14 @@ function Dialogs({ visible, state }: { visible: boolean; state: WorkspaceDialogs
 
   return (
     <>
+      {visible && state.movingAgentId ? (
+        <MoveAgentSheet
+          key={state.movingAgentId}
+          agentId={state.movingAgentId}
+          workspace={workspace}
+          onClose={dialogs.closeMoveAgent}
+        />
+      ) : null}
       <ImportSessionSheet
         visible={visible && state.isImportSheetOpen}
         client={client}

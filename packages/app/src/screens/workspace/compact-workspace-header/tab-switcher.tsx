@@ -2,6 +2,7 @@ import { workspaceTabSwitcherPopoverLayout } from "../workspace-tab-layout";
 import { memo, useCallback, useMemo, type ReactElement, type RefObject } from "react";
 import { Keyboard, Pressable, View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { useMoveAgentAction } from "../use-move-agent-action";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { StyleSheet } from "react-native-unistyles";
@@ -144,6 +145,7 @@ interface MobileWorkspaceTabSwitcherProps {
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
+  onMoveAgent: (agentId: string) => void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
   onCloseTabsAbove: (tabId: string) => Promise<void> | void;
@@ -253,6 +255,7 @@ function MobileWorkspaceTabOption({
   onCopyAgentId,
   onCopyTerminalId,
   onReloadAgent,
+  onMoveAgent,
   onRenameTab,
   onCloseTab,
   onCloseTabsAbove,
@@ -271,6 +274,7 @@ function MobileWorkspaceTabOption({
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
+  onMoveAgent: (agentId: string) => void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
   onCloseTabsAbove: (tabId: string) => Promise<void> | void;
@@ -306,6 +310,7 @@ function MobileWorkspaceTabOption({
     onCopyResumeCommand,
     onCopyAgentId,
     onCopyTerminalId,
+    moveAction: useMoveAgentAction(workspace, tab, onDismissSwitcher, onMoveAgent),
     onReloadAgent,
     onRenameTab,
     onCloseTab,
@@ -373,6 +378,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   onCopyAgentId,
   onCopyTerminalId,
   onReloadAgent,
+  onMoveAgent,
   onRenameTab,
   onCloseTab,
   onCloseTabsAbove,
@@ -490,6 +496,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
           onCopyAgentId={onCopyAgentId}
           onCopyTerminalId={onCopyTerminalId}
           onReloadAgent={onReloadAgent}
+          onMoveAgent={onMoveAgent}
           onRenameTab={onRenameTab}
           onCloseTab={onCloseTab}
           onCloseTabsAbove={onCloseTabsAbove}
@@ -508,6 +515,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
       onCopyAgentId,
       onCopyTerminalId,
       onReloadAgent,
+      onMoveAgent,
       onRenameTab,
       onCloseTab,
       onCloseTabsAbove,

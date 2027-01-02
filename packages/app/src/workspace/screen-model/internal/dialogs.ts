@@ -13,11 +13,14 @@ export interface RenamingTab {
 /** Which dialogs of one workspace are open. Snapshots are replaced, never changed in place. */
 export interface WorkspaceDialogsState {
   readonly isImportSheetOpen: boolean;
+  readonly movingAgentId: string | null;
   readonly renamingTab: RenamingTab | null;
 }
 
 /** The dialogs of one workspace, as the mounted screen shows them. */
 export interface WorkspaceDialogs extends Readable<WorkspaceDialogsState> {
+  openMoveAgent(agentId: string): void;
+  closeMoveAgent(): void;
   openImportSheet(): void;
   closeImportSheet(): void;
   /** Opens the rename dialog for a terminal or agent tab. Other tabs cannot be renamed. */
@@ -35,7 +38,11 @@ export interface WorkspaceDialogsOwner extends WorkspaceDialogs {
   dispose(): void;
 }
 
-const INITIAL_STATE: WorkspaceDialogsState = { isImportSheetOpen: false, renamingTab: null };
+const INITIAL_STATE: WorkspaceDialogsState = {
+  isImportSheetOpen: false,
+  renamingTab: null,
+  movingAgentId: null,
+};
 
 /** A rename the user opened: the target it will submit to, and what the dialog shows for it. */
 interface OpenRename {
@@ -83,6 +90,12 @@ export function createWorkspaceDialogs(
   return {
     getSnapshot: () => state,
     subscribe: subscribers.subscribe,
+    openMoveAgent(agentId) {
+      if (!isDisposed) update({ movingAgentId: agentId });
+    },
+    closeMoveAgent() {
+      if (!isDisposed) update({ movingAgentId: null });
+    },
     openImportSheet() {
       if (!isDisposed && !state.isImportSheetOpen) {
         update({ isImportSheetOpen: true });

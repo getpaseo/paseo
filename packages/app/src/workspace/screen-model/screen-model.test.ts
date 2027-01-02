@@ -2199,12 +2199,20 @@ describe("WorkspaceScreenModel dialogs", () => {
 
     model.dispose();
 
-    expect(model.dialogs.getSnapshot()).toEqual({ isImportSheetOpen: false, renamingTab: null });
+    expect(model.dialogs.getSnapshot()).toEqual({
+      isImportSheetOpen: false,
+      renamingTab: null,
+      movingAgentId: null,
+    });
     expect(listener).toHaveBeenCalledTimes(1);
     model.dialogs.openImportSheet();
     model.dialogs.openRenameTab(agentTab("agent-1"));
     await model.dialogs.submitRenameTab("late");
-    expect(model.dialogs.getSnapshot()).toEqual({ isImportSheetOpen: false, renamingTab: null });
+    expect(model.dialogs.getSnapshot()).toEqual({
+      isImportSheetOpen: false,
+      renamingTab: null,
+      movingAgentId: null,
+    });
     expect(fake.renameRequests).toEqual([]);
   });
 
@@ -2218,7 +2226,11 @@ describe("WorkspaceScreenModel dialogs", () => {
     a.model.dialogs.openImportSheet();
     a.model.dialogs.openRenameTab(terminalTab("term-1"));
 
-    expect(b.model.dialogs.getSnapshot()).toEqual({ isImportSheetOpen: false, renamingTab: null });
+    expect(b.model.dialogs.getSnapshot()).toEqual({
+      isImportSheetOpen: false,
+      renamingTab: null,
+      movingAgentId: null,
+    });
     b.model.dialogs.openRenameTab(terminalTab("term-1"));
     expect(b.model.dialogs.getSnapshot().renamingTab?.currentTitle).toBe("b's terminal");
 

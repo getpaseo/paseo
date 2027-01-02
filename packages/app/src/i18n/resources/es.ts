@@ -929,6 +929,13 @@ export const es: TranslationResources = {
         closeRight: "Cerrar pestañas a la derecha",
         closeOthers: "Cerrar otras pestañas",
         moveToMain: "Mover al panel principal",
+        moveAgent: "Mover a otro espacio de trabajo",
+        moveConfirm: "Mover conversación",
+        moveHint:
+          "Continúa «{{title}}» en el espacio de trabajo seleccionado. Los archivos se quedan donde están.",
+        moveWaiting: "Esperando a que termine la respuesta…",
+        moveBusy: "Termina las tareas pendientes y vuelve a intentarlo.",
+        moveEmpty: "No hay otros espacios de trabajo en este host.",
         reloadAgent: "Recargar agente",
         reloadAgentTooltip:
           "Vuelva a cargar el agente para actualizar habilidades, MCP o estado de inicio de sesión.",

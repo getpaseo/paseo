@@ -145,6 +145,36 @@ describe("buildWorkspaceTabMenuEntries", () => {
     );
   });
 
+  it.each(["desktop", "mobile"] as const)(
+    "opens the move picker from the %s agent menu",
+    (surface) => {
+      const onSelect = vi.fn();
+      const tab = createAgentTab();
+      const entries = buildWorkspaceTabMenuEntries({
+        surface,
+        tab,
+        index: 0,
+        tabCount: 1,
+        menuTestIDBase: "workspace-tab-context-agent_123",
+        onCopyResumeCommand: vi.fn(),
+        onCopyAgentId: vi.fn(),
+        onCopyTerminalId: vi.fn(),
+        onReloadAgent: vi.fn(),
+        onRenameTab: vi.fn(),
+        moveAction: { label: "Move to workspace", onSelect },
+        onCloseTab: vi.fn(),
+        onCloseTabsBefore: vi.fn(),
+        onCloseTabsAfter: vi.fn(),
+        onCloseOtherTabs: vi.fn(),
+      });
+
+      const entry = entries.find((item) => item.key === "move-agent");
+      if (entry?.kind !== "item") throw new Error("Move action missing");
+      entry.onSelect();
+      expect(onSelect).toHaveBeenCalledOnce();
+    },
+  );
+
   it("invokes onRenameTab when the rename entry is selected for agent tabs", () => {
     const onRenameTab = vi.fn();
     const tab = createAgentTab();

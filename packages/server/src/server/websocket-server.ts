@@ -3850,6 +3850,7 @@ export class VoiceAssistantWebSocketServer {
         providerSwitching: true,
         // COMPAT(imperativeProviderSwitch): added in v0.23.0, remove gate after 2027-06-27.
         imperativeProviderSwitch: true,
+        agentWorkspaceMove: true,
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: true,
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.

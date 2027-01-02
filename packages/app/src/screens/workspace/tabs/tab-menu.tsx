@@ -7,6 +7,8 @@ import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
 import Copy from "lucide-react-native/icons/copy";
 import CopyX from "lucide-react-native/icons/copy-x";
 import Pencil from "lucide-react-native/icons/pencil";
+import FolderInput from "lucide-react-native/icons/folder-input";
+import { useMoveAgentAction } from "../use-move-agent-action";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import X from "lucide-react-native/icons/x";
 import {
@@ -31,6 +33,7 @@ const DROPDOWN_WIDTH = 220;
 
 const ThemedX = withUnistyles(X);
 const ThemedCopy = withUnistyles(Copy);
+const ThemedFolderInput = withUnistyles(FolderInput);
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedArrowLeftToLine = withUnistyles(ArrowLeftToLine);
 const ThemedArrowRightToLine = withUnistyles(ArrowRightToLine);
@@ -57,6 +60,7 @@ export function TabMenu({
   const { t } = useTranslation();
   const workspace = useWorkspaceRef();
   const { commands, dialogs } = useWorkspaceScreenModel();
+  const moveAction = useMoveAgentAction(workspace, tab, dismissHover, dialogs.openMoveAgent);
   const labels = useMemo<WorkspaceTabMenuLabels>(
     () => ({
       copyResumeCommand: t("workspace.tabs.menu.copyResumeCommand"),
@@ -90,6 +94,7 @@ export function TabMenu({
         onCopyResumeCommand: commands.copy.resumeCommand,
         onCopyAgentId: commands.copy.agentId,
         onCopyTerminalId: commands.copy.terminalId,
+        moveAction,
         onReloadAgent,
         onRenameTab: handleRename,
         onCloseTab: commands.tabs.close,
@@ -98,7 +103,7 @@ export function TabMenu({
         onCloseOtherTabs: (tabId) => commands.tabs.closeOthers(tabId, paneId),
         labels,
       }),
-    [commands, handleRename, index, labels, onReloadAgent, paneId, tab, tabCount],
+    [commands, handleRename, index, labels, moveAction, onReloadAgent, paneId, tab, tabCount],
   );
   const content = { workspace, tab, testId: contextMenuTestId, entries: menuEntries };
 
@@ -160,6 +165,8 @@ function TabContextMenuItem({
     switch (entry.icon) {
       case "copy":
         return <ThemedCopy size={16} uniProps={mutedColorMapping} />;
+      case "folder-input":
+        return <ThemedFolderInput size={16} uniProps={mutedColorMapping} />;
       case "rotate-cw":
         return <ThemedRotateCw size={16} uniProps={mutedColorMapping} />;
       case "arrow-left-to-line":

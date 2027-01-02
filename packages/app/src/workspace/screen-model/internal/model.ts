@@ -73,6 +73,8 @@ export function createWorkspaceScreenModel(
     dialogs: {
       getSnapshot: dialogs.getSnapshot,
       subscribe: dialogs.subscribe,
+      openMoveAgent: dialogs.openMoveAgent,
+      closeMoveAgent: dialogs.closeMoveAgent,
       openImportSheet: dialogs.openImportSheet,
       closeImportSheet: dialogs.closeImportSheet,
       openRenameTab: dialogs.openRenameTab,

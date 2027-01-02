@@ -274,6 +274,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
           onCopyAgentId={commands.copy.agentId}
           onCopyTerminalId={commands.copy.terminalId}
           onReloadAgent={onReloadAgent}
+          onMoveAgent={dialogs.openMoveAgent}
           onRenameTab={dialogs.openRenameTab}
           onCloseTab={commands.tabs.close}
           onCloseTabsAbove={paneTabs.actions.closeAbove}
