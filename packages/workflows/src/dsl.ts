@@ -22,6 +22,13 @@ import {
   type TargetReader,
 } from "./internal/transition-target.js";
 import {
+  readCallConflictPolicy,
+  readConflictPolicy,
+  type CallConflictPolicyIR,
+  type ConflictPolicyIR,
+  type RefuseConflictPolicy,
+} from "./internal/conflict-policy.js";
+import {
   validateWorkflowIR,
   type AgentSpecIR,
   type AgentStepIR,
@@ -41,14 +48,13 @@ import {
   type StepPaceIR,
   type StepRetryBackoffStrategy,
   type StepRetryIR,
-  type SubjectConflictPolicy,
   type FinishStatus,
   type FinishTargetIR,
   type TransitionTargetIR,
   type TriggerIR,
-  type WaitWorkflowStepIR,
   WorkflowValidationError,
   type WorkflowIR,
+  type WorkflowStepIR,
   type WorktreeTargetIR,
 } from "./ir.js";
 
@@ -138,15 +144,8 @@ export const expr = {
   input(name: string): ExprNode {
     return { kind: "path", path: { namespace: "inputs", name } };
   },
-  subjectKey(): ExprNode {
-    return { kind: "path", path: { namespace: "subject", field: "key" } };
-  },
-  subjectData(subpath: string): ExprNode {
-    const segments = subpath
-      .trim()
-      .split(".")
-      .filter((segment) => segment.length > 0);
-    return { kind: "path", path: { namespace: "subject", field: "data", path: segments } };
+  runKey(): ExprNode {
+    return { kind: "path", path: { namespace: "run", field: "key" } };
   },
   stepOutcome(stepId: string): ExprNode {
     return { kind: "path", path: { namespace: "steps", stepId, field: "outcome" } };
@@ -310,15 +309,16 @@ export interface IntegrationStepConfig extends TimedEngineRouteConfig, StepLimit
   readonly on?: Readonly<Record<string, TransitionTargetInput>>;
 }
 
-export interface WaitWorkflowStepConfig extends TimedEngineRouteConfig {
+/** Runs another workflow. `on` routes the outcomes that workflow finishes with. */
+export interface WorkflowStepConfig extends TimedEngineRouteConfig {
   readonly maxLoops?: number;
   readonly workflow?: string | WorkflowIR;
-  readonly outputKey?: StringExprInput;
-  readonly correlationKey?: StringExprInput;
-  readonly dispatchIfMissing?: boolean;
   readonly inputs?: Readonly<Record<string, ExprInput>>;
+  /** A call can override `success` only. */
+  readonly onConflict?: CallConflictPolicyIR;
   readonly timeout?: DurationInput;
   readonly on?: Readonly<Record<string, TransitionTargetInput>>;
+  readonly onError?: TransitionTargetInput;
 }
 
 export interface GateStepConfig<TChoice extends string = string> extends TimedEngineRouteConfig {
@@ -514,59 +514,46 @@ function buildIntegrationBlueprint(
   };
 }
 
-function buildWaitWorkflowBlueprint(
+function buildWorkflowBlueprint(
   workflowRef: string | WorkflowIR | undefined,
-  config: WaitWorkflowStepConfig,
+  config: WorkflowStepConfig,
 ): StepBlueprint {
   const resolvedWorkflow = workflowRef ?? config.workflow;
   if (resolvedWorkflow === undefined) {
-    throw new Error("waitWorkflow step requires a target workflow id or WorkflowIR");
+    throw new Error("workflow step requires a target workflow id or WorkflowIR");
   }
   const workflowId = typeof resolvedWorkflow === "string" ? resolvedWorkflow : resolvedWorkflow.id;
-  const rawKey = config.outputKey ?? config.correlationKey;
-  if (rawKey === undefined) {
-    throw new Error("waitWorkflow step requires outputKey (or correlationKey)");
-  }
 
   return {
     __kind: "step_blueprint",
-    compile(id, extraTransitions): WaitWorkflowStepIR {
+    compile(id, extraTransitions): WorkflowStepIR {
       refuseRemovedFields(id, config);
       refuseStepLimits(id, config);
-      refuseStepRetry(id, config);
-      const compiled: {
-        id: string;
-        kind: "wait_workflow";
-        maxLoops?: number;
-        workflow: string;
-        outputKey: ExprNode;
-        dispatchIfMissing?: boolean;
-        inputs?: Readonly<Record<string, ExprNode>>;
-        timeoutMs?: number;
-        on: Readonly<Record<string, TransitionTargetIR>>;
-      } = {
+      refuseStepRetry(id, config, ["retry"]);
+      let onConflict: CallConflictPolicyIR | undefined;
+      if (config.onConflict !== undefined) {
+        const refuse = conflictRefusal(`states.${id}.onConflict`);
+        onConflict = readCallConflictPolicy(config.onConflict, refuse);
+      }
+      const compiled: WorkflowStepIR = {
         id,
-        kind: "wait_workflow",
+        kind: "workflow",
+        maxLoops: config.maxLoops,
         workflow: workflowId,
-        outputKey: toStringExprNode(rawKey),
+        inputs: compileExprRecord(config.inputs ?? {}),
+        onConflict,
+        timeoutMs:
+          config.timeout === undefined
+            ? undefined
+            : parseDurationMs(config.timeout, `${id}.timeout`),
         on: compileTransitions(id, config.on, extraTransitions),
-      };
-      if (config.maxLoops !== undefined) {
-        compiled.maxLoops = config.maxLoops;
-      }
-      if (config.dispatchIfMissing !== undefined) {
-        compiled.dispatchIfMissing = config.dispatchIfMissing;
-      }
-      if (config.inputs !== undefined) {
-        compiled.inputs = compileExprRecord(config.inputs);
-      }
-      if (config.timeout !== undefined) {
-        compiled.timeoutMs = parseDurationMs(config.timeout, `${id}.timeout`);
-      }
-      return canonicalizeStep({
-        ...compiled,
         ...compileEngineRoutes(id, config),
-      }) as WaitWorkflowStepIR;
+        onError:
+          config.onError === undefined
+            ? undefined
+            : compileTransitionTarget(config.onError, `states.${id}.onError`),
+      };
+      return canonicalizeStep(compiled) as WorkflowStepIR;
     },
   };
 }
@@ -730,24 +717,24 @@ function integrationStep(
   return buildIntegrationBlueprint(first, second ?? {});
 }
 
-function waitWorkflowStep(config: WaitWorkflowStepConfig): StepBlueprint;
-function waitWorkflowStep<TId extends string>(
+function workflowStep(config: WorkflowStepConfig): StepBlueprint;
+function workflowStep<TId extends string>(
   id: TId,
   workflow: string | WorkflowIR,
-  config: WaitWorkflowStepConfig,
+  config: WorkflowStepConfig,
 ): StepHandle<TId>;
-function waitWorkflowStep(
-  first: string | WaitWorkflowStepConfig,
+function workflowStep(
+  first: string | WorkflowStepConfig,
   second?: string | WorkflowIR,
-  third?: WaitWorkflowStepConfig,
+  third?: WorkflowStepConfig,
 ): StepBlueprint | StepHandle {
   if (typeof first === "string") {
     if (second === undefined || third === undefined) {
-      throw new Error("step.waitWorkflow(id, workflow, config) requires workflow and config");
+      throw new Error("step.workflow(id, workflow, config) requires workflow and config");
     }
-    return createHandle(first, buildWaitWorkflowBlueprint(second, third));
+    return createHandle(first, buildWorkflowBlueprint(second, third));
   }
-  return buildWaitWorkflowBlueprint(undefined, first);
+  return buildWorkflowBlueprint(undefined, first);
 }
 
 function gateStep<TChoice extends string>(config: GateStepConfig<TChoice>): StepBlueprint;
@@ -801,17 +788,23 @@ function branchStep(
 export const step = {
   agent: agentStep,
   integration: integrationStep,
-  waitWorkflow: waitWorkflowStep,
+  workflow: workflowStep,
   gate: gateStep,
   sleep: sleepStep,
   branch: branchStep,
 } as const;
 
-export type TriggerInput = Omit<TriggerIR, "next"> & {
-  readonly next: string | StepHandle;
+/** `"replace"` is short for replacing both an active run and an earlier success. */
+export type ConflictPolicyInput = "replace" | ConflictPolicyIR;
+
+export type ShorthandTriggerInput = Omit<TriggerIR, "next" | "inputs" | "onConflict"> & {
+  readonly inputs?: Readonly<Record<string, ExprInput>>;
+  readonly onConflict?: ConflictPolicyInput;
 };
 
-export type ShorthandTriggerInput = Omit<TriggerIR, "next">;
+export type TriggerInput = ShorthandTriggerInput & {
+  readonly next: string | StepHandle;
+};
 
 export interface DefineWorkflowInput {
   readonly id?: string;
@@ -821,18 +814,12 @@ export interface DefineWorkflowInput {
   readonly intake?: JsonObject;
   readonly inputs?: Readonly<Record<string, InputSpecIR>>;
   readonly values?: Readonly<Record<string, ExprInput>>;
-  readonly subject?: {
-    readonly key: StringExprInput;
-    readonly onConflict?: SubjectConflictPolicy;
-  };
+  /** Identifies the unit of work a run is about, such as a pull request. */
+  readonly key?: StringExprInput;
+  readonly onConflict?: ConflictPolicyInput;
   readonly maxRuntime?: DurationInput;
   readonly steps?: Readonly<Record<string, StepBlueprint | StepHandle>>;
   readonly transitions?: Readonly<Record<string, Readonly<Record<string, TransitionTargetInput>>>>;
-  readonly publish?: {
-    readonly key: StringExprInput;
-    readonly schema?: z.ZodType | JsonSchema;
-    readonly payload: ExprInput | Readonly<Record<string, ExprInput>>;
-  };
 }
 
 export interface DefineTriggerInput<TOutcome extends string = string> {
@@ -843,6 +830,9 @@ export interface DefineTriggerInput<TOutcome extends string = string> {
   readonly intake?: JsonObject;
   readonly inputs?: Readonly<Record<string, InputSpecIR>>;
   readonly values?: Readonly<Record<string, ExprInput>>;
+  /** Identifies the unit of work a run is about, such as a pull request. */
+  readonly key?: StringExprInput;
+  readonly onConflict?: ConflictPolicyInput;
   readonly maxRuntime?: DurationInput;
   readonly run: AgentStepConfig<TOutcome>;
 }
@@ -897,6 +887,7 @@ export function defineWorkflow(input: DefineWorkflowInput): WorkflowIR {
     throw new Error("defineWorkflow requires a non-empty id (or name)");
   }
   assertTriggerList(input.on);
+  refuseRemovedWorkflowFields(input);
 
   const blueprintMap = collectStepBlueprints(input);
   const states: Record<string, StepIR> = {};
@@ -905,10 +896,7 @@ export function defineWorkflow(input: DefineWorkflowInput): WorkflowIR {
     states[stepId] = blueprint.compile(stepId, extraTransitions);
   }
 
-  const on: TriggerIR[] = input.on.map((trigger) => ({
-    ...trigger,
-    next: isStepHandle(trigger.next) ? trigger.next.id : trigger.next,
-  }));
+  const on = input.on.map(compileTrigger);
   const ir = assembleWorkflowIR({
     id: workflowId,
     enabled: input.enabled ?? true,
@@ -916,20 +904,48 @@ export function defineWorkflow(input: DefineWorkflowInput): WorkflowIR {
     intake: input.intake,
     inputs: input.inputs,
     values: input.values === undefined ? undefined : compileExprRecord(input.values),
-    subject:
-      input.subject === undefined
-        ? undefined
-        : {
-            key: toStringExprNode(input.subject.key),
-            onConflict: input.subject.onConflict ?? "ignore",
-          },
+    key: input.key === undefined ? undefined : toStringExprNode(input.key),
+    onConflict: compileConflictPolicy(input.onConflict, "onConflict"),
     maxRuntimeMs:
       input.maxRuntime === undefined ? undefined : parseDurationMs(input.maxRuntime, "maxRuntime"),
     states,
-    publish: input.publish === undefined ? undefined : compilePublish(input.publish),
   });
 
   return validateWorkflowIR(ir);
+}
+
+function compileTrigger(trigger: TriggerInput, index: number): TriggerIR {
+  const { inputs, onConflict, next, ...rest } = trigger;
+  return {
+    ...rest,
+    inputs: inputs === undefined ? undefined : compileExprRecord(inputs),
+    onConflict: compileConflictPolicy(onConflict, `on.${index}.onConflict`),
+    next: isStepHandle(next) ? next.id : next,
+  };
+}
+
+function conflictRefusal(path: string): RefuseConflictPolicy {
+  return (field, message) => {
+    const refusedAt = field === "" ? path : `${path}.${field}`;
+    throw new WorkflowValidationError([{ path: refusedAt, message }]);
+  };
+}
+
+function compileConflictPolicy(
+  input: ConflictPolicyInput | undefined,
+  path: string,
+): ConflictPolicyIR | undefined {
+  return input === undefined ? undefined : readConflictPolicy(input, conflictRefusal(path));
+}
+
+/** A JavaScript caller or a spread can carry removed fields past the types. */
+function refuseRemovedWorkflowFields(input: object): void {
+  for (const field of ["subject", "publish"]) {
+    if ((input as Record<string, unknown>)[field] !== undefined) {
+      const message = `"${field}" was removed`;
+      throw new WorkflowValidationError([{ path: field, message }]);
+    }
+  }
 }
 
 /**
@@ -944,6 +960,7 @@ export function defineTrigger<TOutcome extends string = "ok">(
     throw new Error("defineTrigger requires a non-empty name (or id)");
   }
   assertTriggerList(input.on);
+  refuseRemovedWorkflowFields(input);
 
   // Declared outcomes need their own routes; only a step without any gets `ok: success`.
   const declares = (input.run.outcomes?.length ?? 0) > 0;
@@ -960,6 +977,8 @@ export function defineTrigger<TOutcome extends string = "ok">(
     intake: input.intake,
     inputs: input.inputs,
     values: input.values,
+    key: input.key,
+    onConflict: input.onConflict,
     maxRuntime: input.maxRuntime,
     steps: {
       run: buildAgentBlueprint(runConfig),
@@ -990,6 +1009,8 @@ function normalizeTriggers(on: readonly TriggerIR[]): readonly TriggerIR[] {
                     timezone: trigger.recurrence.timezone,
                   },
           }),
+      ...(trigger.inputs === undefined ? {} : { inputs: trigger.inputs }),
+      ...(trigger.onConflict === undefined ? {} : { onConflict: trigger.onConflict }),
       next: trigger.next,
     }),
   );
@@ -1030,10 +1051,10 @@ export function assembleWorkflowIR(parts: {
   readonly intake?: JsonObject;
   readonly inputs?: Readonly<Record<string, InputSpecIR>>;
   readonly values?: Readonly<Record<string, ExprNode>>;
-  readonly subject?: { readonly key: ExprNode; readonly onConflict: SubjectConflictPolicy };
+  readonly key?: ExprNode;
+  readonly onConflict?: ConflictPolicyIR;
   readonly maxRuntimeMs?: number;
   readonly states: Readonly<Record<string, StepIR>>;
-  readonly publish?: WorkflowIR["publish"];
 }): WorkflowIR {
   const normalized: Record<string, unknown> = {
     version: 1,
@@ -1047,13 +1068,10 @@ export function assembleWorkflowIR(parts: {
         : undefined,
     values:
       parts.values !== undefined && Object.keys(parts.values).length > 0 ? parts.values : undefined,
-    subject:
-      parts.subject === undefined
-        ? undefined
-        : { key: parts.subject.key, onConflict: parts.subject.onConflict },
+    key: parts.key,
+    onConflict: parts.onConflict,
     maxRuntimeMs: parts.maxRuntimeMs,
     states: parts.states,
-    publish: parts.publish,
   };
 
   return pickDefined(normalized, [
@@ -1064,10 +1082,10 @@ export function assembleWorkflowIR(parts: {
     "intake",
     "inputs",
     "values",
-    "subject",
+    "key",
+    "onConflict",
     "maxRuntimeMs",
     "states",
-    "publish",
   ]) as unknown as WorkflowIR;
 }
 
@@ -1118,17 +1136,17 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
     ...TIMED_ENGINE_ROUTE_KEYS,
     "onError",
   ],
-  wait_workflow: [
+  workflow: [
     "id",
     "kind",
     "maxLoops",
     "workflow",
-    "outputKey",
-    "dispatchIfMissing",
     "inputs",
+    "onConflict",
     "timeoutMs",
     "on",
     ...TIMED_ENGINE_ROUTE_KEYS,
+    "onError",
   ],
   gate: [
     "id",
@@ -1151,35 +1169,6 @@ export function canonicalizeStep(stepIr: StepIR): StepIR {
     stepIr as unknown as Record<string, unknown>,
     STEP_KEY_ORDER[stepIr.kind],
   ) as unknown as StepIR;
-}
-
-function compilePublishPayload(
-  payload: NonNullable<DefineWorkflowInput["publish"]>["payload"],
-): ExprNode | Readonly<Record<string, ExprNode>> {
-  if (isExprNode(payload)) {
-    return payload;
-  }
-  if (isPlainObject(payload)) {
-    return compileExprRecord(payload as Readonly<Record<string, ExprInput>>);
-  }
-  return toExprNode(payload as ExprInput);
-}
-
-function compilePublish(
-  publish: NonNullable<DefineWorkflowInput["publish"]>,
-): WorkflowIR["publish"] {
-  const result: {
-    key: ExprNode;
-    schema?: JsonSchema;
-    payload: ExprNode | Readonly<Record<string, ExprNode>>;
-  } = {
-    key: toStringExprNode(publish.key),
-    payload: compilePublishPayload(publish.payload),
-  };
-  if (publish.schema !== undefined) {
-    result.schema = compileSchemaInput(publish.schema);
-  }
-  return result;
 }
 
 function compileAgentTarget(target: AgentTargetInput): AgentTargetIR {
@@ -1313,9 +1302,13 @@ function compileStepLimits(id: string, config: StepLimitConfig): StepLimitsIR {
 }
 
 /** A JavaScript caller or a spread can carry retry fields past the types. */
-function refuseStepRetry(id: string, config: object): void {
-  for (const field of ["retry", "onError"] as const) {
-    if ((config as { retry?: unknown; onError?: unknown })[field] !== undefined) {
+function refuseStepRetry(
+  id: string,
+  config: object,
+  fields: readonly string[] = ["retry", "onError"],
+): void {
+  for (const field of fields) {
+    if ((config as Record<string, unknown>)[field] !== undefined) {
       const message = `step "${id}": ${UNRETRYABLE_STEP_REFUSAL}`;
       throw new WorkflowValidationError([{ path: `states.${id}.${field}`, message }]);
     }
@@ -1461,10 +1454,6 @@ function isStepHandle(value: unknown): value is StepHandle {
     value !== null &&
     (value as { readonly __kind?: unknown }).__kind === "step_handle"
   );
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function cloneJsonObjectMap(

@@ -11,8 +11,7 @@ export type JsonSchema = JsonObject;
 export type ExprPath =
   | { readonly namespace: "event"; readonly path: readonly string[] }
   | { readonly namespace: "inputs"; readonly name: string }
-  | { readonly namespace: "subject"; readonly field: "key" }
-  | { readonly namespace: "subject"; readonly field: "data"; readonly path: readonly string[] }
+  | { readonly namespace: "run"; readonly field: "key" }
   | {
       readonly namespace: "steps";
       readonly stepId: string;
@@ -65,10 +64,8 @@ export interface ExpressionContext {
   readonly event: JsonValue;
   readonly prompt: string;
   readonly inputs: Readonly<Record<string, JsonValue>>;
-  readonly subject: {
-    readonly key: string | null;
-    readonly data: JsonObject;
-  };
+  /** `key` is `null` only while the key itself is being evaluated. */
+  readonly run: { readonly key: string | null };
   readonly steps: Readonly<Record<string, StepEvalState>>;
   readonly gate: GateEvalState;
   readonly values: Readonly<Record<string, ExprNode>>;
@@ -377,7 +374,46 @@ export function collectExprPaths(expression: ExprNode): ExprPath[] {
 }
 
 export function evaluateExpression(expression: ExprNode, context: ExpressionContext): JsonValue {
-  return evaluateInternal(expression, context, new Set());
+  return evaluateInternal(expression, context, { seenValues: new Set(), strict: false });
+}
+
+/**
+ * A string nothing is missing from: the result, and every interpolation on the way to it, including
+ * those inside `values`, has to be non-blank. Keys are read this way, so that a missing value
+ * cannot shorten one into another run's key.
+ */
+export function evaluateCompleteString(expression: ExprNode, context: ExpressionContext): string {
+  const value = evaluateInternal(expression, context, { seenValues: new Set(), strict: true });
+  return requireComplete(expression, formatInterpolatedValue(value));
+}
+
+function requireComplete(expression: ExprNode, text: string): string {
+  if (text.trim() !== "") {
+    return text;
+  }
+  const what = expression.kind === "path" ? describePath(expression.path) : "an expression";
+  throw new ExpressionEvaluationError(`${what} is missing or blank`);
+}
+
+function describePath(path: ExprPath): string {
+  switch (path.namespace) {
+    case "event":
+      return ["event", ...path.path].join(".");
+    case "inputs":
+    case "values":
+      return `${path.namespace}.${path.name}`;
+    case "steps": {
+      const field = path.field === "outputs" ? ["outputs", ...path.path] : [path.field];
+      return ["steps", path.stepId, ...field].join(".");
+    }
+    default:
+      return `${path.namespace}.${path.field}`;
+  }
+}
+
+interface Evaluation {
+  readonly seenValues: Set<string>;
+  readonly strict: boolean;
 }
 
 export function evaluateExprMap(
@@ -397,27 +433,27 @@ export function evaluateStringExpression(expression: ExprNode, context: Expressi
 function evaluateInternal(
   expression: ExprNode,
   context: ExpressionContext,
-  seenValues: Set<string>,
+  evaluation: Evaluation,
 ): JsonValue {
   switch (expression.kind) {
     case "literal":
       return expression.value;
     case "path":
-      return readPath(expression.path, context, seenValues);
+      return readPath(expression.path, context, evaluation);
     case "not":
-      return !isTruthy(evaluateInternal(expression.value, context, seenValues));
+      return !isTruthy(evaluateInternal(expression.value, context, evaluation));
     case "binary": {
-      const left = evaluateInternal(expression.left, context, seenValues);
+      const left = evaluateInternal(expression.left, context, evaluation);
       if (expression.operator === "&&") {
-        return isTruthy(left) ? evaluateInternal(expression.right, context, seenValues) : left;
+        return isTruthy(left) ? evaluateInternal(expression.right, context, evaluation) : left;
       }
       if (expression.operator === "||") {
-        return isTruthy(left) ? left : evaluateInternal(expression.right, context, seenValues);
+        return isTruthy(left) ? left : evaluateInternal(expression.right, context, evaluation);
       }
       if (expression.operator === "??") {
-        return left === null ? evaluateInternal(expression.right, context, seenValues) : left;
+        return left === null ? evaluateInternal(expression.right, context, evaluation) : left;
       }
-      const right = evaluateInternal(expression.right, context, seenValues);
+      const right = evaluateInternal(expression.right, context, evaluation);
       if (expression.operator === "==") {
         return sameJsonValue(left, right);
       }
@@ -429,7 +465,8 @@ function evaluateInternal(
         if (typeof part === "string") {
           output += part;
         } else {
-          output += formatInterpolatedValue(evaluateInternal(part, context, seenValues));
+          const text = formatInterpolatedValue(evaluateInternal(part, context, evaluation));
+          output += evaluation.strict ? requireComplete(part, text) : text;
         }
       }
       return output;
@@ -437,19 +474,16 @@ function evaluateInternal(
   }
 }
 
-function readPath(path: ExprPath, context: ExpressionContext, seenValues: Set<string>): JsonValue {
+function readPath(path: ExprPath, context: ExpressionContext, evaluation: Evaluation): JsonValue {
   switch (path.namespace) {
     case "event":
       return readNestedValue(context.event, path.path);
     case "inputs":
-      return context.inputs[path.name] ?? null;
-    case "subject":
-      if (path.field === "key") {
-        return context.subject.key;
-      }
-      return readNestedValue(context.subject.data, path.path);
+      return ownProperty(context.inputs, path.name) ?? null;
+    case "run":
+      return context.run.key;
     case "steps": {
-      const step = context.steps[path.stepId];
+      const step = ownProperty(context.steps, path.stepId);
       if (step === undefined) {
         return path.field === "attempts" ? 0 : null;
       }
@@ -468,21 +502,30 @@ function readPath(path: ExprPath, context: ExpressionContext, seenValues: Set<st
     case "paseo":
       return context.prompt;
     case "values": {
-      const valueExpr = context.values[path.name];
+      const valueExpr = ownProperty(context.values, path.name);
       if (valueExpr === undefined) {
         throw new ExpressionEvaluationError(`value ${path.name} is unavailable`);
       }
+      const { seenValues } = evaluation;
       if (seenValues.has(path.name)) {
         throw new ExpressionEvaluationError(`cyclic value reference: ${path.name}`);
       }
       seenValues.add(path.name);
       try {
-        return evaluateInternal(valueExpr, context, seenValues);
+        return evaluateInternal(valueExpr, context, evaluation);
       } finally {
         seenValues.delete(path.name);
       }
     }
   }
+}
+
+/** Own properties only, so a name like `constructor` reads as absent until it is given. */
+function ownProperty<Value>(
+  record: Readonly<Record<string, Value>>,
+  name: string,
+): Value | undefined {
+  return Object.hasOwn(record, name) ? record[name] : undefined;
 }
 
 function readNestedValue(root: JsonValue, segments: readonly string[]): JsonValue {
@@ -503,16 +546,6 @@ function readNestedValue(root: JsonValue, segments: readonly string[]): JsonValu
     throw new ExpressionEvaluationError("path resolved to a non-JSON value");
   }
   return current;
-}
-
-function parseSubjectPath(parts: readonly string[]): ExprPath {
-  if (parts[1] === "key" && parts.length === 2) {
-    return { namespace: "subject", field: "key" };
-  }
-  if (parts[1] === "data" && parts.length >= 3) {
-    return { namespace: "subject", field: "data", path: parts.slice(2) };
-  }
-  throw new ExpressionSyntaxError(`unsupported path ${parts.join(".")}`);
 }
 
 function parseStepsPath(parts: readonly string[]): ExprPath {
@@ -555,8 +588,9 @@ function parsePathSegments(parts: readonly string[]): ExprPath {
     case "inputs":
       if (parts.length === 2) return { namespace: "inputs", name: parts[1]! };
       break;
-    case "subject":
-      return parseSubjectPath(parts);
+    case "run":
+      if (parts.length === 2 && parts[1] === "key") return { namespace: "run", field: "key" };
+      break;
     case "steps":
       return parseStepsPath(parts);
     case "gate":

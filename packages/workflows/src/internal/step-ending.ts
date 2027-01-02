@@ -1,12 +1,14 @@
 import type {
   TerminalWorkflowRunStatus,
+  WorkflowRunEnd,
   WorkflowRunSnapshot,
   WorkflowRunStatus,
 } from "../index.js";
-import type { FinishTargetIR, JsonObject, WorkflowIR } from "../ir.js";
+import type { FinishTargetIR, WorkflowIR } from "../ir.js";
 import { buildExpressionContext } from "./expression-context.js";
 import { evaluateExprMap } from "./expression.js";
 import { resolveTransition, type StepEnding } from "./machine.js";
+import { errorRoute } from "./routes.js";
 
 const OVER: ReadonlySet<WorkflowRunStatus> = new Set([
   "succeeded",
@@ -20,30 +22,17 @@ export function isRunOver(status: WorkflowRunStatus): status is TerminalWorkflow
   return OVER.has(status);
 }
 
-/** What a run ends with, in the shape the store records it. */
-export interface RunEnd {
-  readonly status: TerminalWorkflowRunStatus;
-  readonly finishOutcome?: string;
-  readonly terminalReason?: string;
-  readonly terminalOutputs?: JsonObject;
-}
-
-export type AfterStep =
-  /** The run is paused or over, so the step's ending moves nothing. */
-  | { readonly kind: "hold" }
+export type StepTransitionNext =
   | { readonly kind: "continue"; readonly stateId: string }
-  | { readonly kind: "end"; readonly end: RunEnd };
+  | { readonly kind: "end"; readonly end: WorkflowRunEnd };
 
-/** Where a run goes once a step has ended. Decides only: the caller writes it. */
+/** Where a run goes once a step has ended. Decides only: the store guards status under lock. */
 export function decideAfterStep(
   workflow: WorkflowIR,
   run: WorkflowRunSnapshot,
   stepId: string,
   ending: StepEnding,
-): AfterStep {
-  if (run.status === "paused" || isRunOver(run.status)) {
-    return { kind: "hold" };
-  }
+): StepTransitionNext {
   const resolution = resolveTransition(workflow.states, stepId, ending, run.loopCounts);
   switch (resolution.kind) {
     case "next":
@@ -55,7 +44,25 @@ export function decideAfterStep(
   }
 }
 
-function runEndOf(workflow: WorkflowIR, run: WorkflowRunSnapshot, target: FinishTargetIR): RunEnd {
+/** Where a run goes once a step has failed for good: its error route, or the run's own failure. */
+export function decideAfterFailure(
+  workflow: WorkflowIR,
+  run: WorkflowRunSnapshot,
+  stepId: string,
+  error: string,
+): StepTransitionNext {
+  const step = workflow.states[stepId];
+  if (step !== undefined && errorRoute(step) !== undefined) {
+    return decideAfterStep(workflow, run, stepId, { engineResult: "error" });
+  }
+  return { kind: "end", end: { status: "failed", terminalReason: error } };
+}
+
+function runEndOf(
+  workflow: WorkflowIR,
+  run: WorkflowRunSnapshot,
+  target: FinishTargetIR,
+): WorkflowRunEnd {
   if (target.finish === "failed") {
     return { status: "failed", terminalReason: target.reason };
   }

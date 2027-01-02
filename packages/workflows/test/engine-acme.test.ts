@@ -248,7 +248,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect(acme.leases.active.size).toBe(0);
   });
 
-  it("drives full issue -> fix -> acme.wait_ci suspend/resume -> wait.workflow (dispatchIfMissing) -> merge", async () => {
+  it("drives full issue -> fix -> acme.wait_ci suspend/resume -> workflow call -> merge", async () => {
     const acme = createAcmeIntegration();
     const clock = createFakeClock();
     const gates = createFakeGateSink();
@@ -256,7 +256,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     const reviewIR = roundTripIR(
       defineWorkflow({
         id: "acme-review",
-        on: [{ event: "manual.run", next: "review" }],
+        on: [{ event: "workflow.call", next: "review" }],
         inputs: {
           repo: { type: "string", default: "acme/widget" },
           pr_number: { type: "number" },
@@ -271,17 +271,10 @@ describe("fake acme integration end-to-end engine contract", () => {
               confidence: z.number().int(),
             }),
             on: {
-              approved: finish.success(),
-              changes_requested: finish.success(),
+              approved: finish.success({ outcome: "approved" }),
+              changes_requested: finish.success({ outcome: "changes_requested" }),
             },
           }),
-        },
-        publish: {
-          key: tpl`review:${ref("inputs.repo")}#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
-          payload: {
-            verdict: ref("steps.review.outcome"),
-            confidence: ref("steps.review.outputs.confidence"),
-          },
         },
       }),
     );
@@ -297,10 +290,7 @@ describe("fake acme integration end-to-end engine contract", () => {
             next: "fix",
           },
         ],
-        subject: {
-          key: tpl`${ref("event.repo")}#${ref("event.issue_number")}`,
-          onConflict: "ignore",
-        },
+        key: tpl`${ref("event.repo")}#${ref("event.issue_number")}`,
 
         steps: {
           fix: step.agent({
@@ -330,10 +320,8 @@ describe("fake acme integration end-to-end engine contract", () => {
             },
             onTimeout: finish.failed("ci_timeout"),
           }),
-          wait_review: step.waitWorkflow({
+          wait_review: step.workflow({
             workflow: "acme-review",
-            outputKey: tpl`review:${ref("event.repo")}#${ref("steps.fix.outputs.pr_number")}@${ref("steps.fix.outputs.head_sha")}`,
-            dispatchIfMissing: true,
             inputs: {
               repo: ref("event.repo"),
               pr_number: ref("steps.fix.outputs.pr_number"),
@@ -404,7 +392,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect(pendingCi.resumedRuns).toHaveLength(0);
     expect((await engine.getRun(parentRunId))?.currentState).toBe("wait_ci");
 
-    // 3. Green CI event resumes -> enters wait_review -> auto-dispatches acme-review!
+    // 3. Green CI event resumes -> enters wait_review -> calls acme-review.
     const greenCi = await engine.ingest(
       makeEvent("acme.ci_status", {
         repo: "acme/widget",
@@ -420,7 +408,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     // Review agent is running, holding its own lease.
     expect(acme.leases.active.size).toBe(1);
 
-    // 4. Async review completes -> publishes verdict -> wakes parent -> merges PR -> done!
+    // 4. Async review completes -> wakes parent -> merges PR -> done.
     const reviewRun = await engine.completeAgentStep({
       runId: pendingReviewExecs[0]!.runId,
       executionId: pendingReviewExecs[0]!.executionId,
@@ -436,27 +424,25 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect(acme.leases.revoked.length).toBe(acme.leases.issued.length);
   });
 
-  it("handles wait.workflow race-free cache-hit AND synchronous dispatchIfMissing completion", async () => {
-    const acme = createAcmeIntegration();
+  it("reuses an earlier success or takes a call that completes at once", async () => {
     const clock = createFakeClock();
     let reviewCalls = 0;
 
     const reviewIR = roundTripIR(
       defineWorkflow({
         id: "acme-review",
-        on: [{ event: "manual.run", next: "review" }],
+        on: [
+          { event: "manual.run", next: "review" },
+          { event: "workflow.call", next: "review" },
+        ],
         inputs: { pr_number: { type: "number" }, head_sha: { type: "string" } },
-
+        key: tpl`acme/widget#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
         steps: {
           review: step.agent({
             prompt: tpl`Review #${ref("inputs.pr_number")}`,
             outcomes: ["approved"],
-            on: { approved: finish.success() },
+            on: { approved: finish.success({ outcome: "approved" }) },
           }),
-        },
-        publish: {
-          key: tpl`review:acme/widget#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
-          payload: { verdict: ref("steps.review.outcome") },
         },
       }),
     );
@@ -466,13 +452,11 @@ describe("fake acme integration end-to-end engine contract", () => {
         id: "acme-consumer",
         on: [{ event: "manual.run", next: "wait_review" }],
         inputs: { pr_number: { type: "number" }, head_sha: { type: "string" } },
-
         steps: {
-          wait_review: step.waitWorkflow({
+          wait_review: step.workflow({
             workflow: "acme-review",
-            outputKey: tpl`review:acme/widget#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
-            dispatchIfMissing: true,
             inputs: { pr_number: ref("inputs.pr_number"), head_sha: ref("inputs.head_sha") },
+            onConflict: { success: "keep" },
             on: { approved: finish.success("got_review") },
           }),
         },
@@ -483,38 +467,31 @@ describe("fake acme integration end-to-end engine contract", () => {
       reviewCalls += 1;
       return { status: "completed", outcome: "approved" };
     });
-
     const engine = createWorkflowEngine({
       store: createMemoryWorkflowStore(),
       runner,
       gates: createFakeGateSink(),
-      integrations: [acme.integration],
+      integrations: [],
       clock,
       workflows: [reviewIR, consumerIR],
     });
 
-    // Case 1: Cache hit (published BEFORE wait_review runs -> zero extra review dispatch!)
     await engine.start({
       workflowId: "acme-review",
       inputs: { pr_number: 1, head_sha: "sha_cached" },
     });
-    expect(reviewCalls).toBe(1);
-
-    const cachedConsumer = await engine.start({
+    const reused = await engine.start({
       workflowId: "acme-consumer",
       inputs: { pr_number: 1, head_sha: "sha_cached" },
     });
-    expect(cachedConsumer.status).toBe("succeeded");
-    expect(cachedConsumer.terminalReason).toBe("got_review");
+    expect(reused.terminalReason).toBe("got_review");
     expect(reviewCalls).toBe(1);
 
-    // Case 2: Cache miss + synchronous child completion during dispatchIfMissing -> zero race!
-    const dispatchedConsumer = await engine.start({
+    const called = await engine.start({
       workflowId: "acme-consumer",
       inputs: { pr_number: 2, head_sha: "sha_sync" },
     });
-    expect(dispatchedConsumer.status).toBe("succeeded");
-    expect(dispatchedConsumer.terminalReason).toBe("got_review");
+    expect(called.terminalReason).toBe("got_review");
     expect(reviewCalls).toBe(2);
   });
 
@@ -705,20 +682,18 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect(acme.leases.revoked.length).toBe(acme.leases.issued.length);
   });
 
-  it("enforces subject conflict policies (ignore, cancel_previous, queue)", async () => {
+  it("enforces key conflict policies (keep, replace, queue)", async () => {
     const acme = createAcmeIntegration();
     const clock = createFakeClock();
 
-    const makeConflictWorkflow = (
-      id: string,
-      onConflict: "ignore" | "cancel_previous" | "queue",
-    ): WorkflowIR =>
+    const makeConflictWorkflow = (id: string, active: "keep" | "replace" | "queue"): WorkflowIR =>
       roundTripIR(
         defineWorkflow({
           id,
           on: [{ event: "manual.run", next: "route" }],
           inputs: { skip_first: { type: "boolean", default: false } },
-          subject: { key: "acme/widget#1", onConflict },
+          key: "acme/widget#1",
+          onConflict: { active },
 
           steps: {
             route: step.branch({
@@ -752,24 +727,24 @@ describe("fake acme integration end-to-end engine contract", () => {
       integrations: [acme.integration],
       clock,
       workflows: [
-        makeConflictWorkflow("wf-ignore", "ignore"),
-        makeConflictWorkflow("wf-cancel", "cancel_previous"),
+        makeConflictWorkflow("wf-keep", "keep"),
+        makeConflictWorkflow("wf-replace", "replace"),
         makeConflictWorkflow("wf-queue", "queue"),
       ],
     });
 
     // the branch routes around optional_prep when skip_first=true
-    const r1 = await engine.start({ workflowId: "wf-ignore", inputs: { skip_first: true } });
+    const r1 = await engine.start({ workflowId: "wf-keep", inputs: { skip_first: true } });
     expect(r1.currentState).toBe("main");
     expect(r1.attempts.map((attempt) => attempt.stepId)).toEqual(["route", "main"]);
 
-    // ignore returns existing active run
-    const r1Dup = await engine.start({ workflowId: "wf-ignore" });
+    // keep returns the existing active run
+    const r1Dup = await engine.start({ workflowId: "wf-keep" });
     expect(r1Dup.id).toBe(r1.id);
 
-    // cancel_previous supersedes and revokes previous run's lease
-    const rc1 = await engine.start({ workflowId: "wf-cancel", inputs: { skip_first: true } });
-    const rc2 = await engine.start({ workflowId: "wf-cancel", inputs: { skip_first: true } });
+    // replace supersedes and revokes the previous run's lease
+    const rc1 = await engine.start({ workflowId: "wf-replace", inputs: { skip_first: true } });
+    const rc2 = await engine.start({ workflowId: "wf-replace", inputs: { skip_first: true } });
     expect(rc2.id).not.toBe(rc1.id);
     expect((await engine.getRun(rc1.id))?.status).toBe("cancelled");
     expect(acme.leases.active.size).toBe(2); // r1 + rc2
@@ -789,36 +764,13 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect(runningRuns.map((r) => r.id).sort()).toEqual([r1.id, rc2.id, rq2.id].sort());
   });
 
-  it("supports signal conflict policy and integration tools slot over IntegrationContext", async () => {
+  it("supports the integration tools slot over IntegrationContext", async () => {
     const acme = createAcmeIntegration();
     const clock = createFakeClock();
     const storage = createMemoryIntegrationStorage(clock);
     const connections = createMemoryIntegrationConnections([
       { id: "c1", name: "acme-main", integration: "acme" },
     ]);
-
-    const signalWorkflow = roundTripIR(
-      defineWorkflow({
-        id: "acme-signal-wf",
-        on: [{ event: "acme.ci_status", connection: "acme-main", next: "wait_ci" }],
-        subject: {
-          key: tpl`${ref("event.repo")}#${ref("event.pr_number")}`,
-          onConflict: "signal",
-        },
-
-        steps: {
-          wait_ci: step.integration("acme.wait_ci", {
-            input: {
-              repo: ref("event.repo"),
-              pr_number: ref("event.pr_number"),
-              head_sha: ref("event.head_sha"),
-            },
-            on: { green: finish.success("signalled_green"), red: finish.failed("red") },
-          }),
-        },
-      }),
-    );
-
     const engine = createWorkflowEngine({
       store: createMemoryWorkflowStore(),
       runner: createFakeAgentRunner(),
@@ -827,34 +779,7 @@ describe("fake acme integration end-to-end engine contract", () => {
       clock,
       storage,
       connections,
-      workflows: [signalWorkflow],
     });
-
-    // First pending event opens the run and suspends in wait_ci.
-    const first = await engine.start({
-      workflowId: "acme-signal-wf",
-      event: makeEvent("acme.ci_status", {
-        repo: "acme/widget",
-        pr_number: 99,
-        head_sha: "sha_sig",
-        state: "pending",
-      }),
-    });
-    expect(first.status).toBe("waiting");
-
-    // Second start on same subject with `signal` delivers the green event to the existing run!
-    const signalled = await engine.start({
-      workflowId: "acme-signal-wf",
-      event: makeEvent("acme.ci_status", {
-        repo: "acme/widget",
-        pr_number: 99,
-        head_sha: "sha_sig",
-        state: "green",
-      }),
-    });
-    expect(signalled.id).toBe(first.id);
-    expect(signalled.status).toBe("succeeded");
-    expect(signalled.terminalReason).toBe("signalled_green");
 
     // Verify tools slot grant validation and execution using only IntegrationContext.
     const toolsSlot = acme.integration.tools!;
@@ -877,7 +802,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     });
   });
 
-  it("honors pause across wait_workflow, integration waits, and gates, and replays wakes on resume", async () => {
+  it("honors pause across workflow calls, integration waits, and gates, and replays wakes on resume", async () => {
     const acme = createAcmeIntegration();
     const clock = createFakeClock();
     const gates = createFakeGateSink();
@@ -888,10 +813,22 @@ describe("fake acme integration end-to-end engine contract", () => {
         on: [{ event: "manual.run", next: "wait_child" }],
 
         steps: {
-          wait_child: step.waitWorkflow({
+          wait_child: step.workflow({
             workflow: "child-wf",
-            outputKey: "k1",
             on: { approved: finish.success("child_approved") },
+          }),
+        },
+      }),
+    );
+
+    const childIR = roundTripIR(
+      defineWorkflow({
+        id: "child-wf",
+        on: [{ event: "workflow.call", next: "work" }],
+        steps: {
+          work: step.agent({
+            prompt: "work",
+            on: { ok: finish.success({ outcome: "approved" }) },
           }),
         },
       }),
@@ -936,22 +873,22 @@ describe("fake acme integration end-to-end engine contract", () => {
 
     const engine = createWorkflowEngine({
       store: createMemoryWorkflowStore(),
-      runner: createFakeAgentRunner(),
+      runner: createFakeAgentRunner(() => ({ status: "running" })),
       gates,
       integrations: [acme.integration],
       clock,
-      workflows: [waitWfIR, waitCiIR, gateIR],
+      workflows: [waitWfIR, childIR, waitCiIR, gateIR],
     });
 
-    // 1. wait_workflow output arrives while paused -> stays paused, then completes on resume
+    // 1. The called run finishes while the caller is paused -> stays paused, completes on resume
     const wfRun = await engine.start({ workflowId: "pause-wait-wf" });
     await engine.pause(wfRun.id);
-    const pub = await engine.publishOutput({
-      workflowId: "child-wf",
-      outputKey: "k1",
-      payload: { verdict: "approved" },
+    const [child] = await engine.listRuns({ workflowId: "child-wf" });
+    await engine.completeAgentStep({
+      runId: child!.id,
+      executionId: child!.attempts[0]!.executionId,
+      outcome: "ok",
     });
-    expect(pub.resumedRuns).toHaveLength(0);
     expect((await engine.getRun(wfRun.id))?.status).toBe("paused");
     const wfResumed = await engine.resume(wfRun.id);
     expect(wfResumed.status).toBe("succeeded");
@@ -998,7 +935,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     ]);
   });
 
-  it("delivers an ingested event at most once per run with onConflict: signal", async () => {
+  it("delivers an event at most once to a run whose trigger it also matches", async () => {
     const deliveries: string[] = [];
     const countingIntegration: WorkflowIntegration = {
       id: "acme",
@@ -1023,14 +960,11 @@ describe("fake acme integration end-to-end engine contract", () => {
       },
     };
 
-    const twoStageSignalIR = roundTripIR(
+    const twoStageIR = roundTripIR(
       defineWorkflow({
-        id: "acme-two-stage-signal",
+        id: "acme-two-stage",
         on: [{ event: "acme.ci", connection: "acme-main", next: "first" }],
-        subject: {
-          key: tpl`pr#${ref("event.pr")}`,
-          onConflict: "signal",
-        },
+        key: tpl`pr#${ref("event.pr")}`,
 
         steps: {
           first: step.integration("acme.wait_stage", {
@@ -1051,7 +985,7 @@ describe("fake acme integration end-to-end engine contract", () => {
       gates: createFakeGateSink(),
       integrations: [countingIntegration],
       clock: createFakeClock(),
-      workflows: [twoStageSignalIR],
+      workflows: [twoStageIR],
     });
 
     // Event 1 opens the run and suspends in `first`.
@@ -1687,10 +1621,10 @@ describe("cancelling a run that is already cancelled", () => {
     on: { go: finish.success() },
   });
 
-  /** One run per subject, so a later run supersedes or queues behind the first. */
-  function createSubjectHarness(
+  /** One run per key, so a later run supersedes or queues behind the first. */
+  function createKeyHarness(
     work: typeof authedAgent | typeof approval = authedAgent,
-    onConflict: "cancel_previous" | "queue" = "cancel_previous",
+    active: "replace" | "queue" = "replace",
   ) {
     const leases = createLeaseRecorder();
     const clock = createFakeClock();
@@ -1709,12 +1643,13 @@ describe("cancelling a run that is already cancelled", () => {
         await fake.cancel(executionId, reason);
       },
     };
-    const subjectKey = "acme/widget#1";
+    const key = "acme/widget#1";
     const workflow = roundTripIR(
       defineWorkflow({
-        id: "one-per-subject",
+        id: "one-per-key",
         on: [{ event: "manual.run", next: "work" }],
-        subject: { key: subjectKey, onConflict },
+        key,
+        onConflict: { active },
 
         steps: { work },
       }),
@@ -1735,10 +1670,9 @@ describe("cancelling a run that is already cancelled", () => {
       store.acceptRun({
         workflowId: workflow.id,
         initialState: workflow.on[0]!.next,
-        subjectKey,
-        subjectData: {},
+        key,
         inputs: {},
-        onConflict: "cancel_previous",
+        onConflict: { active: "replace", success: "replace" },
         now: clock.now(),
       });
     return {
@@ -1756,7 +1690,7 @@ describe("cancelling a run that is already cancelled", () => {
   }
 
   it("revokes the leases of a superseded run, even once its workflow is gone", async () => {
-    const { leases, clock, engine, createEngine, start, supersede } = createSubjectHarness();
+    const { leases, clock, engine, createEngine, start, supersede } = createKeyHarness();
     const run = await start();
     clock.advance(1_000);
     await supersede();
@@ -1777,31 +1711,26 @@ describe("cancelling a run that is already cancelled", () => {
     expect(since().calls).toEqual([]);
   });
 
-  it("closes the gate a superseded run left open", async () => {
-    const { store, engine, start, supersede } = createSubjectHarness(approval);
+  it("closes open gates atomically when a run is superseded", async () => {
+    const { store, start, supersede } = createKeyHarness(approval);
     const run = await start();
-    await supersede();
     expect(await store.listOpenGates({ runId: run.id })).toHaveLength(1);
 
-    await engine.cancel(run.id);
+    await supersede();
 
     expect(await store.listOpenGates({ runId: run.id })).toEqual([]);
   });
 
-  it("stops the agent still running without starting the next queued run", async () => {
-    const { leases, clock, store, fake, engine, start } = createSubjectHarness(
-      authedAgent,
-      "queue",
-    );
+  it("stops the agent on a store-cancelled run without starting the next queued run", async () => {
+    const { leases, clock, store, fake, engine, start } = createKeyHarness(authedAgent, "queue");
     const run = await start();
     const queued = await start();
-    // The status was written, and nothing else happened.
-    const stopped = await store.transitionRun({
+    // The end was written directly in the store, and external cleanup has yet to run.
+    const { run: stopped } = (await store.cancelRun({
       runId: run.id,
-      status: "cancelled",
-      terminalReason: "host_stop",
+      reason: "host_stop",
       now: clock.now(),
-    });
+    }))!;
     clock.advance(1_000);
 
     const cancelled = await engine.cancel(run.id, "cleanup");
@@ -1809,25 +1738,29 @@ describe("cancelling a run that is already cancelled", () => {
     expect(fake.cancelled).toEqual([
       { executionId: run.attempts[0]!.executionId, reason: "cleanup" },
     ]);
-    // The run has ended, so the store keeps the attempt as it was.
-    expect(cancelled.attempts[0]?.status).toBe("running");
+    expect(cancelled.attempts[0]?.status).toBe("cancelled");
     expect(leases.active.size).toBe(0);
     expect(cancelled.completedAt).toEqual(stopped.completedAt);
     expect(cancelled.terminalReason).toBe("host_stop");
-    expect((await engine.getRun(queued.id))?.status).toBe("queued");
+    // The store handed the key on; cancelling the ended run again starts nothing.
+    expect((await engine.getRun(queued.id))?.attempts).toEqual([]);
   });
 
   it("asks the runner again to stop an agent on an ended run", async () => {
-    const { leases, clock, store, faults, stopRequests, engine, start } = createSubjectHarness();
+    const { leases, clock, store, faults, stopRequests, engine, start } = createKeyHarness();
     const run = await start();
     const { executionId } = run.attempts[0]!;
-    await store.transitionRun({ runId: run.id, status: "cancelled", now: clock.now() });
+    await store.cancelRun({
+      runId: run.id,
+      reason: "cancelled",
+      now: clock.now(),
+    });
     faults.runnerUnreachable = true;
 
     const unstopped = await engine.cancel(run.id, "cleanup");
 
     expect(stopRequests).toEqual([executionId]);
-    expect(unstopped.attempts[0]?.status).toBe("running");
+    expect(unstopped.attempts[0]?.status).toBe("cancelled");
     expect(leases.active.size).toBe(0);
 
     faults.runnerUnreachable = false;
@@ -1837,15 +1770,14 @@ describe("cancelling a run that is already cancelled", () => {
   });
 
   it("stays cancelled when an agent it could not stop then reports a failure", async () => {
-    const { clock, store, faults, engine, start } = createSubjectHarness(authedAgent, "queue");
+    const { clock, store, faults, engine, start } = createKeyHarness(authedAgent, "queue");
     const run = await start();
     const queued = await start();
-    const cancelled = await store.transitionRun({
+    const { run: cancelled } = (await store.cancelRun({
       runId: run.id,
-      status: "cancelled",
-      terminalReason: "host_stop",
+      reason: "host_stop",
       now: clock.now(),
-    });
+    }))!;
     faults.runnerUnreachable = true;
     await engine.cancel(run.id);
     clock.advance(1_000);
@@ -1859,11 +1791,11 @@ describe("cancelling a run that is already cancelled", () => {
     expect(after.status).toBe("cancelled");
     expect(after.terminalReason).toBe("host_stop");
     expect(after.completedAt).toEqual(cancelled.completedAt);
-    expect((await engine.getRun(queued.id))?.status).toBe("queued");
+    expect((await engine.getRun(queued.id))?.attempts).toEqual([]);
   });
 
   it("retries a revocation that failed during the first cancel", async () => {
-    const { leases, engine, start } = createSubjectHarness();
+    const { leases, engine, start } = createKeyHarness();
     const run = await start();
     const held = run.attempts[0]!.activeLeases;
     leases.faults.unrevocable.add("acme");
@@ -1884,7 +1816,7 @@ describe("cancelling a run that is already cancelled", () => {
     ["succeeded", { outcome: "ok" }],
     ["failed", { error: "boom" }],
   ] as const)("leaves a %s run untouched", async (status, completion) => {
-    const { leases, engine, start } = createSubjectHarness();
+    const { leases, engine, start } = createKeyHarness();
     leases.faults.unrevocable.add("acme");
     const run = await start();
     const ended = await engine.completeAgentStep({

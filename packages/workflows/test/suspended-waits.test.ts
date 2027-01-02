@@ -45,14 +45,12 @@ const WAITING_WORKFLOWS = {
       }),
     },
   }),
-  wait_workflow: defineWorkflow({
-    id: "wait-workflow",
+  call: defineWorkflow({
+    id: "wait-call",
     on: [{ event: "manual.run", next: "work" }],
     steps: {
-      work: step.waitWorkflow({
-        workflow: "wait-sleep",
-        outputKey: "key",
-        dispatchIfMissing: true,
+      work: step.workflow({
+        workflow: "wait-callee",
         timeout: "1m",
         onTimeout: finish.success("woke"),
       }),
@@ -64,6 +62,13 @@ const WAITING_WORKFLOWS = {
     steps: { work: step.agent({ prompt: "work", on: { ok: finish.success("woke") } }) },
   }),
 } satisfies Record<string, WorkflowIR>;
+
+/** Stays unfinished, so its caller keeps waiting. */
+const CALLEE = defineWorkflow({
+  id: "wait-callee",
+  on: [{ event: "workflow.call", next: "work" }],
+  steps: { work: step.agent({ prompt: "work", on: { ok: finish.success() } }) },
+});
 
 const WAIT_KINDS = Object.keys(WAITING_WORKFLOWS) as (keyof typeof WAITING_WORKFLOWS)[];
 
@@ -97,7 +102,7 @@ function createHost() {
       gates,
       integrations: [SUSPENDING_INTEGRATION],
       clock,
-      workflows: Object.values(WAITING_WORKFLOWS),
+      workflows: [...Object.values(WAITING_WORKFLOWS), CALLEE],
     });
   return { clock, store, gates, runner, createEngine };
 }
@@ -115,6 +120,16 @@ describe("suspending a step", () => {
         ...store,
         async suspendStepAttempt(...args) {
           await store.suspendStepAttempt(...args);
+          written();
+          return new Promise<never>(() => {});
+        },
+        async callWorkflow(input) {
+          await store.callWorkflow(input);
+          written();
+          return new Promise<never>(() => {});
+        },
+        async openGate(input) {
+          await store.openGate(input);
           written();
           return new Promise<never>(() => {});
         },
@@ -154,6 +169,14 @@ describe("suspending a step", () => {
           await engine[action](run!.id);
           return store.suspendStepAttempt(...args);
         },
+        async callWorkflow(input) {
+          await engine[action](input.runId);
+          return store.callWorkflow(input);
+        },
+        async openGate(input) {
+          await engine[action](input.runId);
+          return store.openGate(input);
+        },
       };
       const engine = createEngine(interrupted);
 
@@ -167,16 +190,15 @@ describe("suspending a step", () => {
     },
   );
 
-  it("cancels only its own gate when another engine replaced the attempt first", async () => {
+  it("opens no orphan gate when another engine replaced the attempt first", async () => {
     const { store, createEngine } = createHost();
     const other = createEngine();
     const late = createEngine({
       ...store,
-      async suspendStepAttempt(...args) {
-        const [run] = await store.listRuns();
-        await other.pause(run!.id);
-        await other.resume(run!.id);
-        return store.suspendStepAttempt(...args);
+      async openGate(input) {
+        await other.pause(input.runId);
+        await other.resume(input.runId);
+        return store.openGate(input);
       },
     });
 
@@ -197,8 +219,8 @@ async function createRunningAttempt() {
   const accepted = await store.acceptRun({
     workflowId: "wf",
     initialState: "work",
-    subjectData: {},
     inputs: {},
+    onConflict: { active: "keep", success: "replace" },
     now: STARTED_AT,
   });
   if (accepted.action !== "started") {
@@ -208,7 +230,6 @@ async function createRunningAttempt() {
   const attempt = await store.beginStepAttempt({
     runId,
     stepId: "work",
-    incrementLoop: true,
     now: STARTED_AT,
   });
   return { store, runId, attempt };
@@ -236,37 +257,83 @@ describe("memory store suspendStepAttempt", () => {
     ]);
   });
 
-  it.each(["paused", "cancelled"] as const)(
-    "changes nothing when the run is %s",
-    async (status) => {
-      const { store, runId, attempt } = await createRunningAttempt();
-      const before = await store.transitionRun({ runId, status, now: STARTED_AT });
-
-      expect(await store.suspendStepAttempt(attempt.id, WAIT, PARKED_AT)).toBeUndefined();
-      expect(await store.loadRun(runId)).toEqual(before);
+  it.each([
+    {
+      status: "paused",
+      leave: (store: WorkflowStore, runId: string, now: Date) => store.pauseRun(runId, now),
     },
-  );
+    {
+      status: "cancelled",
+      leave: (store: WorkflowStore, runId: string, now: Date) =>
+        store.cancelRun({ runId, reason: "cancelled", now }),
+    },
+  ] as const)("changes nothing when the run is $status", async ({ leave }) => {
+    const { store, runId, attempt } = await createRunningAttempt();
+    await leave(store, runId, STARTED_AT);
+    const before = await store.loadRun(runId);
+
+    expect(await store.suspendStepAttempt(attempt.id, WAIT, PARKED_AT)).toBeUndefined();
+    expect(await store.loadRun(runId)).toEqual(before);
+  });
 
   it("refuses an attempt that is not running", async () => {
     const { store, runId, attempt } = await createRunningAttempt();
-    const before = await store.completeStepAttempt({
+    const settled = await store.settleStepAttempt({
       runId,
       attemptId: attempt.id,
-      status: "cancelled",
+      attempt: { status: "cancelled" },
+      next: { kind: "none" },
       now: STARTED_AT,
     });
 
     expect(await store.suspendStepAttempt(attempt.id, WAIT, PARKED_AT)).toBeUndefined();
     expect(await store.suspendStepAttempt("att_missing", WAIT, PARKED_AT)).toBeUndefined();
-    expect(await store.loadRun(runId)).toEqual(before);
+    expect(await store.loadRun(runId)).toEqual(settled?.run);
   });
 });
 
-describe("memory store cancelGate", () => {
-  it("cancels that gate alone, and only while it is open", async () => {
+describe("memory store openGate", () => {
+  it("opens the gate and suspends the attempt in one atomic write", async () => {
     const { store, runId, attempt } = await createRunningAttempt();
-    const openGate = () =>
-      store.openGate({
+    const gate = await store.openGate({
+      runId,
+      workflowId: "wf",
+      stepId: "work",
+      attemptId: attempt.id,
+      title: "Go?",
+      choices: [{ id: "go", label: "Go" }],
+      openedAt: STARTED_AT,
+      expiresAt: PARKED_AT,
+    });
+
+    expect(gate).toMatchObject({ status: "open", runId, attemptId: attempt.id });
+    expect(await store.listOpenGates({ runId })).toEqual([gate]);
+    const run = await store.loadRun(runId);
+    expect(run?.status).toBe("waiting");
+    expect(run?.attempts[0]).toMatchObject({
+      status: "waiting",
+      wait: { kind: "gate", gateId: gate!.id, wakeAt: PARKED_AT },
+    });
+    expect(
+      await store.openGate({
+        runId,
+        workflowId: "wf",
+        stepId: "work",
+        attemptId: attempt.id,
+        title: "Again?",
+        choices: [{ id: "go", label: "Go" }],
+        openedAt: STARTED_AT,
+      }),
+    ).toBeUndefined();
+    expect(await store.listOpenGates({ runId })).toEqual([gate]);
+  });
+
+  it("refuses opening a gate on a paused run with zero orphan gates", async () => {
+    const { store, runId, attempt } = await createRunningAttempt();
+    await store.pauseRun(runId, STARTED_AT);
+
+    expect(
+      await store.openGate({
         runId,
         workflowId: "wf",
         stepId: "work",
@@ -274,14 +341,9 @@ describe("memory store cancelGate", () => {
         title: "Go?",
         choices: [{ id: "go", label: "Go" }],
         openedAt: STARTED_AT,
-      });
-    const first = await openGate();
-    const second = await openGate();
-
-    expect(await store.cancelGate(first.id)).toEqual({ ...first, status: "cancelled" });
-    expect(await store.listOpenGates()).toEqual([second]);
-    expect(await store.cancelGate(first.id)).toBeUndefined();
-    expect(await store.cancelGate("gate_missing")).toBeUndefined();
+      }),
+    ).toBeUndefined();
+    expect(await store.listOpenGates({ runId })).toEqual([]);
   });
 });
 
@@ -313,19 +375,19 @@ describe("memory store resumeStepAttempt", () => {
 
   it("claims a waiting attempt on a run that is already running", async () => {
     const { store, runId, attempt } = await createParkedAttempt();
-    await store.transitionRun({ runId, status: "running", now: PARKED_AT });
+    await store.transitionState({
+      runId,
+      expectedStatus: ["waiting"],
+      next: { kind: "continue", stateId: "work" },
+      now: PARKED_AT,
+    });
 
     expect(await store.resumeStepAttempt(attempt.id)).toEqual(attempt);
   });
 
   it("changes nothing when the run is paused", async () => {
     const { store, runId, attempt } = await createParkedAttempt();
-    await store.transitionRun({
-      runId,
-      status: "paused",
-      pausedFromStatus: "waiting",
-      now: PARKED_AT,
-    });
+    await store.pauseRun(runId, PARKED_AT);
 
     expect(await store.resumeStepAttempt(attempt.id)).toBeUndefined();
     const run = await store.loadRun(runId);
@@ -335,20 +397,21 @@ describe("memory store resumeStepAttempt", () => {
 
   it("changes nothing when the run is cancelled", async () => {
     const { store, runId, attempt } = await createParkedAttempt();
-    await store.transitionRun({ runId, status: "cancelled", now: PARKED_AT });
+    await store.cancelRun({ runId, reason: "cancelled", now: PARKED_AT });
 
     expect(await store.resumeStepAttempt(attempt.id)).toBeUndefined();
     const run = await store.loadRun(runId);
     expect(run?.status).toBe("cancelled");
-    expect(run?.attempts[0]?.status).toBe("waiting");
+    expect(run?.attempts[0]?.status).toBe("cancelled");
   });
 
   it("refuses an attempt that is not waiting", async () => {
     const { store, runId, attempt } = await createParkedAttempt();
-    await store.completeStepAttempt({
+    await store.settleStepAttempt({
       runId,
       attemptId: attempt.id,
-      status: "cancelled",
+      attempt: { status: "cancelled" },
+      next: { kind: "none" },
       now: PARKED_AT,
     });
 

@@ -83,8 +83,8 @@ function createHarness(workflows: readonly WorkflowIR[]) {
     const accepted = await store.acceptRun({
       workflowId,
       initialState,
-      subjectData: {},
       inputs: {},
+      onConflict: { active: "keep", success: "replace" },
       now: clock.now(),
     });
     if (accepted.action !== "started") {
@@ -175,7 +175,6 @@ const baselineRun: WorkflowRunSnapshot = {
   id: "run_1",
   workflowId: "empty",
   status: "running",
-  subjectData: {},
   inputs: {},
   currentState: "nap",
   loopCounts: {},
@@ -189,6 +188,7 @@ describe("public expression evaluation", () => {
     const workflow = defineWorkflow({
       id: "parity",
       on: [{ event: "acme.ping", next: "check" }],
+      key: tpl`${ref("event.repo")}#${ref("inputs.n")}`,
       values: { shout: expr.coalesce(ref("steps.check.outputs.seen"), "none") },
       steps: {
         check: step.integration("acme.check", {
@@ -201,8 +201,7 @@ describe("public expression evaluation", () => {
                 attempts: ref("steps.check.attempts"),
                 event_repo: ref("event.repo"),
                 input_n: ref("inputs.n"),
-                subject_key: ref("subject.key"),
-                subject_tier: ref("subject.data.tier"),
+                run_key: ref("run.key"),
                 shout: ref("values.shout"),
                 prompt: ref("paseo.prompt"),
                 label: tpl`${ref("event.repo")}#${ref("inputs.n")}`,
@@ -217,13 +216,11 @@ describe("public expression evaluation", () => {
     const run = await engine.start({
       workflowId: "parity",
       inputs: { n: 7 },
-      subjectData: { tier: "gold" },
       event: {
         id: "evt_1",
         type: "acme.ping",
         payload: { repo: "acme/widget" },
         prompt: "look at this",
-        subject: { key: "acme/widget#7" },
         occurredAt: new Date("2026-01-01T00:00:00.000Z"),
       },
     });
@@ -249,8 +246,7 @@ describe("public expression evaluation", () => {
       attempts: 1,
       event_repo: "acme/widget",
       input_n: 7,
-      subject_key: "acme/widget#7",
-      subject_tier: "gold",
+      run_key: "acme/widget#7",
       shout: "T-7",
       prompt: "look at this",
       label: "acme/widget#7",

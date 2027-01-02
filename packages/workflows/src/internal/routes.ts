@@ -24,19 +24,19 @@ export function outcomeRoute(
   return Object.hasOwn(on, "*") ? on["*"] : undefined;
 }
 
-/** Only a gate, integration or wait_workflow step can time out. */
+/** Only a gate, integration or workflow step can time out. */
 export function timeoutRoute(step: StepIR): TransitionTargetIR | undefined {
   return "onTimeout" in step ? step.onTimeout : undefined;
 }
 
-/** Only agent and integration steps can route errors. */
+/** Only agent, integration and workflow steps can route errors. */
 export function errorRoute(step: StepIR): TransitionTargetIR | undefined {
   return "onError" in step ? step.onError : undefined;
 }
 
 export function untimedStepRefusal(kind: "agent" | "sleep", field: string): string {
   const step = kind === "agent" ? "an agent step" : "a sleep step";
-  return `${step} cannot time out; ${field} is for gate, integration and wait_workflow steps`;
+  return `${step} cannot time out; ${field} is for gate, integration and workflow steps`;
 }
 
 export interface StepRoute {

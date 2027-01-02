@@ -6,7 +6,7 @@ import {
   validateWorkflowIR,
   WorkflowValidationError,
   type AgentStepStartResult,
-  type CompleteStepAttemptInput,
+  type SettleStepAttemptInput,
   type WorkflowIntegration,
   type WorkflowIR,
   type WorkflowRunSnapshot,
@@ -404,6 +404,13 @@ describe("engine results", () => {
     },
   });
 
+  /** Never finishes, so its caller times out. */
+  const slow = defineWorkflow({
+    id: "slow",
+    on: [{ event: "workflow.call", next: "work" }],
+    steps: { work: step.agent({ prompt: "work", on: { ok: finish.success() } }) },
+  });
+
   const waits = defineWorkflow({
     id: "waits",
     on: [{ event: "manual.run", next: "ci" }],
@@ -414,9 +421,8 @@ describe("engine results", () => {
         onTimeout: "review",
         on: { green: finish.success() },
       }),
-      review: step.waitWorkflow({
-        workflow: "missing",
-        outputKey: "key",
+      review: step.workflow({
+        workflow: "slow",
         timeout: "1m",
         onTimeout: finish.success("both timed out"),
       }),
@@ -437,7 +443,7 @@ describe("engine results", () => {
   });
 
   it("does the same for integration and workflow waits", async () => {
-    const { engine, clock } = createHost([waits]);
+    const { engine, clock } = createHost([waits, slow]);
     const run = await engine.start({ workflowId: "waits" });
 
     clock.advance(60_000);
@@ -453,14 +459,14 @@ describe("engine results", () => {
     ]);
   });
 
-  it("follows onTimeout from the stored attempt after a restart", async () => {
+  it("follows onTimeout from the stored state after a restart", async () => {
     const { engine, clock, store, createEngine } = createHost([gate]);
     const run = await engine.start({ workflowId: "gate" });
-    // The host stops after the attempt is written and before the run moves on.
+    // The host stops right after atomic settlement commits and before the next step starts.
     const stopping = createEngine({
       ...store,
-      async completeStepAttempt(input) {
-        await store.completeStepAttempt(input);
+      async settleStepAttempt(input) {
+        await store.settleStepAttempt(input);
         throw new Error("host stopped");
       },
     });
@@ -468,11 +474,10 @@ describe("engine results", () => {
     await expect(stopping.tick()).rejects.toThrow("host stopped");
 
     const restarted = createEngine();
-    await restarted.pause(run.id);
-    const resumed = await restarted.resume(run.id);
+    const advanced = await restarted.advance(run.id);
 
-    expect(resumed.currentState).toBe("after");
-    expect(resumed.status).toBe("waiting");
+    expect(advanced?.currentState).toBe("after");
+    expect(advanced?.status).toBe("waiting");
   });
 
   it.each([
@@ -589,15 +594,6 @@ choices: [{ id: go, label: Go }]
 timeout: 1m
 on: { go: success, timeout: failed }`,
       'states.work.on.timeout: step "work": "timeout" is not a declared outcome; route a timeout with on_timeout',
-    ],
-    [
-      "timeout in a workflow wait's on:",
-      `kind: wait.workflow
-workflow: child
-output_key: key
-timeout: 1m
-on: { approved: success, timeout: failed }`,
-      'states.work.on.timeout: step "work": "on" routes outcomes; route a timeout with on_timeout',
     ],
     [
       "timeout in an integration wait's on:",
@@ -756,7 +752,7 @@ ${body.replace(/^/gm, "    ")}
     ["sleep", "on_timeout", "kind: sleep\nduration: 1m\non: { done: success }\nonTimeout: failed"],
   ])("refuses a workflow file that sets %s %s", (kind, _field, body) => {
     expect(file(body)).toThrow(
-      `cannot time out; on_timeout is for gate, integration and wait_workflow steps`,
+      `cannot time out; on_timeout is for gate, integration and workflow steps`,
     );
     expect(file(body)).toThrow(kind);
   });
@@ -810,16 +806,21 @@ run:
 });
 
 describe("the attempt the engine writes", () => {
-  const ids = { runId: "run", attemptId: "attempt", now: new Date(0) };
+  const ids = {
+    runId: "run",
+    attemptId: "attempt",
+    next: { kind: "none" } as const,
+    now: new Date(0),
+  };
 
   it("types an outcome onto completed attempts only", () => {
-    const writes: CompleteStepAttemptInput[] = [
-      { ...ids, status: "completed", outcome: "ok" },
-      { ...ids, status: "timed_out" },
+    const writes: SettleStepAttemptInput[] = [
+      { ...ids, attempt: { status: "completed", outcome: "ok" } },
+      { ...ids, attempt: { status: "timed_out" } },
       // @ts-expect-error a completed attempt has an outcome
-      { ...ids, status: "completed" },
+      { ...ids, attempt: { status: "completed" } },
       // @ts-expect-error a timed out attempt has none
-      { ...ids, status: "timed_out", outcome: "ok" },
+      { ...ids, attempt: { status: "timed_out", outcome: "ok" } },
     ];
 
     expect(writes).toHaveLength(4);

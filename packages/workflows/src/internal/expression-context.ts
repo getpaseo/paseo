@@ -27,7 +27,7 @@ function stepState(prev: StepEvalState | undefined, attempt: StepAttemptRecord):
  * the engine sees.
  *
  * `execution.id` is the attempt's execution id when evaluating inside a step attempt (step
- * inputs, prompts, outcomes), and the run id otherwise (finish outputs, published payloads).
+ * inputs, prompts, outcomes), and the run id otherwise (finish outputs).
  */
 export function buildExpressionContext(
   workflow: WorkflowIR,
@@ -43,10 +43,8 @@ export function buildExpressionContext(
     event: run.event?.payload ?? null,
     prompt: run.event?.prompt ?? "",
     inputs: run.inputs,
-    subject: {
-      key: run.subjectKey ?? null,
-      data: run.subjectData,
-    },
+    // A workflow without a `key` has one run per key, named by the run.
+    run: { key: run.key ?? run.id },
     steps: stepMap,
     gate: run.lastGate ?? { choice: null, note: null, actor: null },
     values: workflow.values ?? {},
