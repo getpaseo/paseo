@@ -7,6 +7,8 @@ import { PassThrough } from "node:stream";
 import pino from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import type { AgentStreamEvent } from "../../agent-sdk-types.js";
+import { OmpAgentClient } from "./agent.js";
 import { OmpCliRuntime } from "./cli-runtime.js";
 import type { OmpRuntimeLaunch } from "./runtime.js";
 
@@ -302,7 +304,7 @@ describe("OMP CLI runtime", () => {
     const child = createOmpChild();
     const session = await createRuntime(child, []).startSession({ cwd: "/workspace/project" });
 
-    for (const streamingBehavior of ["steer", undefined] as const) {
+    for (const streamingBehavior of ["steer", "followUp", undefined] as const) {
       const pending = capturePendingCommand(child, "prompt");
       const result = session.prompt({ message: "after this, update the docs", streamingBehavior });
       const command = await pending;
@@ -319,6 +321,249 @@ describe("OMP CLI runtime", () => {
       await result;
     }
     await session.close();
+  });
+
+  test("queues a prompt that arrives while OMP runs a turn it started itself", async () => {
+    const child = createOmpChild();
+    onOmpCommand(child, (command) => {
+      if (command.type !== "prompt") return;
+      if (!command.streamingBehavior) {
+        child.stdout.write(
+          `${JSON.stringify({
+            id: command.id,
+            type: "response",
+            command: "prompt",
+            success: false,
+            error:
+              "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
+          })}\n`,
+        );
+        return;
+      }
+      child.stdout.write(
+        `${JSON.stringify({ id: command.id, type: "response", command: "prompt", success: true })}\n`,
+      );
+    });
+    const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
+
+    try {
+      await expect(session.prompt({ message: "check the build" })).resolves.toMatchObject({
+        requestId: expect.any(String),
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("delivers a session prompt sent before agent_start while OMP runs an autonomous turn", async () => {
+    const child = createOmpChild();
+    let ompBusy = false;
+    const promptFrames: Array<Record<string, unknown>> = [];
+    const emitEvent = (event: Record<string, unknown>) => {
+      child.stdout.write(`${JSON.stringify(event)}\n`);
+    };
+    const replyOk = (command: Record<string, unknown>, data?: unknown) => {
+      child.stdout.write(
+        `${JSON.stringify({
+          id: command.id,
+          type: "response",
+          command: command.type,
+          success: true,
+          ...(data !== undefined ? { data } : {}),
+        })}\n`,
+      );
+    };
+    const streamAssistantTurn = (assistantText: string, assistantId: string) => {
+      emitEvent({ type: "turn_start" });
+      emitEvent({
+        type: "message_start",
+        message: { role: "assistant", responseId: assistantId, content: [] },
+      });
+      emitEvent({
+        type: "message_update",
+        messageId: assistantId,
+        message: { role: "assistant", responseId: assistantId },
+        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: assistantText },
+      });
+      const assistantMessage = {
+        role: "assistant",
+        responseId: assistantId,
+        content: [{ type: "text", text: assistantText }],
+        stopReason: "stop",
+      };
+      emitEvent({ type: "message_end", message: assistantMessage });
+      return assistantMessage;
+    };
+    const streamReply = ({
+      autonomousText,
+      userText,
+      assistantText,
+      assistantId,
+    }: {
+      autonomousText?: string;
+      userText: string;
+      assistantText: string;
+      assistantId: string;
+    }) => {
+      emitEvent({ type: "agent_start" });
+      const messages: Array<Record<string, unknown>> = [];
+      if (autonomousText) {
+        messages.push(streamAssistantTurn(autonomousText, `${assistantId}-autonomous`));
+      }
+      emitEvent({
+        type: "message_end",
+        message: { role: "user", id: `user-${assistantId}`, content: userText },
+      });
+      messages.push(streamAssistantTurn(assistantText, assistantId));
+      ompBusy = false;
+      emitEvent({ type: "agent_end", isTerminal: true, messages });
+    };
+
+    onOmpCommand(child, (command) => {
+      switch (command.type) {
+        case "get_state":
+          replyOk(command, {
+            model: { provider: "anthropic", id: "claude-sonnet" },
+            thinkingLevel: "medium",
+            isStreaming: ompBusy,
+            isCompacting: false,
+            sessionId: "omp-session-1",
+            sessionFile: "/tmp/omp-session-1.jsonl",
+            messageCount: 0,
+            queuedMessageCount: 0,
+          });
+          return;
+        case "set_event_filter":
+          replyOk(command, { events: null, messageUpdates: "delta" });
+          return;
+        case "get_available_commands":
+          replyOk(command, { commands: [] });
+          return;
+        case "get_session_stats":
+          replyOk(command, {});
+          return;
+        case "prompt": {
+          promptFrames.push(withoutRequestId(command));
+          if (ompBusy && !command.streamingBehavior) {
+            child.stdout.write(
+              `${JSON.stringify({
+                id: command.id,
+                type: "response",
+                command: "prompt",
+                success: false,
+                error:
+                  "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
+              })}\n`,
+            );
+            return;
+          }
+          replyOk(command);
+          const message = String(command.message);
+          if (ompBusy) {
+            // OMP was already running an autonomous turn before agent_start reached Paseo;
+            // it now emits the autonomous turn and drains the queued follow-up in the same run.
+            streamReply({
+              autonomousText: "background job finished",
+              userText: message,
+              assistantText: "queued follow-up answered",
+              assistantId: "omp-followup-1",
+            });
+          } else {
+            ompBusy = true;
+            streamReply({
+              userText: message,
+              assistantText: "idle prompt answered",
+              assistantId: "omp-idle-1",
+            });
+          }
+          return;
+        }
+        default:
+          replyOk(command, {});
+      }
+    });
+
+    const client = new OmpAgentClient({
+      logger: pino({ level: "silent" }),
+      runtime: createRuntime(child),
+    });
+    const session = await client.createSession({ provider: "omp", cwd: "/workspace/project" });
+    const events: AgentStreamEvent[] = [];
+    const settlementWaiters = new Map<string, (event: AgentStreamEvent) => void>();
+    const isTurnSettlement = (event: AgentStreamEvent, turnId: string) =>
+      (event.type === "turn_completed" || event.type === "turn_failed") && event.turnId === turnId;
+    session.subscribe((event) => {
+      events.push(event);
+      if (
+        (event.type === "turn_completed" || event.type === "turn_failed") &&
+        typeof event.turnId === "string"
+      ) {
+        const resolve = settlementWaiters.get(event.turnId);
+        if (resolve) {
+          settlementWaiters.delete(event.turnId);
+          resolve(event);
+        }
+      }
+    });
+    const waitForTurnSettlement = (turnId: string) => {
+      const existing = events.find((event) => isTurnSettlement(event, turnId));
+      if (existing) return Promise.resolve(existing);
+      return new Promise<AgentStreamEvent>((resolve) => {
+        settlementWaiters.set(turnId, resolve);
+      });
+    };
+
+    try {
+      // Autonomous turn started inside OMP before agent_start arrived at Paseo.
+      ompBusy = true;
+      const raceTurn = await session.startTurn("check the build");
+      const raceResult = await waitForTurnSettlement(raceTurn.turnId);
+
+      expect(raceResult.type).toBe("turn_completed");
+      expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          turnId: raceTurn.turnId,
+          item: expect.objectContaining({
+            type: "assistant_message",
+            text: "background job finished",
+          }),
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          turnId: raceTurn.turnId,
+          item: expect.objectContaining({
+            type: "assistant_message",
+            text: "queued follow-up answered",
+          }),
+        }),
+      );
+
+      // Normal idle prompt continues to start and complete cleanly.
+      const idleTurn = await session.startTurn("normal idle prompt");
+      const idleResult = await waitForTurnSettlement(idleTurn.turnId);
+
+      expect(idleResult.type).toBe("turn_completed");
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          turnId: idleTurn.turnId,
+          item: expect.objectContaining({
+            type: "assistant_message",
+            text: "idle prompt answered",
+          }),
+        }),
+      );
+      expect(promptFrames).toEqual([
+        { type: "prompt", message: "check the build", streamingBehavior: "followUp" },
+        { type: "prompt", message: "normal idle prompt", streamingBehavior: "followUp" },
+      ]);
+    } finally {
+      await session.close();
+    }
   });
   test("uses the configured RPC timeout and attributes the pending phase", async () => {
     vi.useFakeTimers();
