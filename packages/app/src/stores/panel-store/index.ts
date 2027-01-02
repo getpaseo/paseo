@@ -26,6 +26,7 @@ import {
 } from "./state";
 import { isWeb } from "@/constants/platform";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+import { deferWebPersistWrites } from "@/storage/deferred-web-persist-storage";
 import type { WorkspaceRef } from "@/workspace/ref";
 export { selectPresentedMobilePanel } from "./state";
 export type {
@@ -184,6 +185,13 @@ function dockAgentListPatch(state: PanelState): Pick<PanelState, "desktop" | "mo
 }
 
 export function createPanelStore(storage: StateStorage = AsyncStorage) {
+  const validatedStorage = createValidatedPersistStorage(storage, PanelPersistedStateSchema, {
+    skipUnchanged: true,
+  });
+  const persistStorage =
+    storage === AsyncStorage && isWeb && typeof window !== "undefined"
+      ? deferWebPersistWrites(validatedStorage, window)
+      : validatedStorage;
   return create<PanelState>()(
     persist(
       (set, get) => ({
@@ -351,9 +359,7 @@ export function createPanelStore(storage: StateStorage = AsyncStorage) {
       {
         name: "panel-state",
         version: 17,
-        storage: createValidatedPersistStorage(storage, PanelPersistedStateSchema, {
-          skipUnchanged: true,
-        }),
+        storage: persistStorage,
         migrate: (persistedState, version) => migratePanelState(persistedState, version),
         partialize: createPersistedStateProjection(),
       },
