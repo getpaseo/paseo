@@ -634,6 +634,9 @@ describe("plugin composer SDK boundary", () => {
         composer.insertText("text");
         composer.focus({ selection: { start: 0, end: composer.prompt.length } }).then(() => composer.focus());
         composer.addAttachment({ sourceId: "issues", item: { id: "1", identifier: "1", title: "t", url: "https://e.com", text: "t", resourceType: "issue" } });
+        const summaryCount: number = composer.attachmentSummaries.length;
+        void summaryCount;
+        void composer.exportAttachments().then((snapshot) => composer.restoreAttachments(snapshot));
         // @ts-expect-error commands take JSON values
         composer.setMetadata({ fn: () => {} });
         return (

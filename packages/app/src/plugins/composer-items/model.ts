@@ -1,11 +1,92 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { PluginComposer } from "@getpaseo/plugin/client";
+import type {
+  PluginComposer,
+  PluginComposerAttachmentsSnapshot,
+  PluginComposerAttachmentSummary,
+} from "@getpaseo/plugin/client";
+import { retainPinnedUploadAttachmentId } from "@/attachments/gc-retention";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { ComposerModel, ComposerState } from "@/composer/model";
+import {
+  normalizeComposerAttachment,
+  UserComposerAttachmentSchema,
+} from "@/stores/draft-store/state";
 import type { InstalledPlugin } from "../types";
 import { createPluginResourceAttachment } from "../attachments/model";
 import { cloneAndFreeze, ownCopy } from "../freeze";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
+
+function summarizeComposerAttachment(
+  attachment: UserComposerAttachment,
+): PluginComposerAttachmentSummary {
+  switch (attachment.kind) {
+    case "image":
+      return {
+        kind: "image",
+        label: attachment.metadata.fileName?.trim() || "Image",
+      };
+    case "file":
+      return {
+        kind: "file",
+        label: attachment.attachment.fileName,
+      };
+    case "workspace_file":
+      return {
+        kind: "workspace_file",
+        label: attachment.path,
+      };
+    case "forge_issue":
+    case "github_issue":
+      return {
+        kind: "forge_issue",
+        label: `#${attachment.item.number} ${attachment.item.title}`,
+      };
+    case "forge_change_request":
+    case "github_pr":
+      return {
+        kind: "forge_change_request",
+        label: `#${attachment.item.number} ${attachment.item.title}`,
+      };
+    case "plugin_resource":
+      return {
+        kind: "plugin_resource",
+        label: attachment.item.title,
+      };
+    case "agent_attachment":
+      return {
+        kind: "other",
+        label:
+          attachment.attachment.type === "uploaded_file"
+            ? attachment.attachment.fileName
+            : attachment.attachment.type,
+      };
+  }
+}
+
+function composerAttachmentIdentity(attachment: UserComposerAttachment): string | null {
+  switch (attachment.kind) {
+    case "image":
+      return `image:${attachment.metadata.id}`;
+    case "file":
+      return `file:${attachment.attachment.id}`;
+    case "workspace_file":
+      return `workspace_file:${attachment.path}:${
+        attachment.selection.kind === "line_range"
+          ? `${attachment.selection.startLine}-${attachment.selection.endLine}`
+          : "whole"
+      }`;
+    case "plugin_resource":
+      return `plugin:${attachment.pluginId}:${attachment.sourceId}:${attachment.item.id}`;
+    case "forge_issue":
+    case "github_issue":
+      return `issue:${attachment.item.url}`;
+    case "forge_change_request":
+    case "github_pr":
+      return `pr:${attachment.item.url}`;
+    case "agent_attachment":
+      return null;
+  }
+}
 
 function isPluginAttachment(
   attachment: UserComposerAttachment,
@@ -64,6 +145,9 @@ function createPluginComposer(input: {
         ? [{ sourceId: attachment.sourceId, item: cloneAndFreeze(attachment.item) }]
         : [],
     ),
+    attachmentSummaries: Object.freeze(
+      state.attachments.map((attachment) => Object.freeze(summarizeComposerAttachment(attachment))),
+    ),
     // Provider options are JSON on the wire.
     agent: {
       provider: state.provider,
@@ -102,6 +186,54 @@ function createPluginComposer(input: {
       model.changeAttachments((current) =>
         current.filter((candidate) => !isPluginAttachment(candidate, plugin.id, sourceId, itemId)),
       );
+    },
+    async exportAttachments(): Promise<PluginComposerAttachmentsSnapshot> {
+      const current = model.getState().attachments;
+      const imageIds = current
+        .filter(
+          (attachment): attachment is Extract<UserComposerAttachment, { kind: "image" }> =>
+            attachment.kind === "image",
+        )
+        .map((attachment) => attachment.metadata.id);
+      if (imageIds.length > 0) {
+        await Promise.all(imageIds.map((id) => retainPinnedUploadAttachmentId(id)));
+      }
+      return Object.freeze({
+        version: 1 as const,
+        items: Object.freeze(
+          current.map((attachment) => Object.freeze(summarizeComposerAttachment(attachment))),
+        ),
+        payload: cloneAndFreeze(current as unknown as JsonValue),
+      });
+    },
+    restoreAttachments(snapshot: PluginComposerAttachmentsSnapshot): void {
+      const rawItems =
+        snapshot && snapshot.version === 1 && Array.isArray(snapshot.payload)
+          ? snapshot.payload
+          : [];
+      const parsed: UserComposerAttachment[] = [];
+      for (const entry of rawItems) {
+        const result = UserComposerAttachmentSchema.safeParse(entry);
+        if (result.success) {
+          parsed.push(normalizeComposerAttachment(result.data));
+        }
+      }
+      model.changeAttachments((current) => {
+        if (parsed.length === 0) return current;
+        const seen = new Set<string>();
+        for (const existing of current) {
+          const identity = composerAttachmentIdentity(existing);
+          if (identity) seen.add(identity);
+        }
+        const additions: UserComposerAttachment[] = [];
+        for (const candidate of parsed) {
+          const identity = composerAttachmentIdentity(candidate);
+          if (identity && seen.has(identity)) continue;
+          if (identity) seen.add(identity);
+          additions.push(ownCopy(candidate));
+        }
+        return additions.length > 0 ? [...current, ...additions] : current;
+      });
     },
     setProvider: (provider) => model.setProvider(provider),
     setModel: (modelId) => model.setModel(modelId),

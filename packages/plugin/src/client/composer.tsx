@@ -16,6 +16,33 @@ export interface PluginComposerAttachment {
   readonly item: PluginAttachmentItem;
 }
 
+export type PluginComposerAttachmentKind =
+  | "image"
+  | "file"
+  | "workspace_file"
+  | "forge_issue"
+  | "forge_change_request"
+  | "plugin_resource"
+  | "other";
+
+/** Read-only summary of any attachment in the composer, including Paseo's native attachments. */
+export interface PluginComposerAttachmentSummary {
+  readonly kind: PluginComposerAttachmentKind;
+  /** Display label such as filename, workspace file path, issue/PR title, or resource title. */
+  readonly label: string;
+}
+
+/**
+ * Opaque, JSON-serializable snapshot of a composer's attachments (including pasted images,
+ * uploaded files, workspace `@file` references, forge items, and plugin resources). Pass it
+ * back to `composer.restoreAttachments(snapshot)` to restore them.
+ */
+export interface PluginComposerAttachmentsSnapshot {
+  readonly version: 1;
+  readonly items: readonly PluginComposerAttachmentSummary[];
+  readonly payload: JsonValue;
+}
+
 /** Where the cursor goes when a composer takes focus. */
 export interface PluginComposerFocusOptions {
   /** Offsets into `prompt`, clamped to its length. Equal offsets place the cursor. Omit to keep the cursor where it is. */
@@ -33,6 +60,8 @@ export interface PluginComposer {
   readonly prompt: string;
   /** This plugin's attachments only. */
   readonly attachments: readonly PluginComposerAttachment[];
+  /** Read-only summaries of all attachments currently in the composer, including native images and files. */
+  readonly attachmentSummaries: readonly PluginComposerAttachmentSummary[];
   readonly agent: {
     readonly provider: string | null;
     readonly model: string | null;
@@ -52,6 +81,16 @@ export interface PluginComposer {
   focus(options?: PluginComposerFocusOptions): Promise<void>;
   addAttachment(input: { sourceId: string; item: PluginAttachmentItem }): void;
   removeAttachment(input: { sourceId: string; itemId: string }): void;
+  /**
+   * Captures a JSON-serializable snapshot of all attachments currently in the composer and retains
+   * local image attachments against garbage collection so they survive until restored.
+   */
+  exportAttachments(): Promise<PluginComposerAttachmentsSnapshot>;
+  /**
+   * Restores attachments previously captured with `exportAttachments()` into this composer,
+   * skipping duplicates and malformed entries.
+   */
+  restoreAttachments(snapshot: PluginComposerAttachmentsSnapshot): void;
   /** Resets the model like the built-in control. Rejects on a running agent, which keeps its provider. */
   setProvider(provider: string): Promise<void>;
   /** On a running agent, rejects with the provider's message when it refuses the model. */

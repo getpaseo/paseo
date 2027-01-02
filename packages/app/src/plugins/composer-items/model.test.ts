@@ -4,6 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
 import { describe, expect, it } from "vitest";
+import { collectPinnedUploadAttachmentIds } from "@/attachments/gc-retention";
 import type { UserComposerAttachment } from "@/attachments/types";
 import { composerModelFromHalves } from "@/composer/halves-model";
 import type { ComposerAgent, ComposerInput } from "@/composer/session";
@@ -340,5 +341,106 @@ describe("toPluginComposer", () => {
     expect(() => composer.addAttachment({ sourceId: "nope", item: issue })).toThrow(
       "Unknown attachment source: nope",
     );
+  });
+
+  it("summarizes, exports with image GC retention, and restores native attachments without leaking internal types", async () => {
+    const image: UserComposerAttachment = {
+      kind: "image",
+      metadata: {
+        id: "img-snap-1",
+        mimeType: "image/png",
+        storageType: "desktop-file",
+        storageKey: "/tmp/screenshot.png",
+        fileName: "screenshot.png",
+        byteSize: 4096,
+        createdAt: 1_700_000_000_000,
+      },
+    };
+    const file: UserComposerAttachment = {
+      kind: "file",
+      attachment: {
+        type: "uploaded_file",
+        id: "file-snap-1",
+        fileName: "spec.pdf",
+        mimeType: "application/pdf",
+        size: 1024,
+        path: "/uploads/spec.pdf",
+      },
+    };
+    const workspaceFile: UserComposerAttachment = {
+      kind: "workspace_file",
+      path: "./src/index.ts",
+      selection: { kind: "line_range", startLine: 10, endLine: 25 },
+    };
+    const pr: UserComposerAttachment = {
+      kind: "forge_change_request",
+      item: {
+        kind: "change_request",
+        number: 42,
+        title: "Add drafts",
+        url: "https://github.com/getpaseo/paseo/pull/42",
+        state: "OPEN",
+        body: null,
+        labels: [],
+      },
+    };
+    const pluginRes: UserComposerAttachment = {
+      kind: "plugin_resource",
+      pluginId: "other",
+      sourceId: "issues",
+      sourceTitle: "Issues",
+      sourceIcon: "Bug",
+      item: issue,
+    };
+
+    const { agent } = fakeAgent("new-workspace");
+    const source = fakeInput([image, file, workspaceFile, pr, pluginRes]);
+    const sourceComposer = compose(agent, source.input);
+
+    // `attachments` remains scoped to this plugin; `attachmentSummaries` covers every attachment.
+    expect(sourceComposer.attachments).toEqual([]);
+    expect(sourceComposer.attachmentSummaries).toEqual([
+      { kind: "image", label: "screenshot.png" },
+      { kind: "file", label: "spec.pdf" },
+      { kind: "workspace_file", label: "./src/index.ts" },
+      { kind: "forge_change_request", label: "#42 Add drafts" },
+      { kind: "plugin_resource", label: "Fix it" },
+    ]);
+
+    const exported = await sourceComposer.exportAttachments();
+    const roundtripped = JSON.parse(JSON.stringify(exported));
+    const pinnedIds = await collectPinnedUploadAttachmentIds();
+    expect(pinnedIds.has("img-snap-1")).toBe(true);
+
+    // Restore into a fresh composer, including deduplication on repeated restore.
+    const target = fakeInput();
+    const targetComposer = compose(agent, target.input);
+    targetComposer.restoreAttachments(roundtripped);
+    targetComposer.restoreAttachments(roundtripped);
+
+    expect(target.state.attachments).toHaveLength(5);
+    expect(target.state.attachments[0]).toEqual(image);
+    expect(target.state.attachments[1]).toEqual(file);
+    expect(target.state.attachments[2]).toEqual({
+      kind: "workspace_file",
+      path: "src/index.ts",
+      selection: { kind: "line_range", startLine: 10, endLine: 25 },
+    });
+    expect(target.state.attachments[3]).toEqual(pr);
+    expect(target.state.attachments[4]).toEqual(pluginRes);
+
+    // Malformed payloads are ignored, and locked composers reject restore.
+    targetComposer.restoreAttachments({
+      version: 1,
+      items: [],
+      payload: [{ kind: "image", metadata: { bogus: true } }],
+    });
+    expect(target.state.attachments).toHaveLength(5);
+
+    const lockedAgent = fakeAgent("new-workspace", true);
+    const lockedInput = fakeInput([], true);
+    expect(() =>
+      compose(lockedAgent.agent, lockedInput.input).restoreAttachments(roundtripped),
+    ).toThrow("The composer is locked");
   });
 });
