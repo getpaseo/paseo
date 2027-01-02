@@ -844,6 +844,7 @@ describe("guarded bypassStep transitionState", () => {
     const run = await host.engine.start({ workflowId: "looped" });
     expect(run.status).toBe("paused");
     expect(run.loopCounts).toEqual({});
+    expect(run.attempts).toEqual([]);
 
     const resumed = await host.engine.resume(run.id);
     expect(resumed).toMatchObject({ status: "running", currentState: "work" });

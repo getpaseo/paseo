@@ -99,6 +99,14 @@ type RetryWait = Extract<StepWaitSpec, { readonly kind: "pending" }> & { readonl
 
 type ReplacedRun = Extract<AcceptWorkflowRunResult, { readonly action: "replaced" }>;
 
+type OwnedStepAuth =
+  | { readonly taken: true; readonly reason: string; readonly leases: readonly ActiveAuthLease[] }
+  | {
+      readonly taken: false;
+      readonly secrets: Record<string, string>;
+      readonly leases: readonly ActiveAuthLease[];
+    };
+
 const NOOP_LOGGER: IntegrationLogger = {
   debug() {},
   info() {},
@@ -592,14 +600,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     runId: string,
     attemptId: string,
     authSpec: Readonly<Record<string, AuthGrantIR>> | undefined,
-  ): Promise<
-    | { readonly taken: true; readonly reason: string; readonly leases: readonly ActiveAuthLease[] }
-    | {
-        readonly taken: false;
-        readonly secrets: Record<string, string>;
-        readonly leases: readonly ActiveAuthLease[];
-      }
-  > => {
+  ): Promise<OwnedStepAuth> => {
     const { secrets, leases } = await mintStepAuth(attemptId, authSpec);
     try {
       const taken = await findTakenAttempt(runId, attemptId);

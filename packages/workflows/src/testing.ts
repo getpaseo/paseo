@@ -386,22 +386,13 @@ export function createMemoryWorkflowStore(): WorkflowStore {
     return attempt;
   };
 
-  /**
-   * The one way an attempt starts, new or resumed. One whose run is not running or waiting is
-   * refused; with `limits`, one that is over a limit is parked.
-   */
+  /** The one way an attempt starts, new or resumed. With `limits`, one over a limit is parked. */
   const admit = (
     run: MutableRun,
     attempt: MutableAttempt,
     limits: StepLimitsIR | undefined,
     now: Date,
   ): void => {
-    if (run.status !== "running" && run.status !== "waiting") {
-      attempt.status = "cancelled";
-      attempt.error = run.terminalReason ?? run.status;
-      attempt.finishedAt = new Date(now.getTime());
-      return;
-    }
     const wait = limits === undefined ? undefined : limitWait(run.workflowId, attempt, limits, now);
     if (wait === undefined) {
       attempt.status = "running";
@@ -822,12 +813,23 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       if (run === undefined) {
         throw new Error(`run "${input.runId}" not found`);
       }
-      const existingCount = run.loopCounts[input.stepId] ?? 0;
-      const live = run.status === "running" || run.status === "waiting";
-      const nextCount = live ? existingCount + 1 : existingCount;
-      if (live) {
-        run.loopCounts[input.stepId] = nextCount;
+      if (run.status !== "running" && run.status !== "waiting") {
+        const seq = ++attemptSeq;
+        return {
+          id: `att_${seq}`,
+          runId: run.id,
+          stepId: input.stepId,
+          attempt: run.loopCounts[input.stepId] ?? 0,
+          executionId: `exec_${seq}`,
+          status: "cancelled",
+          error: run.terminalReason ?? run.status,
+          activeLeases: [],
+          startedAt: new Date(input.now.getTime()),
+          finishedAt: new Date(input.now.getTime()),
+        };
       }
+      const nextCount = (run.loopCounts[input.stepId] ?? 0) + 1;
+      run.loopCounts[input.stepId] = nextCount;
       const attempt = addAttempt(run, input.stepId, nextCount, input.now);
       admit(run, attempt, input.limits, input.now);
       return cloneAttempt(attempt);

@@ -618,7 +618,8 @@ export interface WorkflowStore {
    *
    * A start is an admitted attempt. An attempt parked on a `pending` wait is not one, even if it
    * is cancelled there. A waiting or running run takes the attempt's status. A paused or ended
-   * run keeps its own, and its attempt is recorded `cancelled`, so it holds no place.
+   * run keeps its own and returns a `cancelled` attempt without incrementing `loopCounts` or
+   * mutating history, so it holds no place.
    */
   beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord>;
   setAttemptLeases(attemptId: string, leases: readonly ActiveAuthLease[]): Promise<void>;
