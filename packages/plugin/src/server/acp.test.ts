@@ -2703,8 +2703,11 @@ lines.on("line", (line) => {
     await connection.close();
   });
 
-  it("escalates shutdown when an ACP process ignores SIGTERM", async () => {
-    const executable = await fakeAcp(`const readline = require("node:readline");
+  // Windows has no graceful signal: close() ends the process tree at once.
+  it.skipIf(process.platform === "win32")(
+    "escalates shutdown when an ACP process ignores SIGTERM",
+    async () => {
+      const executable = await fakeAcp(`const readline = require("node:readline");
 process.on("SIGTERM", () => {});
 const lines = readline.createInterface({ input: process.stdin });
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
@@ -2713,15 +2716,16 @@ lines.on("line", (line) => {
   if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
   else if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes: null, configOptions: [] } });
 });`);
-    const { connection, events } = await connect(executable, ["prompt.message"]);
-    await connection.send(openInput());
-    await waitForEvent(events, (event) => event.type === "session.ready");
+      const { connection, events } = await connect(executable, ["prompt.message"]);
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
 
-    const startedAt = Date.now();
-    await connection.close();
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(900);
-    expect(Date.now() - startedAt).toBeLessThan(2_500);
-  });
+      const startedAt = Date.now();
+      await connection.close();
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(900);
+      expect(Date.now() - startedAt).toBeLessThan(2_500);
+    },
+  );
 });
 
 async function hangingCatalogAgent(): Promise<{ executable: string; catalogCwd: string }> {
