@@ -10901,9 +10901,16 @@ async function startIdleAgentForRuntimeExit(label: string) {
   await manager.flush();
   attentionReasons.length = 0;
   const dispatchedStreamTypes: string[] = [];
+  const dispatchedStateEvents: Array<{ lifecycle: string; lastSettledTurnId: string | null }> = [];
   manager.subscribe(
     (event) => {
       if (event.type === "agent_stream") dispatchedStreamTypes.push(event.event.type);
+      if (event.type === "agent_state") {
+        dispatchedStateEvents.push({
+          lifecycle: event.agent.lifecycle,
+          lastSettledTurnId: event.agent.lastSettledTurnId ?? null,
+        });
+      }
     },
     { agentId: agent.id, replayState: false },
   );
@@ -10913,7 +10920,7 @@ async function startIdleAgentForRuntimeExit(label: string) {
     rmSync(workdir, { recursive: true, force: true });
   });
   const runtimeExited = async () => {
-    // Claude reports an idle runtime death as a turn failure with no turn of its own.
+    // Providers like Claude and OMP report an idle runtime death as a turn failure with no turn of its own.
     session!.pushEvent({
       type: "turn_failed",
       provider: "codex",
@@ -10922,15 +10929,17 @@ async function startIdleAgentForRuntimeExit(label: string) {
     await manager.flush();
   };
   const systemErrors = async () =>
-    (await manager.getTimeline(agent.id)).filter(
+    (await readAllAgentTimelineItems(manager, agent.id)).filter(
       (item) => item.type === "assistant_message" && item.text.includes("[System Error]"),
     );
   return {
     manager,
     storage,
+    session: session!,
     agentId: agent.id,
     attentionReasons,
     dispatchedStreamTypes,
+    dispatchedStateEvents,
     runtimeExited,
     systemErrors,
   };
@@ -10941,6 +10950,10 @@ test("an idle runtime that exits during daemon shutdown does not fail the agent"
   const warnSpy = vi.spyOn(logger, "warn");
   onTestFinished(() => warnSpy.mockRestore());
 
+  const before = idle.manager.getAgent(idle.agentId);
+  const updatedAtBefore = before?.updatedAt.getTime();
+  const settledTurnIdBefore = before?.lastSettledTurnId ?? null;
+
   idle.manager.beginShutdown();
   await idle.runtimeExited();
 
@@ -10950,8 +10963,11 @@ test("an idle runtime that exits during daemon shutdown does not fail the agent"
   expect(agent?.lifecycle).toBe("idle");
   expect(agent?.lastError).toBeUndefined();
   expect(agent?.attention).toEqual({ requiresAttention: false });
+  expect(agent?.updatedAt.getTime()).toBe(updatedAtBefore);
+  expect(agent?.lastSettledTurnId ?? null).toBe(settledTurnIdBefore);
   expect(await idle.systemErrors()).toEqual([]);
   expect(idle.dispatchedStreamTypes).not.toContain("turn_failed");
+  expect(idle.dispatchedStateEvents).toEqual([]);
   expect(idle.attentionReasons).toEqual([]);
   const persisted = await idle.storage.get(idle.agentId);
   expect(persisted).toMatchObject({
@@ -10985,24 +11001,29 @@ test("an idle runtime that exits outside daemon shutdown still fails the agent",
 test("a foreground turn that fails during daemon shutdown still fails the agent", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-shutdown-foreground-failure-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const turnStarted = deferred<void>();
+  let session: FailingTurnSession | null = null;
   class FailingTurnSession extends TestAgentSession {
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "shutdown-foreground-turn";
-      setTimeout(() => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
-        this.pushEvent({
-          type: "turn_failed",
-          provider: this.provider,
-          turnId,
-          error: "Claude stopped mid-turn.",
-        });
-      }, 0);
+      turnStarted.resolve();
       return { turnId };
+    }
+
+    failTurn(turnId: string): void {
+      this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+      this.pushEvent({
+        type: "turn_failed",
+        provider: this.provider,
+        turnId,
+        error: "Claude stopped mid-turn.",
+      });
     }
   }
   class FailingTurnClient extends TestAgentClient {
     override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      return new FailingTurnSession(config);
+      session = new FailingTurnSession(config);
+      return session;
     }
   }
   const manager = new AgentManager({
@@ -11020,16 +11041,18 @@ test("a foreground turn that fails during daemon shutdown still fails the agent"
   });
 
   manager.beginShutdown();
-  await expect(manager.runAgent(agent.id, "keep working")).rejects.toThrow(
-    "Claude stopped mid-turn.",
-  );
+  const runPromise = manager.runAgent(agent.id, "keep working");
+  const expectedRejection = expect(runPromise).rejects.toThrow("Claude stopped mid-turn.");
+  await turnStarted.promise;
+  session!.failTurn("shutdown-foreground-turn");
+  await expectedRejection;
   await manager.flush();
 
   const failed = manager.getAgent(agent.id);
   expect(failed?.lifecycle).toBe("error");
   expect(failed?.lastError).toBe("Claude stopped mid-turn.");
   expect(failed?.attention).toMatchObject({ requiresAttention: true, attentionReason: "error" });
-  expect(await manager.getTimeline(agent.id)).toContainEqual(
+  expect(await readAllAgentTimelineItems(manager, agent.id)).toContainEqual(
     expect.objectContaining({
       type: "assistant_message",
       text: expect.stringContaining("Claude stopped mid-turn."),
@@ -11079,12 +11102,45 @@ test("a pending foreground turn that fails before returning a turnId during daem
   expect(failed?.lifecycle).toBe("error");
   expect(failed?.lastError).toBe("Codex stopped before returning a turnId.");
   expect(failed?.attention).toMatchObject({ requiresAttention: true, attentionReason: "error" });
-  expect(await manager.getTimeline(agent.id)).toContainEqual(
+  expect(await readAllAgentTimelineItems(manager, agent.id)).toContainEqual(
     expect.objectContaining({
       type: "assistant_message",
       text: expect.stringContaining("Codex stopped before returning a turnId."),
     }),
   );
+});
+
+test("an autonomous turn that fails during daemon shutdown still fails the agent", async () => {
+  const idle = await startIdleAgentForRuntimeExit("shutdown-autonomous-failure");
+
+  idle.session.pushEvent({
+    type: "turn_started",
+    provider: "codex",
+    turnId: "autonomous-turn-1",
+  });
+  await idle.manager.flush();
+  expect(idle.manager.getAgent(idle.agentId)?.lifecycle).toBe("running");
+
+  idle.manager.beginShutdown();
+  idle.session.pushEvent({
+    type: "turn_failed",
+    provider: "codex",
+    turnId: "autonomous-turn-1",
+    error: "Claude stopped during an autonomous turn.",
+  });
+  await idle.manager.flush();
+
+  const failed = idle.manager.getAgent(idle.agentId);
+  expect(failed?.lifecycle).toBe("error");
+  expect(failed?.lastError).toBe("Claude stopped during an autonomous turn.");
+  expect(failed?.attention).toMatchObject({ requiresAttention: true, attentionReason: "error" });
+  expect(await idle.systemErrors()).toHaveLength(1);
+  expect(idle.dispatchedStreamTypes).toContain("turn_failed");
+  expect(await idle.storage.get(idle.agentId)).toMatchObject({
+    lastStatus: "error",
+    requiresAttention: true,
+    attentionReason: "error",
+  });
 });
 
 test("cancelAgentRun waits for an acknowledged autonomous interrupt to settle", async () => {

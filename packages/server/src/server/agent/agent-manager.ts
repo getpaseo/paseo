@@ -2169,6 +2169,7 @@ export class AgentManager {
   }
 
   prepareForShutdown(): void {
+    this.shuttingDown = true;
     this.acceptingAgentRegistrations = false;
   }
 
@@ -9403,6 +9404,19 @@ export class AgentManager {
       return false;
     }
 
+    if (
+      event.type === "turn_failed" &&
+      this.shouldIgnoreIdleTurnFailureDuringShutdown(agent, options)
+    ) {
+      // Shutdown stops every provider runtime anyway. A runtime that dies first, for example
+      // from a stop signal sent to the whole process group, did not fail the agent's work.
+      this.logger.info(
+        { agentId: agent.id, provider: agent.provider, turnId: eventTurnId, error: event.error },
+        "Provider runtime exited during daemon shutdown; not marking the agent failed",
+      );
+      return false;
+    }
+
     if (!options?.fromHistory) {
       if (streamEventRecordsActivity({ event, lifecycle: agent.lifecycle })) {
         this.touchUpdatedAt(agent);
@@ -9457,6 +9471,21 @@ export class AgentManager {
     this.traceHandleStreamEventEnd(agent, event, eventTurnId, flags);
 
     return flags.shouldNotifyWaiters;
+  }
+
+  private shouldIgnoreIdleTurnFailureDuringShutdown(
+    agent: ActiveManagedAgent,
+    options: HandleStreamEventOptions | undefined,
+  ): boolean {
+    return (
+      this.shuttingDown &&
+      !options?.fromHistory &&
+      agent.lifecycle !== "running" &&
+      !agent.activeForegroundTurnId &&
+      !agent.activeTurnId &&
+      !this.runs.hasRun(agent.id) &&
+      !agent.pendingTurnClaim
+    );
   }
 
   private finishStreamEvent(
@@ -9740,7 +9769,6 @@ export class AgentManager {
           isForegroundEvent,
           terminalDisposition,
           options,
-          flags,
         });
       case "turn_canceled":
         this.onStreamTurnCanceled({
@@ -9852,27 +9880,8 @@ export class AgentManager {
     isForegroundEvent: boolean;
     terminalDisposition: ActiveTurnTerminalDisposition;
     options: { fromHistory?: boolean } | undefined;
-    flags: StreamEventFlags;
   }): Promise<void> {
-    const { agent, event, eventTurnId, isForegroundEvent, terminalDisposition, options, flags } =
-      params;
-    if (terminalDisposition === "stale") return;
-    if (
-      this.shuttingDown &&
-      !options?.fromHistory &&
-      !isForegroundEvent &&
-      !agent.activeForegroundTurnId &&
-      !this.runs.getPendingRun(agent.id)
-    ) {
-      // Shutdown stops every provider runtime anyway. A runtime that dies first, for example
-      // from a stop signal sent to the whole process group, did not fail the agent's work.
-      flags.shouldDispatchEvent = false;
-      this.logger.info(
-        { agentId: agent.id, provider: agent.provider, turnId: eventTurnId, error: event.error },
-        "Provider runtime exited during daemon shutdown; not marking the agent failed",
-      );
-      return;
-    }
+    const { agent, event, eventTurnId, isForegroundEvent, terminalDisposition, options } = params;
     this.logger.warn(
       {
         agentId: agent.id,
@@ -9888,6 +9897,7 @@ export class AgentManager {
       },
       "handleStreamEvent: turn_failed",
     );
+    if (terminalDisposition === "stale") return;
     if (!isForegroundEvent && !agent.activeForegroundTurnId) {
       agent.lifecycle = "error";
     }

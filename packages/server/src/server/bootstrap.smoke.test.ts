@@ -2276,6 +2276,7 @@ test("an idle Claude runtime killed by the same stop signal does not fail its ag
       { workspaceId: undefined },
     );
     await agentManager.runAgent(agent.id, "finish a task");
+    await agentManager.flush();
     spawnClaude!({
       command: "node",
       args: ["claude.js"],
@@ -2286,6 +2287,7 @@ test("an idle Claude runtime killed by the same stop signal does not fail its ag
     expect(agentManager.getAgent(agent.id)?.lifecycle).toBe("idle");
     await agentManager.clearAgentAttention(agent.id);
     await agentManager.flush();
+    expect(agentManager.getAgent(agent.id)?.attention).toEqual({ requiresAttention: false });
 
     const stopping = handle.daemon.stop();
     child.emit("exit", null, "SIGTERM");
@@ -2302,6 +2304,6 @@ test("an idle Claude runtime killed by the same stop signal does not fail its ag
     if (!stopped) await handle.daemon.stop().catch(() => undefined);
     spawnSpy.mockRestore();
     await rm(path.dirname(handle.paseoHome), { recursive: true, force: true });
-    await rm(handle.staticDir, { recursive: true, force: true });
+    await rm(handle.workDir, { recursive: true, force: true });
   }
 }, 30_000);
