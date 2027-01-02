@@ -181,11 +181,11 @@ interface ParentLink {
  * without a parent Task creates replay-only rows with no identity or lifecycle source. Filtering
  * here keeps live and replay on the same declaration boundary.
  */
-function resolveParentLink(
+function resolveParentLinkWithTrimmedMeta(
   subagent: ClaudeReplaySubagentInput,
+  metaToolUseId: string | undefined,
   parent: ClaudeReplayParentFacts,
 ): ParentLink | null {
-  const metaToolUseId = subagent.meta?.toolUseId?.trim();
   const toolCallId =
     metaToolUseId && parent.toolCalls.has(metaToolUseId)
       ? metaToolUseId
@@ -249,13 +249,12 @@ function observeSubtitle(
 async function observeSubagent(
   subagent: ClaudeReplaySubagentInput,
   parent: ClaudeReplayParentFacts,
+  link: ParentLink,
   convertEntry: (entry: ClaudeReplayEntry) => AgentTimelineItem[] | Promise<AgentTimelineItem[]>,
   toolOwners: Map<string, string>,
   restored: ClaudeRestoredSubagent[],
   parentSubagentId?: string,
 ): Promise<SubagentObservation[]> {
-  const link = resolveParentLink(subagent, parent);
-  if (!link) return [];
   const toolCall = parent.toolCalls.get(link.toolCallId);
   const timeline: SubagentObservation[] = [];
   const runtime: { model?: string; effort?: string } = {};
@@ -390,6 +389,73 @@ function recordReplayToolOwners(
   }
 }
 
+interface IndexedResolvedParent {
+  ownerId: string;
+  parent: ClaudeReplayParentFacts;
+  order: number;
+}
+
+function pushMaxHeap(heap: number[], value: number): void {
+  heap.push(value);
+  let index = heap.length - 1;
+  while (index > 0) {
+    const parentIndex = (index - 1) >> 1;
+    const parentValue = heap[parentIndex]!;
+    if (parentValue >= value) break;
+    heap[index] = parentValue;
+    index = parentIndex;
+  }
+  heap[index] = value;
+}
+
+function popMaxHeap(heap: number[]): number {
+  const top = heap[0]!;
+  const last = heap.pop()!;
+  if (heap.length > 0) {
+    let index = 0;
+    const length = heap.length;
+    while (true) {
+      const left = (index << 1) + 1;
+      if (left >= length) break;
+      const right = left + 1;
+      let largest = left;
+      if (right < length && heap[right]! > heap[left]!) largest = right;
+      const largestValue = heap[largest]!;
+      if (last >= largestValue) break;
+      heap[index] = largestValue;
+      index = largest;
+    }
+    heap[index] = last;
+  }
+  return top;
+}
+
+function resolveIndexedParent(
+  subagent: ClaudeReplaySubagentInput,
+  metaToolUseId: string | undefined,
+  resolvedByToolCallId: ReadonlyMap<string, IndexedResolvedParent>,
+  resolvedByAgentId: ReadonlyMap<string, IndexedResolvedParent>,
+): {
+  ownerId: string;
+  parent: ClaudeReplayParentFacts;
+  link: ParentLink;
+} | null {
+  const byToolCall = metaToolUseId ? resolvedByToolCallId.get(metaToolUseId) : undefined;
+  const byAgentId = resolvedByAgentId.get(subagent.agentId);
+
+  let winner: IndexedResolvedParent | undefined;
+  if (byToolCall && byAgentId) {
+    winner = byToolCall.order <= byAgentId.order ? byToolCall : byAgentId;
+  } else {
+    winner = byToolCall ?? byAgentId;
+  }
+  if (!winner) return null;
+
+  const link = resolveParentLinkWithTrimmedMeta(subagent, metaToolUseId, winner.parent);
+  if (!link) return null;
+  return { ownerId: winner.ownerId, parent: winner.parent, link };
+}
+
 export async function observeReplaySubagents(input: {
   subagents: readonly ClaudeReplaySubagentInput[];
   parent: ClaudeReplayParentFacts;
@@ -402,28 +468,187 @@ export async function observeReplaySubagents(input: {
   const observations: SubagentObservation[] = [];
   const toolOwners = new Map<string, string>();
   const restored: ClaudeRestoredSubagent[] = [];
-  const unresolved = [...input.subagents].sort(
+  if (input.subagents.length === 0) return { observations, toolOwners, restored };
+
+  const sorted = [...input.subagents].sort(
     (left, right) => (left.meta?.spawnDepth ?? 1) - (right.meta?.spawnDepth ?? 1),
   );
-  const resolvedParents = new Map<string, ClaudeReplayParentFacts>();
+  const count = sorted.length;
+  const metaToolUseIds: (string | undefined)[] = Array.from({ length: count });
+  const rootLinks: (ParentLink | null)[] = Array.from({ length: count });
+  const queued = new Uint8Array(count);
+
+  const waitingByToolCallId = new Map<string, number[]>();
+  const waitingByAgentId = new Map<string, number[]>();
+  let currentPassHeap: number[] = [];
+  let nextPassHeap: number[] = [];
+  let pendingNonRoot = 0;
+
+  const registerWaiting = (pos: number): void => {
+    const metaToolUseId = metaToolUseIds[pos];
+    if (metaToolUseId) {
+      let bucket = waitingByToolCallId.get(metaToolUseId);
+      if (!bucket) {
+        bucket = [];
+        waitingByToolCallId.set(metaToolUseId, bucket);
+      }
+      bucket.push(pos);
+    }
+    const agentId = sorted[pos]!.agentId;
+    let agentBucket = waitingByAgentId.get(agentId);
+    if (!agentBucket) {
+      agentBucket = [];
+      waitingByAgentId.set(agentId, agentBucket);
+    }
+    agentBucket.push(pos);
+  };
+
+  // Seed pass 1 from the root transcript. Scanning backwards pushes root-matched positions
+  // in descending order so currentPassHeap is already heap-ordered with zero swaps.
+  for (let pos = count - 1; pos >= 0; pos--) {
+    const subagent = sorted[pos]!;
+    const trimmed = subagent.meta?.toolUseId?.trim();
+    const metaToolUseId = trimmed || undefined;
+    metaToolUseIds[pos] = metaToolUseId;
+
+    const rootLink = resolveParentLinkWithTrimmedMeta(subagent, metaToolUseId, input.parent);
+    rootLinks[pos] = rootLink;
+    if (rootLink) {
+      queued[pos] = 1;
+      pushMaxHeap(currentPassHeap, pos);
+    } else {
+      pendingNonRoot++;
+      registerWaiting(pos);
+    }
+  }
+
+  if (currentPassHeap.length === 0) return { observations, toolOwners, restored };
+
+  const resolvedParents = new Map<string, IndexedResolvedParent>();
+  const resolvedByToolCallId = new Map<string, IndexedResolvedParent>();
+  const resolvedByAgentId = new Map<string, IndexedResolvedParent>();
+  let nextParentOrder = 0;
+
+  const indexParentFacts = (entry: IndexedResolvedParent): void => {
+    const { parent } = entry;
+    for (const toolCallId of parent.toolCalls.keys()) {
+      if (!resolvedByToolCallId.has(toolCallId)) {
+        resolvedByToolCallId.set(toolCallId, entry);
+      }
+    }
+    for (const [agentId, link] of parent.linksByAgentId) {
+      if (
+        link.toolCallId &&
+        parent.toolCalls.has(link.toolCallId) &&
+        !resolvedByAgentId.has(agentId)
+      ) {
+        resolvedByAgentId.set(agentId, entry);
+      }
+    }
+  };
+
+  const rebuildParentIndex = (): void => {
+    resolvedByToolCallId.clear();
+    resolvedByAgentId.clear();
+    for (const entry of resolvedParents.values()) {
+      indexParentFacts(entry);
+    }
+  };
+
+  const enqueueUnlocked = (positions: number[] | undefined, currentPos: number): void => {
+    if (!positions) return;
+    for (let i = 0; i < positions.length; i++) {
+      const childPos = positions[i]!;
+      if (queued[childPos] === 1) continue;
+      queued[childPos] = 1;
+      if (childPos < currentPos) {
+        pushMaxHeap(currentPassHeap, childPos);
+      } else {
+        pushMaxHeap(nextPassHeap, childPos);
+      }
+    }
+  };
+
+  const registerResolvedParent = (
+    ownerId: string,
+    parentFacts: ClaudeReplayParentFacts,
+    currentPos: number,
+  ): void => {
+    if (pendingNonRoot === 0) return;
+
+    const existing = resolvedParents.get(ownerId);
+    if (existing) {
+      if (existing.parent !== parentFacts) {
+        existing.parent = parentFacts;
+        rebuildParentIndex();
+      }
+    } else {
+      const entry: IndexedResolvedParent = {
+        ownerId,
+        parent: parentFacts,
+        order: nextParentOrder++,
+      };
+      resolvedParents.set(ownerId, entry);
+      indexParentFacts(entry);
+    }
+
+    for (const toolCallId of parentFacts.toolCalls.keys()) {
+      const waiting = waitingByToolCallId.get(toolCallId);
+      if (waiting) {
+        waitingByToolCallId.delete(toolCallId);
+        enqueueUnlocked(waiting, currentPos);
+      }
+    }
+    for (const [agentId, link] of parentFacts.linksByAgentId) {
+      if (!link.toolCallId || !parentFacts.toolCalls.has(link.toolCallId)) continue;
+      const waiting = waitingByAgentId.get(agentId);
+      if (waiting) {
+        waitingByAgentId.delete(agentId);
+        enqueueUnlocked(waiting, currentPos);
+      }
+    }
+  };
 
   // Claude stores every descendant beside the root transcript. Resolve one generation at a
   // time: a child is admitted only when its tool id is declared by a transcript whose own parent
-  // has already been proven. This preserves the old boundary against unrelated ambient sidecars.
-  let madeProgress = true;
-  while (unresolved.length > 0 && madeProgress) {
-    madeProgress = false;
-    for (let index = unresolved.length - 1; index >= 0; index--) {
-      const subagent = unresolved[index];
-      if (!subagent) continue;
-      const resolved = resolveReplayOwner(subagent, input.parent, resolvedParents);
-      if (!resolved) continue;
-      const { ownerId, parent, link } = resolved;
+  // has already been proven. This preserves the old boundary against unrelated ambient sidecars
+  // while matching the exact descending-index pass order via a two-pass max-heap worklist.
+  while (currentPassHeap.length > 0) {
+    while (currentPassHeap.length > 0) {
+      const pos = popMaxHeap(currentPassHeap);
+      const subagent = sorted[pos]!;
+      const rootLink = rootLinks[pos];
+
+      let ownerId: string | undefined;
+      let parent: ClaudeReplayParentFacts;
+      let link: ParentLink;
+
+      if (rootLink) {
+        parent = input.parent;
+        link = rootLink;
+      } else {
+        const resolved = resolveIndexedParent(
+          subagent,
+          metaToolUseIds[pos],
+          resolvedByToolCallId,
+          resolvedByAgentId,
+        );
+        if (!resolved) {
+          queued[pos] = 0;
+          registerWaiting(pos);
+          continue;
+        }
+        ownerId = resolved.ownerId;
+        parent = resolved.parent;
+        link = resolved.link;
+        pendingNonRoot--;
+      }
 
       // Only proven descendants may own notifications; ambient sidecars cannot claim them.
       for (const observation of await observeSubagent(
         subagent,
         parent,
+        link,
         input.convertEntry,
         toolOwners,
         restored,
@@ -431,29 +656,17 @@ export async function observeReplaySubagents(input: {
       )) {
         observations.push(observation);
       }
-      if (subagent.parentFacts) resolvedParents.set(link.id, subagent.parentFacts);
-      unresolved.splice(index, 1);
-      madeProgress = true;
+      if (subagent.parentFacts) {
+        registerResolvedParent(link.id, subagent.parentFacts, pos);
+      }
+    }
+
+    if (nextPassHeap.length > 0) {
+      const swap = currentPassHeap;
+      currentPassHeap = nextPassHeap;
+      nextPassHeap = swap;
     }
   }
+
   return { observations, toolOwners, restored };
-}
-
-function resolveReplayOwner(
-  subagent: ClaudeReplaySubagentInput,
-  rootParent: ClaudeReplayParentFacts,
-  resolvedParents: ReadonlyMap<string, ClaudeReplayParentFacts>,
-): {
-  ownerId?: string;
-  parent: ClaudeReplayParentFacts;
-  link: NonNullable<ReturnType<typeof resolveParentLink>>;
-} | null {
-  const rootLink = resolveParentLink(subagent, rootParent);
-  if (rootLink) return { parent: rootParent, link: rootLink };
-
-  for (const [ownerId, parent] of resolvedParents) {
-    const link = resolveParentLink(subagent, parent);
-    if (link) return { ownerId, parent, link };
-  }
-  return null;
 }
