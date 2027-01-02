@@ -1,16 +1,18 @@
 import {
-  PASEO_TOOL_CATALOG,
+  getPaseoToolActionLabel,
+  PASEO_TOOL_NAMES,
   type PaseoToolName,
-} from "@getpaseo/protocol/paseo-tool-presentation/catalog";
+} from "@getpaseo/protocol/paseo-tool-presentation/index";
 import type { TFunction } from "i18next";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { OverviewSummary } from "./model";
 
 const COMPLETED_LABEL_TO_TOOL_NAME = new Map<string, PaseoToolName>(
-  (Object.entries(PASEO_TOOL_CATALOG) as Array<[PaseoToolName, { completedLabel: string }]>).map(
-    ([toolName, entry]) => [entry.completedLabel, toolName],
-  ),
+  PASEO_TOOL_NAMES.flatMap((toolName) => {
+    const label = getPaseoToolActionLabel(`paseo.${toolName}`);
+    return label ? [[label, toolName]] : [];
+  }),
 );
 
 function joinSummaryParts(parts: string[], conjunction: string): string {

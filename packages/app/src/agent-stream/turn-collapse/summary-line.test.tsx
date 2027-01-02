@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import { ar } from "@/i18n/resources/ar";
 import { en } from "@/i18n/resources/en";
+import { paseoToolActions } from "@/i18n/resources/paseo-tool-actions";
 import type { OverviewSummary } from "@/tool-calls/detail-level/overview/model";
 import type { TurnSummaryItem } from "@/types/stream";
 import { TurnSummaryLine } from "./summary-line";
@@ -91,5 +92,24 @@ describe("TurnSummaryLine", () => {
     const row = getByTestId("turn-summary");
     expect(row.textContent).not.toContain("+");
     expect(getByTestId("turn-summary-partial").textContent).toBe(ar.turnSummary.partial);
+  });
+
+  it("localizes Paseo tool action labels in non-English locales", async () => {
+    await i18n.changeLanguage("zh-CN");
+    const { getByTestId } = render(
+      <TurnSummaryLine
+        item={summaryItem({
+          readFileCount: 1,
+          paseoActions: { "Checked agent": 1, "Read agent activity": 2 },
+        })}
+        onExpandedChange={noop}
+      />,
+    );
+
+    const text = getByTestId("turn-summary").textContent ?? "";
+    expect(text).not.toContain("checked agent");
+    expect(text).not.toContain("read agent activity");
+    expect(text).toContain(paseoToolActions["zh-CN"].get_agent_status);
+    expect(text).toContain(`${paseoToolActions["zh-CN"].get_agent_activity} ×2`);
   });
 });

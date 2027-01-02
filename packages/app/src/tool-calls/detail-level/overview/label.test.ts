@@ -1,4 +1,7 @@
-import { PASEO_TOOL_CATALOG } from "@getpaseo/protocol/paseo-tool-presentation/catalog";
+import {
+  getPaseoToolActionLabel,
+  PASEO_TOOL_NAMES,
+} from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
 import type { SupportedLocale } from "@/i18n/locales";
@@ -53,18 +56,15 @@ async function createTranslator(locale: SupportedLocale) {
 }
 
 describe("formatOverviewSummaryLabel", () => {
-  it("keeps every PASEO_TOOL_CATALOG completedLabel unique and matched to English resource strings", () => {
-    const entries = Object.entries(PASEO_TOOL_CATALOG);
+  it("keeps every Paseo tool completed label unique and matched to English resource strings", () => {
     const seen = new Set<string>();
-    for (const [toolName, entry] of entries) {
-      expect(
-        seen.has(entry.completedLabel),
-        `duplicate completedLabel: ${entry.completedLabel}`,
-      ).toBe(false);
-      seen.add(entry.completedLabel);
-      expect(paseoToolActions.en[toolName as keyof typeof PASEO_TOOL_CATALOG]).toBe(
-        entry.completedLabel.toLocaleLowerCase(),
-      );
+    for (const toolName of PASEO_TOOL_NAMES) {
+      const completedLabel = getPaseoToolActionLabel(`paseo.${toolName}`);
+      expect(completedLabel, `missing action label for ${toolName}`).toBeTruthy();
+      if (!completedLabel) continue;
+      expect(seen.has(completedLabel), `duplicate completedLabel: ${completedLabel}`).toBe(false);
+      seen.add(completedLabel);
+      expect(paseoToolActions.en[toolName]).toBe(completedLabel.toLowerCase());
     }
   });
 
