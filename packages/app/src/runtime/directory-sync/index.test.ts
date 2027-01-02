@@ -1084,6 +1084,197 @@ describe("DirectorySync session readiness", () => {
     });
   }
 
+  it("keeps agent and project cursors and pending permissions while reconciling an unsettled cached workspace", async () => {
+    const serverId = "cached-unsettled-preserves-other-cursors";
+    serverIds.add(serverId);
+    const client = new FakeDirectoryClient();
+    const cursor = { generation: "g", afterSeq: 7 };
+    const permissionRequest = {
+      id: "permission-1",
+      provider: "codex" as const,
+      name: "plan",
+      kind: "plan" as const,
+      title: "Plan approval",
+      input: { plan: "Inspect the repository" },
+    };
+    const cachedAgent = {
+      ...createAgent(serverId, "agent-waiting"),
+      status: "running" as const,
+      pendingPermissions: [permissionRequest],
+    };
+    const cachedWorkspace = normalizeWorkspaceDescriptor({
+      id: "cached-workspace",
+      projectId: "cached-project",
+      projectDisplayName: "Cached project",
+      projectRootPath: "/repo/cached",
+      workspaceDirectory: "/repo/cached",
+      projectKind: "git",
+      workspaceKind: "local_checkout",
+      name: "cached",
+      status: "running",
+      statusEnteredAt: null,
+      activityAt: null,
+      archivingAt: null,
+      diffStat: null,
+      scripts: [],
+    });
+    const cachedProject = normalizeProjectDescriptor({
+      projectId: "cached-project",
+      projectDisplayName: "Cached project",
+      projectRootPath: "/repo/cached",
+      projectKind: "git",
+    });
+    const releaseAgents = client.holdAgentFetch();
+    const releaseProjects = client.holdProjectFetch();
+    const releaseWorkspaces = client.holdWorkspaceFetch();
+    const directory = new DirectorySync(serverId, NOOP_DIRECTORY_CALLBACKS, {
+      readAgent: async () => undefined,
+      readWorkspace: async () => undefined,
+      readDirectory: async () => ({
+        agents: new Map([[cachedAgent.id, cachedAgent]]),
+        workspaces: new Map([[cachedWorkspace.id, cachedWorkspace]]),
+        projects: new Map([[cachedProject.projectId, cachedProject]]),
+        checkpoint: { agents: cursor, projects: cursor, workspaces: cursor },
+      }),
+      commitDirectoryMutations: () => undefined,
+    });
+    directory.connectionChanged(onlineConnection(client));
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: "test",
+      features: { workspaceMultiplicity: true, directorySync: true, projectList: true },
+    });
+
+    try {
+      const refresh = directory.refreshAll();
+      await expect
+        .poll(() => [
+          client.fetchAgentsCalls,
+          client.listProjectsCalls,
+          client.fetchWorkspacesCalls,
+        ])
+        .toEqual([1, 1, 1]);
+
+      expect(client.lastAgentOptions).toMatchObject({ sync: cursor });
+      expect(client.lastProjectOptions).toMatchObject({ sync: cursor });
+      expect(client.lastWorkspaceOptions).toMatchObject({ sync: {} });
+      expect(client.lastWorkspaceOptions).not.toHaveProperty("sync.generation");
+
+      const duringReload = useSessionStore.getState().sessions[serverId];
+      expect(duringReload?.workspaces.get(cachedWorkspace.id)?.status).toBe("running");
+      expect(duringReload?.agents.get(cachedAgent.id)?.pendingPermissions).toEqual([
+        permissionRequest,
+      ]);
+
+      releaseAgents({
+        requestId: "agents",
+        entries: [],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        sync: { generation: "g", headSeq: 7, mode: "changes", removals: [] },
+      });
+      releaseProjects({
+        requestId: "projects",
+        projects: [],
+        sync: { generation: "g", headSeq: 7, mode: "changes", removals: [] },
+      });
+      releaseWorkspaces({
+        requestId: "workspaces",
+        entries: [createWorkspaceEntry(cachedWorkspace.id)],
+        emptyProjects: [],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        sync: { generation: "g", headSeq: 7, mode: "snapshot", removals: [] },
+      });
+      await refresh;
+
+      const afterReload = useSessionStore.getState().sessions[serverId];
+      expect(afterReload?.workspaces.get(cachedWorkspace.id)?.status).toBe("done");
+      expect(afterReload?.projects.has(cachedProject.projectId)).toBe(true);
+      expect(afterReload?.agents.get(cachedAgent.id)?.pendingPermissions).toEqual([
+        permissionRequest,
+      ]);
+      expect([...(afterReload?.pendingPermissions.values() ?? [])].map((p) => p.request)).toEqual([
+        permissionRequest,
+      ]);
+    } finally {
+      directory.dispose();
+    }
+  });
+
+  it("keeps a genuinely running workspace marked running during and after snapshot reconciliation", async () => {
+    const serverId = "cached-workspace-still-running";
+    serverIds.add(serverId);
+    const client = new FakeDirectoryClient();
+    const cachedWorkspace = normalizeWorkspaceDescriptor({
+      id: "active-workspace",
+      projectId: "cached-project",
+      projectDisplayName: "Cached project",
+      projectRootPath: "/repo/cached",
+      workspaceDirectory: "/repo/cached",
+      projectKind: "git",
+      workspaceKind: "local_checkout",
+      name: "active",
+      status: "running",
+      statusEnteredAt: null,
+      activityAt: null,
+      archivingAt: null,
+      diffStat: null,
+      scripts: [],
+    });
+    const cachedProject = normalizeProjectDescriptor({
+      projectId: "cached-project",
+      projectDisplayName: "Cached project",
+      projectRootPath: "/repo/cached",
+      projectKind: "git",
+    });
+    const releaseNetwork = client.holdWorkspaceFetch();
+    const directory = new DirectorySync(serverId, NOOP_DIRECTORY_CALLBACKS, {
+      readAgent: async () => undefined,
+      readWorkspace: async () => undefined,
+      readDirectory: async () => ({
+        agents: new Map(),
+        workspaces: new Map([[cachedWorkspace.id, cachedWorkspace]]),
+        projects: new Map([[cachedProject.projectId, cachedProject]]),
+        checkpoint: { workspaces: { generation: "g", afterSeq: 7 } },
+      }),
+      commitDirectoryMutations: () => undefined,
+    });
+    directory.connectionChanged(onlineConnection(client));
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: "test",
+      features: { workspaceMultiplicity: true, directorySync: true },
+    });
+
+    try {
+      const refresh = directory.refreshWorkspaces();
+      await expect.poll(() => client.fetchWorkspacesCalls).toBe(1);
+      expect(
+        useSessionStore.getState().sessions[serverId]?.workspaces.get("active-workspace")?.status,
+      ).toBe("running");
+
+      releaseNetwork({
+        requestId: "workspaces",
+        entries: [{ ...createWorkspaceEntry("active-workspace"), status: "running" }],
+        emptyProjects: [],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        sync: { generation: "g", headSeq: 7, mode: "snapshot", removals: [] },
+      });
+      await refresh;
+
+      expect(
+        useSessionStore.getState().sessions[serverId]?.workspaces.get("active-workspace")?.status,
+      ).toBe("running");
+    } finally {
+      directory.dispose();
+    }
+  });
+
   it("reconciles agent changes on top of the accepted cached baseline", async () => {
     const serverId = "cached-agent-changes";
     serverIds.add(serverId);

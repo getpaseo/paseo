@@ -62,6 +62,14 @@ async function cacheWithWorkspace(page: Page, workspaceId: string) {
   return { cache, host };
 }
 
+function hasWorkspaceCheckpointCursor(directorySync: unknown): boolean {
+  if (!directorySync || typeof directorySync !== "object") return false;
+  const cursors = Reflect.get(directorySync, "cursors");
+  return (
+    Boolean(cursors) && typeof cursors === "object" && Reflect.get(cursors, "workspaces") != null
+  );
+}
+
 /** Rewrites the persisted workspace row to claim it is still working, as the reported cache did. */
 async function markCachedWorkspaceRunning(
   page: Page,
@@ -71,7 +79,7 @@ async function markCachedWorkspaceRunning(
     .poll(
       async () => {
         const { host } = await cacheWithWorkspace(page, workspaceId);
-        return host?.directorySync !== undefined;
+        return hasWorkspaceCheckpointCursor(host?.directorySync);
       },
       { timeout: 15_000 },
     )
@@ -124,6 +132,9 @@ test("clears a cached running ring after reload once the daemon answers", async 
 
     await expect(row.getByTestId(RUNNING_RING)).toHaveCount(0);
     await expect(row.getByTestId(IDLE_DOT)).toBeVisible();
+    await expect
+      .poll(() => traffic.responses)
+      .toContainEqual(expect.objectContaining({ mode: "snapshot" }));
   } finally {
     await workspace.cleanup();
   }
