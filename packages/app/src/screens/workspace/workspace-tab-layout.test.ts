@@ -6,6 +6,7 @@ import {
   workspaceTabSwitcherPopoverLayout,
   selectWorkspaceChrome,
   computeWorkspaceTabLayout,
+  tabletTabWidths,
   shouldUseCompactWorkspaceHeader,
 } from "@/screens/workspace/workspace-tab-layout";
 
@@ -166,4 +167,10 @@ it("gives the tab switcher a readable popover width independent of its 16pt coun
     availableHeight: 600,
   }) as Array<{ minWidth?: number }>;
   expect(frame[0].minWidth).toBeGreaterThanOrEqual(320);
+});
+
+it("gives tablet focus space without crowding out other tabs", () => {
+  expect(tabletTabWidths(500, 4, metrics, false)).toEqual({ active: 156, inactive: 64 });
+  expect(tabletTabWidths(1200, 4, metrics, false)).toEqual({ active: 240, inactive: 160 });
+  expect(tabletTabWidths(355, 4, metrics, true)).toEqual({ active: 240, inactive: 160 });
 });
