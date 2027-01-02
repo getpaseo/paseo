@@ -1,3 +1,4 @@
+import { CONTRIBUTION_ID } from "@getpaseo/plugin";
 import type { PluginText } from "@getpaseo/plugin/client";
 import type {
   PluginButton as SDKPluginButton,
@@ -14,7 +15,7 @@ export interface ButtonValidation {
 }
 
 export function requireButtonId(value: string): string {
-  if (typeof value !== "string" || !/^[a-z][a-z0-9-]*$/.test(value))
+  if (typeof value !== "string" || !CONTRIBUTION_ID.test(value))
     throw new Error(`Invalid plugin button id: ${value}`);
   return value;
 }
