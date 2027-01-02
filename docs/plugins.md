@@ -25,6 +25,8 @@ Classify every SDK export as shared, server or client before you add it.
 
 When an author-facing import changes, update the public reference, migration guide, scaffold and examples. Keep the package export map and the host-provided module maps consistent.
 
+Older React Native 0.81.5 clients cannot evaluate classes in plugin bundles. Metro never processes those bundles, so keep class lowering in the daemon’s client compiler while these clients are supported.
+
 ## Lifecycle
 
 - Emit hooks from the module that owns the operation, never from a client subscription.
