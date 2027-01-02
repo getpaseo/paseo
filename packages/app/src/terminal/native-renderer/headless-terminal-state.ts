@@ -134,36 +134,73 @@ function activeBufferLines(terminal: HeadlessTerminalInstance) {
   return (terminal as unknown as HeadlessTerminalWithCore)._core?._bufferService?.buffer?.lines;
 }
 
+const MISSING_BLANK_CELL: NativeTerminalCell = Object.freeze({
+  char: " ",
+  width: 1,
+  fg: undefined,
+  bg: undefined,
+});
+
+const DEFAULT_BLANK_CELL: NativeTerminalCell = Object.freeze({
+  char: " ",
+  width: 1,
+  fg: undefined,
+  bg: undefined,
+  fgMode: undefined,
+  bgMode: undefined,
+  bold: false,
+  italic: false,
+  underline: false,
+  dim: false,
+  inverse: false,
+  strikethrough: false,
+});
+
 function blankCell(): NativeTerminalCell {
-  return { char: " ", width: 1, fg: undefined, bg: undefined };
+  return MISSING_BLANK_CELL;
 }
 
 function extractCell(
-  line: IBufferLine | undefined,
+  line: IBufferLine,
   col: number,
   reusableCell: IBufferCell,
 ): NativeTerminalCell {
-  if (!line) {
-    return blankCell();
-  }
-
   const cell = line.getCell(col, reusableCell);
   if (!cell) {
     return blankCell();
   }
 
-  const fgModeRaw = cell.getFgColorMode();
-  const bgModeRaw = cell.getBgColorMode();
-  const fgMode = fgModeRaw >> 24;
-  const bgMode = bgModeRaw >> 24;
-  const fg = fgMode !== 0 ? cell.getFgColor() : undefined;
-  const bg = bgMode !== 0 ? cell.getBgColor() : undefined;
+  const chars = cell.getChars();
+  const width = cell.getWidth();
+
+  if (cell.isAttributeDefault()) {
+    if (width === 1 && (chars === "" || chars === " ")) {
+      return DEFAULT_BLANK_CELL;
+    }
+    return {
+      char: chars || " ",
+      width,
+      fg: undefined,
+      bg: undefined,
+      fgMode: undefined,
+      bgMode: undefined,
+      bold: false,
+      italic: false,
+      underline: false,
+      dim: false,
+      inverse: false,
+      strikethrough: false,
+    };
+  }
+
+  const fgMode = cell.getFgColorMode() >> 24;
+  const bgMode = cell.getBgColorMode() >> 24;
 
   return {
-    char: cell.getChars() || " ",
-    width: cell.getWidth(),
-    fg,
-    bg,
+    char: chars || " ",
+    width,
+    fg: fgMode !== 0 ? cell.getFgColor() : undefined,
+    bg: bgMode !== 0 ? cell.getBgColor() : undefined,
     fgMode: fgMode !== 0 ? fgMode : undefined,
     bgMode: bgMode !== 0 ? bgMode : undefined,
     bold: cell.isBold() !== 0,
@@ -176,14 +213,17 @@ function extractCell(
 }
 
 function extractRow(
-  terminal: HeadlessTerminalInstance,
-  row: number,
+  line: IBufferLine | undefined,
+  cols: number,
   reusableCell: IBufferCell,
 ): TerminalCellRow {
-  const line = terminal.buffer.active.getLine(row);
-  const rowCells: NativeTerminalCell[] = [];
-  for (let col = 0; col < terminal.cols; col += 1) {
-    rowCells.push(extractCell(line, col, reusableCell));
+  const rowCells = Array<NativeTerminalCell>(cols);
+  if (!line) {
+    rowCells.fill(blankCell());
+    return rowCells;
+  }
+  for (let col = 0; col < cols; col += 1) {
+    rowCells[col] = extractCell(line, col, reusableCell);
   }
   return rowCells;
 }
@@ -194,19 +234,22 @@ function extractBufferWindow(
   input: TerminalBufferWindowInput,
 ): TerminalBufferWindow {
   const rowCount = Math.max(0, Math.floor(input.rowCount));
-  const bufferLength = terminal.buffer.active.length;
+  const buffer = terminal.buffer.active;
+  const bufferLength = buffer.length;
   const newestRow = oldestRow + bufferLength - 1;
   const startRow = Math.min(Math.max(oldestRow, Math.floor(input.startRow)), newestRow + 1);
   const endRow = Math.min(newestRow + 1, startRow + rowCount);
-  const reusableCell = terminal.buffer.active.getNullCell();
-  const rows: TerminalCellRow[] = [];
-  const wrappedRows: boolean[] = [];
+  const actualRowCount = Math.max(0, endRow - startRow);
+  const cols = terminal.cols;
+  const reusableCell = buffer.getNullCell();
+  const rows = Array<TerminalCellRow>(actualRowCount);
+  const wrappedRows = Array<boolean>(actualRowCount);
 
-  for (let row = startRow; row < endRow; row += 1) {
-    const bufferRow = row - oldestRow;
-    const line = terminal.buffer.active.getLine(bufferRow);
-    rows.push(extractRow(terminal, bufferRow, reusableCell));
-    wrappedRows.push(line?.isWrapped === true);
+  for (let i = 0; i < actualRowCount; i += 1) {
+    const bufferRow = startRow + i - oldestRow;
+    const line = buffer.getLine(bufferRow);
+    rows[i] = extractRow(line, cols, reusableCell);
+    wrappedRows[i] = line?.isWrapped === true;
   }
 
   return { startRow, rows, wrappedRows };

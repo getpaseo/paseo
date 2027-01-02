@@ -14,6 +14,7 @@ import {
 import {
   collectDescendants,
   createTerminalWorkerProcessInspector,
+  getProcessTableIndex,
   type ProcessTableEntry,
   type TerminalWorkerProcessInspector,
 } from "./terminal-worker-processes.js";
@@ -124,7 +125,7 @@ export interface ReapTerminalWorkersOptions {
   log?: (message: string, fields?: Record<string, unknown>) => void;
 }
 
-interface Candidate {
+export interface TerminalCleanupCandidate {
   pid: number;
   startedAt: string | null;
   role: UnresolvedTerminalProcess["role"];
@@ -135,8 +136,8 @@ interface Candidate {
   descendantsUnconfirmed: string | null;
 }
 
-interface CandidateDiscovery {
-  candidates: Candidate[];
+export interface TerminalCleanupCandidateDiscovery {
+  candidates: TerminalCleanupCandidate[];
   // The process table could not be read, so no process of the record may be signaled yet.
   tableError: string | null;
 }
@@ -218,7 +219,7 @@ async function reapRecord(
   }
 
   const worker = await identifyTerminalWorker(record, { inspector });
-  const discovery = await collectCandidates(record, inspector, log);
+  const discovery = await collectTerminalCleanupCandidates(record, inspector, log);
   const tracked: TrackedProcesses = {
     record,
     inspector,
@@ -306,7 +307,7 @@ interface TrackedProcesses {
   record: TerminalWorkerRecord;
   inspector: TerminalWorkerProcessInspector;
   worker: WorkerOwnership;
-  candidates: Candidate[];
+  candidates: TerminalCleanupCandidate[];
 }
 
 function isOpen(state: ProcessOwnership | WorkerOwnership): boolean {
@@ -429,12 +430,12 @@ function collectUnresolved(
   return { unresolved, remaining };
 }
 
-async function collectCandidates(
+export async function collectTerminalCleanupCandidates(
   record: TerminalWorkerRecord,
   inspector: TerminalWorkerProcessInspector,
-  log: NonNullable<ReapTerminalWorkersOptions["log"]>,
-): Promise<CandidateDiscovery> {
-  const candidates = new Map<number, Candidate>();
+  log: NonNullable<ReapTerminalWorkersOptions["log"]> = () => {},
+): Promise<TerminalCleanupCandidateDiscovery> {
+  const candidates = new Map<number, TerminalCleanupCandidate>();
   if (inspector.reportsBirthTimes === false) return { candidates: [], tableError: null };
   for (const entry of record.terminals) {
     candidates.set(entry.pid, {
@@ -473,8 +474,9 @@ async function collectCandidates(
       tableError: `process table unavailable: ${message}`,
     };
   }
+  const { byPid } = getProcessTableIndex(snapshot);
   for (const root of roots) {
-    const inTable = snapshot.find((entry) => entry.pid === root.pid);
+    const inTable = byPid.get(root.pid);
     if (inTable && inTable.startedAt !== root.startedAt) {
       // The program ended and its pid was reused before the snapshot: what is below that pid
       // now belongs to someone else, and the old session ended with every member of it.

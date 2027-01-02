@@ -111,6 +111,49 @@ async function listPosixProcesses(
   return entries;
 }
 
+export interface ProcessTableIndex {
+  readonly byPid: Map<number, ProcessTableEntry>;
+  readonly childrenByParent: Map<number, ProcessTableEntry[]>;
+  readonly bySessionId: Map<number, ProcessTableEntry[]>;
+}
+
+const processTableIndexCache = new WeakMap<readonly ProcessTableEntry[], ProcessTableIndex>();
+
+export function getProcessTableIndex(snapshot: readonly ProcessTableEntry[]): ProcessTableIndex {
+  const cached = processTableIndexCache.get(snapshot);
+  if (cached) return cached;
+
+  const byPid = new Map<number, ProcessTableEntry>();
+  const childrenByParent = new Map<number, ProcessTableEntry[]>();
+  const bySessionId = new Map<number, ProcessTableEntry[]>();
+
+  for (let i = 0; i < snapshot.length; i += 1) {
+    const entry = snapshot[i]!;
+    if (!byPid.has(entry.pid)) {
+      byPid.set(entry.pid, entry);
+    }
+    let siblings = childrenByParent.get(entry.ppid);
+    if (!siblings) {
+      siblings = [];
+      childrenByParent.set(entry.ppid, siblings);
+    }
+    siblings.push(entry);
+
+    if (entry.sessionId !== null) {
+      let members = bySessionId.get(entry.sessionId);
+      if (!members) {
+        members = [];
+        bySessionId.set(entry.sessionId, members);
+      }
+      members.push(entry);
+    }
+  }
+
+  const index: ProcessTableIndex = { byPid, childrenByParent, bySessionId };
+  processTableIndexCache.set(snapshot, index);
+  return index;
+}
+
 /**
  * Every process below `rootPid` in the snapshot, plus (where the platform reports sessions)
  * every member of the session `rootPid` led and everything below those members. A PTY program
@@ -119,26 +162,28 @@ async function listPosixProcesses(
  * reparented.
  */
 export function collectDescendants(
-  snapshot: ProcessTableEntry[],
+  snapshot: readonly ProcessTableEntry[],
   rootPid: number,
 ): ProcessTableEntry[] {
-  const childrenByParent = new Map<number, ProcessTableEntry[]>();
-  for (const entry of snapshot) {
-    const siblings = childrenByParent.get(entry.ppid) ?? [];
-    siblings.push(entry);
-    childrenByParent.set(entry.ppid, siblings);
-  }
+  const { childrenByParent, bySessionId } = getProcessTableIndex(snapshot);
   const found = new Map<number, ProcessTableEntry>();
   const queue = [rootPid];
-  for (const entry of snapshot) {
-    if (entry.sessionId === rootPid && entry.pid !== rootPid) {
-      found.set(entry.pid, entry);
-      queue.push(entry.pid);
+  const sessionMembers = bySessionId.get(rootPid);
+  if (sessionMembers) {
+    for (let i = 0; i < sessionMembers.length; i += 1) {
+      const entry = sessionMembers[i]!;
+      if (entry.pid !== rootPid) {
+        found.set(entry.pid, entry);
+        queue.push(entry.pid);
+      }
     }
   }
-  while (queue.length > 0) {
-    const parent = queue.shift()!;
-    for (const child of childrenByParent.get(parent) ?? []) {
+  for (let head = 0; head < queue.length; head += 1) {
+    const parent = queue[head]!;
+    const children = childrenByParent.get(parent);
+    if (!children) continue;
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i]!;
       if (child.pid === rootPid || found.has(child.pid)) continue;
       found.set(child.pid, child);
       queue.push(child.pid);
