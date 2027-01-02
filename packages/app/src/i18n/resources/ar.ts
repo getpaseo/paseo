@@ -4,6 +4,10 @@ import { pluginSettings } from "./plugin-settings";
 
 export const ar: TranslationResources = {
   schedules: {
+    searchPlaceholder: "البحث في الجداول",
+    searchEmpty: "لا توجد جداول تطابق بحثك",
+    clearSearch: "مسح البحث",
+    clearSearchLabel: "مسح البحث في الجداول",
     title: "الجداول",
     active: "نشطة",
     ended: "منتهية",

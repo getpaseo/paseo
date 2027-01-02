@@ -4,6 +4,10 @@ import { pluginSettings } from "./plugin-settings";
 
 export const es: TranslationResources = {
   schedules: {
+    searchPlaceholder: "Buscar en las programaciones",
+    searchEmpty: "Ninguna programación coincide con tu búsqueda",
+    clearSearch: "Borrar búsqueda",
+    clearSearchLabel: "Borrar búsqueda de programaciones",
     title: "Programaciones",
     active: "Activas",
     ended: "Finalizadas",

@@ -3,6 +3,10 @@ import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
   schedules: {
+    searchPlaceholder: "Search schedules",
+    searchEmpty: "No schedules match your search",
+    clearSearch: "Clear search",
+    clearSearchLabel: "Clear schedule search",
     title: "Schedules",
     active: "Active",
     ended: "Ended",
