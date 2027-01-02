@@ -394,6 +394,7 @@ interface SessionForTestBaseOptions {
   agentMessages?: SessionOptions["agentMessages"];
   agentQueue?: AgentQueueBackend;
   messageReceipts?: SessionOptions["messageReceipts"];
+  logger?: pino.Logger;
 }
 
 type SessionForTestOptions = SessionForTestBaseOptions &
@@ -430,7 +431,7 @@ function resolveSessionAgentDeps(options: SessionForTestOptions): {
 }
 
 function createSessionForTest(options: SessionForTestOptions = {}): Session {
-  const logger = pino({ level: "silent" });
+  const logger = options.logger ?? pino({ level: "silent" });
   const github = options.github ?? {
     invalidate: vi.fn(),
     searchIssuesAndPrs: vi.fn(),
@@ -880,6 +881,81 @@ test("losing daemon.manage during a plugin RPC returns access_denied and emits a
       }),
     }),
   ]);
+});
+
+test("Error handling message logs requestType and plugin RPC identifiers without input", async () => {
+  const entries: Array<Record<string, unknown>> = [];
+  const logger = pino(
+    { level: "error" },
+    {
+      write(line: string) {
+        const entry = JSON.parse(line) as Record<string, unknown>;
+        if (entry.msg === "Error handling message") entries.push(entry);
+      },
+    },
+  );
+  const pluginRuntime = {
+    subscribe: () => () => {},
+    invokePluginRpc: async () => {
+      throw new Error("invoke boom");
+    },
+    subscribePluginRpc: () => ({
+      ready: Promise.reject(new Error("subscribe boom")),
+      requiredPermissions: [] as const,
+      attach: () => {},
+      release: () => {},
+    }),
+    listRegistry: async () => {
+      throw new Error("registry boom");
+    },
+  } as unknown as NonNullable<SessionOptions["pluginRuntime"]>;
+  const session = createSessionForTest({ logger, pluginRuntime });
+
+  await session.handleMessage({
+    type: "plugin.rpc.invoke.request",
+    requestId: "r-invoke",
+    pluginId: "herald",
+    method: "renderSpeech",
+    input: { token: "secret-invoke-token" },
+  });
+  await session.handleMessage({
+    type: "plugin.rpc.subscribe.request",
+    requestId: "r-sub",
+    pluginId: "herald",
+    method: "watchSpeech",
+    input: { token: "secret-subscribe-token" },
+  });
+  await session.handleMessage({
+    type: "plugin.registry.list.request",
+    requestId: "r-reg",
+  });
+
+  expect(entries).toEqual([
+    expect.objectContaining({
+      requestType: "plugin.rpc.invoke.request",
+      pluginId: "herald",
+      method: "renderSpeech",
+      err: expect.objectContaining({ message: "invoke boom" }),
+    }),
+    expect.objectContaining({
+      requestType: "plugin.rpc.subscribe.request",
+      pluginId: "herald",
+      method: "watchSpeech",
+      err: expect.objectContaining({ message: "subscribe boom" }),
+    }),
+    expect.objectContaining({
+      requestType: "plugin.registry.list.request",
+      err: expect.objectContaining({ message: "registry boom" }),
+    }),
+  ]);
+  expect(entries[2]).not.toHaveProperty("pluginId");
+  expect(entries[2]).not.toHaveProperty("method");
+  const serialized = JSON.stringify(entries);
+  expect(serialized).not.toContain("secret-invoke-token");
+  expect(serialized).not.toContain("secret-subscribe-token");
+  for (const entry of entries) {
+    expect(entry).not.toHaveProperty("input");
+  }
 });
 
 test("leaves out the client bundles a catalog request already holds", async () => {

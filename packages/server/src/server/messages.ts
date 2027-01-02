@@ -13,12 +13,12 @@ export * from "@getpaseo/protocol/messages";
 /** Name the plugin and method for RPC diagnostics without logging the input. */
 export function getPluginRpcLogFields(
   message: SessionInboundMessage,
-): { requestType: string; pluginId: string; method: string } | null {
+): { pluginId: string; method: string } | null {
   if (
     message.type === "plugin.rpc.invoke.request" ||
     message.type === "plugin.rpc.subscribe.request"
   ) {
-    return { requestType: message.type, pluginId: message.pluginId, method: message.method };
+    return { pluginId: message.pluginId, method: message.method };
   }
   return null;
 }

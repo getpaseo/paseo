@@ -33,6 +33,11 @@ const throwing = defineRpc({
   input: z.object({ text: z.string() }),
   output: z.null(),
 });
+const throwingBinary = defineRpc({
+  name: "throwing-binary",
+  input: z.instanceof(Uint8Array),
+  output: z.null(),
+});
 const failing = defineSubscription({
   name: "failing",
   input: z.object({ when: z.enum(["before-ack", "after-ack"]) }),
@@ -124,6 +129,7 @@ export default function contribute(server: PluginServerContext) {
     for (let n = 0; n < count; n += 1) void push(bytes ? new Uint8Array([n, n + 1]) : { n });
   });
   server.handle(throwing, () => { throw new Error("plugin invocation failed"); });
+  server.handle(throwingBinary, () => { throw new Error("binary plugin invocation failed"); });
   server.handle(failing, ({ when }) => {
     if (when === "before-ack") throw new Error("refused before acknowledging");
     return Promise.reject(new Error("failed after acknowledging"));
@@ -420,6 +426,13 @@ test("failed plugin RPCs log their request type, plugin ID and method without in
     await expect(
       harness.client.invokePluginRpc(PLUGIN_ID, "throwing", { text: "private-input-marker" }),
     ).rejects.toThrow("plugin invocation failed");
+    await expect(
+      harness.client.invokePluginRpc(
+        PLUGIN_ID,
+        "throwing-binary",
+        new TextEncoder().encode("private-binary-marker"),
+      ),
+    ).rejects.toThrow("binary plugin invocation failed");
     const refused = harness.client.observePluginRpc(PLUGIN_ID, "failing", { when: "before-ack" });
     await expect(refused.ready).rejects.toThrow("refused before acknowledging");
 
@@ -431,13 +444,25 @@ test("failed plugin RPCs log their request type, plugin ID and method without in
         err: expect.objectContaining({ message: "plugin invocation failed" }),
       }),
       expect.objectContaining({
+        requestType: "plugin.rpc.invoke.request",
+        pluginId: PLUGIN_ID,
+        method: "throwing-binary",
+        err: expect.objectContaining({ message: "binary plugin invocation failed" }),
+      }),
+      expect.objectContaining({
         requestType: "plugin.rpc.subscribe.request",
         pluginId: PLUGIN_ID,
         method: "failing",
         err: expect.objectContaining({ message: "refused before acknowledging" }),
       }),
     ]);
-    expect(JSON.stringify(errors)).not.toContain("private-input-marker");
+    const serializedErrors = JSON.stringify(errors);
+    expect(serializedErrors).not.toContain("private-input-marker");
+    expect(serializedErrors).not.toContain("private-binary-marker");
+    expect(serializedErrors).not.toContain("before-ack");
+    for (const entry of errors) {
+      expect(entry).not.toHaveProperty("input");
+    }
   } finally {
     await harness.close();
   }
