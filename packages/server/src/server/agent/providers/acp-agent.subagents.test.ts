@@ -1245,4 +1245,116 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
       subtitle: "State unknown",
     });
   });
+
+  test("reconcileProviderHistory restores unseen child title, tool link, and timeline after post-load reconciliation upsert", async () => {
+    const logger = createTestLogger();
+    const peer = await setupPeer({
+      loadSession: true,
+      onLoad: [
+        {
+          kind: "update",
+          sessionId: "root-1",
+          update: {
+            sessionUpdate: "user_message_chunk",
+            messageId: "u-new",
+            content: { type: "text", text: "External prompt" },
+          },
+        },
+        {
+          kind: "update",
+          sessionId: "root-1",
+          update: {
+            sessionUpdate: "subagent_update",
+            sessionId: "c-unseen",
+            title: "External child",
+            description: "general-purpose",
+            state: { state: "idle", stopReason: "end_turn" },
+          },
+        },
+        {
+          kind: "update",
+          sessionId: "root-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "spawn-unseen",
+            title: "Launch External child",
+            status: "completed",
+            content: [{ type: "session", sessionId: "c-unseen" }],
+          },
+        },
+        {
+          kind: "update",
+          sessionId: "c-unseen",
+          update: {
+            sessionUpdate: "session_message",
+            messageId: "m-unseen",
+            senderSessionId: "c-unseen",
+            recipientSessionId: "root-1",
+            content: [{ type: "text", text: "External result" }],
+          },
+        },
+      ],
+    });
+
+    const storage = new AgentStorage(path.join(peer.dir, "agents"), logger);
+    const backend = new DeferredTimelineBackend();
+    const firstManager = new AgentManager({
+      clients: { "acp-subagent-peer": peer.client },
+      registry: storage,
+      logger,
+      timeline: new AgentTimeline(backend),
+    });
+    const nextManager = new AgentManager({
+      clients: { "acp-subagent-peer": peer.client },
+      registry: storage,
+      logger,
+      timeline: new AgentTimeline(backend),
+    });
+    const closeAll = async () => {
+      const closures: Promise<void>[] = [];
+      for (const a of firstManager.listAgents()) closures.push(firstManager.closeAgent(a.id));
+      for (const a of nextManager.listAgents()) closures.push(nextManager.closeAgent(a.id));
+      await Promise.allSettled(closures);
+      await storage.flush().catch(() => undefined);
+    };
+    cleanups.push(closeAll);
+
+    const firstSession = await firstManager.createAgent(
+      { provider: "acp-subagent-peer", cwd: peer.dir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await firstManager.flush();
+    await storage.flush();
+    expect(await firstManager.getProviderSubagent(firstSession.id, "c-unseen")).toBeNull();
+
+    await ensureAgentLoaded(firstSession.id, {
+      agentManager: nextManager,
+      agentStorage: storage,
+      logger,
+    });
+    await nextManager.flush();
+
+    expect(await nextManager.reconcileProviderHistory(firstSession.id)).toEqual({
+      kind: "appended",
+    });
+    await nextManager.flush();
+
+    expect(await nextManager.getProviderSubagent(firstSession.id, "c-unseen")).toMatchObject({
+      id: "c-unseen",
+      title: "External child",
+      description: "general-purpose",
+      toolCallId: "spawn-unseen",
+      status: "completed",
+      subtitle: "State unknown",
+    });
+    const childPage = await nextManager.fetchProviderSubagentTimeline(firstSession.id, "c-unseen");
+    expect(childPage.rows.map((row) => row.item)).toEqual([
+      {
+        type: "assistant_message",
+        messageId: "m-unseen",
+        text: "External result",
+      },
+    ]);
+  });
 });

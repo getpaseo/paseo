@@ -1685,6 +1685,7 @@ export class AgentManager {
     Promise<LiveAgentCommandsResult>
   >();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
+  private readonly preSubscribeSubagentIds = new Map<string, Set<string>>();
   private readonly runtimeCleanupIdentities = new WeakMap<
     AgentSession,
     { readonly openedAt: number }
@@ -4280,7 +4281,10 @@ export class AgentManager {
       if (result.kind === "unpublished") {
         this.logger.error({ err: result.error, agentId }, "Failed to publish provider history");
       }
-      await this.applyProviderSubagentHistory(agentId, history.subagents, { dispatch: true });
+      await this.applyProviderSubagentHistory(agentId, history.subagents, {
+        dispatch: true,
+        allowSeededBeforeReplay: true,
+      });
       if (history.sessionMetrics !== undefined) {
         agent.sessionMetrics = history.sessionMetrics;
       }
@@ -8115,6 +8119,13 @@ export class AgentManager {
       await this.persistSnapshot(managed);
       this.assertAgentRegistrationActive(managed);
       this.emitState(managed, { persist: "changes" });
+      if (timelineInit.kind === "kept") {
+        const storedChildren = await this.timeline.listChildren(resolvedAgentId);
+        this.preSubscribeSubagentIds.set(
+          resolvedAgentId,
+          new Set(storedChildren.map((child) => child.subagentId)),
+        );
+      }
       this.subscribeToSession(managed);
       for (const request of heldRequests) {
         const { provider } = request;
@@ -8327,10 +8338,40 @@ export class AgentManager {
   private async applyProviderSubagentHistory(
     agentId: string,
     events: readonly ProviderSubagentStreamEvent[],
-    options: { dispatch: boolean },
+    options: { dispatch: boolean; allowSeededBeforeReplay?: boolean },
   ): Promise<void> {
-    for (const update of await this.providerSubagents.applyHistory(agentId, events)) {
+    const applied = await this.providerSubagents.applyHistory(agentId, events);
+    for (const update of applied) {
       if (options.dispatch) this.dispatch({ type: "provider_subagent", event: update });
+    }
+    if (!options.allowSeededBeforeReplay) return;
+
+    const storedBeforeSubscribe = this.preSubscribeSubagentIds.get(agentId);
+    if (!storedBeforeSubscribe) return;
+    this.preSubscribeSubagentIds.delete(agentId);
+
+    const appliedIds = new Set(
+      applied.map((update) => (update.type === "upsert" ? update.subagent.id : update.subagentId)),
+    );
+    const candidateIds = new Set<string>();
+    for (const entry of events) {
+      const id = entry.event.id;
+      if (storedBeforeSubscribe.has(id) || appliedIds.has(id)) continue;
+      candidateIds.add(id);
+    }
+
+    for (const subagentId of candidateIds) {
+      const descriptor = await this.providerSubagents.get(agentId, subagentId);
+      if (!descriptor || descriptor.subtitle !== "State unknown") continue;
+      const page = await this.timeline.fetch(
+        { agentId, subagentId },
+        { direction: "tail", limit: 1 },
+      );
+      if (page.rows.length > 0) continue;
+      const childEvents = events.filter((entry) => entry.event.id === subagentId);
+      for (const update of await this.providerSubagents.applyBatch(agentId, childEvents)) {
+        if (options.dispatch) this.dispatch({ type: "provider_subagent", event: update });
+      }
     }
   }
 
@@ -8463,6 +8504,7 @@ export class AgentManager {
 
   /** What a previous session of the agent left in this process; its saved history stays. */
   private discardRuntimeState(agentId: string): void {
+    this.preSubscribeSubagentIds.delete(agentId);
     const agent = this.agents.get(agentId);
     if (agent) {
       agent.turnCallers.clear();
