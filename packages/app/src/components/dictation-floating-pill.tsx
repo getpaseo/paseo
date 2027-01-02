@@ -95,7 +95,7 @@ function Pill({
           <ThemedX uniProps={onAccentIconMapping} strokeWidth={2.5} />
         </DictationButton>
         {status.kind === "uploading" ? (
-          <DictationSpinner size="compact" />
+          <DictationSpinner />
         ) : (
           <DictationButton
             tone="soft"
@@ -112,7 +112,7 @@ function Pill({
 }
 
 const PILL_INSET = 4;
-const PILL_HEIGHT = DICTATION_BUTTON_SIZE.compact + PILL_INSET * 2;
+const PILL_HEIGHT = DICTATION_BUTTON_SIZE + PILL_INSET * 2;
 
 const ThemedX = withUnistyles(X);
 const ThemedPencil = withUnistyles(Pencil);

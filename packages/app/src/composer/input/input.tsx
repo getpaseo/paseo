@@ -62,8 +62,9 @@ import Square from "lucide-react-native/icons/square";
 import * as Haptics from "expo-haptics";
 import { awaitsDictationDecision, type DictationTarget, type DictationStatus } from "@/dictation";
 import { useDictation } from "@/hooks/use-dictation";
+import { useDictationAudioInput } from "@/hooks/use-dictation-audio-input";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
-import { DictationOverlay } from "@/components/dictation-controls";
+import { DictationOverlay, type DictationInputChooserProps } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
@@ -217,6 +218,8 @@ export interface MessageInputProps {
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
   muteAudioWhileDictating: boolean;
+  dictationInputDeviceId?: string | null;
+  onSelectDictationInputDevice?: (deviceId: string | null) => void;
   /** Callback for queue button when agent is running */
   onQueue?: (payload: MessagePayload) => void;
   /** Optional handler used when submit button is in loading state. */
@@ -600,6 +603,7 @@ function MessageInputOverlay({
   dictationVolume,
   dictationDuration,
   dictationStatus,
+  dictationInputChooser,
   onCancelRecording,
   onAcceptRecording,
   onAcceptAndSendRecording,
@@ -621,6 +625,7 @@ function MessageInputOverlay({
   dictationVolume: number;
   dictationDuration: number;
   dictationStatus: React.ComponentProps<typeof DictationOverlay>["status"];
+  dictationInputChooser?: DictationInputChooserProps;
   onCancelRecording: () => Promise<void>;
   onAcceptRecording: () => Promise<void>;
   onAcceptAndSendRecording: () => Promise<void>;
@@ -635,6 +640,7 @@ function MessageInputOverlay({
         volume={dictationVolume}
         duration={dictationDuration}
         status={dictationStatus}
+        inputChooser={dictationInputChooser}
         onCancel={onCancelRecording}
         onAccept={onAcceptRecording}
         onAcceptAndSend={onAcceptAndSendRecording}
@@ -1174,6 +1180,8 @@ interface ResolvedMessageInputProps {
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
   muteAudioWhileDictating: boolean;
+  dictationInputDeviceId: string | null;
+  onSelectDictationInputDevice: ((deviceId: string | null) => void) | undefined;
   onQueue: ((payload: MessagePayload) => void) | undefined;
   onSubmitLoadingPress: (() => void) | undefined;
   onKeyPressCallback: ((event: ComposerKeyPressEvent) => boolean) | undefined;
@@ -1228,6 +1236,8 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     defaultSendBehavior: props.defaultSendBehavior,
     sendShortcut: props.sendShortcut,
     muteAudioWhileDictating: props.muteAudioWhileDictating,
+    dictationInputDeviceId: props.dictationInputDeviceId ?? null,
+    onSelectDictationInputDevice: props.onSelectDictationInputDevice,
     onQueue: props.onQueue,
     onSubmitLoadingPress: props.onSubmitLoadingPress,
     onKeyPressCallback: props.onKeyPress,
@@ -1315,6 +1325,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       defaultSendBehavior,
       sendShortcut,
       muteAudioWhileDictating,
+      dictationInputDeviceId,
+      onSelectDictationInputDevice,
       onQueue,
       onSubmitLoadingPress,
       onKeyPressCallback,
@@ -1639,6 +1651,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       serverId: voiceServerId ?? "",
       target: dictationTarget,
       muteAudioWhileDictating,
+      inputDeviceId: dictationInputDeviceId,
+    });
+    const dictationInputChooser = useDictationAudioInput({
+      preferredDeviceId: dictationInputDeviceId,
+      onPersistPreferredDeviceId: onSelectDictationInputDevice,
     });
     const isDictating = isDictationCapturing(dictationStatus);
     const isDictationConfirmActive = isDictating || isDictationProcessing(dictationStatus);
@@ -2339,6 +2356,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               dictationVolume={dictationVolume}
               dictationDuration={dictationDuration}
               dictationStatus={dictationStatus}
+              dictationInputChooser={dictationInputChooser}
               onCancelRecording={cancelDictation}
               onAcceptRecording={confirmDictation}
               onAcceptAndSendRecording={confirmDictationAndSend}
@@ -2358,6 +2376,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         dictationVolume,
         dictationDuration,
         dictationStatus,
+        dictationInputChooser,
         canSaveDictationRecording,
         cancelDictation,
         confirmDictation,

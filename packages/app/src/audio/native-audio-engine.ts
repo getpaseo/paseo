@@ -1,4 +1,5 @@
 import type {
+  AudioCaptureStartOptions,
   AudioCaptureStopOptions,
   AudioEngine,
   AudioEngineCallbacks,
@@ -30,7 +31,7 @@ export interface TwoWayAudioModule {
   /** Starts conversation capture. Resolves `true` once the device is open. */
   startRecording(): boolean | Promise<boolean>;
   /** Rejects when the device cannot be opened; a rejection that is an `AudioCaptureStartError` keeps its reason. */
-  startDictation(): boolean | Promise<boolean>;
+  startDictation(inputDeviceId?: string | null): boolean | Promise<boolean>;
   /** Stops capture and drains in-flight frames unless `options?.signal` aborts. */
   stopRecording(options?: TwoWayAudioStopOptions): Promise<void>;
   releaseAudioSession(): void;
@@ -279,7 +280,7 @@ export function createNativeAudioEngine(
       }
     },
 
-    async startCapture() {
+    async startCapture(startOptions?: AudioCaptureStartOptions) {
       if (refs.destroyed) {
         throw new Error("Audio engine destroyed");
       }
@@ -298,7 +299,7 @@ export function createNativeAudioEngine(
         return;
       }
       const isRecording = await (options?.captureMode === "dictation"
-        ? native.startDictation()
+        ? native.startDictation(startOptions?.inputDeviceId)
         : native.startRecording());
       if (refs.destroyed) {
         // The device opened for an engine that no longer exists; give its capture back.

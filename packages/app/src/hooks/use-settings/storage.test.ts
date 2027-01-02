@@ -1669,4 +1669,41 @@ describe("notification preferences storage", () => {
     });
     expect((await loadAppSettingsFromStorage(missingDeps)).muteAudioWhileDictating).toBe(false);
   });
+
+  it("defaults dictationInputDeviceId to null when absent or malformed and persists saved IDs", async () => {
+    const missingDeps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ vimKeybindings: true }),
+      }),
+    });
+    const missingSettings = await loadAppSettingsFromStorage(missingDeps);
+    expect(missingSettings.dictationInputDeviceId).toBeNull();
+    expect(missingSettings.vimKeybindings).toBe(true);
+
+    for (const malformed of [42, true, {}, ["android:builtin"]]) {
+      const malformedDeps = makeDeps({
+        storage: createInMemoryKeyValueStorage({
+          [APP_SETTINGS_KEY]: JSON.stringify({ dictationInputDeviceId: malformed }),
+        }),
+      });
+      expect((await loadAppSettingsFromStorage(malformedDeps)).dictationInputDeviceId).toBeNull();
+    }
+
+    const queryClient = new QueryClient();
+    await saveAppSettings({
+      queryClient,
+      deps: missingDeps,
+      updates: { dictationInputDeviceId: "android:bt:pixel-buds-pro-2" },
+    });
+    expect((await loadAppSettingsFromStorage(missingDeps)).dictationInputDeviceId).toBe(
+      "android:bt:pixel-buds-pro-2",
+    );
+
+    await saveAppSettings({
+      queryClient,
+      deps: missingDeps,
+      updates: { dictationInputDeviceId: null },
+    });
+    expect((await loadAppSettingsFromStorage(missingDeps)).dictationInputDeviceId).toBeNull();
+  });
 });
