@@ -33,10 +33,6 @@ export function isHeartbeatSchedule(schedule: ScheduleSummary): boolean {
   return schedule.target.type === "agent";
 }
 
-export function scheduleProductName(schedule: ScheduleSummary): "Heartbeat" | "Schedule" {
-  return isHeartbeatSchedule(schedule) ? "Heartbeat" : "Schedule";
-}
-
 export function resolveScheduleTitle(schedule: ScheduleSummary): string {
   const name = schedule.name?.trim();
   if (name) {
