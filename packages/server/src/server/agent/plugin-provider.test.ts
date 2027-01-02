@@ -2515,6 +2515,104 @@ describe("PluginAgentClientRegistry", () => {
     },
   );
 
+  test("attaches nested replayed children even when the intermediate parent closed during replay", async () => {
+    const harness = createProviderHarness({
+      capabilities: ["session.subsession", "session.subsession.lifecycle"],
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.open") return false;
+        const cwd = tmpdir();
+        emit({
+          type: "session.opened",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          capabilities: ["session.subsession", "session.subsession.lifecycle"],
+          restoration: "core",
+          cwd,
+        });
+        emit({
+          type: "session.opened",
+          sessionId: "replay-parent",
+          subagentId: "parent-worker",
+          parentSessionId: input.sessionId,
+          capabilities: ["session.subsession"],
+          restoration: "parent",
+          title: "Parent Worker",
+          status: "completed",
+          cwd,
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: "replay-parent",
+          timestamp: "2026-01-01T00:00:01.000Z",
+          item: { type: "assistant_message", id: "p-msg", text: "delegating" },
+        });
+        emit({
+          type: "session.opened",
+          sessionId: "replay-grandchild",
+          subagentId: "leaf-worker",
+          parentSessionId: "replay-parent",
+          capabilities: ["session.subsession"],
+          restoration: "parent",
+          title: "Leaf Worker",
+          status: "completed",
+          cwd,
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: "replay-grandchild",
+          timestamp: "2026-01-01T00:00:02.000Z",
+          item: { type: "assistant_message", id: "gc-msg", text: "leaf done" },
+        });
+        emit({ type: "session.closed", sessionId: "replay-grandchild" });
+        emit({ type: "session.closed", sessionId: "replay-parent" });
+        emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+        return true;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    try {
+      const session = await registry.clients()[harness.registration.id]!.createSession({
+        provider: harness.registration.id,
+        cwd: tmpdir(),
+      });
+      const replayed = session.replayedSubagents?.() ?? [];
+      expect(replayed).toContainEqual({
+        type: "provider_subagent",
+        provider: harness.registration.id,
+        event: expect.objectContaining({
+          type: "upsert",
+          id: "parent-worker",
+          parentSubagentId: null,
+          title: "Parent Worker",
+          status: "completed",
+        }),
+      });
+      expect(replayed).toContainEqual({
+        type: "provider_subagent",
+        provider: harness.registration.id,
+        event: expect.objectContaining({
+          type: "upsert",
+          id: "leaf-worker",
+          parentSubagentId: "parent-worker",
+          title: "Leaf Worker",
+          status: "completed",
+        }),
+      });
+      expect(replayed).toContainEqual({
+        type: "provider_subagent",
+        provider: harness.registration.id,
+        event: expect.objectContaining({
+          type: "timeline",
+          id: "leaf-worker",
+          item: { type: "assistant_message", messageId: "gc-msg", text: "leaf done" },
+        }),
+      });
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
   test("gates persistence operations on negotiated provider capabilities", async () => {
     const harness = createProviderHarness({ capabilities: ["session.persistence"] });
     const registry = new PluginAgentClientRegistry(createTestLogger());

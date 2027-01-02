@@ -39,6 +39,7 @@ export const PROVIDER_CAPABILITIES = [
   "session.revert.conversation",
   "session.revert.files",
   "session.subsession",
+  "session.subsession.lifecycle",
   "session.unarchive",
   "permission",
   "permission.tool_policy",
@@ -47,6 +48,10 @@ export const PROVIDER_CAPABILITIES = [
 ] as const;
 
 export type ProviderCapability = (typeof PROVIDER_CAPABILITIES)[number];
+
+export const PROVIDER_SUBSESSION_STATUSES = ["running", "completed", "failed", "canceled"] as const;
+
+export type ProviderSubsessionStatus = (typeof PROVIDER_SUBSESSION_STATUSES)[number];
 
 export const ProviderCatalogRefreshModeSchema = z.enum(["background", "on_demand"]);
 
@@ -875,16 +880,36 @@ export type ProviderEvent =
       type: "session.opened";
       requestId?: string;
       sessionId: string;
+      /**
+       * Stable per-parent persisted subagent ID. Defaults to `sessionId` when omitted so
+       * existing plugins keep working unchanged, while connections sharing one process across
+       * multiple root sessions can scope `sessionId` per root without changing persisted identity.
+       */
+      subagentId?: string;
       /** Direct parent in the provider session ID namespace. */
       parentSessionId?: string;
       /** ID of the spawning tool call in the direct parent's timeline. */
       toolCallId?: string;
+      /** Initial subsession status. Defaults to `"running"` when omitted. */
+      status?: ProviderSubsessionStatus;
+      /** Optional initial subtitle shown beside the subsession status (e.g. `"State unknown"`). */
+      subtitle?: string | null;
       capabilities: readonly string[];
       restoration: "core" | "parent";
       persistence?: ProviderPersistence;
       title?: string;
       description?: string;
       cwd: string;
+    }
+  | {
+      type: "session.updated";
+      sessionId: string;
+      title?: string | null;
+      description?: string | null;
+      cwd?: string | null;
+      toolCallId?: string | null;
+      subtitle?: string | null;
+      status?: ProviderSubsessionStatus;
     }
   | { type: "session.ready"; requestId?: string; sessionId: string }
   | { type: "session.closed"; sessionId: string; error?: ProviderError }
@@ -1676,6 +1701,8 @@ const providerPermissionRequestSchema: z.ZodType<ProviderPermissionRequest> = z
   })
   .strip();
 
+const subsessionStatusSchema = z.enum(PROVIDER_SUBSESSION_STATUSES);
+
 export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnion("type", [
   z.object({ type: z.literal("catalog"), requestId: idSchema, catalog: catalogSchema }).strip(),
   z
@@ -1704,14 +1731,29 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       type: z.literal("session.opened"),
       requestId: idSchema.optional(),
       sessionId: idSchema,
+      subagentId: idSchema.optional(),
       parentSessionId: idSchema.optional(),
       toolCallId: idSchema.optional(),
+      status: subsessionStatusSchema.optional(),
+      subtitle: z.string().nullable().optional(),
       capabilities: z.array(z.string()),
       restoration: z.enum(["core", "parent"]),
       persistence: persistenceSchema.optional(),
       title: z.string().optional(),
       description: z.string().optional(),
       cwd: z.string(),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("session.updated"),
+      sessionId: idSchema,
+      title: z.string().nullable().optional(),
+      description: z.string().nullable().optional(),
+      cwd: z.string().nullable().optional(),
+      toolCallId: idSchema.nullable().optional(),
+      subtitle: z.string().nullable().optional(),
+      status: subsessionStatusSchema.optional(),
     })
     .strip(),
   z

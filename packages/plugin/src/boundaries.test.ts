@@ -3255,3 +3255,90 @@ describe("plugin menu UI SDK boundary", () => {
     ).toEqual([]);
   }, 30_000);
 });
+
+describe("provider subsession lifecycle SDK boundary", () => {
+  it("types session.subsession.lifecycle, session.opened subagent fields, session.updated, and AcpClientCapabilitiesOptions.subagents", () => {
+    expect(
+      typeErrors(`
+      import {
+        PROVIDER_CAPABILITIES,
+        parseProviderEvent,
+        type ProviderCapability,
+        type ProviderEvent,
+      } from "@getpaseo/plugin/server/provider";
+      import { runAcpProvider, type AcpOptions } from "@getpaseo/plugin/server/acp";
+
+      const capability: ProviderCapability = "session.subsession.lifecycle";
+      const hasCapability: boolean = PROVIDER_CAPABILITIES.includes(capability);
+
+      const openedWithLifecycle: ProviderEvent = {
+        type: "session.opened",
+        sessionId: "root-1:worker-1",
+        subagentId: "worker-1",
+        parentSessionId: "root-1",
+        toolCallId: "call-1",
+        status: "completed",
+        subtitle: "State unknown",
+        capabilities: ["session.subsession"],
+        restoration: "parent",
+        title: "Researcher",
+        description: "Inspect docs",
+        cwd: "/repo",
+      };
+
+      const openedLegacy: ProviderEvent = {
+        type: "session.opened",
+        sessionId: "worker-legacy",
+        parentSessionId: "root-1",
+        capabilities: [],
+        restoration: "parent",
+        cwd: "/repo",
+      };
+
+      const updated: ProviderEvent = {
+        type: "session.updated",
+        sessionId: "root-1:worker-1",
+        title: "Updated title",
+        description: null,
+        cwd: "/repo/sub",
+        toolCallId: "call-2",
+        subtitle: null,
+        status: "running",
+      };
+
+      const badStatus: ProviderEvent = {
+        type: "session.updated",
+        sessionId: "root-1:worker-1",
+        // @ts-expect-error status must be one of the four provider subsession statuses
+        status: "unknown",
+      };
+
+      const acpOptionsOptIn: AcpOptions = { clientCapabilities: { subagents: true } };
+      const acpOptionsOptOut: AcpOptions = { clientCapabilities: { subagents: false } };
+      const badAcpOptions: AcpOptions = {
+        clientCapabilities: {
+          // @ts-expect-error subagents must be a boolean when provided
+          subagents: "yes",
+        },
+      };
+
+      void runAcpProvider({
+        id: "acp-v1",
+        label: "ACP v1",
+        command: ["agent", "acp"],
+        acpOptions: acpOptionsOptIn,
+      });
+
+      void [
+        hasCapability,
+        parseProviderEvent(openedWithLifecycle),
+        parseProviderEvent(openedLegacy),
+        parseProviderEvent(updated),
+        badStatus,
+        acpOptionsOptOut,
+        badAcpOptions,
+      ];
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});

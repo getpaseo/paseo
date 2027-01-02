@@ -72,8 +72,15 @@ import {
   type AcpFormElicitationInput,
   type AcpFormElicitationResponse,
 } from "./elicitation.js";
-import { ObserverSessionTree } from "./observer-session-tree.js";
+import { ObserverSessionTree, type SessionTreeEvent } from "./observer-session-tree.js";
 import { readSessionModels, type AcpSessionModels } from "./session-models.js";
+import {
+  AcpSubagentSessions,
+  contentBlockToText,
+  resolveSubAgentToolCallDetail,
+  type AcpSubagentRow,
+  type AcpSubagentUpsertPatch,
+} from "./subagents.js";
 import { standardToolCallDetail } from "./tool-call-detail.js";
 import {
   digestExtractedAcpImages,
@@ -246,11 +253,7 @@ export async function createAcpProviderConnection(
   ) {
     supportedCapabilities.push("prompt.steer");
   }
-  if (
-    options.transformers?.some((transformer) => transformer.createSessionObserver !== undefined)
-  ) {
-    supportedCapabilities.push("session.subsession");
-  }
+  supportedCapabilities.push("session.subsession", "session.subsession.lifecycle");
   const capabilities = negotiateProviderCapabilities(request.capabilities, supportedCapabilities);
   const listeners = new Set<(event: ProviderEvent) => void>();
   const sessions = new Map<string, AcpBoundarySession>();
@@ -318,6 +321,7 @@ export async function createAcpProviderConnection(
       const session = sessions.get(sessionId);
       if (!session) return false;
       sessions.delete(sessionId);
+      session.runtime.closeSubagentSessions();
       const cleanup = session.runtime.close().catch(() => undefined);
       retiring.add(cleanup);
       void cleanup.then(() => retiring.delete(cleanup));
@@ -672,6 +676,40 @@ async function listSessions(
   });
 }
 
+function shouldAdvertiseSubagents(
+  options: RunAcpProviderOptions,
+  capabilities: readonly ProviderCapability[],
+): boolean {
+  if (
+    !capabilities.includes("session.subsession") ||
+    !capabilities.includes("session.subsession.lifecycle")
+  ) {
+    return false;
+  }
+  const explicit = options.acpOptions?.clientCapabilities?.subagents;
+  if (explicit !== undefined) return explicit;
+  return !options.transformers?.some(
+    (transformer) => transformer.createSessionObserver !== undefined,
+  );
+}
+
+function subagentRoutingSessionId(boundarySessionId: string, nativeChildId: string): string {
+  return `acp-subagent:${JSON.stringify([boundarySessionId, nativeChildId])}`;
+}
+
+function nonAssistantSubagentRowItem(
+  id: string,
+  row: Exclude<AcpSubagentRow, { type: "assistant_message" }>,
+): ProviderTimelineItem {
+  if (row.type === "user_message") {
+    return { type: "user_message", id, messageId: row.messageId, text: row.text };
+  }
+  if (row.type === "notification") {
+    return { type: "notification", id, level: row.level, message: row.message };
+  }
+  return { type: "error", id, message: row.message };
+}
+
 async function openSession(
   input: Extract<ProviderInput, { type: "session.open" }>,
   state: AcpConnectionState,
@@ -689,6 +727,7 @@ async function openSession(
     cwd: input.config.cwd,
     env: input.config.env,
     wrap: input.config.wrap,
+    advertiseSubagents: shouldAdvertiseSubagents(state.options, state.capabilities),
     emit: state.emit,
     signal: shutdownSignal,
     onRetired: (error) => state.retireSession(input.sessionId, error),
@@ -706,6 +745,7 @@ async function openSession(
       mutationLane: Promise.resolve(),
     });
     state.emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+    runtime.markReady();
   } catch (error) {
     await runtime.close();
     throw error;
@@ -736,6 +776,8 @@ interface StartRuntimeOptions {
   cwd?: string;
   env: Readonly<Record<string, string>>;
   wrap?: readonly [string, ...string[]];
+  /** True only on real sessions where the host negotiated `session.subsession.lifecycle` and ACP v1 subagents are active. */
+  advertiseSubagents?: boolean;
   /** Aborting it during startup closes the runtime and rejects with the abort reason. */
   signal?: AbortSignal;
   emit(event: ProviderEvent): void;
@@ -857,6 +899,17 @@ interface AcpToolCallState extends AcpToolCallPresentation {
   lastEmittedItem?: ToolCallTimelineItem;
 }
 
+type FallbackChunkKind = "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk";
+
+interface ChildSessionState {
+  readonly routingSessionId: string;
+  readonly messages: Map<string, string>;
+  readonly fallbackChunkIds: Map<FallbackChunkKind, string>;
+  readonly toolCalls: Map<string, AcpToolCallState>;
+  readonly openToolIds: Set<string>;
+  readonly canceledToolCallIds: Set<string>;
+}
+
 interface OrderedLoad {
   requestId?: string | number;
   responseSequence?: number;
@@ -911,10 +964,16 @@ class AcpRuntime {
    * item; a chunk of another kind, a tool call, a plan, or a turn boundary
    * ends it (#4699).
    */
-  private readonly fallbackChunkIds = new Map<
-    "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk",
-    string
-  >();
+  private readonly fallbackChunkIds = new Map<FallbackChunkKind, string>();
+  private readonly acpSubagentsEnabled: boolean;
+  private readonly subagents: AcpSubagentSessions;
+  private readonly childSessions = new Map<string, ChildSessionState>();
+  private readonly openedSubagentIds = new Set<string>();
+  private readonly pendingReplaySubagentEvents: SessionTreeEvent[] = [];
+  private readonly pendingLiveSubagentEvents: SessionTreeEvent[] = [];
+  private readyEmitted = false;
+  private sessionTree: ObserverSessionTree | null = null;
+  private rootCwd: string;
   /**
    * Replay updates count as history until the session reports ready.
    * Once ready, suppress late replay rows until the first prompt.
@@ -1035,6 +1094,7 @@ class AcpRuntime {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: {
         elicitation: { form: {} },
+        ...(this.acpSubagentsEnabled ? { subagents: {} } : {}),
         ...(clientMeta ? { _meta: { ...clientMeta } } : {}),
       },
       clientInfo: clientInfo ?? DEFAULT_CLIENT_INFO,
@@ -1075,6 +1135,9 @@ class AcpRuntime {
     this.effectiveLaunch = effectiveLaunch;
     this.emit = options.emit;
     this.transformers = options.options.transformers ?? [];
+    this.acpSubagentsEnabled = options.advertiseSubagents === true;
+    this.rootCwd = options.cwd ?? "";
+    this.subagents = this.createSubagentSessions();
     const app = client()
       .onRequest(methods.client.session.requestPermission, ({ params, signal }) =>
         this.requestPermission(params, signal),
@@ -1103,7 +1166,8 @@ class AcpRuntime {
         (message) => this.shouldBypassSessionUpdateRouter(message),
         (message) => this.observeWireMessage(message),
         options.options.acpOptions?.loadReplayEndsAtResponse ||
-          options.options.acpOptions?.deferTurnOnRunningTools
+          options.options.acpOptions?.deferTurnOnRunningTools ||
+          this.tracksSubagentLoadResponse()
           ? (message) => {
               const load = this.orderedLoad;
               if (
@@ -1198,6 +1262,7 @@ class AcpRuntime {
     connectionCapabilities: readonly ProviderCapability[],
     isConnectionClosed: () => boolean,
   ): Promise<readonly ProviderCapability[]> {
+    this.rootCwd = input.config.cwd;
     const mcpServers = toAcpMcpServers(input.config);
     this.mcpServerNames = mcpServers.map((server) => server.name);
     let nativeSessionId = readNativeSessionId(input.persistence);
@@ -1247,6 +1312,15 @@ class AcpRuntime {
       cwd: input.config.cwd,
     });
     this.emitConfig();
+    if (sessionCapabilities.includes("session.subsession")) {
+      this.sessionTree = new ObserverSessionTree(input.sessionId, (reason) => {
+        this.reportObserverDrop(reason);
+      });
+      this.flushPendingReplaySubagentEvents();
+    } else {
+      this.pendingReplaySubagentEvents.length = 0;
+      this.pendingLiveSubagentEvents.length = 0;
+    }
     this.startSessionObservers(input, sessionCapabilities, isLoadedReplay);
     this.releaseOrderedLoad(true);
     await this.finishSessionOpen(isConnectionClosed);
@@ -1309,8 +1383,13 @@ class AcpRuntime {
     // ACP agents replay the loaded session's updates before session/load resolves,
     // so the native id must be registered first for them to pass the session filter.
     this.nativeSessionId = nativeSessionId;
+    if (this.acpSubagentsEnabled) {
+      this.subagents.open(nativeSessionId, this.rootCwd);
+      this.subagents.beginReplay();
+    }
     this.replayWindow = input.history === "replay" ? "replay" : "skip";
-    const load = this.loadReplayEndsAtResponse ? beginOrderedLoad(this.notificationLane) : null;
+    const usesOrderedLoad = this.loadReplayEndsAtResponse || this.tracksSubagentLoadResponse();
+    const load = usesOrderedLoad ? beginOrderedLoad(this.notificationLane) : null;
     this.orderedLoad = load;
     const response = await this.withAuthentication(() => {
       // A refused attempt's response must not count as the end of the history.
@@ -1328,11 +1407,15 @@ class AcpRuntime {
       // The SDK dispatches pre-response notifications before resolving loadSession.
       // Wait only for those handlers. Later notifications wait for session.opened.
       await load.historyLane;
+      if (this.acpSubagentsEnabled) this.subagents.endReplay();
       this.replayWindow = null;
       this.fallbackChunkIds.clear();
     } else {
       await this.drainNotifications();
-      if (!this.options.options.acpOptions?.loadReplayQuietPeriodMs) this.replayWindow = null;
+      if (!this.options.options.acpOptions?.loadReplayQuietPeriodMs) {
+        if (this.acpSubagentsEnabled) this.subagents.endReplay();
+        this.replayWindow = null;
+      }
     }
     return response;
   }
@@ -1344,6 +1427,9 @@ class AcpRuntime {
     meta: Record<string, unknown> | undefined,
   ): Promise<SessionSetup> {
     this.nativeSessionId = nativeSessionId;
+    if (this.acpSubagentsEnabled) {
+      this.subagents.open(nativeSessionId, this.rootCwd);
+    }
     const response = await this.withAuthentication(() =>
       this.call(
         this.connection.agent.request(methods.agent.session.resume, {
@@ -1373,6 +1459,9 @@ class AcpRuntime {
       ),
     );
     this.nativeSessionId = newSession.sessionId;
+    if (this.acpSubagentsEnabled) {
+      this.subagents.open(this.nativeSessionId, cwd);
+    }
     for (const { method, params } of this.unroutedNotifications.splice(0)) {
       this.routeNotification(method, params);
     }
@@ -1416,6 +1505,9 @@ class AcpRuntime {
     const quietPeriod = this.options.options.acpOptions?.loadReplayQuietPeriodMs;
     if (this.replayWindow && quietPeriod && quietPeriod > 0) {
       await this.waitForLoadReplay(quietPeriod, isConnectionClosed);
+      if (this.acpSubagentsEnabled && this.subagents.isReplaying) {
+        this.subagents.endReplay();
+      }
       this.replayWindow = "skip";
     }
     if (this.processFailed && !isConnectionClosed()) {
@@ -2120,6 +2212,7 @@ class AcpRuntime {
 
   async closeSession(): Promise<void> {
     this.closingSession = true;
+    this.disconnectSubagents();
     const closingObservers = this.closeObservers();
     if (closingObservers) await closingObservers;
     if (this.cancelPendingPermissions()) {
@@ -2138,6 +2231,14 @@ class AcpRuntime {
       ).catch(() => undefined);
     }
     await this.close();
+  }
+
+  /** Closes any open ACP child sessions on the provider connection before the root closes. */
+  closeSubagentSessions(): void {
+    if (!this.acpSubagentsEnabled || !this.sessionTree) return;
+    for (const closedEvent of this.sessionTree.closeDescendants(this.options.boundarySessionId)) {
+      this.emit(closedEvent);
+    }
   }
 
   close(options?: { force?: boolean; timeoutMs?: number; killGraceMs?: number }): Promise<void> {
@@ -2474,6 +2575,10 @@ class AcpRuntime {
   ): Promise<RequestPermissionResponse> {
     await this.notificationLane;
     const isRootSession = request.sessionId === this.nativeSessionId;
+    const child =
+      this.acpSubagentsEnabled && !isRootSession
+        ? this.subagents.getChild(request.sessionId)
+        : undefined;
     if (this.isPermissionRequestCancelled(isRootSession, signal)) {
       return { outcome: { outcome: "cancelled" } };
     }
@@ -2491,11 +2596,28 @@ class AcpRuntime {
       }
     }
     const permissionId = toolPermissionId(request.sessionId, request.toolCall.toolCallId);
+    const childState = isRootSession ? undefined : this.childSessions.get(request.sessionId);
     const { presentation } = this.presentToolCall({
       update: request.toolCall,
-      sessionId: this.options.boundarySessionId,
-      tool: isRootSession ? this.toolCalls.get(request.toolCall.toolCallId) : undefined,
+      sessionId: childState?.routingSessionId ?? this.options.boundarySessionId,
+      tool: isRootSession
+        ? this.toolCalls.get(request.toolCall.toolCallId)
+        : childState?.toolCalls.get(request.toolCall.toolCallId),
     });
+    const baseTitle = request.toolCall.title ?? presentation.title;
+    let title = request.toolCall.title ?? undefined;
+    let description: string | undefined;
+    let metadata: Record<string, JsonValue> | undefined;
+    if (child) {
+      title = `${child.displayLabel}: ${baseTitle}`;
+      description = child.description
+        ? `${child.displayLabel} (${child.description})`
+        : child.displayLabel;
+      metadata = {
+        childSessionId: child.nativeSessionId,
+        childTitle: child.displayLabel,
+      };
+    }
     return new Promise((resolve) => {
       this.openPermission(
         {
@@ -2511,14 +2633,16 @@ class AcpRuntime {
           name: presentation.name ?? presentation.title,
           ...(presentation.mcp ? { mcp: presentation.mcp } : {}),
           kind: "tool",
-          title: request.toolCall.title ?? undefined,
+          title,
+          ...(description ? { description } : {}),
           input: jsonRecord(request.toolCall.rawInput),
-          detail: toolCallDetail(presentation),
+          detail: this.toolCallDetail(presentation),
           actions: request.options.map((option) => ({
             id: option.optionId,
             label: option.name,
             behavior: option.kind.startsWith("allow") ? "allow" : "deny",
           })),
+          ...(metadata ? { metadata } : {}),
         },
         signal,
       );
@@ -2532,6 +2656,7 @@ class AcpRuntime {
       toolName?: string;
       toolCallId?: string;
       title?: string;
+      child?: { nativeSessionId: string; displayLabel: string };
       turnId: string | undefined;
     },
     signal?: AbortSignal,
@@ -2546,6 +2671,23 @@ class AcpRuntime {
     const permissionId = options.toolCallId
       ? `elicitation:${options.toolCallId}:${++this.elicitationSequence}`
       : `elicitation:${++this.elicitationSequence}`;
+    const child = options.child;
+    const decoratedRequest: ProviderPermissionRequest = {
+      id: permissionId,
+      ...form.request,
+      ...(child
+        ? {
+            title: form.request.title
+              ? `${child.displayLabel}: ${form.request.title}`
+              : child.displayLabel,
+            metadata: {
+              ...form.request.metadata,
+              childSessionId: child.nativeSessionId,
+              childTitle: child.displayLabel,
+            },
+          }
+        : {}),
+    };
     return new Promise((resolve) => {
       this.openPermission(
         {
@@ -2556,7 +2698,7 @@ class AcpRuntime {
           cancel: () => resolve({ action: "cancel" }),
           turnId: options.turnId,
         },
-        { id: permissionId, ...form.request },
+        decoratedRequest,
         signal,
       );
     });
@@ -2576,19 +2718,30 @@ class AcpRuntime {
     if (this.isPermissionRequestCancelled(isRootSession, signal)) {
       return { action: "cancel" };
     }
+    const child =
+      this.acpSubagentsEnabled && !isRootSession
+        ? this.subagents.getChild(ownerSessionId)
+        : undefined;
     const toolCallId =
       "toolCallId" in request && typeof request.toolCallId === "string"
         ? request.toolCallId
         : undefined;
-    const toolName =
-      isRootSession && toolCallId ? this.toolCalls.get(toolCallId)?.presentation.name : undefined;
+    const toolMap = isRootSession
+      ? this.toolCalls
+      : this.childSessions.get(ownerSessionId)?.toolCalls;
+    const toolName = toolCallId ? toolMap?.get(toolCallId)?.presentation.name : undefined;
     const turnId = isRootSession ? this.activePrompt?.turnId : undefined;
-    return this.promptForm(request, { ownerSessionId, toolName, toolCallId, turnId }, signal);
+    return this.promptForm(
+      request,
+      { ownerSessionId, toolName, toolCallId, child, turnId },
+      signal,
+    );
   }
 
   private shouldBypassSessionUpdateRouter(message: unknown): boolean {
     if (!isSessionUpdateNotification(message)) return false;
-    return isUnknownSessionUpdateTag(message.params) || this.belongsToOtherSession(message.params);
+    if (isUnknownSessionUpdateTag(message.params)) return true;
+    return !this.acpSubagentsEnabled && this.belongsToOtherSession(message.params);
   }
 
   private observeWireMessage(message: unknown): void {
@@ -2631,16 +2784,33 @@ class AcpRuntime {
     );
   }
 
+  private tracksSubagentLoadResponse(): boolean {
+    return this.acpSubagentsEnabled && !this.options.options.acpOptions?.loadReplayQuietPeriodMs;
+  }
+
+  private shouldSkipSubagentUpdate(): boolean {
+    return this.replayWindow === "skip" && this.subagents.isReplaying;
+  }
+
   private sessionUpdate(notification: SessionNotification, wireSeq: number): void | Promise<void> {
     if (notification.sessionId !== this.nativeSessionId) return;
     if (this.replayWindow && !this.orderedLoad && isReplayHistoryUpdate(notification.update)) {
       this.lastLoadHistoryAt = performance.now();
+    }
+    if (
+      !this.shouldSkipSubagentUpdate() &&
+      this.handleSubagentCoordinatorUpdate(notification.sessionId, notification.update)
+    ) {
+      return;
     }
     if (this.replayWindow === "skip") {
       if (isSessionStateUpdate(notification.update)) {
         this.reduceStateUpdate(notification.update, wireSeq);
       }
       return;
+    }
+    if (this.acpSubagentsEnabled) {
+      this.subagents.flushSession(this.nativeSessionId);
     }
     if (
       this.replayWindow === "replay" &&
@@ -2650,6 +2820,168 @@ class AcpRuntime {
       return;
     }
     return this.reduceUpdate(notification.update, wireSeq);
+  }
+
+  private handleSubagentCoordinatorUpdate(sessionId: string, update: SessionUpdate): boolean {
+    if (!this.acpSubagentsEnabled) return false;
+    if (
+      update.sessionUpdate !== "subagent_update" &&
+      update.sessionUpdate !== "session_message" &&
+      update.sessionUpdate !== "session_message_chunk"
+    ) {
+      return false;
+    }
+    if (update.sessionUpdate === "subagent_update") {
+      this.clearSessionFallbackChunks(sessionId);
+      this.clearSessionFallbackChunks(update.sessionId);
+    }
+    this.subagents.receive(sessionId, update);
+    return true;
+  }
+
+  private childSessionUpdate(notification: SessionNotification): void {
+    const childSessionId = notification.sessionId;
+    const update = notification.update;
+    if (this.replayWindow && !this.orderedLoad && isReplayHistoryUpdate(update)) {
+      this.lastLoadHistoryAt = performance.now();
+    }
+    if (this.shouldSkipSubagentUpdate()) return;
+    if (this.handleSubagentCoordinatorUpdate(childSessionId, update)) return;
+    this.subagents.flushSession(childSessionId);
+    const child = this.childSessionState(childSessionId);
+    if (
+      update.sessionUpdate === "agent_message_chunk" ||
+      update.sessionUpdate === "agent_thought_chunk" ||
+      update.sessionUpdate === "user_message_chunk"
+    ) {
+      this.reduceChildChunk(child, update);
+      return;
+    }
+    if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+      this.reduceChildToolCall({ childSessionId, child, update });
+      return;
+    }
+    if (update.sessionUpdate === "plan") {
+      child.fallbackChunkIds.clear();
+      this.emitSubagentEvent({
+        type: "timeline.item",
+        sessionId: child.routingSessionId,
+        item: planUpdateToTodoItem(update),
+      });
+      return;
+    }
+    if (update.sessionUpdate === "compaction_update") {
+      this.emitSubagentEvent({
+        type: "timeline.item",
+        sessionId: child.routingSessionId,
+        item: compactionUpdateToTimelineItem(update),
+      });
+    }
+    // Ignore child available_commands_update, config_option_update, current_mode_update,
+    // usage_update, session_info_update, and notice so children never mutate parent state or cost.
+  }
+
+  private reduceChildChunk(
+    child: ChildSessionState,
+    update: Extract<
+      SessionUpdate,
+      { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk" }
+    >,
+  ): void {
+    const kind = update.sessionUpdate;
+    if (kind === "user_message_chunk") {
+      child.fallbackChunkIds.delete("agent_message_chunk");
+      child.fallbackChunkIds.delete("agent_thought_chunk");
+      if (update._meta?.hideFromScrollback === true) return;
+    } else {
+      child.fallbackChunkIds.delete(
+        kind === "agent_message_chunk" ? "agent_thought_chunk" : "agent_message_chunk",
+      );
+      child.fallbackChunkIds.delete("user_message_chunk");
+    }
+    const chunkText = contentBlockToText(update.content);
+    if (chunkText.length === 0) return;
+    const id = this.resolveChunkIdIn({
+      fallbackChunkIds: child.fallbackChunkIds,
+      kind,
+      messageId: update.messageId,
+    });
+    const text = `${child.messages.get(id) ?? ""}${chunkText}`;
+    child.messages.set(id, text);
+    this.emitSubagentEvent({
+      type: "timeline.item",
+      sessionId: child.routingSessionId,
+      item: chunkUpdateToTimelineItem({ kind, id, text, messageId: update.messageId }),
+    });
+  }
+
+  private reduceChildToolCall(input: {
+    childSessionId: string;
+    child: ChildSessionState;
+    update: Extract<SessionUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>;
+  }): void {
+    const { childSessionId, child, update } = input;
+    if (update.status === "completed" || update.status === "failed") {
+      this.dropToolPermission(childSessionId, update.toolCallId);
+      child.canceledToolCallIds.delete(update.toolCallId);
+    }
+    if (update.sessionUpdate === "tool_call") {
+      child.canceledToolCallIds.delete(update.toolCallId);
+    }
+    const tool = child.toolCalls.get(update.toolCallId);
+    const { state, row, replacement } = this.advanceToolCall({
+      update,
+      sessionId: child.routingSessionId,
+      ownerNativeSessionId: childSessionId,
+      tool,
+    });
+    child.toolCalls.set(state.presentation.id, state);
+    if (!state.included) return;
+    const snapshot = state.presentation;
+    const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
+    if (replacement !== undefined) {
+      child.openToolIds.delete(snapshot.id);
+      if (row) {
+        const item = child.canceledToolCallIds.has(row.callId)
+          ? terminalToolItem(row, "canceled")
+          : row;
+        this.emitSubagentEvent({
+          type: "timeline.item",
+          sessionId: child.routingSessionId,
+          item,
+        });
+      }
+      if (replacement.length > 0) {
+        child.fallbackChunkIds.clear();
+        for (const item of replacement) {
+          this.emitSubagentEvent({
+            type: "timeline.item",
+            sessionId: child.routingSessionId,
+            item,
+          });
+        }
+      }
+      return;
+    }
+    const revealedAfterSuppression = tool?.included === true && !tool.publishedToolRow;
+    if (update.sessionUpdate === "tool_call" || revealedAfterSuppression) {
+      child.fallbackChunkIds.clear();
+    }
+    if (isOpen && !child.canceledToolCallIds.has(snapshot.id)) {
+      child.openToolIds.add(snapshot.id);
+    } else {
+      child.openToolIds.delete(snapshot.id);
+    }
+    if (row) {
+      const item = child.canceledToolCallIds.has(row.callId)
+        ? terminalToolItem(row, "canceled")
+        : row;
+      this.emitSubagentEvent({
+        type: "timeline.item",
+        sessionId: child.routingSessionId,
+        item,
+      });
+    }
   }
 
   private reduceUpdate(update: SessionUpdate, wireSeq: number): void | Promise<void> {
@@ -2687,14 +3019,12 @@ class AcpRuntime {
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
-        item: {
-          type: update.sessionUpdate === "agent_message_chunk" ? "assistant_message" : "reasoning",
+        item: chunkUpdateToTimelineItem({
+          kind: update.sessionUpdate,
           id,
           text,
-          ...(update.sessionUpdate === "agent_message_chunk"
-            ? { messageId: update.messageId ?? undefined }
-            : {}),
-        },
+          messageId: update.messageId,
+        }),
       });
       this.noteDeferredChunk(update.sessionUpdate, wireSeq);
       return;
@@ -2728,31 +3058,45 @@ class AcpRuntime {
     this.emit({
       type: "timeline.item",
       sessionId: this.options.boundarySessionId,
-      item: {
-        type: "user_message",
+      item: chunkUpdateToTimelineItem({
+        kind: "user_message_chunk",
         id,
         text,
-        ...(update.messageId ? { messageId: update.messageId } : {}),
-      },
+        messageId: update.messageId,
+      }),
     });
   }
 
-  private resolveChunkId(
-    kind: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk",
-    messageId: string | null | undefined,
-  ): string {
+  private resolveChunkId(kind: FallbackChunkKind, messageId: string | null | undefined): string {
+    return this.resolveChunkIdIn({ fallbackChunkIds: this.fallbackChunkIds, kind, messageId });
+  }
+
+  private resolveChunkIdIn(input: {
+    fallbackChunkIds: Map<FallbackChunkKind, string>;
+    kind: FallbackChunkKind;
+    messageId: string | null | undefined;
+  }): string {
+    const { fallbackChunkIds, kind, messageId } = input;
     if (messageId) {
-      this.fallbackChunkIds.delete(kind);
+      fallbackChunkIds.delete(kind);
       // Native IDs identify a message within its chunk kind. Timeline IDs must
       // also distinguish reasoning from replies and from generated fallback IDs.
       return JSON.stringify([kind, messageId]);
     }
-    let id = this.fallbackChunkIds.get(kind);
+    let id = fallbackChunkIds.get(kind);
     if (!id) {
       id = `${kind}:${++this.messageSequence}`;
-      this.fallbackChunkIds.set(kind, id);
+      fallbackChunkIds.set(kind, id);
     }
     return id;
+  }
+
+  private clearSessionFallbackChunks(nativeSessionId: string): void {
+    if (nativeSessionId === this.nativeSessionId) {
+      this.fallbackChunkIds.clear();
+      return;
+    }
+    this.childSessions.get(nativeSessionId)?.fallbackChunkIds.clear();
   }
 
   private reduceStateUpdate(update: SessionUpdate, wireSeq: number): void {
@@ -2760,16 +3104,7 @@ class AcpRuntime {
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
-        item: {
-          type: "todo",
-          id: "acp-plan",
-          items: update.entries.map((entry, index) => ({
-            id: String(index),
-            text: entry.content,
-            completed: entry.status === "completed",
-            status: entry.status,
-          })),
-        },
+        item: planUpdateToTodoItem(update),
       });
       return;
     }
@@ -2817,11 +3152,7 @@ class AcpRuntime {
       return;
     }
     if (update.sessionUpdate === "compaction_update") {
-      this.publishCompaction({
-        type: "compaction",
-        id: update.compactionId,
-        status: update.status === "completed" ? "completed" : "loading",
-      });
+      this.publishCompaction(compactionUpdateToTimelineItem(update));
     }
   }
 
@@ -2849,7 +3180,7 @@ class AcpRuntime {
         ...snapshot,
         status: state === "completed" ? "completed" : "failed",
       };
-      const terminalItem = terminalToolItem(toolTimelineItem(snapshot, tool.images), state);
+      const terminalItem = terminalToolItem(this.toolTimelineItem(snapshot, tool.images), state);
       this.toolCalls.set(id, {
         source: { ...tool.source, status: completed.status },
         presentation: completed,
@@ -2924,10 +3255,12 @@ class AcpRuntime {
   private advanceToolCall({
     update,
     sessionId,
+    ownerNativeSessionId,
     tool,
   }: {
     update: ToolCall | ToolCallUpdate;
     sessionId: string;
+    ownerNativeSessionId?: string;
     tool: AcpToolCallState | undefined;
   }): {
     state: AcpToolCallState;
@@ -2935,6 +3268,14 @@ class AcpRuntime {
     replacement?: readonly ProviderTimelineItem[];
   } {
     const { source, presentation, context } = this.presentToolCall({ update, sessionId, tool });
+    if (
+      this.acpSubagentsEnabled &&
+      ownerNativeSessionId !== undefined &&
+      update.toolCallId.length > 0 &&
+      Array.isArray(source.content)
+    ) {
+      this.subagents.linkToolCall(ownerNativeSessionId, update.toolCallId, source.content);
+    }
     const included = tool?.included ?? this.includesToolCall(presentation);
     const replacement = included
       ? this.transformToolCallTimeline(presentation, context)?.items
@@ -2945,7 +3286,27 @@ class AcpRuntime {
     const state = { source, presentation, included, publishedToolRow };
     // A replaced call keeps its row off the timeline, except to settle one already there.
     if (!rowTakesUpdate && !(hadRow && isSettled(presentation))) return { state, replacement };
-    return { state, replacement, row: toolTimelineItem(presentation) };
+    return { state, replacement, row: this.toolTimelineItem(presentation) };
+  }
+
+  private toolCallDetail(snapshot: AcpToolCallSnapshot): ProviderToolCallDetail {
+    if (snapshot.detail !== undefined) return snapshot.detail;
+    if (this.acpSubagentsEnabled && Array.isArray(snapshot.content)) {
+      const subAgentDetail = resolveSubAgentToolCallDetail({
+        content: snapshot.content,
+        fallbackTitle: snapshot.title,
+        lookupChild: (childSessionId) => this.subagents.getChild(childSessionId),
+      });
+      if (subAgentDetail) return subAgentDetail;
+    }
+    return standardToolCallDetail(snapshot);
+  }
+
+  private toolTimelineItem(
+    snapshot: AcpToolCallSnapshot,
+    images?: ToolCallImage[],
+  ): ToolCallTimelineItem {
+    return toolTimelineItem(snapshot, { detail: this.toolCallDetail(snapshot), images });
   }
 
   /** Another session's calls, presented as this session's are and remembered apart from them. */
@@ -2997,6 +3358,7 @@ class AcpRuntime {
     const { state, row, replacement } = this.advanceToolCall({
       update,
       sessionId: this.options.boundarySessionId,
+      ownerNativeSessionId: this.nativeSessionId,
       tool,
     });
     if (!state.included) {
@@ -3016,7 +3378,7 @@ class AcpRuntime {
         lastEmittedItem: tool?.lastEmittedItem,
       };
       if (replacement !== undefined) {
-        const settledRow = row ? toolTimelineItem(state.presentation, images) : undefined;
+        const settledRow = row ? this.toolTimelineItem(state.presentation, images) : undefined;
         this.applyToolCallReplacement(
           nextState,
           settledRow,
@@ -3072,7 +3434,7 @@ class AcpRuntime {
     unchangedImageContent = false,
   ): void {
     const snapshot = state.presentation;
-    const item = toolTimelineItem(snapshot, state.images);
+    const item = this.toolTimelineItem(snapshot, state.images);
     if (
       unchangedImageContent &&
       state.lastEmittedItem !== undefined &&
@@ -3135,9 +3497,12 @@ class AcpRuntime {
     input: Extract<ProviderInput, { type: "session.open" }>,
     isLoadedReplay: boolean,
   ): void {
-    const sessionTree = new ObserverSessionTree(input.sessionId, (reason) => {
-      this.reportObserverDrop(reason);
-    });
+    const sessionTree =
+      this.sessionTree ??
+      new ObserverSessionTree(input.sessionId, (reason) => {
+        this.reportObserverDrop(reason);
+      });
+    this.sessionTree = sessionTree;
     const context: AcpSessionObserverContext = {
       sessionId: input.sessionId,
       nativeSessionId: this.nativeSessionId,
@@ -3288,12 +3653,198 @@ class AcpRuntime {
       wireSeq,
       beforeNotify: () => {
         if (this.belongsToOtherSession(notification)) {
+          if (this.acpSubagentsEnabled && this.subagents.isKnownSession(notification.sessionId)) {
+            this.childSessionUpdate(notification);
+            return;
+          }
           this.dropForeignToolPermission(notification);
           return;
         }
         return this.sessionUpdate(notification, wireSeq);
       },
     });
+  }
+
+  private createSubagentSessions(): AcpSubagentSessions {
+    return new AcpSubagentSessions({
+      onWarning: (message) => {
+        console.error(`[acp:${this.options.options.id}] ${message}`);
+      },
+      sink: {
+        upsert: (patch) => this.emitSubagentUpsert(patch),
+        row: (childSessionId, row) => this.emitSubagentRow(childSessionId, row),
+        cancelPermissions: (childSessionId) => this.cancelSessionPermissions(childSessionId),
+        cancelOpenToolCalls: (childSessionId) => this.cancelOpenChildToolCalls(childSessionId),
+      },
+    });
+  }
+
+  private childSessionState(nativeChildId: string): ChildSessionState {
+    let state = this.childSessions.get(nativeChildId);
+    if (!state) {
+      state = {
+        routingSessionId: subagentRoutingSessionId(this.options.boundarySessionId, nativeChildId),
+        messages: new Map(),
+        fallbackChunkIds: new Map(),
+        toolCalls: new Map(),
+        openToolIds: new Set(),
+        canceledToolCallIds: new Set(),
+      };
+      this.childSessions.set(nativeChildId, state);
+    }
+    return state;
+  }
+
+  private emitSubagentUpsert(patch: AcpSubagentUpsertPatch): void {
+    const child = this.childSessionState(patch.id);
+    if (!this.openedSubagentIds.has(patch.id)) {
+      this.openedSubagentIds.add(patch.id);
+      const parentRoutingId =
+        patch.parentSubagentId === null
+          ? this.options.boundarySessionId
+          : subagentRoutingSessionId(this.options.boundarySessionId, patch.parentSubagentId);
+      const cwd = patch.cwd ?? this.subagents.getEffectiveCwd(patch.id) ?? this.rootCwd;
+      this.emitSubagentEvent({
+        type: "session.opened",
+        sessionId: child.routingSessionId,
+        subagentId: patch.id,
+        parentSessionId: parentRoutingId,
+        restoration: "parent",
+        capabilities: ["session.subsession"],
+        cwd,
+        ...(patch.title != null ? { title: patch.title } : {}),
+        ...(patch.description != null ? { description: patch.description } : {}),
+        ...(patch.toolCallId != null && patch.toolCallId.length > 0
+          ? { toolCallId: patch.toolCallId }
+          : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.subtitle !== undefined ? { subtitle: patch.subtitle } : {}),
+      });
+      return;
+    }
+    this.emitSubagentEvent({
+      type: "session.updated",
+      sessionId: child.routingSessionId,
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.description !== undefined ? { description: patch.description } : {}),
+      ...(patch.cwd !== undefined ? { cwd: patch.cwd } : {}),
+      ...(patch.toolCallId !== undefined ? { toolCallId: patch.toolCallId } : {}),
+      ...(patch.subtitle !== undefined ? { subtitle: patch.subtitle } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+    });
+  }
+
+  private emitSubagentRow(childSessionId: string | null, row: AcpSubagentRow): void {
+    if (childSessionId === null) {
+      const item = this.buildSubagentRowItem({
+        messages: this.messages,
+        fallbackChunkIds: this.fallbackChunkIds,
+        row,
+      });
+      const event: SessionTreeEvent = {
+        type: "timeline.item",
+        sessionId: this.options.boundarySessionId,
+        item,
+      };
+      if (!this.subagents.isReplaying && !this.readyEmitted) {
+        this.emitSubagentEvent(event);
+      } else {
+        this.emit(event);
+      }
+      return;
+    }
+    const child = this.childSessionState(childSessionId);
+    const item = this.buildSubagentRowItem({
+      messages: child.messages,
+      fallbackChunkIds: child.fallbackChunkIds,
+      row,
+    });
+    this.emitSubagentEvent({ type: "timeline.item", sessionId: child.routingSessionId, item });
+  }
+
+  private buildSubagentRowItem(input: {
+    messages: Map<string, string>;
+    fallbackChunkIds: Map<FallbackChunkKind, string>;
+    row: AcpSubagentRow;
+  }): ProviderTimelineItem {
+    const { messages, fallbackChunkIds, row } = input;
+    if (row.type === "assistant_message") {
+      const id = JSON.stringify(["session_message", row.messageId]);
+      const text = `${messages.get(id) ?? ""}${row.text}`;
+      messages.set(id, text);
+      return { type: "assistant_message", id, messageId: row.messageId, text };
+    }
+    fallbackChunkIds.clear();
+    return nonAssistantSubagentRowItem(`acp-subagent-row:${++this.messageSequence}`, row);
+  }
+
+  /** Releases live subagent events buffered during open after `session.ready` is emitted. */
+  markReady(): void {
+    this.readyEmitted = true;
+    if (!this.sessionTree || this.pendingLiveSubagentEvents.length === 0) return;
+    for (const event of this.pendingLiveSubagentEvents.splice(0)) {
+      for (const admitted of this.sessionTree.admit(event)) {
+        this.emit(admitted);
+      }
+    }
+  }
+
+  private emitSubagentEvent(event: SessionTreeEvent): void {
+    if (!this.subagents.isReplaying && !this.readyEmitted) {
+      // Live child updates arriving during session/resume or right after session/load must stay
+      // strictly after session.ready so the host never misclassifies them as replayed history.
+      this.pendingLiveSubagentEvents.push(event);
+      return;
+    }
+    if (!this.sessionTree) {
+      // Child replay arrives before root session.opened; hold until root opens so the
+      // plugin host validates parentSessionId against the root's negotiated capabilities.
+      this.pendingReplaySubagentEvents.push(event);
+      return;
+    }
+    for (const admitted of this.sessionTree.admit(event)) {
+      this.emit(admitted);
+    }
+  }
+
+  private flushPendingReplaySubagentEvents(): void {
+    if (!this.sessionTree || this.pendingReplaySubagentEvents.length === 0) return;
+    for (const event of this.pendingReplaySubagentEvents.splice(0)) {
+      for (const admitted of this.sessionTree.admit(event)) {
+        this.emit(admitted);
+      }
+    }
+  }
+
+  private cancelSessionPermissions(ownerSessionId: string): void {
+    for (const [permissionId, pending] of this.permissions) {
+      if (pending.ownerSessionId !== ownerSessionId) continue;
+      this.closePermission(permissionId, () => pending.cancel());
+    }
+  }
+
+  private cancelOpenChildToolCalls(childSessionId: string): void {
+    const child = this.childSessions.get(childSessionId);
+    if (!child) return;
+    for (const toolCallId of child.openToolIds) {
+      child.openToolIds.delete(toolCallId);
+      if (child.canceledToolCallIds.has(toolCallId)) continue;
+      child.canceledToolCallIds.add(toolCallId);
+      const tool = child.toolCalls.get(toolCallId);
+      if (!tool || !tool.included || !tool.publishedToolRow) continue;
+      const row = this.toolTimelineItem(tool.presentation);
+      if (row.status !== "running") continue;
+      this.emitSubagentEvent({
+        type: "timeline.item",
+        sessionId: child.routingSessionId,
+        item: terminalToolItem(row, "canceled"),
+      });
+    }
+  }
+
+  private disconnectSubagents(): void {
+    if (!this.acpSubagentsEnabled) return;
+    this.subagents.disconnect();
   }
 
   private notifyOrBacklogObserver(method: string, params: unknown): void {
@@ -3466,7 +4017,12 @@ class AcpRuntime {
   }
 
   private hasPendingWork(): boolean {
-    return this.activePrompt !== null || this.configTransaction || this.permissions.size > 0;
+    return (
+      this.activePrompt !== null ||
+      this.configTransaction ||
+      this.permissions.size > 0 ||
+      this.subagents.hasActiveChildren()
+    );
   }
 
   /**
@@ -3498,6 +4054,7 @@ class AcpRuntime {
 
   private settlePendingWork(failureMessage?: string): void {
     this.pendingWirePromptIds.clear();
+    this.disconnectSubagents();
     this.cancelPendingPermissions();
     this.activePrompt?.steerAbort.abort(new Error(failureMessage ?? "ACP session closed"));
     if (failureMessage && this.activePrompt && this.steerPendingPrompt) {
@@ -3519,6 +4076,9 @@ class AcpRuntime {
     error?: ProviderError,
     options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
   ): void {
+    if (this.acpSubagentsEnabled && this.nativeSessionId) {
+      this.subagents.flushSession(this.nativeSessionId);
+    }
     if (this.activePrompt?.turnId === turnId) {
       this.activePrompt.steerAbort.abort(new Error("Turn ended"));
     }
@@ -3553,6 +4113,9 @@ class AcpRuntime {
   }
 
   private acceptPrompt(input: ProviderPrompt, turnId: string): ContentBlock[] {
+    if (this.acpSubagentsEnabled && this.nativeSessionId) {
+      this.subagents.flushSession(this.nativeSessionId);
+    }
     const prompt = toAcpPrompt(input);
     const { clientMessageId } = input;
     this.replayWindow = null;
@@ -4133,7 +4696,10 @@ function isReplayHistoryUpdate(update: SessionUpdate): boolean {
     update.sessionUpdate === "tool_call" ||
     update.sessionUpdate === "tool_call_update" ||
     update.sessionUpdate === "plan" ||
-    update.sessionUpdate === "compaction_update"
+    update.sessionUpdate === "compaction_update" ||
+    update.sessionUpdate === "subagent_update" ||
+    update.sessionUpdate === "session_message" ||
+    update.sessionUpdate === "session_message_chunk"
   );
 }
 
@@ -4558,15 +5124,12 @@ type SessionSetup = Pick<NewSessionResponse, "modes" | "configOptions">;
 
 type ToolCallTimelineItem = Extract<ProviderTimelineItem, { type: "tool_call" }>;
 
-function toolCallDetail(snapshot: AcpToolCallSnapshot): ProviderToolCallDetail {
-  return snapshot.detail ?? standardToolCallDetail(snapshot);
-}
-
 function toolTimelineItem(
   snapshot: AcpToolCallSnapshot,
-  images?: ToolCallImage[],
+  options?: { detail?: ProviderToolCallDetail; images?: ToolCallImage[] },
 ): ToolCallTimelineItem {
-  const detail = toolCallDetail(snapshot);
+  const detail = options?.detail ?? snapshot.detail ?? standardToolCallDetail(snapshot);
+  const images = options?.images;
   const status =
     snapshot.status === "in_progress" || snapshot.status === "pending"
       ? "running"
@@ -4706,6 +5269,53 @@ async function settlesWithin(promise: Promise<void>, timeoutMs: number): Promise
   } finally {
     if (timer !== null) clearTimeout(timer);
   }
+}
+
+function planUpdateToTodoItem(
+  update: Extract<SessionUpdate, { sessionUpdate: "plan" }>,
+): Extract<ProviderTimelineItem, { type: "todo" }> {
+  return {
+    type: "todo",
+    id: "acp-plan",
+    items: update.entries.map((entry, index) => ({
+      id: String(index),
+      text: entry.content,
+      completed: entry.status === "completed",
+      status: entry.status,
+    })),
+  };
+}
+
+function compactionUpdateToTimelineItem(
+  update: Extract<SessionUpdate, { sessionUpdate: "compaction_update" }>,
+): Extract<ProviderTimelineItem, { type: "compaction" }> {
+  return {
+    type: "compaction",
+    id: update.compactionId,
+    status: update.status === "completed" ? "completed" : "loading",
+  };
+}
+
+function chunkUpdateToTimelineItem(input: {
+  kind: FallbackChunkKind;
+  id: string;
+  text: string;
+  messageId: string | null | undefined;
+}): ProviderTimelineItem {
+  if (input.kind === "user_message_chunk") {
+    return {
+      type: "user_message",
+      id: input.id,
+      text: input.text,
+      ...(input.messageId ? { messageId: input.messageId } : {}),
+    };
+  }
+  return {
+    type: input.kind === "agent_message_chunk" ? "assistant_message" : "reasoning",
+    id: input.id,
+    text: input.text,
+    ...(input.kind === "agent_message_chunk" ? { messageId: input.messageId ?? undefined } : {}),
+  };
 }
 
 function abortError(signal: AbortSignal): Error {

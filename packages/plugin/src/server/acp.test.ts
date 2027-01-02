@@ -10754,7 +10754,7 @@ lines.on("line", (line) => {
 });
 
 describe("session.subsession observer", () => {
-  it("negotiates session.subsession only when a transformer defines createSessionObserver and host offers it", async () => {
+  it("offers session.subsession and session.subsession.lifecycle whenever the host offers them and only creates observers when a transformer defines createSessionObserver", async () => {
     const executable = await fakeAcp(`
 const readline = require("node:readline");
 const lines = readline.createInterface({ input: process.stdin });
@@ -10780,12 +10780,13 @@ lines.on("line", (line) => {
       label: "No Observer",
       command: [process.execPath, executable],
     });
-    const noCapConn = await withoutReg.connect({
+    const offeredWithoutObserver = await withoutReg.connect({
       versions: [1],
-      capabilities: ["prompt.message", "session.subsession"],
+      capabilities: ["prompt.message", "session.subsession", "session.subsession.lifecycle"],
     });
-    expect(noCapConn.capabilities).not.toContain("session.subsession");
-    await noCapConn.close();
+    expect(offeredWithoutObserver.capabilities).toContain("session.subsession");
+    expect(offeredWithoutObserver.capabilities).toContain("session.subsession.lifecycle");
+    await offeredWithoutObserver.close();
 
     const withReg = runAcpProvider({
       id: "with-observer",
@@ -10798,6 +10799,7 @@ lines.on("line", (line) => {
       capabilities: ["prompt.message"],
     });
     expect(omittedConn.capabilities).not.toContain("session.subsession");
+    expect(omittedConn.capabilities).not.toContain("session.subsession.lifecycle");
     try {
       const events: ProviderEvent[] = [];
       omittedConn.onEvent((event) => events.push(event));
@@ -10810,9 +10812,10 @@ lines.on("line", (line) => {
 
     const offeredConn = await withReg.connect({
       versions: [1],
-      capabilities: ["prompt.message", "session.subsession"],
+      capabilities: ["prompt.message", "session.subsession", "session.subsession.lifecycle"],
     });
     expect(offeredConn.capabilities).toContain("session.subsession");
+    expect(offeredConn.capabilities).toContain("session.subsession.lifecycle");
     await offeredConn.close();
   });
 

@@ -400,6 +400,19 @@ Use `restoration: "core"` when Paseo can reopen a session from persistence. A pr
 uses `restoration: "parent"`; emit it as another `session.opened` event with `parentSessionId` and
 recreate it while restoring the parent.
 
+Advertise `session.subsession.lifecycle` alongside `session.subsession` when your provider updates
+child sessions directly or shares one connection across multiple roots:
+
+- `session.opened` accepts optional `subagentId` (a stable per-parent ID when live routing uses a
+  root-scoped `sessionId`), `status` (`"running" | "completed" | "failed" | "canceled"`, default
+  `"running"`), and `subtitle` (`string | null`, for example `"State unknown"`).
+- `session.updated` patches an open child's `title`, `description`, `cwd`, `toolCallId`,
+  `subtitle`, or `status` without reopening it. Omit any field to keep its stored value. Pass
+  `null` to clear `title`, `description`, `cwd`, `toolCallId`, or `subtitle`; `status` accepts only
+  a `ProviderSubsessionStatus` value (`"running" | "completed" | "failed" | "canceled"`).
+- Emit replayed child history before `session.ready`, and emit live child updates after
+  `session.ready` so Paseo does not treat live updates as replayed history.
+
 ## Add commands and steering
 
 All user input arrives through `session.prompt`:
@@ -886,12 +899,18 @@ export const vendorExtensions: AcpTransformer = {
 - `error` rewrites every failure before Paseo shows it. When the agent answered with a JSON-RPC
   error, `context.code` and `context.data` carry its code and data. Both are absent for other
   failures, such as the agent process exiting.
-- A notification whose `sessionId` names another native session, such as a subagent, never enters
-  the session. Read it in a session observer's `onNotification`.
+- A notification whose `sessionId` names another native session never enters the root session's
+  timeline. When ACP v1 subagents are active, Paseo routes known child sessions into their own
+  subsession timelines. Any other foreign-session notification is delivered only to a session
+  observer's `onNotification`.
 
-Set `acpOptions.clientCapabilities.meta` to advertise extensions on `initialize`. For an agent that
-requires `authenticate`, set `acpOptions.selectAuthMethod`. Paseo asks it after `initialize` and
-again when the agent refuses a session with `auth_required`, then retries that request once.
+Set `acpOptions.clientCapabilities.meta` to advertise extensions on `initialize`. Set
+`acpOptions.clientCapabilities.subagents` to control whether live sessions advertise ACP v1
+subagent support: by default Paseo advertises `subagents: {}` when the host negotiates
+`session.subsession.lifecycle` and no transformer registers `createSessionObserver`. Pass `true`
+to opt in alongside an observer, or `false` to disable ACP v1 subagent advertisement. For an agent
+that requires `authenticate`, set `acpOptions.selectAuthMethod`. Paseo asks it after `initialize`
+and again when the agent refuses a session with `auth_required`, then retries that request once.
 
 ### Shape sessions and replies
 
@@ -950,14 +969,15 @@ Set `acpOptions.perModelThinkingOptions` for an agent that lists `thought_level`
 the selected model. Catalog discovery selects each model in turn and gives it the thinking options
 the agent lists for it. A model without a `thought_level` option gets no thinking picker.
 
-Use `createSessionObserver` on an `AcpTransformer` to publish provider subsessions (`session.subsession`)
-or companion timeline updates alongside an ACP session. Paseo advertises `session.subsession` when a
-transformer implements this hook, passes the Paseo session ID, native ACP session ID, launch and
-wrap configuration, history mode (`replay` only when an existing native session was loaded), and
-`emit`, and calls `onToolCall`, `onTurnEnd`, `onReady` (awaited after any history replay settles
-and before `session.ready`), and `onClose`. Observer hook errors are isolated and logged so they
-never affect the parent session. `onNotification` receives a notification after `onToolCall` has
-run for every session update the agent sent before it.
+Use `createSessionObserver` on an `AcpTransformer` to publish custom provider subsessions
+(`session.subsession`) or companion timeline updates alongside an ACP session. The ACP adapter
+always offers `session.subsession` and `session.subsession.lifecycle` on connections, and passes
+the Paseo session ID, native ACP session ID, launch and wrap configuration, history mode (`replay`
+only when an existing native session was loaded), and `emit` to each observer, calling
+`onToolCall`, `onTurnEnd`, `onReady` (awaited after any history replay settles and before
+`session.ready`), and `onClose`. Observer hook errors are isolated and logged so they never affect
+the parent session. `onNotification` receives a notification after `onToolCall` has run for every
+session update the agent sent before it.
 
 To render another session's tool calls in an observer, make a presenter for it with
 `context.toolCallPresenter(sessionId)`, using the ID you opened that session as. Pass each raw

@@ -37,6 +37,7 @@ import {
   type ProviderPrompt,
   type ProviderRegistration,
   type ProviderSessionConfig,
+  type ProviderSubsessionStatus,
   type ProviderContent,
   type ProviderTimelineItem,
   type PluginAttachments,
@@ -791,7 +792,7 @@ class ProviderRuntime {
       const parent = this.providerSessions.get(event.parentSessionId);
       state =
         this.pendingOpenDescendants.get(event.parentSessionId) ??
-        (parent?.hasPendingOpen() ? this.pendingOpenDescendantStateFor(parent) : undefined);
+        (parent?.isHoldingDescendants() ? this.pendingOpenDescendantStateFor(parent) : undefined);
       if (state) {
         state.providerSessionIds.add(event.sessionId);
         this.pendingOpenDescendants.set(event.sessionId, state);
@@ -810,10 +811,28 @@ class ProviderRuntime {
     return state;
   }
 
-  releasePendingOpenDescendants(root: ProviderRuntimeSession): void {
+  releasePendingOpenDescendants(root: ProviderRuntimeSession): ReadonlySet<string> | undefined {
     const state = this.takePendingOpenDescendants(root);
-    if (!state) return;
+    if (!state) return undefined;
     for (const event of state.events) this.accept(event);
+    return state.providerSessionIds;
+  }
+
+  /**
+   * Holds post-ready descendant events under `root` (both updates for still-open replayed
+   * children and newly opened children) until the caller binds `root` and finishes initial open.
+   */
+  holdPostReadyDescendants(
+    root: ProviderRuntimeSession,
+    replayedProviderSessionIds: ReadonlySet<string> | undefined,
+  ): void {
+    const postReadyState = this.pendingOpenDescendantStateFor(root);
+    if (!replayedProviderSessionIds) return;
+    for (const providerSessionId of replayedProviderSessionIds) {
+      if (!this.providerSessions.has(providerSessionId)) continue;
+      postReadyState.providerSessionIds.add(providerSessionId);
+      this.pendingOpenDescendants.set(providerSessionId, postReadyState);
+    }
   }
 
   discardPendingOpenDescendants(root: ProviderRuntimeSession): void {
@@ -898,6 +917,7 @@ class ProviderRuntimeSession {
   private readonly listeners = new Set<(event: ProviderEvent) => void>();
   private capabilities: readonly string[] = [];
   private openRequest: { requestId: string; deferred: Deferred<void> } | null = null;
+  private awaitingAdapterAttach = false;
   private readonly prompts = new Map<
     string,
     Deferred<Extract<ProviderEvent, { type: "session.prompt_result" }>>
@@ -936,6 +956,23 @@ class ProviderRuntimeSession {
     this.history.length = 0;
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Delivers buffered opening events, disposes the buffer, and subscribes while still open. */
+  attach(listener: (event: ProviderEvent) => void): () => void {
+    const buffered = this.history.splice(0);
+    this.historyClaimed = true;
+    for (const event of buffered) listener(event);
+    if (this.closedByProvider) return () => undefined;
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** Releases post-ready descendant events held between `session.ready` and adapter bind. */
+  releasePostReadyDescendants(): void {
+    if (!this.awaitingAdapterAttach) return;
+    this.awaitingAdapterAttach = false;
+    this.runtime.releasePendingOpenDescendants(this);
   }
 
   async prompt(
@@ -1029,6 +1066,10 @@ class ProviderRuntimeSession {
 
   async close(): Promise<void> {
     this.history.length = 0;
+    if (this.awaitingAdapterAttach) {
+      this.awaitingAdapterAttach = false;
+      this.runtime.discardPendingOpenDescendants(this);
+    }
     if (this.restoration === "parent" || this.closedByProvider) {
       this.runtime.removeSession(this.id, this.providerSessionId);
       return;
@@ -1102,7 +1143,9 @@ class ProviderRuntimeSession {
       openRequest.requestId === event.requestId
     ) {
       this.openRequest = null;
-      this.runtime.releasePendingOpenDescendants(this);
+      const replayedIds = this.runtime.releasePendingOpenDescendants(this);
+      this.awaitingAdapterAttach = true;
+      this.runtime.holdPostReadyDescendants(this, replayedIds);
       openRequest.deferred.resolve();
       return;
     }
@@ -1127,8 +1170,8 @@ class ProviderRuntimeSession {
     this.publish(event);
   }
 
-  hasPendingOpen(): boolean {
-    return this.openRequest !== null;
+  isHoldingDescendants(): boolean {
+    return this.openRequest !== null || this.awaitingAdapterAttach;
   }
 
   connectionClosed(error = new Error("Provider connection closed")): void {
@@ -1599,6 +1642,9 @@ class PluginAgentClient implements AgentClient {
         });
       },
       bind,
+      (childSessionId) => {
+        this.rootsBySession.delete(childSessionId);
+      },
       config.settings,
       this.runtime.connectedLaunch
         ? {
@@ -1609,6 +1655,8 @@ class PluginAgentClient implements AgentClient {
     );
     this.liveSessions.add(session);
     bind(bridge);
+    session.finishInitialOpen();
+    bridge.releasePostReadyDescendants();
     return session;
   }
 
@@ -1623,12 +1671,32 @@ class PluginAgentClient implements AgentClient {
       this.pendingChildren.push({ session, opened });
       return;
     }
-    root.attachChild(session, opened);
-    this.rootsBySession.set(session.id, root);
-    this.attachPendingChildren();
+    const closedDuringAttach: ClosedAttachedChild[] = [];
+    this.attachChildToRoot({ root, session, opened, closedDuringAttach });
+    this.drainPendingChildren(closedDuringAttach);
+    this.pruneClosedAttachedChildren(closedDuringAttach);
+  }
+
+  private attachChildToRoot(input: {
+    root: PluginAgentSession;
+    session: ProviderRuntimeSession;
+    opened: Extract<ProviderEvent, { type: "session.opened" }>;
+    closedDuringAttach: ClosedAttachedChild[];
+  }): void {
+    const isOpen = input.root.attachChild(input.session, input.opened);
+    this.rootsBySession.set(input.session.id, input.root);
+    if (!isOpen) {
+      input.closedDuringAttach.push({ root: input.root, sessionId: input.session.id });
+    }
   }
 
   private attachPendingChildren(): void {
+    const closedDuringAttach: ClosedAttachedChild[] = [];
+    this.drainPendingChildren(closedDuringAttach);
+    this.pruneClosedAttachedChildren(closedDuringAttach);
+  }
+
+  private drainPendingChildren(closedDuringAttach: ClosedAttachedChild[]): void {
     let attached = true;
     while (attached) {
       attached = false;
@@ -1642,12 +1710,28 @@ class PluginAgentClient implements AgentClient {
           continue;
         }
         this.pendingChildren.splice(index, 1);
-        root.attachChild(pending.session, pending.opened);
-        this.rootsBySession.set(pending.session.id, root);
+        this.attachChildToRoot({
+          root,
+          session: pending.session,
+          opened: pending.opened,
+          closedDuringAttach,
+        });
         attached = true;
       }
     }
   }
+
+  private pruneClosedAttachedChildren(closedDuringAttach: readonly ClosedAttachedChild[]): void {
+    for (const entry of closedDuringAttach) {
+      this.rootsBySession.delete(entry.sessionId);
+      entry.root.pruneClosedChildIdentity(entry.sessionId);
+    }
+  }
+}
+
+interface ClosedAttachedChild {
+  root: PluginAgentSession;
+  sessionId: string;
 }
 
 interface TimelineTextSnapshot {
@@ -1677,11 +1761,16 @@ class PluginAgentSession implements AgentSession {
   private readonly subagentIdsBySession = new Map<string, string | null>();
   private readonly children = new Map<
     string,
-    { session: ProviderRuntimeSession; unsubscribe: () => void }
+    { session: ProviderRuntimeSession; childId: string; unsubscribe: () => void }
   >();
   private readonly childSnapshots = new Map<string, Map<string, TimelineTextSnapshot>>();
-  // Outcome of each child's latest finished turn, so a plain close does not report it as completed.
-  private readonly childTurnOutcomes = new Map<string, "completed" | "canceled" | "failed">();
+  private readonly childStatuses = new Map<string, ProviderSubsessionStatus>();
+  private replayedSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] = [];
+  private readonly pendingLiveSubagentEvents: Extract<
+    AgentStreamEvent,
+    { type: "provider_subagent" }
+  >[] = [];
+  private initialOpenComplete = false;
   private unsubscribe: (() => void) | null = null;
   /** How the opened session differs from the options it was given. */
   readonly openOptionsPatch: Record<string, JsonValue>;
@@ -1714,6 +1803,7 @@ class PluginAgentSession implements AgentSession {
       options: Readonly<Record<string, JsonValue>>,
     ) => Promise<ProviderRuntimeSession>,
     private readonly onBind: (bridge: ProviderRuntimeSession) => void,
+    private readonly onChildClosed: (childSessionId: string) => void,
     givenOptions: Readonly<Record<string, JsonValue>>,
     private readonly usageLaunch: ProviderLaunch | undefined,
   ) {
@@ -1827,8 +1917,26 @@ class PluginAgentSession implements AgentSession {
       : { status: "unavailable" };
   }
 
+  finishInitialOpen(): void {
+    this.replayedSubagentEvents = this.history
+      .read(this.provider)
+      .filter(
+        (event): event is Extract<AgentStreamEvent, { type: "provider_subagent" }> =>
+          event.type === "provider_subagent",
+      );
+    this.initialOpenComplete = true;
+  }
+
+  replayedSubagents(): Extract<AgentStreamEvent, { type: "provider_subagent" }>[] {
+    return [...this.replayedSubagentEvents];
+  }
+
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
     this.listeners.add(callback);
+    if (this.pendingLiveSubagentEvents.length > 0) {
+      const pending = this.pendingLiveSubagentEvents.splice(0);
+      for (const event of pending) callback(event);
+    }
     return () => this.listeners.delete(callback);
   }
 
@@ -1914,12 +2022,50 @@ class PluginAgentSession implements AgentSession {
   private async closeInternal(): Promise<void> {
     await this.replaying?.catch(() => undefined);
     await this.bridge.close();
+    const held = this.heldDuringClose ?? [];
+    this.heldDuringClose = null;
+    for (const event of held) {
+      if (
+        event.type === "permission_resolved" ||
+        (event.type === "provider_subagent" && event.event.type === "upsert")
+      ) {
+        this.emit(event);
+      }
+    }
+    this.settleActiveChildrenOnDisconnect();
     await this.clearBinding();
     this.replay = null;
-    this.heldDuringClose = null;
     this.listeners.clear();
     this.onClose();
     this.closed = true;
+  }
+
+  private settleActiveChildrenOnDisconnect(): void {
+    for (const [childSessionId, child] of this.children) {
+      if (this.childStatuses.get(childSessionId) !== "running") continue;
+      this.childStatuses.set(childSessionId, "completed");
+      this.publish({
+        type: "provider_subagent",
+        provider: this.provider,
+        event: {
+          type: "upsert",
+          id: child.childId,
+          status: "completed",
+          subtitle: "Disconnected",
+        },
+      });
+    }
+    for (const [permissionId, pending] of this.pendingPermissions) {
+      this.pendingPermissions.delete(permissionId);
+      this.permissionResponses.delete(permissionId);
+      this.emit({
+        type: "permission_resolved",
+        provider: this.provider,
+        requestId: permissionId,
+        resolution: { behavior: "deny", message: "Session closed" },
+        turnId: pending.turnId,
+      });
+    }
   }
 
   private releaseHeldEvents(): void {
@@ -2008,22 +2154,30 @@ class PluginAgentSession implements AgentSession {
 
   importedHistory(): ReturnType<ImportedHistory["result"]> {
     const history = new ImportedHistory();
-    for (const event of this.history.read(this.provider)) history.add(event);
+    for (const event of this.history.read(this.provider)) {
+      if (event.type === "provider_subagent") continue;
+      history.add(event);
+    }
+    for (const event of this.replayedSubagentEvents) {
+      history.add(event);
+    }
     return history.result();
   }
 
   attachChild(
     child: ProviderRuntimeSession,
     opened: Extract<ProviderEvent, { type: "session.opened" }>,
-  ): void {
+  ): boolean {
     const parentSubagentId = opened.parentSessionId
       ? this.subagentIdsBySession.get(opened.parentSessionId)
       : undefined;
     if (parentSubagentId === undefined) {
       throw new Error(`Missing plugin child parent ${opened.parentSessionId}`);
     }
-    const childId = child.providerId;
+    const childId = opened.subagentId ?? child.providerId;
+    const initialStatus = opened.status ?? "running";
     this.subagentIdsBySession.set(child.id, childId);
+    this.childStatuses.set(child.id, initialStatus);
     this.publish({
       type: "provider_subagent",
       provider: this.provider,
@@ -2031,23 +2185,54 @@ class PluginAgentSession implements AgentSession {
         type: "upsert",
         id: childId,
         parentSubagentId,
-        toolCallId: opened.toolCallId ?? null,
-        title: opened.title ?? null,
-        description: opened.description ?? null,
-        status: "running",
+        ...(opened.toolCallId !== undefined ? { toolCallId: opened.toolCallId } : {}),
+        ...(opened.title !== undefined ? { title: opened.title } : {}),
+        ...(opened.description !== undefined ? { description: opened.description } : {}),
+        status: initialStatus,
+        ...(opened.subtitle !== undefined ? { subtitle: opened.subtitle } : {}),
         cwd: opened.cwd,
       },
     });
     const snapshots = new Map<string, TimelineTextSnapshot>();
-    this.childSnapshots.set(childId, snapshots);
-    for (const event of child.history) this.acceptChildEvent(childId, event, snapshots);
+    this.childSnapshots.set(child.id, snapshots);
+    let childClosed = false;
+    let attaching = true;
+    const unsubscribe = child.attach((event) => {
+      if (
+        this.acceptChildEvent({
+          childSessionId: child.id,
+          childId,
+          event,
+          snapshots,
+          deferIdentityCleanup: attaching,
+        })
+      ) {
+        childClosed = true;
+      }
+    });
+    attaching = false;
+    if (childClosed) {
+      unsubscribe();
+      return false;
+    }
     this.children.set(child.id, {
       session: child,
-      unsubscribe: child.onEvent((event) => this.acceptChildEvent(childId, event, snapshots)),
+      childId,
+      unsubscribe,
     });
+    return true;
+  }
+
+  pruneClosedChildIdentity(childSessionId: string): void {
+    if (!this.children.has(childSessionId)) {
+      this.subagentIdsBySession.delete(childSessionId);
+    }
   }
 
   private accept(event: ProviderEvent, live: boolean): void {
+    if (live && (event.type === "session.runtime_failed" || event.type === "session.closed")) {
+      this.settleActiveChildrenOnDisconnect();
+    }
     const translated = this.translate(event);
     for (const next of translated) {
       this.history.push(next);
@@ -2300,11 +2485,73 @@ class PluginAgentSession implements AgentSession {
     };
   }
 
-  private acceptChildEvent(
-    childId: string,
-    event: ProviderEvent,
-    snapshots: Map<string, TimelineTextSnapshot>,
-  ): void {
+  private acceptChildUpdated(input: {
+    childSessionId: string;
+    childId: string;
+    event: Extract<ProviderEvent, { type: "session.updated" }>;
+  }): void {
+    const { childSessionId, childId, event } = input;
+    if (event.status !== undefined) {
+      this.childStatuses.set(childSessionId, event.status);
+    }
+    this.publish({
+      type: "provider_subagent",
+      provider: this.provider,
+      event: {
+        type: "upsert",
+        id: childId,
+        ...(event.title !== undefined ? { title: event.title } : {}),
+        ...(event.description !== undefined ? { description: event.description } : {}),
+        ...(event.cwd !== undefined ? { cwd: event.cwd } : {}),
+        ...(event.toolCallId !== undefined ? { toolCallId: event.toolCallId } : {}),
+        ...(event.subtitle !== undefined ? { subtitle: event.subtitle } : {}),
+        ...(event.status !== undefined ? { status: event.status } : {}),
+      },
+    });
+  }
+
+  private acceptChildTerminal(input: {
+    childSessionId: string;
+    childId: string;
+    event: Extract<ProviderEvent, { type: "session.runtime_failed" | "session.closed" }>;
+    deferIdentityCleanup: boolean;
+  }): boolean {
+    const { childSessionId, childId, event, deferIdentityCleanup } = input;
+    const isRunning = this.childStatuses.get(childSessionId) === "running";
+    if (event.type === "session.closed" && event.error) {
+      this.childStatuses.set(childSessionId, "failed");
+      this.publish({
+        type: "provider_subagent",
+        provider: this.provider,
+        event: { type: "upsert", id: childId, status: "failed" },
+      });
+    } else if (isRunning) {
+      const status = event.type === "session.runtime_failed" ? "failed" : "completed";
+      this.childStatuses.set(childSessionId, status);
+      this.publish({
+        type: "provider_subagent",
+        provider: this.provider,
+        event: { type: "upsert", id: childId, status },
+      });
+    }
+    if (event.type !== "session.closed") return false;
+    if (deferIdentityCleanup) {
+      this.childSnapshots.delete(childSessionId);
+      this.childStatuses.delete(childSessionId);
+    } else {
+      this.detachChild(childSessionId);
+    }
+    return true;
+  }
+
+  private acceptChildEvent(input: {
+    childSessionId: string;
+    childId: string;
+    event: ProviderEvent;
+    snapshots: Map<string, TimelineTextSnapshot>;
+    deferIdentityCleanup: boolean;
+  }): boolean {
+    const { childSessionId, childId, event, snapshots, deferIdentityCleanup } = input;
     if (event.type === "timeline.item") {
       const item = mapTimelineItem(event.item, snapshots);
       if (item) {
@@ -2314,39 +2561,43 @@ class PluginAgentSession implements AgentSession {
           event: { type: "timeline", id: childId, item, timestamp: event.timestamp },
         });
       }
-      return;
+      return false;
+    }
+    if (event.type === "session.updated") {
+      this.acceptChildUpdated({ childSessionId, childId, event });
+      return false;
     }
     if (event.type === "session.turn") {
-      if (event.state === "started") {
-        this.childTurnOutcomes.delete(childId);
-      } else {
-        this.childTurnOutcomes.set(childId, event.state);
-      }
+      const status = event.state === "started" ? "running" : event.state;
+      this.childStatuses.set(childSessionId, status);
       this.publish({
         type: "provider_subagent",
         provider: this.provider,
-        event: {
-          type: "upsert",
-          id: childId,
-          status: event.state === "started" ? "running" : event.state,
-        },
+        event: { type: "upsert", id: childId, status },
       });
-      return;
+      return false;
     }
     if (event.type === "session.runtime_failed" || event.type === "session.closed") {
-      this.publish({
-        type: "provider_subagent",
-        provider: this.provider,
-        event: {
-          type: "upsert",
-          id: childId,
-          status:
-            event.type === "session.runtime_failed" || event.error
-              ? "failed"
-              : (this.childTurnOutcomes.get(childId) ?? "completed"),
-        },
+      return this.acceptChildTerminal({
+        childSessionId,
+        childId,
+        event,
+        deferIdentityCleanup,
       });
     }
+    return false;
+  }
+
+  private detachChild(childSessionId: string): void {
+    const child = this.children.get(childSessionId);
+    if (child) {
+      child.unsubscribe();
+      this.children.delete(childSessionId);
+    }
+    this.subagentIdsBySession.delete(childSessionId);
+    this.childSnapshots.delete(childSessionId);
+    this.childStatuses.delete(childSessionId);
+    this.onChildClosed(childSessionId);
   }
 
   private async clearBinding(): Promise<void> {
@@ -2362,7 +2613,8 @@ class PluginAgentSession implements AgentSession {
     this.history.clear();
     this.timelineSnapshots.clear();
     this.childSnapshots.clear();
-    this.childTurnOutcomes.clear();
+    this.childStatuses.clear();
+    this.pendingLiveSubagentEvents.length = 0;
     this.revertTokens.clear();
     this.pendingPermissions.clear();
     this.permissionResponses.clear();
@@ -2411,6 +2663,7 @@ class PluginAgentSession implements AgentSession {
     for (const event of bridge.history) this.accept(event, false);
     this.unsubscribe = bridge.onEvent((event) => this.accept(event, true));
     this.onBind(bridge);
+    bridge.releasePostReadyDescendants();
     this.replay = null;
   }
 
@@ -2463,6 +2716,14 @@ class PluginAgentSession implements AgentSession {
   private emit(event: AgentStreamEvent): void {
     if (this.heldDuringClose) {
       this.heldDuringClose.push(event);
+      return;
+    }
+    if (
+      this.initialOpenComplete &&
+      this.listeners.size === 0 &&
+      event.type === "provider_subagent"
+    ) {
+      this.pendingLiveSubagentEvents.push(event);
       return;
     }
     for (const listener of this.listeners) listener(event);
