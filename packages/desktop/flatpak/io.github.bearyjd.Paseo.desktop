@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Paseo (Flatpak)
+Comment=Unofficial Flatpak of Paseo Desktop
+Exec=paseo-flatpak %U
+Icon=io.github.bearyjd.Paseo
+Categories=Development;
+StartupWMClass=Paseo
+Terminal=false
