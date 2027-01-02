@@ -1646,6 +1646,7 @@ class PluginAgentSession implements AgentSession {
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
   private readonly history = new PluginSessionHistory();
   private readonly pendingPermissions = new Map<string, AgentPermissionRequest>();
+  private readonly pendingPermissionTurnIds = new Map<string, string>();
   private readonly permissionResponses = new Map<string, AgentPermissionResponse>();
   private readonly revertTokens = new Map<string, ProviderTimelineItem["revertToken"]>();
   private readonly timelineSnapshots = new Map<string, TimelineTextSnapshot>();
@@ -2124,11 +2125,15 @@ class PluginAgentSession implements AgentSession {
   ): AgentStreamEvent {
     const request: AgentPermissionRequest = { ...event.request, provider: this.provider };
     this.pendingPermissions.set(request.id, request);
+    const turnId =
+      event.turnId === null ? undefined : (event.turnId ?? this.currentTurnId ?? undefined);
+    if (turnId !== undefined) this.pendingPermissionTurnIds.set(request.id, turnId);
+    else this.pendingPermissionTurnIds.delete(request.id);
     return {
       type: "permission_requested",
       provider: this.provider,
       request,
-      turnId: this.currentTurnId ?? undefined,
+      turnId,
     };
   }
 
@@ -2136,6 +2141,8 @@ class PluginAgentSession implements AgentSession {
     event: Extract<ProviderEvent, { type: "session.permission_resolved" }>,
   ): AgentStreamEvent {
     this.pendingPermissions.delete(event.permissionId);
+    const turnId = this.pendingPermissionTurnIds.get(event.permissionId);
+    this.pendingPermissionTurnIds.delete(event.permissionId);
     const resolution = this.permissionResponses.get(event.permissionId) ?? {
       behavior: "deny" as const,
       message: "Resolved by provider",
@@ -2146,7 +2153,7 @@ class PluginAgentSession implements AgentSession {
       provider: this.provider,
       requestId: event.permissionId,
       resolution,
-      turnId: this.currentTurnId ?? undefined,
+      turnId,
     };
   }
 
@@ -2330,6 +2337,7 @@ class PluginAgentSession implements AgentSession {
     this.childTurnOutcomes.clear();
     this.revertTokens.clear();
     this.pendingPermissions.clear();
+    this.pendingPermissionTurnIds.clear();
     this.permissionResponses.clear();
     this.currentTurnId = null;
   }
@@ -2364,6 +2372,7 @@ class PluginAgentSession implements AgentSession {
           message: "Session replaced after rewind",
         });
         this.pendingPermissions.delete(request.id);
+        this.pendingPermissionTurnIds.delete(request.id);
         this.permissionResponses.delete(request.id);
       }
       await this.clearBinding();

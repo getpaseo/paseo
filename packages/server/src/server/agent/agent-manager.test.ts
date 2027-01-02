@@ -23637,3 +23637,101 @@ test("error attention first raised by a rename's state update is stored", async 
     attentionReason: "error",
   });
 });
+
+test.each(["turn_failed", "turn_canceled"] as const)(
+  "preserves non-turn pending permissions when the parent turn ends with %s",
+  async (terminalType) => {
+    const { manager, agentId, session } = await createPersistenceHarness();
+    const running = waitForAgentLifecycle(manager, agentId, "running");
+    session.pushEvent({ type: "turn_started", provider: "codex", turnId: "parent-turn" });
+    await running;
+
+    const parentRequest: AgentPermissionRequest = {
+      id: "parent-perm",
+      provider: "codex",
+      name: "Bash",
+      kind: "tool",
+    };
+    const childRequest: AgentPermissionRequest = {
+      id: "child-perm",
+      provider: "codex",
+      name: "Edit",
+      kind: "tool",
+    };
+    session.pendingRequests.push(parentRequest, childRequest);
+    session.pushEvent({
+      type: "permission_requested",
+      provider: "codex",
+      request: parentRequest,
+      turnId: "parent-turn",
+    });
+    session.pushEvent({
+      type: "permission_requested",
+      provider: "codex",
+      request: childRequest,
+    });
+    await expect.poll(() => manager.getPendingPermissions(agentId).length).toBe(2);
+
+    const terminal: AgentStreamEvent =
+      terminalType === "turn_failed"
+        ? { type: "turn_failed", provider: "codex", turnId: "parent-turn", error: "boom" }
+        : { type: "turn_canceled", provider: "codex", turnId: "parent-turn", reason: "stopped" };
+    session.pushEvent(terminal);
+
+    await expect
+      .poll(() => manager.getPendingPermissions(agentId).map((request) => request.id))
+      .toEqual(["child-perm"]);
+
+    await manager.respondToPermission(agentId, "child-perm", { behavior: "allow" });
+    expect(manager.getPendingPermissions(agentId)).toEqual([]);
+  },
+);
+
+test("preserves non-turn pending permissions on interrupt settlement and clears all on close", async () => {
+  const { manager, agentId, session } = await createPersistenceHarness();
+  const running = waitForAgentLifecycle(manager, agentId, "running");
+  session.pushEvent({ type: "turn_started", provider: "codex", turnId: "parent-turn" });
+  await running;
+
+  const parentRequest: AgentPermissionRequest = {
+    id: "parent-perm",
+    provider: "codex",
+    name: "Bash",
+    kind: "tool",
+  };
+  const childRequest: AgentPermissionRequest = {
+    id: "child-perm",
+    provider: "codex",
+    name: "Edit",
+    kind: "tool",
+  };
+  session.pendingRequests.push(parentRequest, childRequest);
+  session.pushEvent({
+    type: "permission_requested",
+    provider: "codex",
+    request: parentRequest,
+    turnId: "parent-turn",
+  });
+  session.pushEvent({
+    type: "permission_requested",
+    provider: "codex",
+    request: childRequest,
+  });
+  await expect.poll(() => manager.getPendingPermissions(agentId).length).toBe(2);
+
+  session.interrupt = async () => {
+    session.pushEvent({
+      type: "turn_canceled",
+      provider: "codex",
+      turnId: "parent-turn",
+      reason: "Interrupted",
+    });
+  };
+  await expect(manager.cancelAgentRun(agentId)).resolves.toEqual({ status: "settled" });
+  expect(manager.getPendingPermissions(agentId).map((request) => request.id)).toEqual([
+    "child-perm",
+  ]);
+
+  await manager.closeAgent(agentId);
+  expect(manager.getAgent(agentId)?.pendingPermissions.size ?? 0).toBe(0);
+});

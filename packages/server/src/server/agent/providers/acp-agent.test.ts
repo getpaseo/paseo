@@ -7959,3 +7959,153 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   }, 15_000);
 });
+
+describe("ACP permission session ownership and post-prompt lifecycle", () => {
+  test("keeps non-root permission alive across parent turn end and interrupt, and isolates colliding toolCallIds", async () => {
+    const session = createSessionWithConfig({ provider: "generic-acp" });
+    const internals = asInternals<ACPSessionInternals>(session);
+    const sentNotifications: Array<{ method: string; params: unknown }> = [];
+    internals.sessionId = "parent-session";
+    internals.connection = {
+      agent: {
+        notify: async (method: string, params: unknown) => {
+          sentNotifications.push({ method, params });
+        },
+        request: async () => ({}),
+      },
+    };
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    internals.activeForegroundTurnId = "parent-turn-1";
+    const options: PermissionOption[] = [
+      { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+      { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+    ];
+    const parentPermission = session.requestPermission({
+      sessionId: "parent-session",
+      toolCall: { toolCallId: "call_001", title: "Parent tool", status: "pending" },
+      options,
+    } satisfies RequestPermissionRequest);
+    const childPermission = session.requestPermission({
+      sessionId: "child-session",
+      toolCall: { toolCallId: "call_001", title: "Child tool", status: "pending" },
+      options,
+    } satisfies RequestPermissionRequest);
+
+    const requested = events.filter(
+      (event): event is Extract<AgentStreamEvent, { type: "permission_requested" }> =>
+        event.type === "permission_requested",
+    );
+    expect(requested).toHaveLength(2);
+    expect(requested[0]?.turnId).toBe("parent-turn-1");
+    expect(requested[1]?.turnId).toBeUndefined();
+    const childRequestId = requested[1]!.request.id;
+
+    // Parent tool completion with the same toolCallId only cancels parent permission.
+    await session.sessionUpdate({
+      sessionId: "parent-session",
+      update: { sessionUpdate: "tool_call_update", toolCallId: "call_001", status: "completed" },
+    });
+    await expect(parentPermission).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+    expect(session.getPendingPermissions().map((request) => request.id)).toEqual([childRequestId]);
+
+    // Parent turn end leaves child permission pending.
+    asInternals<{
+      finishTurn(
+        event: Extract<
+          AgentStreamEvent,
+          { type: "turn_completed" | "turn_failed" | "turn_canceled" }
+        >,
+      ): void;
+    }>(session).finishTurn({
+      type: "turn_failed",
+      provider: "generic-acp",
+      turnId: "parent-turn-1",
+      error: "parent failed",
+    });
+    expect(session.getPendingPermissions().map((request) => request.id)).toEqual([childRequestId]);
+
+    // Post-prompt interrupt still sends session/cancel for the root session and leaves child permission alive.
+    await session.interrupt();
+    expect(sentNotifications).toEqual([
+      { method: "session/cancel", params: { sessionId: "parent-session" } },
+    ]);
+    expect(session.getPendingPermissions().map((request) => request.id)).toEqual([childRequestId]);
+
+    await session.respondToPermission(childRequestId, { behavior: "allow" });
+    await expect(childPermission).resolves.toEqual({
+      outcome: { outcome: "selected", optionId: "allow-once" },
+    });
+    expect(session.getPendingPermissions()).toEqual([]);
+  });
+
+  test("delivers post-prompt parent agent_message_chunk and usage_update events", async () => {
+    const session = createSessionWithConfig({ provider: "generic-acp" });
+    const internals = asInternals<ACPSessionInternals>(session);
+    internals.sessionId = "parent-session";
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await session.sessionUpdate({
+      sessionId: "parent-session",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "post-prompt reply" },
+      },
+    });
+    await session.sessionUpdate({
+      sessionId: "parent-session",
+      update: {
+        sessionUpdate: "usage_update",
+        used: 1200,
+        size: 10000,
+      },
+    });
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        turnId: undefined,
+        item: expect.objectContaining({ type: "assistant_message", text: "post-prompt reply" }),
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "usage_updated",
+        turnId: undefined,
+        usage: expect.objectContaining({
+          contextWindowUsedTokens: 1200,
+          contextWindowMaxTokens: 10000,
+        }),
+      }),
+    );
+  });
+
+  test("cancels a non-root permission when its AbortSignal fires ($/cancel_request)", async () => {
+    const session = createSessionWithConfig({ provider: "generic-acp" });
+    asInternals<ACPSessionInternals>(session).sessionId = "parent-session";
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const controller = new AbortController();
+
+    const permission = (
+      session as unknown as {
+        requestPermission(params: RequestPermissionRequest, signal?: AbortSignal): Promise<unknown>;
+      }
+    ).requestPermission(
+      {
+        sessionId: "child-session",
+        toolCall: { toolCallId: "child-call", title: "Child call", status: "pending" },
+        options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+      },
+      controller.signal,
+    );
+    expect(session.getPendingPermissions()).toHaveLength(1);
+
+    controller.abort();
+    await expect(permission).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+    expect(session.getPendingPermissions()).toEqual([]);
+    expect(events).toContainEqual(expect.objectContaining({ type: "permission_resolved" }));
+  });
+});

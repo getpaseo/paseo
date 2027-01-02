@@ -945,7 +945,7 @@ describe("runAcpProvider", () => {
       await connection.send({
         type: "session.permission",
         sessionId: "session-1",
-        permissionId: "permission:tool",
+        permissionId: 'permission:["connector-session","tool"]',
         response: { behavior: "allow" },
       });
       expect(await configure("enter", "full-access")).toMatchObject({ type: "request.completed" });
@@ -1222,12 +1222,13 @@ lines.on("line", (line) => {
     await waitForEvent(
       events,
       (event) =>
-        event.type === "session.permission" && event.request.id === "permission:tool-allow",
+        event.type === "session.permission" &&
+        event.request.id === 'permission:["connector-session","tool-allow"]',
     );
     await connection.send({
       type: "session.permission",
       sessionId: "session-1",
-      permissionId: "permission:tool-allow",
+      permissionId: 'permission:["connector-session","tool-allow"]',
       response: { behavior: "allow" },
     });
     await expect(allow).resolves.toEqual({
@@ -1252,12 +1253,14 @@ lines.on("line", (line) => {
     });
     await waitForEvent(
       events,
-      (event) => event.type === "session.permission" && event.request.id === "permission:tool-deny",
+      (event) =>
+        event.type === "session.permission" &&
+        event.request.id === 'permission:["connector-session","tool-deny"]',
     );
     await connection.send({
       type: "session.permission",
       sessionId: "session-1",
-      permissionId: "permission:tool-deny",
+      permissionId: 'permission:["connector-session","tool-deny"]',
       response: { behavior: "deny" },
     });
     await expect(deny).resolves.toEqual({
@@ -1301,7 +1304,8 @@ lines.on("line", (line) => {
       await waitForEvent(
         events,
         (event) =>
-          event.type === "session.permission" && event.request.id === "permission:tool-withdrawn",
+          event.type === "session.permission" &&
+          event.request.id === 'permission:["connector-session","tool-withdrawn"]',
       );
 
       // The agent withdraws the request: its tool call ends without an answer.
@@ -1315,7 +1319,7 @@ lines.on("line", (line) => {
         events,
         (event) =>
           event.type === "session.permission_resolved" &&
-          event.permissionId === "permission:tool-withdrawn",
+          event.permissionId === 'permission:["connector-session","tool-withdrawn"]',
       );
       await connection.close();
     },
@@ -1355,12 +1359,13 @@ lines.on("line", (line) => {
     await waitForEvent(
       events,
       (event) =>
-        event.type === "session.permission" && event.request.id === "permission:tool-explicit",
+        event.type === "session.permission" &&
+        event.request.id === 'permission:["connector-session","tool-explicit"]',
     );
     await connection.send({
       type: "session.permission",
       sessionId: "session-1",
-      permissionId: "permission:tool-explicit",
+      permissionId: 'permission:["connector-session","tool-explicit"]',
       response: { behavior: "allow", selectedActionId: "missing" },
     });
     await expect(
@@ -1374,7 +1379,7 @@ lines.on("line", (line) => {
     await connection.send({
       type: "session.permission",
       sessionId: "session-1",
-      permissionId: "permission:tool-explicit",
+      permissionId: 'permission:["connector-session","tool-explicit"]',
       response: { behavior: "allow", selectedActionId: "reject-once" },
     });
     await expect(
@@ -1390,7 +1395,7 @@ lines.on("line", (line) => {
     await connection.send({
       type: "session.permission",
       sessionId: "session-1",
-      permissionId: "permission:tool-explicit",
+      permissionId: 'permission:["connector-session","tool-explicit"]',
       response: { behavior: "allow", selectedActionId: "allow-once" },
     });
     await expect(permission).resolves.toEqual({
@@ -8066,7 +8071,7 @@ describe("ACP tool call rows", () => {
         await waitForEvent(events, (event) => event.type === "session.permission"),
       ).toMatchObject({
         request: {
-          id: "permission:edit-1",
+          id: 'permission:["connector-session","edit-1"]',
           title: "Edit a.ts",
           detail: { type: "edit", filePath: "/repo/a.ts", oldString: "a", newString: "b" },
         },
@@ -8886,9 +8891,9 @@ describe("ACP form elicitation", () => {
     }
   });
 
-  it("declines url mode, unsupported schemas, out-of-turn requests, and mismatched sessions", async () => {
+  it("declines url mode, unsupported schemas, pre-session requests, and request-scoped elicitations", async () => {
     let duringOpenResult: unknown;
-    const { harness, connection, events } = await openSession({
+    const { connection, events } = await openSession({
       handleRequest(runtime, request) {
         if (request.method !== "session/new") return false;
         void runtime.request("elicitation/create", formPayload()).then((result) => {
@@ -8904,26 +8909,17 @@ describe("ACP form elicitation", () => {
       },
     });
     try {
-      // Out-of-turn during session/new
+      // Pre-session during session/new (no nativeSessionId yet)
       expect(duringOpenResult).toEqual({ action: "decline" });
-
-      // Out-of-turn while idle
-      const agent = harness.instances[1]!;
-      await expect(agent.request("elicitation/create", formPayload())).resolves.toEqual({
-        action: "decline",
-      });
       expect(events.some((e) => e.type === "session.permission")).toBe(false);
     } finally {
       await connection.close();
     }
 
-    // Active turn: mismatched sessionId, request-scoped, url mode, and number/integer schemas decline.
+    // Active turn: request-scoped, url mode, and number/integer schemas decline.
     const active = await openInTurn();
     try {
       const agent = active.harness.instances[1]!;
-      await expect(
-        agent.request("elicitation/create", formPayload({ sessionId: "other-session" })),
-      ).resolves.toEqual({ action: "decline" });
       await expect(
         agent.request("elicitation/create", {
           requestId: "req-1",
@@ -14666,5 +14662,290 @@ describe("ACP tool call presenter for session observers", () => {
       { title: "one", input: { command: "one" } },
       { title: "two", input: { command: "two" } },
     ]);
+  });
+});
+
+describe("ACP permission ownership, auto-accept, elicitations, and post-prompt updates", () => {
+  it("isolates parent and child permissions with the same toolCallId and preserves child permissions on parent turn end/cancel", async () => {
+    let promptRequest: AcpRequestMessage | null = null;
+    const harness = connectorHarness({
+      handleRequest(_runtime, request) {
+        if (request.method === "session/prompt") {
+          promptRequest = request;
+          return true;
+        }
+        return false;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message", "permission"] });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "parent-turn",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "go" }] },
+      },
+    });
+    await expect.poll(() => promptRequest).not.toBeNull();
+    const agent = harness.instances[1]!;
+
+    const parentOutcome = agent.request("session/request_permission", {
+      sessionId: "connector-session",
+      toolCall: { toolCallId: "call_001", title: "Parent call", status: "pending" },
+      options: [
+        { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+        { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    const childOutcome = agent.request("session/request_permission", {
+      sessionId: "child-session",
+      toolCall: { toolCallId: "call_001", title: "Child call", status: "pending" },
+      options: [
+        { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+        { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    const permissionEvents = () =>
+      events.filter(
+        (event): event is Extract<ProviderEvent, { type: "session.permission" }> =>
+          event.type === "session.permission",
+      );
+    await expect.poll(() => permissionEvents().length).toBe(2);
+    const parentEvent = permissionEvents().find((event) => event.request.title === "Parent call")!;
+    const childEvent = permissionEvents().find((event) => event.request.title === "Child call")!;
+    expect(parentEvent.request.id).not.toBe(childEvent.request.id);
+    expect(parentEvent.turnId).toBe("acp:parent-turn");
+    expect(childEvent.turnId).toBeNull();
+
+    // Parent tool completion does not drop child permission sharing the same toolCallId.
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: { sessionUpdate: "tool_call_update", toolCallId: "call_001", status: "completed" },
+    });
+    await expect(parentOutcome).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+    expect(
+      events.some(
+        (event) =>
+          event.type === "session.permission_resolved" &&
+          event.permissionId === childEvent.request.id,
+      ),
+    ).toBe(false);
+
+    // Parent prompt completes; child permission stays open.
+    agent.respond(promptRequest!, { stopReason: "end_turn" });
+    await waitForEvent(
+      events,
+      (event) => event.type === "session.turn" && event.state === "completed",
+    );
+    expect(
+      events.some(
+        (event) =>
+          event.type === "session.permission_resolved" &&
+          event.permissionId === childEvent.request.id,
+      ),
+    ).toBe(false);
+
+    // Post-prompt parent interrupt does not cancel child permission either.
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-post-prompt",
+      sessionId: "session-1",
+    });
+    await waitForEvent(
+      events,
+      (event) => event.type === "request.completed" && event.requestId === "stop-post-prompt",
+    );
+    expect(
+      events.some(
+        (event) =>
+          event.type === "session.permission_resolved" &&
+          event.permissionId === childEvent.request.id,
+      ),
+    ).toBe(false);
+
+    await connection.send({
+      type: "session.permission",
+      sessionId: "session-1",
+      permissionId: childEvent.request.id,
+      response: { behavior: "allow" },
+    });
+    await expect(childOutcome).resolves.toEqual({
+      outcome: { outcome: "selected", optionId: "allow-once" },
+    });
+  });
+
+  it("auto-accepts non-root permissions when autoAcceptMode is active", async () => {
+    const harness = connectorHarness({
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: "ask",
+          options: [{ value: "ask", name: "Ask" }],
+        },
+      ],
+    });
+    const connection = await runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+      acpOptions: {
+        autoAcceptMode: {
+          mode: { id: "full-access", label: "Full access", isUnattended: true },
+          nativeMode: "ask",
+          default: true,
+        },
+      },
+    }).connect({ versions: [1], capabilities: ["prompt.message", "permission"] });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+
+    const childOutcome = await harness.instances[1]!.request("session/request_permission", {
+      sessionId: "child-session",
+      toolCall: { toolCallId: "child-auto", title: "Child tool", status: "pending" },
+      options: [
+        { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+        { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    expect(childOutcome).toEqual({ outcome: { outcome: "selected", optionId: "allow-once" } });
+    expect(events.some((event) => event.type === "session.permission")).toBe(false);
+  });
+
+  it("allows child and post-prompt elicitations and cancels on $/cancel_request", async () => {
+    const harness = connectorHarness();
+    const connection = await runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message", "permission"] });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    const agent = harness.instances[1]!;
+    const schema = {
+      type: "object",
+      properties: {
+        choice: {
+          type: "string",
+          title: "Pick",
+          oneOf: [
+            { const: "a", title: "Alpha" },
+            { const: "b", title: "Beta" },
+          ],
+        },
+      },
+    };
+
+    // Post-prompt root elicitation
+    const rootRequest = agent.request("elicitation/create", {
+      sessionId: "connector-session",
+      mode: "form",
+      message: "Post-prompt question",
+      requestedSchema: schema,
+    });
+    const rootEvent = await waitForEvent(
+      events,
+      (event): event is Extract<ProviderEvent, { type: "session.permission" }> =>
+        event.type === "session.permission",
+    );
+    expect(rootEvent.turnId).toBeUndefined();
+    await connection.send({
+      type: "session.permission",
+      sessionId: "session-1",
+      permissionId: rootEvent.request.id,
+      response: { behavior: "deny" },
+    });
+    await expect(rootRequest).resolves.toEqual({ action: "decline" });
+
+    // Child elicitation cancelled by $/cancel_request (second agent->client request has id 2).
+    const childOutcome = agent.request("elicitation/create", {
+      sessionId: "child-session",
+      mode: "form",
+      message: "Child question",
+      requestedSchema: schema,
+    });
+    const childEvent = await waitForEvent(
+      events,
+      (event): event is Extract<ProviderEvent, { type: "session.permission" }> =>
+        event.type === "session.permission" && event.request.id !== rootEvent.request.id,
+    );
+    expect(childEvent.turnId).toBeNull();
+    agent.notify("$/cancel_request", { requestId: 2 });
+    await expect(childOutcome).resolves.toEqual({ action: "cancel" });
+    await waitForEvent(
+      events,
+      (event) =>
+        event.type === "session.permission_resolved" &&
+        event.permissionId === childEvent.request.id,
+    );
+  });
+
+  it("delivers post-prompt parent agent_message_chunk and usage_update", async () => {
+    const harness = connectorHarness();
+    const connection = await runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message", "permission"] });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+
+    const agent = harness.instances[1]!;
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "post-prompt plugin text" },
+      },
+    });
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: {
+        sessionUpdate: "usage_update",
+        used: 345,
+        size: 5000,
+      },
+    });
+
+    await expect(
+      waitForEvent(
+        events,
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "assistant_message" &&
+          event.item.text === "post-prompt plugin text",
+      ),
+    ).resolves.toBeDefined();
+    await expect(
+      waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.usage" &&
+          event.usage.contextWindowUsedTokens === 345 &&
+          event.usage.contextWindowMaxTokens === 5000,
+      ),
+    ).resolves.toBeDefined();
   });
 });

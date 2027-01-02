@@ -84,6 +84,7 @@ function createAgent(id: string, overrides: Partial<IdleManagedAgent> = {}): Idl
     availableModes: [{ id: "default", label: "Default" }],
     labels: id === TARGET_AGENT_ID ? { "paseo.parent-agent-id": CALLER_AGENT_ID } : {},
     pendingPermissions: new Map(),
+    pendingPermissionTurnIds: new Map(),
     bufferedPermissionResolutions: new Map(),
     inFlightPermissionResponses: new Set(),
     policyAnsweredPermissions: new Set(),

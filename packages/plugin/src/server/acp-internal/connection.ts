@@ -721,9 +721,15 @@ interface StartRuntimeOptions {
 type InterruptResult = { retired: false } | { retired: true; error?: ProviderError };
 
 interface PendingPermissionBase {
+  ownerSessionId: string;
   turnId: string | undefined;
   /** Answers the agent without a decision from the user. */
   cancel(): void;
+  cleanup?: () => void;
+}
+
+function toolPermissionId(ownerSessionId: string, toolCallId: string): string {
+  return `permission:${JSON.stringify([ownerSessionId, toolCallId])}`;
 }
 
 interface PendingToolPermission extends PendingPermissionBase {
@@ -1031,10 +1037,12 @@ class AcpRuntime {
     this.emit = options.emit;
     this.transformers = options.options.transformers ?? [];
     const app = client()
-      .onRequest(methods.client.session.requestPermission, ({ params }) =>
-        this.requestPermission(params),
+      .onRequest(methods.client.session.requestPermission, ({ params, signal }) =>
+        this.requestPermission(params, signal),
       )
-      .onRequest(methods.client.elicitation.create, ({ params }) => this.createElicitation(params))
+      .onRequest(methods.client.elicitation.create, ({ params, signal }) =>
+        this.createElicitation(params, signal),
+      )
       .onRequest("*", ({ method, params }) => this.incomingRequest(method, params))
       .onNotification(methods.client.session.update, ({ params }) =>
         this.enqueueSessionUpdate(params),
@@ -1760,7 +1768,13 @@ class AcpRuntime {
     const pending = this.permissions.get(permissionId);
     if (!pending) return;
     const active = this.activePrompt;
-    if (active?.cancelling && pending.turnId === active.turnId) return;
+    if (
+      active?.cancelling &&
+      pending.ownerSessionId === this.nativeSessionId &&
+      pending.turnId === active.turnId
+    ) {
+      return;
+    }
     if (pending.kind === "elicitation") {
       this.closePermission(permissionId, () => pending.resolve(pending.form.respond(response)));
       return;
@@ -1786,21 +1800,24 @@ class AcpRuntime {
 
   private finishTurnPermissions(turnId: string | undefined): void {
     for (const [permissionId, pending] of this.permissions) {
-      if (pending.turnId !== turnId) continue;
+      if (pending.ownerSessionId !== this.nativeSessionId || pending.turnId !== turnId) continue;
       this.closePermission(permissionId, () => pending.cancel());
     }
   }
 
   /** An agent that ends a tool call has withdrawn the permission it asked for that call. */
-  private dropToolPermission(toolCallId: string): void {
-    const permissionId = `permission:${toolCallId}`;
+  private dropToolPermission(ownerSessionId: string, toolCallId: string): void {
+    const permissionId = toolPermissionId(ownerSessionId, toolCallId);
     const pending = this.permissions.get(permissionId);
     if (pending?.kind !== "tool") return;
     this.closePermission(permissionId, () => pending.cancel());
   }
 
   private closePermission(permissionId: string, answer: () => void): void {
+    const pending = this.permissions.get(permissionId);
+    if (!pending) return;
     this.permissions.delete(permissionId);
+    pending.cleanup?.();
     answer();
     this.emit({
       type: "session.permission_resolved",
@@ -1811,17 +1828,39 @@ class AcpRuntime {
   }
 
   /** Registers a question for the user. Every permission goes through here and `closePermission`. */
-  private openPermission(pending: PendingPermission, request: ProviderPermissionRequest): void {
+  private openPermission(
+    pending: PendingPermission,
+    request: ProviderPermissionRequest,
+    signal?: AbortSignal,
+  ): void {
+    const isRootSession = pending.ownerSessionId === this.nativeSessionId;
+    const wireTurnId = isRootSession ? pending.turnId : null;
+    const onAbort = signal
+      ? () => {
+          // Connection close aborts every incoming request signal too; let handleUnexpectedExit
+          // and settlePendingWork observe hasPendingWork() before clearing permissions.
+          if (this.connection.signal.aborted) return;
+          this.closePermission(request.id, () => pending.cancel());
+        }
+      : undefined;
+    if (signal && onAbort) {
+      pending.cleanup = () => signal.removeEventListener("abort", onAbort);
+    }
     this.permissions.set(request.id, pending);
+    if (signal && onAbort) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
     try {
       if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
       this.emit({
         type: "session.permission",
         sessionId: this.options.boundarySessionId,
         request,
+        ...(wireTurnId === undefined ? {} : { turnId: wireTurnId }),
       });
     } catch (error) {
       this.permissions.delete(request.id);
+      pending.cleanup?.();
       throw error;
     }
   }
@@ -1850,6 +1889,7 @@ class AcpRuntime {
         this.openPermission(
           {
             kind: "prompt",
+            ownerSessionId: this.nativeSessionId,
             turnId: turn?.turnId,
             resolve,
             cancel: () => resolve({ behavior: "deny" }),
@@ -2297,16 +2337,22 @@ class AcpRuntime {
     }
   }
 
+  private isPermissionRequestCancelled(isRootSession: boolean, signal?: AbortSignal): boolean {
+    if (this.closing || this.processFailed || signal?.aborted) return true;
+    return isRootSession && this.activePrompt?.cancelling === true;
+  }
+
   private async requestPermission(
     request: RequestPermissionRequest,
+    signal?: AbortSignal,
   ): Promise<RequestPermissionResponse> {
     await this.notificationLane;
-    if (this.closing || this.processFailed || this.activePrompt?.cancelling) {
+    const isRootSession = request.sessionId === this.nativeSessionId;
+    if (this.isPermissionRequestCancelled(isRootSession, signal)) {
       return { outcome: { outcome: "cancelled" } };
     }
     if (
       this.autoAccept &&
-      request.sessionId === this.nativeSessionId &&
       this.nativeModeId() === this.options.options.acpOptions?.autoAcceptMode?.nativeMode
     ) {
       const allowOptions = request.options.filter((option) => option.kind.startsWith("allow"));
@@ -2318,20 +2364,21 @@ class AcpRuntime {
         return { outcome: { outcome: "selected", optionId: allowOnce.optionId } };
       }
     }
-    const permissionId = `permission:${request.toolCall.toolCallId}`;
+    const permissionId = toolPermissionId(request.sessionId, request.toolCall.toolCallId);
     const { presentation } = this.presentToolCall({
       update: request.toolCall,
       sessionId: this.options.boundarySessionId,
-      tool: this.toolCalls.get(request.toolCall.toolCallId),
+      tool: isRootSession ? this.toolCalls.get(request.toolCall.toolCallId) : undefined,
     });
     return new Promise((resolve) => {
       this.openPermission(
         {
           kind: "tool",
+          ownerSessionId: request.sessionId,
           request,
           resolve,
           cancel: () => resolve({ outcome: { outcome: "cancelled" } }),
-          turnId: this.activePrompt?.turnId,
+          turnId: isRootSession ? this.activePrompt?.turnId : undefined,
         },
         {
           id: permissionId,
@@ -2347,34 +2394,31 @@ class AcpRuntime {
             behavior: option.kind.startsWith("allow") ? "allow" : "deny",
           })),
         },
+        signal,
       );
     });
   }
 
   private async createElicitation(
     request: CreateElicitationRequest,
+    signal?: AbortSignal,
   ): Promise<CreateElicitationResponse> {
     await this.notificationLane;
-    if (this.closing || this.processFailed || this.activePrompt?.cancelling) {
-      return { action: "cancel" };
-    }
-    // Forms are only answerable during an active turn of this session; declining out-of-turn
-    // or mismatched requests avoids hanging session open, discovery, or idle connections.
-    if (
-      !this.activePrompt ||
-      request.mode !== "form" ||
-      !("sessionId" in request) ||
-      typeof request.sessionId !== "string" ||
-      !this.nativeSessionId ||
-      request.sessionId !== this.nativeSessionId
-    ) {
+    const ownerSessionId =
+      "sessionId" in request && typeof request.sessionId === "string" ? request.sessionId : null;
+    if (request.mode !== "form" || !ownerSessionId || !this.nativeSessionId) {
       return { action: "decline" };
+    }
+    const isRootSession = ownerSessionId === this.nativeSessionId;
+    if (this.isPermissionRequestCancelled(isRootSession, signal)) {
+      return { action: "cancel" };
     }
     const toolCallId =
       "toolCallId" in request && typeof request.toolCallId === "string"
         ? request.toolCallId
         : undefined;
-    const toolName = toolCallId ? this.toolCalls.get(toolCallId)?.presentation.name : undefined;
+    const toolName =
+      isRootSession && toolCallId ? this.toolCalls.get(toolCallId)?.presentation.name : undefined;
     const form = AcpFormElicitation.parse(request, { toolName });
     if (!form) {
       return { action: "decline" };
@@ -2382,17 +2426,19 @@ class AcpRuntime {
     const permissionId = toolCallId
       ? `elicitation:${toolCallId}:${++this.elicitationSequence}`
       : `elicitation:${++this.elicitationSequence}`;
-    const turnId = this.activePrompt.turnId;
+    const turnId = isRootSession ? this.activePrompt?.turnId : undefined;
     return new Promise((resolve) => {
       this.openPermission(
         {
           kind: "elicitation",
+          ownerSessionId,
           form,
           resolve,
           cancel: () => resolve({ action: "cancel" }),
           turnId,
         },
         { id: permissionId, ...form.request },
+        signal,
       );
     });
   }
@@ -2778,7 +2824,7 @@ class AcpRuntime {
     wireSeq: number,
   ): void {
     if (update.status === "completed" || update.status === "failed") {
-      this.dropToolPermission(update.toolCallId);
+      this.dropToolPermission(this.nativeSessionId, update.toolCallId);
     }
     if (
       update.sessionUpdate === "tool_call_update" &&
@@ -3199,8 +3245,12 @@ class AcpRuntime {
 
   private cancelPendingPermissions(): boolean {
     if (this.permissions.size === 0) return false;
-    for (const permission of this.permissions.values()) permission.cancel();
+    const pending = [...this.permissions.values()];
     this.permissions.clear();
+    for (const permission of pending) {
+      permission.cleanup?.();
+      permission.cancel();
+    }
     return true;
   }
 
