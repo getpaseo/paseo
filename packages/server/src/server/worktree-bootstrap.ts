@@ -501,7 +501,16 @@ async function acquireWorkspaceScriptTerminal(params: {
   return { terminal, reusableTerminal };
 }
 
-export async function spawnWorkspaceScript(
+export function spawnWorkspaceScript(
+  options: SpawnWorkspaceScriptOptions,
+): Promise<WorktreeScriptResult> {
+  return options.runtimeStore.runExclusiveLaunch(
+    { workspaceId: options.workspaceId, scriptName: options.scriptName },
+    () => spawnWorkspaceScriptInternal(options),
+  );
+}
+
+async function spawnWorkspaceScriptInternal(
   options: SpawnWorkspaceScriptOptions,
 ): Promise<WorktreeScriptResult> {
   const {

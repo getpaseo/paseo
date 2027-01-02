@@ -27,6 +27,8 @@ export interface ScriptOperationsState {
 /** What the mounted screen knows that scripts depend on. */
 export interface ScriptObservation {
   scripts: readonly WorkspaceScript[];
+  /** Increments when the host's daemon client is replaced; invalidates pending restarts. */
+  clientGeneration?: number;
   terminals: {
     /** The directory the terminal list was requested for. */
     directory: string | null;
@@ -67,6 +69,19 @@ const INITIAL_STATE: ScriptOperationsState = {
   closingTunnels: new Set(),
   tunnelErrors: {},
 };
+
+/**
+ * How long a restart stays pending from the moment Restart is requested while waiting for the
+ * daemon to report the script stopped. After this window the pending restart expires so a later
+ * stop cannot resurrect an auto-start the user no longer asked for.
+ */
+const PENDING_RESTART_TTL_MS = 10_000;
+
+interface PendingRestart {
+  token: symbol;
+  expiresAt: number;
+  timer: ReturnType<typeof setTimeout>;
+}
 
 function withMember(set: ReadonlySet<string>, member: string): ReadonlySet<string> {
   return set.has(member) ? set : new Set(set).add(member);
@@ -111,10 +126,58 @@ export function createScriptOperations(
   let isDisposed = false;
   let startsInFlight = 0;
   let stopsInFlight = 0;
+  let observedClientGeneration: number | undefined;
+  const pendingRestarts = new Map<string, PendingRestart>();
 
   function update(patch: Partial<ScriptOperationsState>): void {
     state = { ...state, ...patch };
     subscribers.notify();
+  }
+
+  function publishRestarting(): void {
+    const next = new Set(pendingRestarts.keys());
+    if (
+      next.size === state.restarting.size &&
+      Array.from(next).every((scriptName) => state.restarting.has(scriptName))
+    ) {
+      return;
+    }
+    update({ restarting: next });
+  }
+
+  function clearPendingRestart(scriptName: string): void {
+    const pending = pendingRestarts.get(scriptName);
+    if (!pending) {
+      return;
+    }
+    clearTimeout(pending.timer);
+    pendingRestarts.delete(scriptName);
+    publishRestarting();
+  }
+
+  function clearAllPendingRestarts(): void {
+    if (pendingRestarts.size === 0) {
+      return;
+    }
+    for (const pending of pendingRestarts.values()) {
+      clearTimeout(pending.timer);
+    }
+    pendingRestarts.clear();
+    publishRestarting();
+  }
+
+  function pruneExpiredRestarts(now: number): void {
+    let removed = false;
+    for (const [scriptName, pending] of pendingRestarts) {
+      if (pending.expiresAt <= now) {
+        clearTimeout(pending.timer);
+        pendingRestarts.delete(scriptName);
+        removed = true;
+      }
+    }
+    if (removed) {
+      publishRestarting();
+    }
   }
 
   function viewTerminal(terminalId: string): void {
@@ -149,7 +212,7 @@ export function createScriptOperations(
     }
   }
 
-  async function runStop(script: ScriptTarget): Promise<void> {
+  async function runStop(script: ScriptTarget, restartToken?: symbol): Promise<void> {
     stopsInFlight += 1;
     update({ isStopping: true });
     try {
@@ -159,7 +222,12 @@ export function createScriptOperations(
         terminalId: script.terminalId ?? null,
       });
     } catch (error) {
-      update({ restarting: withoutMember(state.restarting, script.scriptName) });
+      if (
+        restartToken !== undefined &&
+        pendingRestarts.get(script.scriptName)?.token === restartToken
+      ) {
+        clearPendingRestart(script.scriptName);
+      }
       host.scripts.notifyFailure(toErrorMessage(error));
     } finally {
       stopsInFlight -= 1;
@@ -203,11 +271,12 @@ export function createScriptOperations(
   }
 
   function startRestartsThatStopped(scripts: readonly WorkspaceScript[]): void {
+    pruneExpiredRestarts(Date.now());
     for (const script of scripts) {
-      if (!state.restarting.has(script.scriptName) || script.lifecycle === "running") {
+      if (!pendingRestarts.has(script.scriptName) || script.lifecycle === "running") {
         continue;
       }
-      update({ restarting: withoutMember(state.restarting, script.scriptName) });
+      clearPendingRestart(script.scriptName);
       void runStart(script.scriptName);
     }
   }
@@ -216,21 +285,41 @@ export function createScriptOperations(
     getSnapshot: () => state,
     subscribe: subscribers.subscribe,
     start(scriptName) {
-      if (!isDisposed) {
-        void runStart(scriptName);
+      if (isDisposed) {
+        return;
       }
+      clearPendingRestart(scriptName);
+      void runStart(scriptName);
     },
     stop(script) {
-      if (!isDisposed) {
-        void runStop(script);
+      if (isDisposed) {
+        return;
       }
+      clearPendingRestart(script.scriptName);
+      void runStop(script);
     },
     restart(script) {
       if (isDisposed) {
         return;
       }
-      update({ restarting: withMember(state.restarting, script.scriptName) });
-      void runStop(script);
+      const existing = pendingRestarts.get(script.scriptName);
+      if (existing) {
+        clearTimeout(existing.timer);
+      }
+      const token = Symbol(script.scriptName);
+      const timer = setTimeout(() => {
+        if (pendingRestarts.get(script.scriptName)?.token !== token) {
+          return;
+        }
+        clearPendingRestart(script.scriptName);
+      }, PENDING_RESTART_TTL_MS);
+      pendingRestarts.set(script.scriptName, {
+        token,
+        expiresAt: Date.now() + PENDING_RESTART_TTL_MS,
+        timer,
+      });
+      publishRestarting();
+      void runStop(script, token);
     },
     openTunnel(script, providerId) {
       if (isDisposed) {
@@ -259,6 +348,15 @@ export function createScriptOperations(
       if (isDisposed) {
         return () => {};
       }
+      if (observation.clientGeneration !== undefined) {
+        if (
+          observedClientGeneration !== undefined &&
+          observation.clientGeneration !== observedClientGeneration
+        ) {
+          clearAllPendingRestarts();
+        }
+        observedClientGeneration = observation.clientGeneration;
+      }
       const release = observer.observe(observation);
       pendingCreations.observeTerminalList(observation.terminals);
       clearStaleTunnelErrors(observation.scripts);
@@ -268,9 +366,7 @@ export function createScriptOperations(
     dispose() {
       isDisposed = true;
       observer.clear();
-      if (state.restarting.size > 0) {
-        update({ restarting: new Set() });
-      }
+      clearAllPendingRestarts();
     },
   };
 }
