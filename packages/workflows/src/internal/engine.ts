@@ -107,6 +107,13 @@ type OwnedStepAuth =
       readonly leases: readonly ActiveAuthLease[];
     };
 
+interface StepCompletion {
+  readonly outcome: string;
+  readonly output?: JsonObject;
+  readonly ending?: StepEnding;
+  readonly now?: Date;
+}
+
 const NOOP_LOGGER: IntegrationLogger = {
   debug() {},
   info() {},
@@ -555,12 +562,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     workflow: WorkflowIR,
     run: WorkflowRunSnapshot,
     attempt: StepAttemptRecord,
-    completion: {
-      readonly outcome: string;
-      readonly output?: JsonObject;
-      readonly ending?: StepEnding;
-      readonly now?: Date;
-    },
+    completion: StepCompletion,
   ): Promise<{ readonly done: boolean }> => {
     const attemptPatch: SettleStepAttemptInput["attempt"] = {
       status: "completed",

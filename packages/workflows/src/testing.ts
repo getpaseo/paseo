@@ -256,6 +256,12 @@ interface MutableAttempt {
   admittedAt?: Date;
 }
 
+interface SettleableTarget {
+  readonly run: MutableRun;
+  readonly attempt: MutableAttempt;
+  readonly gate?: MutableGate;
+}
+
 /** Retry for an attempt held by `concurrency`, should its wakeup be lost. */
 const CONCURRENCY_RETRY_MS = 60_000;
 
@@ -581,11 +587,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
     return gate.runId === runId && gate.attemptId === attemptId ? gate : undefined;
   };
 
-  const findSettleableTarget = (
-    input: SettleStepAttemptInput,
-  ):
-    | { readonly run: MutableRun; readonly attempt: MutableAttempt; readonly gate?: MutableGate }
-    | undefined => {
+  const findSettleableTarget = (input: SettleStepAttemptInput): SettleableTarget | undefined => {
     const run = runs.get(input.runId);
     const allowPaused = input.allowPaused ?? true;
     const statusOk =
