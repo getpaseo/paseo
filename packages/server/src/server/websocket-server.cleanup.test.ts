@@ -218,12 +218,14 @@ function insertFakeConnection(
   return { ws };
 }
 
-async function connectClient(port: number): Promise<{
+interface ConnectedTestClient {
   client: WebSocket;
   received: string[];
   firstMessage: Promise<string>;
   closed: Promise<{ code: number; reason: string }>;
-}> {
+}
+
+async function connectClient(port: number): Promise<ConnectedTestClient> {
   const client = new WebSocket(`ws://127.0.0.1:${port}/ws`);
   const received: string[] = [];
   const firstMessageDeferred = Promise.withResolvers<string>();
@@ -240,6 +242,26 @@ async function connectClient(port: number): Promise<{
     client.once("error", reject);
   });
   return { client, received, firstMessage: firstMessageDeferred.promise, closed };
+}
+
+async function expectRejectedForShutdown(
+  harness: Harness,
+  connected: ConnectedTestClient,
+): Promise<void> {
+  const outcome = await Promise.race([
+    connected.closed.then((event) => ({ kind: "closed" as const, ...event })),
+    connected.firstMessage.then((message) => ({ kind: "message" as const, message })),
+  ]);
+  expect(outcome).toEqual({
+    kind: "closed",
+    code: WS_CLOSE_SERVER_SHUTDOWN,
+    reason: "Server shutting down",
+  });
+  expect(connected.received).toEqual([]);
+  const internals = asInternals<CleanupServerInternals>(harness.server);
+  expect(internals.sessions.size).toBe(0);
+  expect(internals.pendingConnections.size).toBe(0);
+  expect(connected.client.readyState).toBe(WebSocket.CLOSED);
 }
 
 describe("websocket server shutdown cleanup", () => {
@@ -319,8 +341,8 @@ describe("websocket server shutdown cleanup", () => {
     harnesses.push(harness);
     const port = await listen(harness.httpServer);
 
-    const { client, received, firstMessage, closed } = await connectClient(port);
-    client.send(
+    const connected = await connectClient(port);
+    connected.client.send(
       JSON.stringify({
         type: "hello",
         clientId: "shutdown-race-client",
@@ -335,20 +357,7 @@ describe("websocket server shutdown cleanup", () => {
     harness.server.prepareForShutdown();
     verifyGate.release();
 
-    const outcome = await Promise.race([
-      closed.then((event) => ({ kind: "closed" as const, ...event })),
-      firstMessage.then((message) => ({ kind: "message" as const, message })),
-    ]);
-    expect(outcome).toEqual({
-      kind: "closed",
-      code: WS_CLOSE_SERVER_SHUTDOWN,
-      reason: "Server shutting down",
-    });
-    expect(received).toEqual([]);
-    const internals = asInternals<CleanupServerInternals>(harness.server);
-    expect(internals.sessions.size).toBe(0);
-    expect(internals.pendingConnections.size).toBe(0);
-    expect(client.readyState).toBe(WebSocket.CLOSED);
+    await expectRejectedForShutdown(harness, connected);
   });
 
   test("a hello whose access.admit.before hook finishes after shutdown starts creates no session and closes with 1001", async () => {
@@ -392,8 +401,8 @@ describe("websocket server shutdown cleanup", () => {
     harnesses.push(harness);
     const port = await listen(harness.httpServer);
 
-    const { client, received, firstMessage, closed } = await connectClient(port);
-    client.send(
+    const connected = await connectClient(port);
+    connected.client.send(
       JSON.stringify({
         type: "hello",
         clientId: "shutdown-admit-race-client",
@@ -406,19 +415,6 @@ describe("websocket server shutdown cleanup", () => {
     harness.server.prepareForShutdown();
     admitGate.release();
 
-    const outcome = await Promise.race([
-      closed.then((event) => ({ kind: "closed" as const, ...event })),
-      firstMessage.then((message) => ({ kind: "message" as const, message })),
-    ]);
-    expect(outcome).toEqual({
-      kind: "closed",
-      code: WS_CLOSE_SERVER_SHUTDOWN,
-      reason: "Server shutting down",
-    });
-    expect(received).toEqual([]);
-    const internals = asInternals<CleanupServerInternals>(harness.server);
-    expect(internals.sessions.size).toBe(0);
-    expect(internals.pendingConnections.size).toBe(0);
-    expect(client.readyState).toBe(WebSocket.CLOSED);
+    await expectRejectedForShutdown(harness, connected);
   });
 });

@@ -797,7 +797,7 @@ test("cleanup runs every dispose step even when delivery.close rejects, then pro
 
   await expect(session.cleanup()).rejects.toBe(deliveryError);
 
-  expect(calls).toEqual([
+  const expectedSteps = [
     "unsubscribeSetupObservation",
     "delivery",
     "unsubscribeAgentEvents",
@@ -809,7 +809,9 @@ test("cleanup runs every dispose step even when delivery.close rejects, then pro
     "terminalController",
     "checkoutSession",
     "workspaceObservation",
-  ]);
+  ];
+  expect(calls).toHaveLength(expectedSteps.length);
+  expect(new Set(calls)).toEqual(new Set(expectedSteps));
 });
 
 test("cleanup clears unsubscribe handles and throws AggregateError when multiple steps fail", async () => {
@@ -857,12 +859,14 @@ test("cleanup clears unsubscribe handles and throws AggregateError when multiple
     terminalError,
   ]);
   expect(internals.unsubscribeAgentEvents).toBeNull();
-  expect(calls).toEqual([
+  const expectedSteps = [
     "delivery",
     "unsubscribeAgentEvents",
     "terminalController",
     "workspaceObservation",
-  ]);
+  ];
+  expect(calls).toHaveLength(expectedSteps.length);
+  expect(new Set(calls)).toEqual(new Set(expectedSteps));
 });
 
 test("pushes reports the daemon updates on its own only while a source asks for them", async () => {

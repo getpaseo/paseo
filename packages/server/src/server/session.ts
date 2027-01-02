@@ -1,4 +1,5 @@
 // New session subsystems live under `session/<domain>/`, not in this file.
+import { createTeardownCollector } from "./teardown-collector.js";
 import {
   findCheckoutWorkspace,
   listCheckoutCandidates,
@@ -11842,82 +11843,61 @@ export class Session {
     // Best-effort: every dispose step runs even if an earlier one fails, so a
     // rejecting delivery.close() cannot leak the subscriptions and controllers
     // below. Failures are reported only after all steps have run.
-    const errors: unknown[] = [];
-    const runSync = (step: () => void): void => {
-      try {
-        step();
-      } catch (error) {
-        errors.push(error);
-      }
-    };
-    const runAsync = async (step: () => Promise<void> | undefined): Promise<void> => {
-      try {
-        await step();
-      } catch (error) {
-        errors.push(error);
-      }
-    };
-    const runUnsubscribe = (unsubscribe: (() => void) | null): void => {
-      if (!unsubscribe) return;
-      runSync(unsubscribe);
-    };
+    const teardown = createTeardownCollector();
 
-    runSync(() => this.unsubscribeSetupObservation());
-    await runAsync(() => this.delivery.close());
+    teardown.run(() => this.unsubscribeSetupObservation());
+    await teardown.runAsync(() => this.delivery.close());
 
     const unsubscribeAgentEvents = this.unsubscribeAgentEvents;
     this.unsubscribeAgentEvents = null;
-    runUnsubscribe(unsubscribeAgentEvents);
+    teardown.run(unsubscribeAgentEvents);
 
     if (this.ownsAgentQueue) {
-      runSync(() => this.agentQueue.close());
+      teardown.run(() => this.agentQueue.close());
     }
     if (this.ownsArchiveHeads) {
-      runSync(() => this.archiveHeads.close());
+      teardown.run(() => this.archiveHeads.close());
     }
 
     const unsubscribeProjectMutations = this.unsubscribeProjectMutations;
     this.unsubscribeProjectMutations = null;
-    runUnsubscribe(unsubscribeProjectMutations);
+    teardown.run(unsubscribeProjectMutations);
 
     const unsubscribePluginChanges = this.unsubscribePluginChanges;
     this.unsubscribePluginChanges = null;
-    runUnsubscribe(unsubscribePluginChanges);
+    teardown.run(unsubscribePluginChanges);
 
     const unsubscribeUsageReports = this.unsubscribeUsageReports;
     this.unsubscribeUsageReports = null;
-    runUnsubscribe(unsubscribeUsageReports);
+    teardown.run(unsubscribeUsageReports);
 
     const unsubscribeWorkspaceMutations = this.unsubscribeWorkspaceMutations;
     this.unsubscribeWorkspaceMutations = null;
-    runUnsubscribe(unsubscribeWorkspaceMutations);
+    teardown.run(unsubscribeWorkspaceMutations);
 
     const unsubscribeBeforeWorkspacePublish = this.unsubscribeBeforeWorkspacePublish;
     this.unsubscribeBeforeWorkspacePublish = null;
-    runUnsubscribe(unsubscribeBeforeWorkspacePublish);
+    teardown.run(unsubscribeBeforeWorkspacePublish);
 
-    runSync(() => this.agentUpdates.dispose());
-    await runAsync(() => this.hubExecutionController?.cleanup());
+    teardown.run(() => this.agentUpdates.dispose());
+    await teardown.runAsync(() => this.hubExecutionController?.cleanup());
 
     const unsubscribeTerminalWorkspaceContributionEvents =
       this.unsubscribeTerminalWorkspaceContributionEvents;
     this.unsubscribeTerminalWorkspaceContributionEvents = null;
-    runUnsubscribe(unsubscribeTerminalWorkspaceContributionEvents);
+    teardown.run(unsubscribeTerminalWorkspaceContributionEvents);
 
     const unsubscribeProjectConfigChanges = this.unsubscribeProjectConfigChanges;
     this.unsubscribeProjectConfigChanges = null;
-    runUnsubscribe(unsubscribeProjectConfigChanges);
+    teardown.run(unsubscribeProjectConfigChanges);
 
-    runSync(() => this.providerCatalogSession.dispose());
-    runSync(() => this.terminalController.dispose());
-    runSync(() => this.checkoutSession.cleanup());
-    runSync(() => this.workspaceObservation.dispose());
+    teardown.run(() => this.providerCatalogSession.dispose());
+    teardown.run(() => this.terminalController.dispose());
+    teardown.run(() => this.checkoutSession.cleanup());
+    teardown.run(() => this.workspaceObservation.dispose());
 
-    if (errors.length === 1) {
-      throw errors[0];
-    }
-    if (errors.length > 1) {
-      throw new AggregateError(errors, "Session cleanup failed with multiple errors");
+    if (teardown.hasErrors) {
+      throw teardown.toError("Session cleanup failed with multiple errors");
     }
   }
 }

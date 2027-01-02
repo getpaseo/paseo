@@ -1,3 +1,4 @@
+import { createTeardownCollector, type TeardownCollector } from "./teardown-collector.js";
 import {
   FrameTransport,
   FrameTransportProtocolError,
@@ -1841,72 +1842,54 @@ export class VoiceAssistantWebSocketServer {
 
   public async close(): Promise<void> {
     this.prepareForShutdown();
-    const cleanupErrors: unknown[] = [];
-    const runSync = (step: () => void): void => {
-      try {
-        step();
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-    };
-    const runAsync = async (step: () => Promise<void> | void): Promise<void> => {
-      try {
-        await step();
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-    };
-    const runUnsubscribe = (unsubscribe: (() => void) | null): void => {
-      if (!unsubscribe) return;
-      runSync(unsubscribe);
-    };
+    const teardown = createTeardownCollector();
 
-    runSync(() => this.networkTunnel.close());
-    runSync(() => this.agentQueue.close());
-    runSync(() => this.archiveHeads.close());
-    runSync(() => this.liveHeartbeats.close());
-    runSync(() => this.connectedClientsNotifier.close());
-    await runAsync(() => this.agentMessages.close());
-    await runAsync(() => this.connectedHosts.close());
+    teardown.run(() => this.networkTunnel.close());
+    teardown.run(() => this.agentQueue.close());
+    teardown.run(() => this.archiveHeads.close());
+    teardown.run(() => this.liveHeartbeats.close());
+    teardown.run(() => this.connectedClientsNotifier.close());
+    await teardown.runAsync(() => this.agentMessages.close());
+    await teardown.runAsync(() => this.connectedHosts.close());
 
     const unsubscribeSpeechReadiness = this.unsubscribeSpeechReadiness;
     this.unsubscribeSpeechReadiness = null;
-    runUnsubscribe(unsubscribeSpeechReadiness);
+    teardown.run(unsubscribeSpeechReadiness);
 
     const unsubscribeDaemonConfigChange = this.unsubscribeDaemonConfigChange;
     this.unsubscribeDaemonConfigChange = null;
-    runUnsubscribe(unsubscribeDaemonConfigChange);
+    teardown.run(unsubscribeDaemonConfigChange);
 
     const unsubscribePasswordChange = this.unsubscribePasswordChange;
     this.unsubscribePasswordChange = null;
-    runUnsubscribe(unsubscribePasswordChange);
+    teardown.run(unsubscribePasswordChange);
 
     const unsubscribeAccessChange = this.unsubscribeAccessChange;
     this.unsubscribeAccessChange = null;
-    runUnsubscribe(unsubscribeAccessChange);
+    teardown.run(unsubscribeAccessChange);
 
     const unsubscribeTerminalActivity = this.unsubscribeTerminalActivity;
     this.unsubscribeTerminalActivity = null;
-    runUnsubscribe(unsubscribeTerminalActivity);
+    teardown.run(unsubscribeTerminalActivity);
 
     const unsubscribeWorkspaceMutations = this.unsubscribeWorkspaceMutations;
     this.unsubscribeWorkspaceMutations = null;
-    runUnsubscribe(unsubscribeWorkspaceMutations);
+    teardown.run(unsubscribeWorkspaceMutations);
 
     if (this.runtimeMetricsInterval) {
       clearInterval(this.runtimeMetricsInterval);
       this.runtimeMetricsInterval = null;
-      runSync(() => this.suspendGapDetector.stop());
+      teardown.run(() => this.suspendGapDetector.stop());
     }
     if (this.applicationSocketLeaseInterval) {
       clearInterval(this.applicationSocketLeaseInterval);
       this.applicationSocketLeaseInterval = null;
     }
     this.applicationSocketLease.clear();
-    runSync(() => this.flushRuntimeMetrics({ final: true }));
+    teardown.run(() => this.flushRuntimeMetrics({ final: true }));
     const eventLoopDelayMonitor = this.eventLoopDelayMonitor;
     this.eventLoopDelayMonitor = null;
-    runSync(() => eventLoopDelayMonitor?.stop());
+    teardown.run(() => eventLoopDelayMonitor?.stop());
 
     const uniqueConnections = this.snapshotSessionConnections();
 
@@ -1939,15 +1922,10 @@ export class VoiceAssistantWebSocketServer {
       cleanupPromises.push(this.closeSocketForShutdown(ws));
     }
 
-    await this.finishClose(cleanupPromises, cleanupErrors);
-    if (cleanupErrors.length > 0) {
+    await this.finishClose(cleanupPromises, teardown);
+    if (teardown.hasErrors) {
       this.logger.error(
-        {
-          err:
-            cleanupErrors.length === 1
-              ? cleanupErrors[0]
-              : new AggregateError(cleanupErrors, "WebSocket server close finished with errors"),
-        },
+        { err: teardown.toError("WebSocket server close finished with errors") },
         "WebSocket server close finished with errors",
       );
     }
@@ -1955,42 +1933,21 @@ export class VoiceAssistantWebSocketServer {
 
   // Shutdown is best-effort: a rejecting session cleanup must not skip the
   // remaining disposes or leave the maps and socket server dirty. Errors are
-  // collected into `cleanupErrors` for the caller to log, because daemon stop
-  // does not retry close().
+  // collected for the caller to log, because daemon stop does not retry close().
   private async finishClose(
     cleanupPromises: Promise<void>[],
-    cleanupErrors: unknown[],
+    teardown: TeardownCollector,
   ): Promise<void> {
-    const runSync = (step: () => void): void => {
-      try {
-        step();
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-    };
-    const runAsync = async (step: () => Promise<void>): Promise<void> => {
-      try {
-        await step();
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-    };
-
-    const cleanupResults = await Promise.allSettled(cleanupPromises);
-    for (const result of cleanupResults) {
-      if (result.status === "rejected") {
-        cleanupErrors.push(result.reason);
-      }
-    }
-    runSync(() => this.closeReceiptStores());
-    runSync(() => this.providerSnapshotManager.destroy());
-    await runAsync(() => this.checkoutDiffManager.dispose());
-    await runAsync(() => this.workspaceGitService.dispose());
+    teardown.collectSettled(await Promise.allSettled(cleanupPromises));
+    teardown.run(() => this.closeReceiptStores());
+    teardown.run(() => this.providerSnapshotManager.destroy());
+    await teardown.runAsync(() => this.checkoutDiffManager.dispose());
+    await teardown.runAsync(() => this.workspaceGitService.dispose());
     this.pendingConnections.clear();
     this.sessions.clear();
     this.socketIdentities.clear();
     this.externalSessionsByKey.clear();
-    runSync(() => this.wss.close());
+    teardown.run(() => this.wss.close());
   }
 
   private async closeSocketForShutdown(ws: WebSocketLike): Promise<void> {
@@ -2845,8 +2802,6 @@ export class VoiceAssistantWebSocketServer {
     if (this.pendingConnections.get(ws) !== pending) return;
     pending.admission = answer.admission;
 
-    if (this.rejectHelloIfServerShuttingDown(ws, pending)) return;
-
     const finalizing = this.finalizeHello({ ws, message, pending });
     if (finalizing) await finalizing;
   }
@@ -2925,6 +2880,7 @@ export class VoiceAssistantWebSocketServer {
     pending: PendingConnection;
   }): Promise<void> | void {
     const { ws, message, pending } = params;
+    if (this.rejectHelloIfServerShuttingDown(ws, pending)) return;
     const clientId = message.clientId.trim();
     const pluginRegistration = this.pluginSockets.get(ws);
     const isCallerScopedPlugin = pluginRegistration?.kind === "caller";
@@ -3488,7 +3444,6 @@ export class VoiceAssistantWebSocketServer {
     }
     if (this.pendingConnections.get(ws) !== pending) return;
     pending.admission = answer.admission;
-    if (this.rejectHelloIfServerShuttingDown(ws, pending)) return;
     await this.finalizeHello({ ws, message: hello, pending });
   }
 
