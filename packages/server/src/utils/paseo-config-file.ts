@@ -221,8 +221,8 @@ const MAX_WATCH_RELOAD_RETRIES = 2;
 const UNAVAILABLE = Symbol("project config unavailable");
 
 type PendingOperation =
-  | { kind: "read" | "reload"; promise: Promise<Snapshot | typeof UNAVAILABLE>; waiters: number }
-  | { kind: "write"; promise: Promise<unknown> };
+  | { kind: "read"; promise: Promise<Snapshot | typeof UNAVAILABLE>; waiters: number }
+  | { kind: "reload" | "write"; promise: Promise<unknown> };
 
 function createWaiterReleaser(entry: { waiters: number }): () => void {
   let released = false;
@@ -477,7 +477,7 @@ export class ProjectConfigStore {
         return;
       }
       try {
-        const checked = await this.check({ root, kind: "reload" });
+        const checked = await this.check({ root, kind: "reload", watch: entry });
         if (checked === UNAVAILABLE) {
           this.demoteWatchAfterFailedReload({ root, entry, notifyExisting: false });
         } else {
@@ -552,36 +552,28 @@ export class ProjectConfigStore {
     }
   }
 
-  private acquireCheck(options: { root: string; kind: "read" | "reload" }): {
-    promise: Promise<Snapshot | typeof UNAVAILABLE>;
-    releaseWaiter: () => void;
-  } {
-    const { root, kind } = options;
+  private enqueue<T>(options: {
+    root: string;
+    entry: PendingOperation;
+    operation: () => Promise<T>;
+    abandon?: { shouldSkip: () => boolean; value: T };
+  }): Promise<T> {
+    const { root, entry, operation, abandon } = options;
     const previous = this.pending.get(root);
-    if (kind === "read" && previous?.kind === "read") {
-      previous.waiters += 1;
-      return {
-        promise: previous.promise,
-        releaseWaiter: createWaiterReleaser(previous),
-      };
-    }
-    const entry: Extract<PendingOperation, { kind: "read" | "reload" }> = {
-      kind,
-      promise: Promise.resolve(UNAVAILABLE),
-      waiters: 1,
-    };
-    const abandonIfNoWaiters = (): boolean => {
-      if (entry.waiters > 0) return false;
+    const checkAbandoned = (): { skipped: true; value: T } | { skipped: false } => {
+      if (!abandon || !abandon.shouldSkip()) return { skipped: false };
       if (this.pending.get(root) === entry) this.pending.delete(root);
-      return true;
+      return { skipped: true, value: abandon.value };
     };
-    const next = (async (): Promise<Snapshot | typeof UNAVAILABLE> => {
+    const next = (async (): Promise<T> => {
       try {
         await previous?.promise.catch(() => undefined);
-        if (abandonIfNoWaiters()) return UNAVAILABLE;
-        return await this.filesystemOperations(async (): Promise<Snapshot | typeof UNAVAILABLE> => {
-          if (abandonIfNoWaiters()) return UNAVAILABLE;
-          return this.load(root);
+        const beforeSlot = checkAbandoned();
+        if (beforeSlot.skipped) return beforeSlot.value;
+        return await this.filesystemOperations(async (): Promise<T> => {
+          const atSlot = checkAbandoned();
+          if (atSlot.skipped) return atSlot.value;
+          return operation();
         });
       } finally {
         if (this.pending.get(root) === entry) this.pending.delete(root);
@@ -589,30 +581,60 @@ export class ProjectConfigStore {
     })();
     entry.promise = next;
     this.pending.set(root, entry);
-    void next.catch(() => undefined);
+    return next;
+  }
+
+  private acquireRead(root: string): {
+    promise: Promise<Snapshot | typeof UNAVAILABLE>;
+    releaseWaiter: () => void;
+  } {
+    const previous = this.pending.get(root);
+    if (previous?.kind === "read") {
+      previous.waiters += 1;
+      return {
+        promise: previous.promise,
+        releaseWaiter: createWaiterReleaser(previous),
+      };
+    }
+    const entry: Extract<PendingOperation, { kind: "read" }> = {
+      kind: "read",
+      promise: Promise.resolve(UNAVAILABLE),
+      waiters: 1,
+    };
+    const promise = this.enqueue<Snapshot | typeof UNAVAILABLE>({
+      root,
+      entry,
+      operation: () => this.load(root),
+      abandon: {
+        shouldSkip: () => entry.waiters === 0,
+        value: UNAVAILABLE,
+      },
+    });
+    void promise.catch(() => undefined);
     return {
-      promise: next,
+      promise,
       releaseWaiter: createWaiterReleaser(entry),
     };
   }
 
-  private async serializedWrite<T>(root: string, operation: () => Promise<T>): Promise<T> {
-    const previous = this.pending.get(root);
-    const entry: Extract<PendingOperation, { kind: "write" }> = {
-      kind: "write",
-      promise: Promise.resolve(),
-    };
-    const next = (async () => {
-      try {
-        await previous?.promise.catch(() => undefined);
-        return await this.filesystemOperations(operation);
-      } finally {
-        if (this.pending.get(root) === entry) this.pending.delete(root);
-      }
-    })();
-    entry.promise = next;
-    this.pending.set(root, entry);
-    return next;
+  private enqueueReload(options: {
+    root: string;
+    watch: WatchedRoot;
+  }): Promise<Snapshot | typeof UNAVAILABLE> {
+    const { root, watch } = options;
+    const promise = this.enqueue<Snapshot | typeof UNAVAILABLE>({
+      root,
+      entry: { kind: "reload", promise: Promise.resolve(UNAVAILABLE) },
+      operation: () => this.load(root),
+      abandon: {
+        // Keep reloads pending while the watch stays live so external edits are not lost after a
+        // read-budget timeout; skip only if the watch was released or the store was disposed.
+        shouldSkip: () => watch.released || this.disposed || this.watches.get(root) !== watch,
+        value: UNAVAILABLE,
+      },
+    });
+    void promise.catch(() => undefined);
+    return promise;
   }
 
   private remember(options: { root: string; snapshot: Snapshot }): Snapshot {
@@ -662,22 +684,26 @@ export class ProjectConfigStore {
     return known;
   }
 
-  private async check(options: {
-    root: string;
-    kind: "read" | "reload";
-  }): Promise<Snapshot | typeof UNAVAILABLE> {
-    const { promise, releaseWaiter } = this.acquireCheck(options);
+  private async check(
+    options: { root: string; kind: "read" } | { root: string; kind: "reload"; watch: WatchedRoot },
+  ): Promise<Snapshot | typeof UNAVAILABLE> {
+    const acquired =
+      options.kind === "read"
+        ? this.acquireRead(options.root)
+        : { promise: this.enqueueReload({ root: options.root, watch: options.watch }) };
     let budget: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        promise,
+        acquired.promise,
         new Promise<typeof UNAVAILABLE>((settle) => {
           budget = setTimeout(settle, READ_BUDGET_MS, UNAVAILABLE);
         }),
       ]);
     } finally {
       clearTimeout(budget);
-      releaseWaiter();
+      if ("releaseWaiter" in acquired) {
+        acquired.releaseWaiter();
+      }
     }
   }
 
@@ -798,45 +824,52 @@ export class ProjectConfigStore {
 
   async write(input: WritePaseoConfigForEditInput): Promise<WritePaseoConfigForEditResult> {
     const root = resolve(input.repoRoot);
-    return this.serializedWrite(root, async () => {
-      const { edit: parsed, runtime } = await validateConfig(input.config);
-      if (!parsed.success) return { ok: false, error: { code: "invalid_project_config" } };
-      const content = `${JSON.stringify(parsed.data, null, 2)}\n`;
-      if (Buffer.byteLength(content) > MAX_PASEO_CONFIG_BYTES) {
-        return { ok: false, error: { code: "invalid_project_config" } };
-      }
-      const tempPath = join(root, `.${PASEO_CONFIG_FILE_NAME}.${process.pid}.${randomUUID()}.tmp`);
-      try {
-        await writeFile(tempPath, content, { flag: "wx" });
-        const savedStats = await stat(tempPath);
-        const savedRevision = revision(savedStats);
-        const { stats: currentStats } = await inspect(root, this.lstatPath);
-        if (currentStats) admit(currentStats);
-        const currentRevision = currentStats ? revision(currentStats) : null;
-        if (!paseoConfigRevisionsEqual(currentRevision, input.expectedRevision)) {
-          return { ok: false, error: { code: "stale_project_config", currentRevision } };
+    return this.enqueue({
+      root,
+      entry: { kind: "write", promise: Promise.resolve() },
+      operation: async () => {
+        const { edit: parsed, runtime } = await validateConfig(input.config);
+        if (!parsed.success) return { ok: false, error: { code: "invalid_project_config" } };
+        const content = `${JSON.stringify(parsed.data, null, 2)}\n`;
+        if (Buffer.byteLength(content) > MAX_PASEO_CONFIG_BYTES) {
+          return { ok: false, error: { code: "invalid_project_config" } };
         }
-        // Serialized against daemon edits. External writers still have the existing
-        // optimistic stat/rename race; revision tokens remain mtime + size.
-        await rename(tempPath, resolvePaseoConfigPath(root));
-        // Remember what was saved without another read, so a late check right after the save
-        // still has a config to show. A rename that changes ctime only costs the next check a reload.
-        this.commitSnapshot({
+        const tempPath = join(
           root,
-          next: {
-            fingerprint: fingerprint({ stats: savedStats }),
-            isSymlink: false,
-            edit: { ok: true, config: parsed.data, revision: savedRevision },
-            runtime: { ok: true, config: runtime },
-          },
-          notifyIfCold: true,
-        });
-        return { ok: true, config: parsed.data, revision: savedRevision };
-      } catch {
-        return { ok: false, error: { code: "write_failed" } };
-      } finally {
-        await rm(tempPath, { force: true }).catch(() => undefined);
-      }
+          `.${PASEO_CONFIG_FILE_NAME}.${process.pid}.${randomUUID()}.tmp`,
+        );
+        try {
+          await writeFile(tempPath, content, { flag: "wx" });
+          const savedStats = await stat(tempPath);
+          const savedRevision = revision(savedStats);
+          const { stats: currentStats } = await inspect(root, this.lstatPath);
+          if (currentStats) admit(currentStats);
+          const currentRevision = currentStats ? revision(currentStats) : null;
+          if (!paseoConfigRevisionsEqual(currentRevision, input.expectedRevision)) {
+            return { ok: false, error: { code: "stale_project_config", currentRevision } };
+          }
+          // Serialized against daemon edits. External writers still have the existing
+          // optimistic stat/rename race; revision tokens remain mtime + size.
+          await rename(tempPath, resolvePaseoConfigPath(root));
+          // Remember what was saved without another read, so a late check right after the save
+          // still has a config to show. A rename that changes ctime only costs the next check a reload.
+          this.commitSnapshot({
+            root,
+            next: {
+              fingerprint: fingerprint({ stats: savedStats }),
+              isSymlink: false,
+              edit: { ok: true, config: parsed.data, revision: savedRevision },
+              runtime: { ok: true, config: runtime },
+            },
+            notifyIfCold: true,
+          });
+          return { ok: true, config: parsed.data, revision: savedRevision };
+        } catch {
+          return { ok: false, error: { code: "write_failed" } };
+        } finally {
+          await rm(tempPath, { force: true }).catch(() => undefined);
+        }
+      },
     });
   }
 }
