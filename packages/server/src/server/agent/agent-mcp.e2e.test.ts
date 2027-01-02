@@ -573,7 +573,7 @@ describe("agent MCP end-to-end (offline)", () => {
       expect(recorder.recordedLaunches.at(-1)?.mcpServers).toMatchObject({
         paseo: {
           type: "http",
-          url: `http://127.0.0.1:${port}/_internal/mcp/agents`,
+          url: `http://127.0.0.1:${port}/_internal/mcp/agents?callerAgentId=${agentId!}`,
           headers: { Authorization: `Bearer ${daemon.agentManager.getAgentMcpToken(agentId!)}` },
         },
       });
@@ -807,7 +807,7 @@ describe("agent MCP end-to-end (offline)", () => {
       expect(recorder.recordedLaunches.at(-1)?.mcpServers).toMatchObject({
         paseo: {
           type: "http",
-          url: `http://127.0.0.1:${port}/_internal/mcp/agents`,
+          url: `http://127.0.0.1:${port}/_internal/mcp/agents?callerAgentId=${agentId!}`,
           headers: { Authorization: `Bearer ${daemon.agentManager.getAgentMcpToken(agentId!)}` },
         },
       });
@@ -877,7 +877,7 @@ describe("agent MCP end-to-end (offline)", () => {
         const mcpUrl = new URL(injectedMcp.url);
         expect(mcpUrl.hostname).toBe("127.0.0.1");
         expect(mcpUrl.pathname).toBe("/_internal/mcp/agents");
-        expect(mcpUrl.searchParams.has("callerAgentId")).toBe(false);
+        expect(mcpUrl.searchParams.get("callerAgentId")).toBe(agentId);
         loopbackPort = Number(mcpUrl.port);
         expect(loopbackPort).toBeGreaterThan(0);
 

@@ -5005,7 +5005,7 @@ test("createAgent injects paseo MCP server only into provider launch config", as
   expect(client.lastConfig?.mcpServers).toEqual({
     paseo: {
       type: "http",
-      url: "http://127.0.0.1:6767/_internal/mcp/agents",
+      url: `http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=${snapshot.id}`,
       headers: { Authorization: `Bearer ${manager.getAgentMcpToken(snapshot.id)}` },
     },
     custom: {
@@ -5509,7 +5509,7 @@ test("createAgent allows best-effort internal MCP when the provider session repo
   expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(client.lastConfig?.mcpServers?.paseo).toEqual({
     type: "http",
-    url: "http://127.0.0.1:6767/_internal/mcp/agents",
+    url: `http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=${snapshot.id}`,
     headers: { Authorization: `Bearer ${token!}` },
   });
 
@@ -5716,7 +5716,7 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
 
   expect(enabledClient.lastConfig?.mcpServers?.paseo).toEqual({
     type: "http",
-    url: "http://127.0.0.1:6767/_internal/mcp/agents",
+    url: `http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=${enabledAgent.id}`,
     headers: { Authorization: `Bearer ${enabledManager.getAgentMcpToken(enabledAgent.id)}` },
   });
 
@@ -5875,7 +5875,7 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
     expect(voiceToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(mcpClient.configs.at(-1)?.mcpServers?.paseo).toEqual({
       type: "http",
-      url: "http://127.0.0.1:6767/_internal/mcp/agents",
+      url: `http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=${claudeAgent.id}`,
       headers: { Authorization: `Bearer ${voiceToken!}` },
     });
 
@@ -6081,7 +6081,7 @@ test("resumeAgentFromPersistence replaces stored internal paseo MCP with current
   expect(client.resumeOverrides[0]?.mcpServers).toEqual({
     paseo: {
       type: "http",
-      url: "http://127.0.0.1:6768/_internal/mcp/agents",
+      url: `http://127.0.0.1:6768/_internal/mcp/agents?callerAgentId=${snapshot.id}`,
       headers: { Authorization: `Bearer ${manager.getAgentMcpToken(snapshot.id)}` },
     },
     custom: {

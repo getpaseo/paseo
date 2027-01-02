@@ -735,7 +735,8 @@ describe("Suite A: Core Fixes", () => {
       const expectedUrl = new URL(
         "/_internal/mcp/agents",
         `http://${formatHostForHttpUrl(listenTarget!.host)}:${listenTarget!.port}`,
-      ).toString();
+      );
+      expectedUrl.searchParams.set("callerAgentId", agentId);
       const expectedToken = daemonHandle.daemon.agentManager.getAgentMcpToken(agentId);
       expect(expectedToken).toBeTruthy();
 
@@ -745,7 +746,7 @@ describe("Suite A: Core Fixes", () => {
       expect(launchConfig?.mcpServers).toMatchObject({
         paseo: {
           type: "http",
-          url: expectedUrl,
+          url: expectedUrl.toString(),
           headers: { Authorization: `Bearer ${expectedToken!}` },
         },
       });
