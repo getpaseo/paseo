@@ -23,7 +23,7 @@ import {
   SidebarSectionHeader,
   SidebarSectionLabel,
 } from "@/components/sidebar/sidebar-section-header";
-import { SETTINGS_DESKTOP_SIDEBAR_WIDTH } from "@/constants/layout";
+
 import { useEnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built-in-daemon-option";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { useIsHostOffline } from "@/hosts/use-is-host-offline";
@@ -285,7 +285,7 @@ function RailHostPages({
 
 const styles = StyleSheet.create((theme) => ({
   container: {
-    width: SETTINGS_DESKTOP_SIDEBAR_WIDTH,
+    flex: 1,
     flexShrink: 1,
     borderRightWidth: theme.borderWidth[1],
     borderRightColor: theme.colors.border,

@@ -1,3 +1,7 @@
+import { useCenterRegionLayout, ResizableDockFrame } from "@/shell-layout";
+import { useEdgeResize } from "@/components/resize-handle";
+import { usePanelStore } from "@/stores/panel-store";
+import { settingsSidebarWidth } from "@/components/settings/sidebar-width";
 import { AppearanceText as Text } from "@/appearance/text";
 import { useAddHost } from "@/hosts/add-host";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1021,6 +1025,38 @@ function useTitleSlots(view: SettingsView, host: PageHost | undefined) {
   return { actions, status };
 }
 
+function SettingsSidebarFrame({ children }: { children: ReactNode }) {
+  const { width: available } = useCenterRegionLayout();
+  const preferred = usePanelStore((s) => s.sidebarWidth);
+  const onResize = usePanelStore((s) => s.setSidebarWidth);
+  const clampWidth = useCallback(
+    (value: number) => {
+      "worklet";
+      return settingsSidebarWidth(value, available);
+    },
+    [available],
+  );
+  const width = clampWidth(preferred);
+  const resize = useEdgeResize({
+    width,
+    enabled: clampWidth(0) < clampWidth(Infinity),
+    edge: "right",
+    clampWidth,
+    onResize,
+  });
+  return (
+    <View style={desktopStyles.sidebarFrame}>
+      <ResizableDockFrame
+        docked
+        resize={resize}
+        resizeHandleTestID="settings-sidebar-resize-handle"
+      >
+        {children}
+      </ResizableDockFrame>
+    </View>
+  );
+}
+
 function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
   const router = useRouter();
   const { t } = useTranslation();
@@ -1360,15 +1396,17 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
       <View style={desktopStyles.row}>
         {isCompactLayout ? null : (
           <WindowChromeRegion corners="top-left">
-            <SettingsRail
-              selection={railSelectionOf(view)}
-              onOpenAppPage={handleSelectSection}
-              onOpenHostPage={handleOpenHostPage}
-              onOpenHost={handleOpenHost}
-              onOpenPlugins={handleOpenPlugins}
-              onAddHost={handleAddHost}
-              onBackToWorkspace={handleBackToWorkspace}
-            />
+            <SettingsSidebarFrame>
+              <SettingsRail
+                selection={railSelectionOf(view)}
+                onOpenAppPage={handleSelectSection}
+                onOpenHostPage={handleOpenHostPage}
+                onOpenHost={handleOpenHost}
+                onOpenPlugins={handleOpenPlugins}
+                onAddHost={handleAddHost}
+                onBackToWorkspace={handleBackToWorkspace}
+              />
+            </SettingsSidebarFrame>
           </WindowChromeRegion>
         )}
         <WindowChromeRegion corners={isCompactLayout ? "both" : "top-right"}>
@@ -1474,6 +1512,7 @@ const COMPACT_LIST_TOUCH_STYLE = isWeb
   : undefined;
 
 const desktopStyles = StyleSheet.create({
+  sidebarFrame: { flexShrink: 0, minHeight: 0 },
   row: {
     flex: 1,
     flexDirection: "row",

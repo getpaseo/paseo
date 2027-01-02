@@ -1,3 +1,4 @@
+import { dragSettingsSidebarResizeHandle } from "../support/helpers/settings";
 import { mkdir, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -1903,4 +1904,22 @@ test.describe("Settings toggle, route focus, and send shortcuts", () => {
       await agent.cleanup();
     }
   });
+});
+
+test("wide Settings remembers the navigation width after reload", async ({ page }) => {
+  await page.setViewportSize({ width: 1460, height: 900 });
+  await page.goto("/settings");
+  const sidebar = page.getByTestId("settings-sidebar");
+  await expect(sidebar).toBeVisible();
+  const box = (await sidebar.boundingBox())!;
+  const next = box.width > 400 ? 320 : 430;
+  await dragSettingsSidebarResizeHandle(page, box.x + next);
+  await expect
+    .poll(async () => Math.round((await sidebar.boundingBox())!.width))
+    .toBeCloseTo(next, -1);
+  await page.reload();
+  await expect(sidebar).toBeVisible();
+  await expect
+    .poll(async () => Math.round((await sidebar.boundingBox())!.width))
+    .toBeCloseTo(next, -1);
 });
