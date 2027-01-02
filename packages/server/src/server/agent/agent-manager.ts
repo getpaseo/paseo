@@ -8123,7 +8123,7 @@ export class AgentManager {
       this.assertAgentRegistrationActive(managed);
       this.emitState(managed, { persist: "changes" });
       // The agent is already published, so a failed import must not keep it from subscribing.
-      // The next reopen replays the same children.
+      // The next reopen imports whichever children did not get stored.
       await this.importReplayedSubagents(
         resolvedAgentId,
         replayedSubagentEvents(session, timelineInit.kind, options.providerImport),

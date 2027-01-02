@@ -345,6 +345,14 @@ const childResultRow = {
   text: "Child result",
 };
 
+async function submittedPromptId(manager: AgentManager, agentId: string): Promise<string> {
+  const [prompt] = (await manager.fetchTimeline(agentId)).rows;
+  if (prompt?.item.type !== "user_message" || !prompt.item.messageId) {
+    throw new Error("Expected the submitted prompt");
+  }
+  return prompt.item.messageId;
+}
+
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 4_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -1280,19 +1288,23 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
   });
 
   test.each([
-    { when: "during the parent's turn", holdPrompt: true },
-    { when: "after the parent's turn", holdPrompt: false },
+    {
+      when: "during the parent's turn",
+      holdPrompt: true,
+      prompt: (session: ACPAgentSession) => session.startTurn("go"),
+    },
+    {
+      when: "after the parent's turn",
+      holdPrompt: false,
+      prompt: (session: ACPAgentSession) => session.run("go"),
+    },
   ])(
     "shows a still-running child's mid-run message without another frame $when",
-    async ({ holdPrompt }) => {
+    async ({ holdPrompt, prompt }) => {
       const peer = await setupPeer({ sessionId: "root-1", holdPrompt });
       const session = await peer.createSession();
       const events = collectEvents(session);
-      if (holdPrompt) {
-        await session.startTurn("go");
-      } else {
-        await session.run("go");
-      }
+      await prompt(session);
       await session.sessionUpdate({
         sessionId: "root-1",
         update: {
@@ -1457,12 +1469,9 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     const agentId = await daemon.createChat(first);
     await first.runAgent(agentId, "hello");
     await first.flush();
-    const [prompt] = (await first.fetchTimeline(agentId)).rows;
-    if (prompt?.item.type !== "user_message" || !prompt.item.messageId) {
-      throw new Error("Expected the submitted prompt");
-    }
+    const promptId = await submittedPromptId(first, agentId);
     await daemon.replay([
-      userPrompt(prompt.item.messageId),
+      userPrompt(promptId),
       parentReply("a1"),
       childUpsert({ state: "idle", stopReason: "end_turn" }),
       userPrompt("prompt-from-elsewhere"),
