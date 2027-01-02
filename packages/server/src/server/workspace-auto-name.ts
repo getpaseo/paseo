@@ -116,30 +116,27 @@ export class WorkspaceAutoName {
     currentSelection: CurrentSelection;
   }): Promise<void> {
     const worktreeRoot = input.workspace.worktreeRoot ?? input.workspace.cwd;
-    // A skipped callback still needs a title. A null result already used the generation attempt.
-    let generated: GeneratedWorkspaceName | null | undefined;
-    const result: AttemptFirstAgentBranchAutoNameResult = await this.attemptBranchAutoName({
-      cwd: worktreeRoot,
-      firstAgentContext: input.firstAgentContext,
-      generateBranchNameFromContext: ({ firstAgentContext }) => {
-        return this.generateFromContext({
+    let generationPromise: Promise<GeneratedWorkspaceName | null> | null = null;
+    const generateOnce = (firstAgentContext: FirstAgentContext) => {
+      if (!generationPromise) {
+        generationPromise = this.generateFromContext({
           cwd: input.workspace.cwd,
           firstAgentContext,
           currentSelection: input.currentSelection,
-        }).then((nextGenerated) => {
-          generated = nextGenerated;
-          return nextGenerated?.branch ?? null;
         });
+      }
+      return generationPromise;
+    };
+    const result: AttemptFirstAgentBranchAutoNameResult = await this.attemptBranchAutoName({
+      cwd: worktreeRoot,
+      firstAgentContext: input.firstAgentContext,
+      generateBranchNameFromContext: async ({ firstAgentContext }) => {
+        const nextGenerated = await generateOnce(firstAgentContext);
+        return nextGenerated?.branch ?? null;
       },
     });
 
-    if (generated === undefined) {
-      generated = await this.generateFromContext({
-        cwd: input.workspace.cwd,
-        firstAgentContext: input.firstAgentContext,
-        currentSelection: input.currentSelection,
-      });
-    }
+    const generated = await generateOnce(input.firstAgentContext);
     const generatedTitle = generated?.title ?? null;
     if (!generatedTitle) {
       return;
