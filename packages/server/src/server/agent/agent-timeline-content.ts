@@ -399,13 +399,12 @@ function fitToolCallImageEntry(input: FitToolCallImageEntryInput): FittedToolCal
 
   // Cap an oversized `alt` when more images follow so one long caption never evicts later screenshots,
   // while leaving normal short captions intact.
-  const entryBudget =
-    remaining > 0
-      ? Math.min(
-          available,
-          Math.max(baseSize + NORMAL_IMAGE_ALT_BYTES, Math.floor(available / (remaining + 1))),
-        )
-      : available;
+  let entryBudget = available;
+  if (remaining > 0) {
+    const fairShare = Math.floor(available / (remaining + 1));
+    const perEntryAllowance = Math.max(baseSize + NORMAL_IMAGE_ALT_BYTES, fairShare);
+    entryBudget = Math.min(available, perEntryAllowance);
+  }
 
   const fullSize = measureJsonBytesUpTo(image, entryBudget, 1);
   if (fullSize <= entryBudget) {
@@ -483,17 +482,19 @@ function limitToolCallWithImages(
     TOOL_CALL_BUDGET - bodyReserve - TOOL_CALL_IMAGES_FIELD_OVERHEAD,
   );
   const fittedImages = fitToolCallImages(images, maxImagesBudget);
-  const imagesFieldBytes =
-    TOOL_CALL_IMAGES_FIELD_OVERHEAD +
-    (fittedImages.length > 0 ? measureJsonBytesUpTo(fittedImages, maxImagesBudget, 0) : 2);
+  let fittedImagesBytes = 2;
+  if (fittedImages.length > 0) {
+    fittedImagesBytes = measureJsonBytesUpTo(fittedImages, maxImagesBudget, 0);
+  }
+  const imagesFieldBytes = TOOL_CALL_IMAGES_FIELD_OVERHEAD + fittedImagesBytes;
   const restBudget = Math.max(0, TOOL_CALL_BUDGET - imagesFieldBytes);
-  const fittedRest =
-    measureJsonBytesUpTo(withoutImages, restBudget, 0) <= restBudget
-      ? withoutImages
-      : (fitValue(withoutImages, restBudget, 0) as Omit<
-          Extract<AgentTimelineItem, { type: "tool_call" }>,
-          "images"
-        >);
+  let fittedRest: Omit<Extract<AgentTimelineItem, { type: "tool_call" }>, "images"> = withoutImages;
+  if (measureJsonBytesUpTo(withoutImages, restBudget, 0) > restBudget) {
+    fittedRest = fitValue(withoutImages, restBudget, 0) as Omit<
+      Extract<AgentTimelineItem, { type: "tool_call" }>,
+      "images"
+    >;
+  }
 
   return {
     ...fittedRest,

@@ -92,10 +92,17 @@ async function refillDecodeBudget(): Promise<void> {
 }
 
 const MAX_DATA_URI_HEADER_CHARS = 256;
+const DEFAULT_INLINE_IMAGE_MIME_TYPE = "image/png";
+const DATA_URI_PREFIX = /^data:/i;
+const DATA_URI_BASE64_HEADER = /^data:([^,]*);base64,/i;
 
 interface ParsedInlineImageData {
   data: string;
   mimeType: string;
+}
+
+function resolveDefaultInlineMimeType(mimeType: string | null): string {
+  return normalizeMimeType(mimeType) ?? DEFAULT_INLINE_IMAGE_MIME_TYPE;
 }
 
 /**
@@ -106,21 +113,25 @@ function parseInlineImageData(
   rawData: string,
   fallbackMimeType: string | null,
 ): ParsedInlineImageData | null {
-  if (rawData.slice(0, 5).toLowerCase() === "data:") {
-    const header = rawData.slice(0, MAX_DATA_URI_HEADER_CHARS + 8).toLowerCase();
-    const separator = header.indexOf(";base64,");
-    if (separator < 0 || separator >= MAX_DATA_URI_HEADER_CHARS) {
+  if (DATA_URI_PREFIX.test(rawData.slice(0, 5))) {
+    const header = rawData.slice(0, MAX_DATA_URI_HEADER_CHARS + 8);
+    const match = DATA_URI_BASE64_HEADER.exec(header);
+    if (!match) return null;
+    const separator = match[0].length - 8;
+    if (separator >= MAX_DATA_URI_HEADER_CHARS) {
       return null;
     }
-    const headerMime = normalizeMimeType(rawData.slice(5, separator));
+    const headerMime = normalizeMimeType(match[1]);
     if (!headerMime) return null;
     return {
       mimeType: headerMime,
-      data: rawData.slice(separator + 8),
+      data: rawData.slice(match[0].length),
     };
   }
-  const mimeType = normalizeMimeType(fallbackMimeType) ?? "image/png";
-  return { mimeType, data: rawData };
+  return {
+    mimeType: resolveDefaultInlineMimeType(fallbackMimeType),
+    data: rawData,
+  };
 }
 
 export async function materializeProviderImage(
@@ -132,8 +143,14 @@ export async function materializeProviderImage(
     throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
   }
   const parsed = parseInlineImageData(image.data, image.mimeType);
-  const data = parsed ? parsed.data : image.data;
-  const mimeType = parsed ? parsed.mimeType : (normalizeMimeType(image.mimeType) ?? "image/png");
+  let data = image.data;
+  let mimeType: string;
+  if (parsed) {
+    data = parsed.data;
+    mimeType = parsed.mimeType;
+  } else {
+    mimeType = resolveDefaultInlineMimeType(image.mimeType);
+  }
   if (data.length > maxEncodedCharacters) {
     throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
   }

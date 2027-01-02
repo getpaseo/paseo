@@ -794,4 +794,32 @@ describe("materializeToolCallImages and raster MIME alignment", () => {
     expect(images).toHaveLength(1);
     expect(path.extname(images[0]!.source)).toBe(".png");
   });
+
+  test("preserves exact payload bytes when data URI headers contain characters that expand under toLowerCase()", async () => {
+    useTempPaseoHome();
+
+    const payload = Buffer.from("unicode-header-payload").toString("base64");
+    const headerWithTurkishI = `DATA:image/png;name=${"\u0130".repeat(200)};BASE64,${payload}`;
+
+    const direct = await materializeProviderImage({
+      data: headerWithTurkishI,
+      mimeType: null,
+    });
+    expect(path.extname(direct.path)).toBe(".png");
+    expect(readFileSync(direct.path, "utf8")).toBe("unicode-header-payload");
+
+    const resolved = await materializeToolCallImages(
+      [
+        {
+          type: "inline",
+          data: headerWithTurkishI,
+          mimeType: "image/png",
+        },
+      ],
+      { materialize: materializeProviderImage },
+    );
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]!.mimeType).toBe("image/png");
+    expect(readFileSync(resolved[0]!.source, "utf8")).toBe("unicode-header-payload");
+  });
 });

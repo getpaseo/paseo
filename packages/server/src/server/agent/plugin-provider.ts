@@ -159,9 +159,14 @@ interface PendingRequest {
   reject(error: Error): void;
 }
 
+interface PendingOpenDescendantEvent {
+  event: ResolvedProviderEvent;
+  provisionalMemberAdded: boolean;
+}
+
 interface PendingOpenDescendantState {
   readonly providerSessionIds: Set<string>;
-  readonly events: ResolvedProviderEvent[];
+  readonly events: PendingOpenDescendantEvent[];
 }
 
 interface OpenProviderSessionInput {
@@ -189,6 +194,18 @@ function providerError(error: ProviderError): Error {
     code: error.code,
     diagnostic: error.diagnostic,
   });
+}
+
+function shouldBypassSessionQueue(
+  event: ProviderEvent,
+): event is Exclude<ProviderEvent, { type: "timeline.item" }> {
+  if (event.type === "request.failed") return true;
+  if (event.type === "catalog" || event.type === "sessions") return true;
+  if (event.type === "session.can_stop_runtime") return true;
+  if (event.type === "session.prompt_result") {
+    return event.result.type !== "completed";
+  }
+  return false;
 }
 
 function isProviderRequestReply(
@@ -236,10 +253,16 @@ type PreparedIngressEvent =
   | { status: "ready"; event: ResolvedProviderEvent }
   | { status: "deferred"; sessionId: string; resolve: () => Promise<ResolvedProviderEvent> };
 
+interface ResolvedIngressTree {
+  tree: SessionIngressTree;
+  provisionalMemberAdded: boolean;
+}
+
 interface EnqueueIngressEventInput {
   tree: SessionIngressTree;
   prepared: PreparedIngressEvent;
   postReadyGate: Promise<void> | null;
+  provisionalMemberAdded: boolean;
 }
 
 class SessionIngressTree {
@@ -871,20 +894,26 @@ class ProviderRuntime {
     );
   };
 
-  private resolveIngressTree(event: ProviderEvent): SessionIngressTree | undefined {
+  private resolveIngressTree(event: ProviderEvent): ResolvedIngressTree | undefined {
+    let provisionalMemberAdded = false;
     if (event.type === "session.opened" && event.parentSessionId) {
       const parentTree = this.ingressTrees.get(event.parentSessionId);
       if (parentTree) {
         parentTree.addMember(event.sessionId);
         this.ingressTrees.set(event.sessionId, parentTree);
+        provisionalMemberAdded = true;
       }
     }
     if ("sessionId" in event) {
-      return this.ingressTrees.get(event.sessionId);
+      const tree = this.ingressTrees.get(event.sessionId);
+      if (!tree) return undefined;
+      return { tree, provisionalMemberAdded };
     }
     if (event.type === "request.completed") {
       const sessionId = this.requests.get(event.requestId)?.sessionId;
-      return sessionId ? this.sessions.get(sessionId)?.ingressTree : undefined;
+      const tree = sessionId ? this.sessions.get(sessionId)?.ingressTree : undefined;
+      if (!tree) return undefined;
+      return { tree, provisionalMemberAdded };
     }
     return undefined;
   }
@@ -948,7 +977,7 @@ class ProviderRuntime {
   }
 
   private enqueueIngressEvent(input: EnqueueIngressEventInput): void {
-    const { tree, prepared, postReadyGate } = input;
+    const { tree, prepared, postReadyGate, provisionalMemberAdded } = input;
     if (prepared.status === "deferred") {
       tree.queue.enqueue(async () => {
         if (postReadyGate) await postReadyGate;
@@ -963,41 +992,44 @@ class ProviderRuntime {
       tree.queue.enqueue(async () => {
         await postReadyGate;
         if (this.closed) return;
-        this.accept(prepared.event, tree);
+        this.accept(prepared.event, tree, provisionalMemberAdded);
       }, this.handleIngressError);
       return;
     }
     tree.queue.runOrEnqueue(() => {
       if (this.closed) return;
-      this.accept(prepared.event, tree);
+      this.accept(prepared.event, tree, provisionalMemberAdded);
     }, this.handleIngressError);
   }
 
   private ingest(event: ProviderEvent): void {
     // Non-terminal RPC replies, failures, and idle-safety probes never wait behind image writes.
     // `session.prompt_result` with `completed` stays queued so command output lands before turn end.
-    if (
-      event.type === "request.failed" ||
-      event.type === "catalog" ||
-      event.type === "sessions" ||
-      event.type === "session.can_stop_runtime" ||
-      (event.type === "session.prompt_result" && event.result.type !== "completed")
-    ) {
+    if (shouldBypassSessionQueue(event)) {
       const tree = "sessionId" in event ? this.ingressTrees.get(event.sessionId) : undefined;
       this.accept(event, tree);
       return;
     }
-    const tree = this.resolveIngressTree(event);
-    if (!tree) {
+    const resolved = this.resolveIngressTree(event);
+    if (!resolved) {
       if (event.type !== "timeline.item") this.accept(event);
       return;
     }
-    const postReadyGate = this.trackIngressPostReadyGate(tree, event);
+    const postReadyGate = this.trackIngressPostReadyGate(resolved.tree, event);
     const prepared = this.prepareIngressEvent(event);
-    this.enqueueIngressEvent({ tree, prepared, postReadyGate });
+    this.enqueueIngressEvent({
+      tree: resolved.tree,
+      prepared,
+      postReadyGate,
+      provisionalMemberAdded: resolved.provisionalMemberAdded,
+    });
   }
 
-  private accept(event: ResolvedProviderEvent, tree?: SessionIngressTree): void {
+  private accept(
+    event: ResolvedProviderEvent,
+    tree?: SessionIngressTree,
+    provisionalMemberAdded = false,
+  ): void {
     if (event.type === "request.failed") {
       this.failRequest(event);
       return;
@@ -1008,15 +1040,16 @@ class ProviderRuntime {
     }
     this.finishSessionReadyRequest(event);
     if (!tree || !("sessionId" in event)) return;
-    this.acceptSessionEvent(event, tree);
+    this.acceptSessionEvent(event, tree, provisionalMemberAdded);
   }
 
   private acceptSessionEvent(
     event: Extract<ResolvedProviderEvent, { sessionId: string }>,
     tree: SessionIngressTree,
+    provisionalMemberAdded: boolean,
   ): void {
-    if (this.holdPendingOpenDescendant(event, tree)) return;
-    if (this.acceptProviderChild(event, tree)) return;
+    if (this.holdPendingOpenDescendant(event, tree, provisionalMemberAdded)) return;
+    if (this.acceptProviderChild(event, tree, provisionalMemberAdded)) return;
     const session = tree.providerSessions.get(event.sessionId);
     if (!session) return;
     const mapped = {
@@ -1050,10 +1083,14 @@ class ProviderRuntime {
     request.resolve(event);
   }
 
-  private acceptProviderChild(event: ResolvedProviderEvent, tree: SessionIngressTree): boolean {
+  private acceptProviderChild(
+    event: ResolvedProviderEvent,
+    tree: SessionIngressTree,
+    provisionalMemberAdded: boolean,
+  ): boolean {
     if (event.type !== "session.opened") return false;
     if (tree.providerSessions.has(event.sessionId)) {
-      if (event.parentSessionId) {
+      if (provisionalMemberAdded) {
         this.releaseTreeMember(tree, event.sessionId);
       }
       return false;
@@ -1062,7 +1099,7 @@ class ProviderRuntime {
       ? tree.providerSessions.get(event.parentSessionId)
       : undefined;
     if (!parent) {
-      if (event.parentSessionId) {
+      if (provisionalMemberAdded) {
         this.releaseTreeMember(tree, event.sessionId);
       }
       return true;
@@ -1087,6 +1124,7 @@ class ProviderRuntime {
   private holdPendingOpenDescendant(
     event: ResolvedProviderEvent,
     tree: SessionIngressTree,
+    provisionalMemberAdded: boolean,
   ): boolean {
     if (!("sessionId" in event)) return false;
     const root = tree.providerSessions.get(tree.rootProviderSessionId);
@@ -1102,7 +1140,7 @@ class ProviderRuntime {
       }
     }
     if (!state?.providerSessionIds.has(event.sessionId)) return false;
-    state.events.push(event);
+    state.events.push({ event, provisionalMemberAdded });
     return true;
   }
 
@@ -1117,7 +1155,9 @@ class ProviderRuntime {
   releasePendingOpenDescendants(root: ProviderRuntimeSession): void {
     const state = this.takePendingOpenDescendants(root);
     if (!state) return;
-    for (const event of state.events) this.accept(event, root.ingressTree);
+    for (const entry of state.events) {
+      this.accept(entry.event, root.ingressTree, entry.provisionalMemberAdded);
+    }
   }
 
   discardPendingOpenDescendants(root: ProviderRuntimeSession): void {

@@ -8718,4 +8718,117 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       await registry.shutdown();
     }
   });
+
+  test("keeps a live restoration:'core' child routable and closable when a repeated session.opened arrives after its parent closes", async () => {
+    const logger = createTestLogger();
+    const childImagePath = `/tmp/paseo-attachments/${"d".repeat(64)}.png`;
+    let rootSessionId = "";
+    const closedSessionIds: string[] = [];
+
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type === "session.open") {
+          rootSessionId = input.sessionId;
+          return false;
+        }
+        if (input.type === "session.close") {
+          closedSessionIds.push(input.sessionId);
+          emit({ type: "session.closed", sessionId: input.sessionId });
+          return true;
+        }
+        return false;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => ({ path: childImagePath }),
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const session = await client.createSession({
+        provider: harness.registration.id,
+        cwd: "/repo",
+      });
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+
+      // Open mid-parent under root and a restoration:"core" grandchild under mid-parent.
+      harness.emit({
+        type: "session.opened",
+        sessionId: "mid-parent",
+        parentSessionId: rootSessionId,
+        capabilities: CAPABILITIES,
+        restoration: "parent",
+        cwd: "/repo",
+      });
+      harness.emit({
+        type: "session.opened",
+        sessionId: "surviving-core-child",
+        parentSessionId: "mid-parent",
+        capabilities: CAPABILITIES,
+        restoration: "core",
+        cwd: "/repo",
+      });
+
+      // Mid-parent closes while surviving-core-child stays open, then a repeated session.opened arrives for surviving-core-child.
+      harness.emit({ type: "session.closed", sessionId: "mid-parent" });
+      harness.emit({
+        type: "session.opened",
+        sessionId: "surviving-core-child",
+        parentSessionId: "mid-parent",
+        capabilities: CAPABILITIES,
+        restoration: "core",
+        cwd: "/repo",
+      });
+
+      const delivered = Promise.withResolvers<void>();
+      session.subscribe((event) => {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "tool_call" &&
+          event.event.item.callId === "surviving-child-img"
+        ) {
+          delivered.resolve();
+        }
+      });
+      harness.emit({
+        type: "timeline.item",
+        sessionId: "surviving-core-child",
+        item: {
+          id: "surviving-child-img",
+          type: "tool_call",
+          callId: "surviving-child-img",
+          name: "capture",
+          detail: { type: "read", filePath: "/repo/surviving.png" },
+          images: [{ type: "inline", data: "YWJj", mimeType: "image/png" }],
+          status: "completed",
+          error: null,
+        },
+      });
+      await delivered.promise;
+
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            id: "surviving-core-child",
+            item: expect.objectContaining({
+              type: "tool_call",
+              callId: "surviving-child-img",
+              images: [{ source: childImagePath, mimeType: "image/png" }],
+            }),
+          }),
+        }),
+      );
+
+      // Root teardown must still reach surviving-core-child cleanly without hanging.
+      await session.close();
+      expect(closedSessionIds).toEqual([rootSessionId, "surviving-core-child"]);
+    } finally {
+      await registry.shutdown();
+    }
+  });
 });
