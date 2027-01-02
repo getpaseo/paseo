@@ -94,10 +94,17 @@ function parseLineFragment(value: string): Pick<InlinePathTarget, "lineStart" | 
   return { lineStart, lineEnd };
 }
 
-function parsePositiveLineRange(
-  startText: string,
-  endText?: string,
-): { lineStart: number; lineEnd?: number } | null {
+interface PositiveLineRange {
+  lineStart: number;
+  lineEnd?: number;
+}
+
+interface FileUrlColonLineSuffix {
+  path: string;
+  lines: PositiveLineRange;
+}
+
+function parsePositiveLineRange(startText: string, endText?: string): PositiveLineRange | null {
   const lineStart = parseInt(startText, 10);
   if (!Number.isFinite(lineStart) || lineStart <= 0) {
     return null;
@@ -111,10 +118,7 @@ function parsePositiveLineRange(
   return { lineStart, lineEnd };
 }
 
-function splitFileUrlColonLineSuffix(pathname: string): {
-  path: string;
-  lines: { lineStart: number; lineEnd?: number };
-} | null {
+function splitFileUrlColonLineSuffix(pathname: string): FileUrlColonLineSuffix | null {
   const match = pathname.match(INLINE_COLON_LINE_SUFFIX);
   if (!match) {
     return null;
