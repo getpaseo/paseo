@@ -1,17 +1,56 @@
 import { describe, expect, it } from "vitest";
 import {
   buildWorktreeSetupCalloutPolicy,
+  isPaseoOwnedWorktreeWorkspace,
   selectActiveGitWorkspaceProject,
   shouldShowWorktreeSetupCallout,
 } from "./worktree-setup-callout-policy";
 
+describe("isPaseoOwnedWorktreeWorkspace", () => {
+  it("recognizes Paseo-owned worktrees from live gitRuntime or persisted worktreeSlug", () => {
+    expect(
+      isPaseoOwnedWorktreeWorkspace({
+        gitRuntime: { isPaseoOwnedWorktree: true },
+      }),
+    ).toBe(true);
+    expect(
+      isPaseoOwnedWorktreeWorkspace({
+        worktreeSlug: "feat-demo",
+      }),
+    ).toBe(true);
+  });
+
+  it("excludes local checkouts, external git worktrees, and live non-Paseo overrides", () => {
+    expect(isPaseoOwnedWorktreeWorkspace({})).toBe(false);
+    expect(
+      isPaseoOwnedWorktreeWorkspace({
+        worktreeSlug: "   ",
+      }),
+    ).toBe(false);
+    expect(
+      isPaseoOwnedWorktreeWorkspace({
+        gitRuntime: { isPaseoOwnedWorktree: false },
+      }),
+    ).toBe(false);
+    expect(
+      isPaseoOwnedWorktreeWorkspace({
+        worktreeSlug: "stale-slug",
+        gitRuntime: { isPaseoOwnedWorktree: false },
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("selectActiveGitWorkspaceProject", () => {
-  it("selects the host-local project id for a git workspace", () => {
+  it("selects the host-local project id for a Paseo-owned git worktree", () => {
     expect(
       selectActiveGitWorkspaceProject("server-1", {
         projectId: "prj_local",
         projectKind: "git",
         projectRootPath: "/repo/project",
+        workspaceKind: "worktree",
+        worktreeSlug: "feat-demo",
+        gitRuntime: { isPaseoOwnedWorktree: true },
       }),
     ).toEqual({
       serverId: "server-1",
@@ -20,12 +59,41 @@ describe("selectActiveGitWorkspaceProject", () => {
     });
   });
 
+  it("ignores local checkouts and external git worktree add workspaces", () => {
+    expect(
+      selectActiveGitWorkspaceProject("server-1", {
+        projectId: "prj_local",
+        projectKind: "git",
+        projectRootPath: "/repo/project",
+        workspaceKind: "local_checkout",
+      }),
+    ).toBeNull();
+    expect(
+      selectActiveGitWorkspaceProject("server-1", {
+        projectId: "prj_local",
+        projectKind: "git",
+        projectRootPath: "/repo/project",
+        workspaceKind: "worktree",
+        gitRuntime: { isPaseoOwnedWorktree: false },
+      }),
+    ).toBeNull();
+  });
+
   it("ignores non-git workspaces and blank coordinates", () => {
     expect(
       selectActiveGitWorkspaceProject("server-1", {
         projectId: "project",
         projectKind: "directory",
         projectRootPath: "/repo",
+        worktreeSlug: "feat-demo",
+      }),
+    ).toBeNull();
+    expect(
+      selectActiveGitWorkspaceProject("server-1", {
+        projectId: "   ",
+        projectKind: "git",
+        projectRootPath: "/repo",
+        gitRuntime: { isPaseoOwnedWorktree: true },
       }),
     ).toBeNull();
   });
@@ -36,6 +104,7 @@ describe("selectActiveGitWorkspaceProject", () => {
         projectId: null,
         projectKind: null,
         projectRootPath: null,
+        gitRuntime: { isPaseoOwnedWorktree: true },
       }),
     ).toBeNull();
   });
