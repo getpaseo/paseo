@@ -45,6 +45,16 @@ describe("passthrough CLI", () => {
     ).toBeNull();
   });
 
+  it("ignores the Windows NSIS --updated relaunch argument", () => {
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["C:\\Users\\user\\AppData\\Local\\Programs\\Paseo\\Paseo.exe", "--updated"],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toBeNull();
+  });
+
   it("ignores --no-sandbox injected by Linux wrapper", () => {
     expect(
       parsePassthroughCliArgs({

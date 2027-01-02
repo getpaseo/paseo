@@ -64,4 +64,19 @@ describe("getDesktopLaunchArgs", () => {
       }),
     ).toEqual(["daemon", "status"]);
   });
+
+  it("strips the NSIS --updated relaunch flag unless passed after --", () => {
+    expect(
+      getDesktopLaunchArgs({
+        argv: ["C:\\Users\\user\\AppData\\Local\\Programs\\Paseo\\Paseo.exe", "--updated"],
+        isDefaultApp: false,
+      }),
+    ).toEqual([]);
+    expect(
+      getDesktopLaunchArgs({
+        argv: ["/usr/bin/Paseo", "terminal", "send-keys", "--", "--updated"],
+        isDefaultApp: false,
+      }),
+    ).toEqual(["terminal", "send-keys", "--", "--updated"]);
+  });
 });

@@ -509,6 +509,45 @@ describe("app update service", () => {
     expect(runtime.installedVersions).toEqual([]);
   });
 
+  it("runs onBeforeQuit before quit-time install and aborts if the deadline fires while stopping", async () => {
+    const { runtime, service } = createService({ bucket: async () => 0 });
+    runtime.nextCheck({ isUpdateAvailable: true, updateInfo: rolledOutUpdate });
+
+    await service.checkForAppUpdate({
+      currentVersion: "1.2.3",
+      releaseChannel: "stable",
+      intent: "automatic",
+    });
+    runtime.finishUpdateDownload(rolledOutUpdate);
+
+    const events: string[] = [];
+    runtime.nextCheck({ isUpdateAvailable: true, updateInfo: rolledOutUpdate });
+    const installed = await service.installUpdateOnQuit({
+      currentVersion: "1.2.3",
+      releaseChannel: "stable",
+      signal: new AbortController().signal,
+      onBeforeQuit: async () => {
+        events.push("before-quit");
+      },
+    });
+    expect(installed).toBe(true);
+    expect(events).toEqual(["before-quit"]);
+    expect(runtime.installedVersions).toEqual(["1.2.4"]);
+
+    const deadline = new AbortController();
+    runtime.nextCheck({ isUpdateAvailable: true, updateInfo: rolledOutUpdate });
+    const aborted = await service.installUpdateOnQuit({
+      currentVersion: "1.2.3",
+      releaseChannel: "stable",
+      signal: deadline.signal,
+      onBeforeQuit: async () => {
+        deadline.abort();
+      },
+    });
+    expect(aborted).toBe(false);
+    expect(runtime.installedVersions).toEqual(["1.2.4"]);
+  });
+
   it("does not install an unvalidated download when the quit-time check fails", async () => {
     const { runtime, service } = createService({ bucket: async () => 0 });
     runtime.nextCheck({ isUpdateAvailable: true, updateInfo: rolledOutUpdate });
@@ -552,7 +591,7 @@ describe("app update service", () => {
     expect(result.installed).toBe(true);
     expect(runtime.installedVersions).toEqual(["1.2.5"]);
     expect(runtime.installModes).toEqual([
-      { targetVersion: "1.2.5", isSilent: false, isForceRunAfter: true },
+      { targetVersion: "1.2.5", isSilent: true, isForceRunAfter: true },
     ]);
   });
 

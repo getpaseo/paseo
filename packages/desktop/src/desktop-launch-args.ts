@@ -7,7 +7,12 @@ const ELECTRON_ARG_PREFIXES = [
   "--remote-debugging-address=",
   "--remote-debugging-port=",
 ];
-const ELECTRON_ARGS = new Set(["--allow-file-access-from-files", "--disable-gpu", "--no-sandbox"]);
+const ELECTRON_ARGS = new Set([
+  "--allow-file-access-from-files",
+  "--disable-gpu",
+  "--no-sandbox",
+  "--updated",
+]);
 
 function isElectronSwitch(arg: string): boolean {
   return ELECTRON_ARGS.has(arg) || ELECTRON_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix));
