@@ -45,6 +45,10 @@ describe("daemon E2E", () => {
       await expect(
         ctx.client.readFile(path.dirname(home), `${path.basename(home)}/hosts.json`),
       ).rejects.toThrow(denied);
+      // The daemon's own database, which this running daemon created
+      for (const name of ["paseo.db", "paseo.db-wal", "paseo.db-shm"]) {
+        await expect(ctx.client.readFile(home, name)).rejects.toThrow(denied);
+      }
       const deniedToken = await ctx.client.requestDownloadToken(home, "local-credential");
       expect(deniedToken).toMatchObject({ token: null, error: denied });
       const suggestions = await ctx.client.getDirectorySuggestions({
@@ -71,6 +75,7 @@ describe("daemon E2E", () => {
       expect(listedNames).toContain("daemon.log");
       expect(listedNames).not.toContain("local-credential");
       expect(listedNames).not.toContain("hosts.json");
+      expect(listedNames).not.toContainEqual(expect.stringMatching(/^paseo\.db/));
 
       const worktreeFile = await ctx.client.readFile(worktree, "README.md");
       expect(new TextDecoder().decode(worktreeFile.bytes)).toBe("worktree file");

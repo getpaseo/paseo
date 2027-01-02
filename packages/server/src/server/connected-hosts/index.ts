@@ -1,9 +1,7 @@
 export { DaemonLinkEndpoint, VirtualHostSocket } from "./link.js";
 export { ConnectedHostSession } from "./session.js";
+export { connectedHostsSchema } from "./saved-hosts.js";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile, rm } from "node:fs/promises";
-import { join } from "node:path";
-import { z } from "zod";
 import type { Logger } from "pino";
 import {
   createHostClient,
@@ -15,7 +13,6 @@ import {
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
 import {
-  HostSummarySchema,
   HostAddSchema,
   HostUpdateSchema,
   type HostDirectory,
@@ -29,7 +26,9 @@ import {
   type HelloClientPlatform,
   type WSHelloMessage,
 } from "@getpaseo/protocol/messages";
+import type { DaemonDatabase } from "../database/index.js";
 import { webSocketProxyAgent } from "../network/index.js";
+import { SavedHosts, type SavedHost } from "./saved-hosts.js";
 
 function resolveNodeHostOs(platform: NodeJS.Platform): {
   platform: HelloClientPlatform;
@@ -50,8 +49,7 @@ export class HostError extends Error {
     super(message);
   }
 }
-const SavedSchema = HostSummarySchema.extend({ connection: z.string() });
-type Saved = z.infer<typeof SavedSchema>;
+type Saved = SavedHost & HostSummary;
 export interface HostActor {
   sourceId: string;
   manageSources: boolean;
@@ -72,6 +70,7 @@ interface Route {
 /** Daemon-owned configuration, identity pinning, retry and routed session lifetime. */
 export interface ConnectedHostsOptions {
   home: string;
+  database: DaemonDatabase;
   self: HostDirectory["self"] & { version?: string };
   logger?: Logger;
 }
@@ -85,31 +84,26 @@ export class ConnectedHosts {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly ready: Promise<void>;
   private closed = false;
-  private readonly home: string;
+  private readonly saved: SavedHosts;
   private readonly self: HostDirectory["self"] & { version?: string };
   private readonly logger?: Logger;
   constructor(options: ConnectedHostsOptions) {
-    this.home = options.home;
+    this.saved = new SavedHosts({ database: options.database, home: options.home });
     this.self = options.self;
     this.logger = options.logger;
     this.ready = this.load();
     void this.ready.catch(() => {});
   }
   private async load(): Promise<void> {
-    try {
-      this.rows = z
-        .array(SavedSchema)
-        .parse(JSON.parse(await readFile(join(this.home, "hosts.json"), "utf8")));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-        throw new Error("Cannot read saved connected hosts", { cause: error });
-    }
+    this.rows = (await this.saved.load()).map((host) =>
+      Object.assign(host, {
+        status: host.enabled ? ("connecting" as const) : ("disabled" as const),
+        nextRetryAt: null,
+        error: null,
+      }),
+    );
     if (this.closed) return;
-    for (const row of this.rows) {
-      row.status = row.enabled ? "connecting" : "disabled";
-      row.nextRetryAt = null;
-      this.start(row);
-    }
+    for (const row of this.rows) this.start(row);
   }
   async list(): Promise<HostDirectory> {
     await this.ready;
@@ -124,16 +118,6 @@ export class ConnectedHosts {
   }
   private changed(): void {
     for (const listener of this.listeners) listener();
-  }
-  private async persist(rows: Saved[]): Promise<void> {
-    await mkdir(this.home, { recursive: true });
-    const temp = join(this.home, `.hosts-${randomUUID()}.tmp`);
-    try {
-      await writeFile(temp, JSON.stringify(rows), { mode: 0o600 });
-      await rename(temp, join(this.home, "hosts.json"));
-    } finally {
-      await rm(temp, { force: true });
-    }
   }
   private mutate<T>(run: () => Promise<T>): Promise<T> {
     const result = this.queue.then(async () => {
@@ -195,7 +179,7 @@ export class ConnectedHosts {
         nextRetryAt: null,
         error: null,
       };
-      await this.persist([...this.rows, row]);
+      this.saved.save(row);
       this.rows.push(row);
       this.start(row);
       this.changed();
@@ -238,11 +222,9 @@ export class ConnectedHosts {
         row.error = null;
         row.nextRetryAt = null;
       }
-      const rows = this.rows.map((entry) => (entry === previous ? row : entry));
-      await this.persist(rows);
+      this.saved.save(row);
       if (restart) this.stop(id, row.enabled ? "host_offline" : "host_disabled");
       Object.assign(previous, row);
-      this.rows = rows.map((entry) => (entry === row ? previous : entry));
       if (restart) this.start(previous);
       this.changed();
       return this.summary(previous);
@@ -256,10 +238,9 @@ export class ConnectedHosts {
           "permission_denied",
           "Only the source or access manager can remove this host. Disable it to stop access.",
         );
-      const rows = this.rows.filter((entry) => entry !== row);
-      await this.persist(rows);
+      this.saved.remove(id);
       this.stop(id, "host_unknown");
-      this.rows = rows;
+      this.rows = this.rows.filter((entry) => entry !== row);
       this.changed();
     });
   }
@@ -326,8 +307,7 @@ export class ConnectedHosts {
         if (!row.serverId)
           await this.mutate(async () => {
             if (stopped) return;
-            const discovered = { ...row, serverId: info.serverId };
-            await this.persist(this.rows.map((entry) => (entry === row ? discovered : entry)));
+            this.saved.save({ ...row, serverId: info.serverId });
             row.serverId = info.serverId;
           });
         if (info.serverId === this.self.serverId)
@@ -358,8 +338,8 @@ export class ConnectedHosts {
             error: null,
             nextRetryAt: null,
           };
-          await this.persist(this.rows.map((entry) => (entry === row ? next : entry)));
-          if (stopped || client.getLastServerInfoMessage() !== info || !client.isConnected) return;
+          if (client.getLastServerInfoMessage() !== info || !client.isConnected) return;
+          this.saved.save(next);
           Object.assign(row, next);
           live.accepted = true;
           live.version = info.version ?? null;

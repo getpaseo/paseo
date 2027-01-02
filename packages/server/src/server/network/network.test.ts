@@ -11,7 +11,9 @@ import { WebSocket, WebSocketServer } from "ws";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { initializeEnvironmentProxy, webSocketProxyAgent } from "./index.js";
 import { createWebSocketProxyAgent } from "./websocket-proxy-agent.js";
-import { ConnectedHosts } from "../connected-hosts/index.js";
+import pino from "pino";
+import { ConnectedHosts, connectedHostsSchema } from "../connected-hosts/index.js";
+import { openDaemonDatabase } from "../database/index.js";
 const original = getGlobalDispatcher();
 const servers: Server[] = [];
 afterEach(async () => {
@@ -234,7 +236,16 @@ test("connected-host links send remote WebSockets through the environment proxy"
   const recorder = await proxy();
   initializeEnvironmentProxy({ HTTPS_PROXY: recorder.url });
   const home = await mkdtemp(path.join(os.tmpdir(), "connected-host-proxy-"));
-  const hosts = new ConnectedHosts({ home, self: { serverId: "self", label: "Self" } });
+  const database = openDaemonDatabase({
+    path: ":memory:",
+    modules: [connectedHostsSchema],
+    logger: pino({ level: "silent" }),
+  });
+  const hosts = new ConnectedHosts({
+    home,
+    database,
+    self: { serverId: "self", label: "Self" },
+  });
   try {
     await hosts.add(
       { connection: "wss://remote.invalid/ws" },
@@ -243,6 +254,7 @@ test("connected-host links send remote WebSockets through the environment proxy"
     await expect.poll(() => recorder.tunnels).toContain("remote.invalid:443");
   } finally {
     await hosts.close();
+    database.close();
     await rm(home, { recursive: true, force: true });
   }
 });

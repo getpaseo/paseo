@@ -1348,6 +1348,7 @@ export class VoiceAssistantWebSocketServer {
     this.hostLabel = getHostName();
     this.connectedHosts = new ConnectedHosts({
       home: paseoHome,
+      database: wsConfig.database,
       self: { serverId, label: this.hostLabel, version: this.daemonVersion },
       logger: logger.child({ module: "connected-hosts" }),
     });
