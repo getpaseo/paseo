@@ -7,7 +7,6 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { fileURLToPath } from "node:url";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 
 import type {
@@ -2045,15 +2044,6 @@ function createReopenableCodexAgent(
 
 function asInternals(session: CodexTestSession): CodexSessionTestAccess {
   return castInternals<CodexSessionTestAccess>(session);
-}
-
-function markdownImageSource(markdown: string): string {
-  const match = markdown.trim().match(/^!\[[^\]]*]\((.*)\)$/);
-  if (!match) {
-    throw new Error(`Expected markdown image, got: ${markdown}`);
-  }
-  const source = match[1].replace(/\\\)/g, ")");
-  return source.startsWith("file://") ? fileURLToPath(source) : source;
 }
 
 function latestBackgroundWork(events: AgentStreamEvent[]) {
@@ -7728,7 +7718,7 @@ process.stdin.on("data", (chunk) => {
     });
   });
 
-  test("renders child MCP image results in the provider subagent timeline", async () => {
+  test("attaches child MCP image results onto the provider subagent tool_call with no standalone assistant_message", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
@@ -7765,13 +7755,23 @@ process.stdin.on("data", (chunk) => {
         ? [event.event.item]
         : [],
     );
-    expect(childItems).toHaveLength(2);
-    expect(childItems[0]).toMatchObject({ type: "tool_call", callId: "child-mcp-image" });
-    expect(childItems[1]).toMatchObject({ type: "assistant_message" });
-    if (childItems[1]?.type !== "assistant_message") {
-      throw new Error("Expected child image markdown");
+    expect(childItems).toHaveLength(1);
+    expect(childItems[0]).toMatchObject({
+      type: "tool_call",
+      callId: "child-mcp-image",
+      status: "completed",
+      detail: { type: "unknown", input: {}, output: null },
+      images: [
+        {
+          source: expect.stringMatching(/paseo-attachments(?:-[^\\/]+)?[\\/].+\.png$/),
+          mimeType: "image/png",
+        },
+      ],
+    });
+    if (childItems[0]?.type !== "tool_call") {
+      throw new Error("Expected child tool_call");
     }
-    const source = markdownImageSource(childItems[1].text);
+    const source = childItems[0].images![0]!.source;
     expect(existsSync(source)).toBe(true);
     rmSync(source, { force: true });
   });
@@ -11130,11 +11130,18 @@ process.stdin.on("data", (chunk) => {
     expect(session.getPendingPermissions()).toEqual([]);
   });
 
-  test("emits imageView paths with spaces as valid assistant markdown images", async () => {
+  test("normalizes imageView thread items across inFlight, completed, history replay, missing id, and .svg", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
 
+    await asInternals(session).handleNotification("item/started", {
+      item: {
+        id: "image-view-1",
+        type: "imageView",
+        path: "/tmp/paseo image.png",
+      },
+    });
     await asInternals(session).handleNotification("item/completed", {
       item: {
         id: "image-view-1",
@@ -11149,29 +11156,110 @@ process.stdin.on("data", (chunk) => {
         provider: "codex",
         turnId: "test-turn",
         item: {
-          type: "assistant_message",
-          messageId: "tool-image:image-view-1:0",
-          text: "\n\n![Image](file:///tmp/paseo%20image.png)\n\n",
+          type: "tool_call",
+          callId: "image-view-1",
+          name: "view_image",
+          status: "running",
+          error: null,
+          detail: { type: "read", filePath: "/tmp/paseo image.png" },
         },
+      },
+      {
+        type: "timeline",
+        provider: "codex",
+        turnId: "test-turn",
+        item: {
+          type: "tool_call",
+          callId: "image-view-1",
+          name: "view_image",
+          status: "completed",
+          error: null,
+          detail: { type: "read", filePath: "/tmp/paseo image.png" },
+          images: [{ source: "/tmp/paseo image.png" }],
+        },
+      },
+    ]);
+
+    // Missing id is guarded cleanly
+    await expect(
+      threadItemToTimeline({ type: "imageView", path: "/tmp/no-id.png" }),
+    ).resolves.toBeNull();
+
+    // .svg read omits images
+    await expect(
+      threadItemToTimeline({ id: "image-view-svg", type: "imageView", path: "/tmp/icon.svg" }),
+    ).resolves.toEqual({
+      type: "tool_call",
+      callId: "image-view-svg",
+      name: "view_image",
+      status: "completed",
+      error: null,
+      detail: { type: "read", filePath: "/tmp/icon.svg" },
+    });
+
+    // Historical thread/read replay (completed and in-flight)
+    session.client = {
+      request: vi.fn(async () => ({
+        thread: {
+          turns: [
+            {
+              completedAt: 1_700_000_000,
+              items: [{ id: "history-view-1", type: "imageView", path: "/tmp/done.png" }],
+            },
+            {
+              completedAt: null,
+              items: [{ id: "history-view-2", type: "imageView", path: "/tmp/active.png" }],
+            },
+          ],
+        },
+      })),
+    };
+    const history = await Array.fromAsync(session.streamHistory());
+    expect(history.map((event) => (event.type === "timeline" ? event.item : event))).toEqual([
+      {
+        type: "tool_call",
+        callId: "history-view-1",
+        name: "view_image",
+        status: "completed",
+        error: null,
+        detail: { type: "read", filePath: "/tmp/done.png" },
+        images: [{ source: "/tmp/done.png" }],
+      },
+      {
+        type: "tool_call",
+        callId: "history-view-2",
+        name: "view_image",
+        status: "running",
+        error: null,
+        detail: { type: "read", filePath: "/tmp/active.png" },
       },
     ]);
   });
 
   test.each([
-    ["savedPath", { savedPath: "/tmp/generated-camel.png" }, "file:///tmp/generated-camel.png"],
-    ["saved_path", { saved_path: "/tmp/generated-snake.png" }, "file:///tmp/generated-snake.png"],
+    ["savedPath", { savedPath: "/tmp/generated-camel.png" }, "/tmp/generated-camel.png"],
+    ["saved_path", { saved_path: "/tmp/generated-snake.png" }, "/tmp/generated-snake.png"],
   ])(
-    "emits imageGeneration thread items with %s as assistant markdown images",
+    "normalizes imageGeneration thread items with %s to tool_call.images",
     async (_fieldName, imageFields, expectedPath) => {
       const session = createSession();
       const events: AgentStreamEvent[] = [];
       session.subscribe((event) => events.push(event));
 
+      await asInternals(session).handleNotification("item/started", {
+        item: {
+          id: `image-generation-${_fieldName}`,
+          type: "imageGeneration",
+          status: "in_progress",
+          revisedPrompt: "paint a sunset",
+        },
+      });
       await asInternals(session).handleNotification("item/completed", {
         item: {
           id: `image-generation-${_fieldName}`,
           type: "imageGeneration",
           status: "completed",
+          revisedPrompt: "paint a sunset",
           ...imageFields,
         },
       });
@@ -11182,14 +11270,119 @@ process.stdin.on("data", (chunk) => {
           provider: "codex",
           turnId: "test-turn",
           item: {
-            type: "assistant_message",
-            messageId: `tool-image:image-generation-${_fieldName}:0`,
-            text: `\n\n![Image](${expectedPath})\n\n`,
+            type: "tool_call",
+            callId: `image-generation-${_fieldName}`,
+            name: "image_generation",
+            status: "running",
+            error: null,
+            detail: { type: "unknown", input: { prompt: "paint a sunset" }, output: null },
+          },
+        },
+        {
+          type: "timeline",
+          provider: "codex",
+          turnId: "test-turn",
+          item: {
+            type: "tool_call",
+            callId: `image-generation-${_fieldName}`,
+            name: "image_generation",
+            status: "completed",
+            error: null,
+            detail: { type: "unknown", input: { prompt: "paint a sunset" }, output: null },
+            images: [{ source: expectedPath }],
           },
         },
       ]);
     },
   );
+
+  test("guards missing item.id on imageGeneration and prefers inline bytes over savedPath (falling back on failure)", async () => {
+    await expect(
+      threadItemToTimeline({
+        type: "imageGeneration",
+        status: "completed",
+        savedPath: "/tmp/no-id.png",
+      }),
+    ).resolves.toBeNull();
+
+    // Prefers inline result bytes over volatile savedPath
+    const withBytesAndPath = await threadItemToTimeline({
+      id: "gen-prefer-bytes",
+      type: "imageGeneration",
+      status: "completed",
+      savedPath: "/tmp/volatile-generated.png",
+      result: `data:image/png;base64,${ONE_BY_ONE_PNG_BASE64}`,
+    });
+    expect(withBytesAndPath).toMatchObject({
+      type: "tool_call",
+      callId: "gen-prefer-bytes",
+      name: "image_generation",
+      status: "completed",
+      images: [
+        {
+          source: expect.stringMatching(/paseo-attachments(?:-[^\\/]+)?[\\/].+\.png$/),
+          mimeType: "image/png",
+        },
+      ],
+    });
+    if (withBytesAndPath?.type === "tool_call" && withBytesAndPath.images?.[0]) {
+      expect(existsSync(withBytesAndPath.images[0].source)).toBe(true);
+      rmSync(withBytesAndPath.images[0].source, { force: true });
+    }
+
+    // Falls back to savedPath when inline result fails materialization
+    const withFailedBytesAndPath = await threadItemToTimeline({
+      id: "gen-fallback-path",
+      type: "imageGeneration",
+      status: "completed",
+      savedPath: "/tmp/fallback-generated.png",
+      result: { data: "!!!", mimeType: "image/png" },
+    });
+    expect(withFailedBytesAndPath).toMatchObject({
+      type: "tool_call",
+      callId: "gen-fallback-path",
+      name: "image_generation",
+      status: "completed",
+      images: [{ source: "/tmp/fallback-generated.png", mimeType: "image/png" }],
+    });
+
+    // Respects inFlight for in-progress items while keeping explicit completed status settled
+    await expect(
+      threadItemToTimeline(
+        {
+          id: "gen-in-flight",
+          type: "imageGeneration",
+          status: "in_progress",
+          revisedPrompt: "sketch a mountain",
+        },
+        { inFlight: true },
+      ),
+    ).resolves.toEqual({
+      type: "tool_call",
+      callId: "gen-in-flight",
+      name: "image_generation",
+      status: "running",
+      error: null,
+      detail: { type: "unknown", input: { prompt: "sketch a mountain" }, output: null },
+    });
+    await expect(
+      threadItemToTimeline(
+        {
+          id: "gen-completed-last-item",
+          type: "imageGeneration",
+          status: "completed",
+          savedPath: "/tmp/settled.png",
+        },
+        { inFlight: true },
+      ),
+    ).resolves.toMatchObject({
+      type: "tool_call",
+      callId: "gen-completed-last-item",
+      name: "image_generation",
+      status: "completed",
+      images: [{ source: "/tmp/settled.png" }],
+    });
+  });
 
   // Executing many distinct regexes first makes V8 switch them to the native path that
   // overflows its stack on multi-megabyte input, which is how #12716 failed in the daemon.
@@ -11201,7 +11394,7 @@ process.stdin.on("data", (chunk) => {
     }
   }
 
-  test("replays a saved imageGeneration with a large raw base64 result", async () => {
+  test("replays a saved imageGeneration with a large raw base64 result preferring inline bytes", async () => {
     warmUpDistinctRegexps();
     const session = createSession();
     const item = {
@@ -11215,15 +11408,32 @@ process.stdin.on("data", (chunk) => {
       request: vi.fn(async () => ({ thread: { turns: [{ items: [item] }] } })),
     };
 
-    await expect(Array.fromAsync(session.streamHistory())).resolves.toMatchObject([
+    const history = await Array.fromAsync(session.streamHistory());
+    expect(history).toMatchObject([
       {
         type: "timeline",
         item: {
-          type: "assistant_message",
-          text: "\n\n![Image](file:///tmp/generated.png)\n\n",
+          type: "tool_call",
+          callId: "saved-image",
+          name: "image_generation",
+          status: "completed",
+          images: [
+            {
+              source: expect.stringMatching(/paseo-attachments(?:-[^\\/]+)?[\\/].+\.png$/),
+              mimeType: "image/png",
+            },
+          ],
         },
       },
     ]);
+    const firstEvent = history[0];
+    if (firstEvent?.type === "timeline" && firstEvent.item.type === "tool_call") {
+      const source = firstEvent.item.images?.[0]?.source;
+      if (source) {
+        expect(existsSync(source)).toBe(true);
+        rmSync(source, { force: true });
+      }
+    }
   });
 
   test("materializes a large raw base64 imageGeneration without a saved path", async () => {
@@ -11235,8 +11445,10 @@ process.stdin.on("data", (chunk) => {
       status: "completed",
       result: bytes.toString("base64"),
     });
-    if (item?.type !== "assistant_message") throw new Error("Expected a rendered image");
-    const source = markdownImageSource(item.text);
+    if (item?.type !== "tool_call" || !item.images?.[0]) {
+      throw new Error("Expected image_generation tool_call with image");
+    }
+    const source = item.images[0].source;
     try {
       expect(readFileSync(source).equals(bytes)).toBe(true);
     } finally {
@@ -11244,7 +11456,7 @@ process.stdin.on("data", (chunk) => {
     }
   });
 
-  test("materializes imageGeneration base64 results before rendering markdown", async () => {
+  test("materializes imageGeneration base64 results onto tool_call.images with no assistant_message", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
@@ -11264,20 +11476,33 @@ process.stdin.on("data", (chunk) => {
       type: "timeline",
       provider: "codex",
       turnId: "test-turn",
-      item: { type: "assistant_message" },
+      item: {
+        type: "tool_call",
+        callId: "image-generation-base64",
+        name: "image_generation",
+        status: "completed",
+        images: [
+          {
+            source: expect.stringMatching(/paseo-attachments(?:-[^\\/]+)?[\\/].+\.png$/),
+            mimeType: "image/png",
+          },
+        ],
+      },
     });
-    if (event?.type !== "timeline" || event.item.type !== "assistant_message") {
-      throw new Error("Expected assistant timeline event");
+    if (event?.type !== "timeline" || event.item.type !== "tool_call") {
+      throw new Error("Expected tool_call timeline event");
     }
-    expect(event.item.text).not.toContain("data:image");
-    expect(event.item.text).not.toContain(ONE_BY_ONE_PNG_BASE64);
-    const source = markdownImageSource(event.item.text);
-    expect(source).toMatch(/paseo-attachments(?:-[^\\/]+)?[\\/].+\.png$/);
+    expect(event.item.detail).toEqual({
+      type: "unknown",
+      input: { prompt: null },
+      output: null,
+    });
+    const source = event.item.images![0]!.source;
     expect(existsSync(source)).toBe(true);
     rmSync(source, { force: true });
   });
 
-  test("mcpToolCall image content emits a completed tool call plus assistant markdown image", async () => {
+  test("mcpToolCall image content attaches tool_call.images with no [image] placeholder and no standalone assistant_message", async () => {
     const appServer = createFakeCodexAppServer();
     const session = new CodexAppServerAgentSession(
       createConfig({ cwd: "/workspace/project" }),
@@ -11287,18 +11512,17 @@ process.stdin.on("data", (chunk) => {
     );
     const events: AgentStreamEvent[] = [];
     const timelineEvents: Array<Extract<AgentStreamEvent, { type: "timeline" }>> = [];
-    const timelineItemsReceived = new Promise<void>((resolve, reject) => {
+    const toolCallReceived = new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => {
         unsubscribe();
-        reject(new Error("Timed out waiting for MCP image timeline events"));
+        reject(new Error("Timed out waiting for MCP image tool_call event"));
       }, 1000);
       const unsubscribe = session.subscribe((event) => {
         events.push(event);
-        if (event.type !== "timeline") {
-          return;
+        if (event.type === "timeline") {
+          timelineEvents.push(event);
         }
-        timelineEvents.push(event);
-        if (timelineEvents.length === 2) {
+        if (event.type === "turn_completed") {
           clearTimeout(timeout);
           unsubscribe();
           resolve();
@@ -11339,57 +11563,57 @@ process.stdin.on("data", (chunk) => {
           },
         })}\n`,
       );
+      appServer.child.stdout.write(
+        `${JSON.stringify({
+          method: "turn/completed",
+          params: { turn: { status: "completed", error: null } },
+        })}\n`,
+      );
 
-      await timelineItemsReceived;
+      await toolCallReceived;
 
-      expect(timelineEvents).toEqual([
-        {
-          type: "timeline",
-          provider: "codex",
-          turnId,
-          item: {
-            type: "tool_call",
-            callId: "mcp-browser-screenshot",
-            name: "paseo.browser_screenshot",
-            mcp: { server: "paseo", tool: "browser_screenshot" },
-            status: "completed",
-            error: null,
-            detail: {
-              type: "unknown",
-              input: { browserId: "11111111-1111-4111-8111-111111111111" },
-              output: {
-                content: [
-                  { type: "text", text: "Captured browser screenshot (1x1)." },
-                  { type: "text", text: "[image]" },
-                ],
-                structuredContent: {
-                  ok: true,
-                  result: {
-                    command: "screenshot",
-                    browserId: "11111111-1111-4111-8111-111111111111",
-                    mimeType: "image/png",
-                    width: 1,
-                    height: 1,
-                  },
+      expect(timelineEvents).toHaveLength(1);
+      expect(timelineEvents[0]).toEqual({
+        type: "timeline",
+        provider: "codex",
+        turnId,
+        item: {
+          type: "tool_call",
+          callId: "mcp-browser-screenshot",
+          name: "paseo.browser_screenshot",
+          mcp: { server: "paseo", tool: "browser_screenshot" },
+          status: "completed",
+          error: null,
+          detail: {
+            type: "unknown",
+            input: { browserId: "11111111-1111-4111-8111-111111111111" },
+            output: {
+              content: [{ type: "text", text: "Captured browser screenshot (1x1)." }],
+              structuredContent: {
+                ok: true,
+                result: {
+                  command: "screenshot",
+                  browserId: "11111111-1111-4111-8111-111111111111",
+                  mimeType: "image/png",
+                  width: 1,
+                  height: 1,
                 },
               },
             },
           },
+          images: [
+            {
+              source: expect.stringMatching(/paseo-attachments(?:-[^\\/]+)?[\\/].+\.png$/),
+              mimeType: "image/png",
+            },
+          ],
         },
-        {
-          type: "timeline",
-          provider: "codex",
-          turnId,
-          item: expect.objectContaining({ type: "assistant_message" }),
-        },
-      ]);
-      const imageEvent = timelineEvents[1];
-      if (imageEvent.item.type !== "assistant_message") {
-        throw new Error("Expected assistant image timeline event");
+      });
+      const toolEvent = timelineEvents[0]!;
+      if (toolEvent.item.type !== "tool_call") {
+        throw new Error("Expected MCP tool_call event");
       }
-      expect(JSON.stringify(events)).not.toContain(ONE_BY_ONE_PNG_BASE64);
-      const source = markdownImageSource(imageEvent.item.text);
-      expect(source).toMatch(/paseo-attachments(?:-[^\\/]+)?[\\/].+\.png$/);
+      const source = toolEvent.item.images![0]!.source;
       expect(existsSync(source)).toBe(true);
       rmSync(source, { force: true });
       appServer.assertNoErrors();
@@ -12760,20 +12984,22 @@ test("publishes a materialized image before dispatching the following turn compl
       }) + "\n",
     );
     await completed;
-    await new Promise((resolve) => setTimeout(resolve, 5));
     const imageIndex = events.findIndex(
       (event) =>
         event.type === "timeline" &&
-        event.item.type === "assistant_message" &&
-        event.item.text.includes("![Image]"),
+        event.item.type === "tool_call" &&
+        event.item.callId === "ordered-image",
     );
     const completedIndex = events.findIndex((event) => event.type === "turn_completed");
     expect(imageIndex).toBeGreaterThanOrEqual(0);
     expect(imageIndex).toBeLessThan(completedIndex);
     const imageEvent = events[imageIndex];
-    if (imageEvent.type !== "timeline" || imageEvent.item.type !== "assistant_message")
-      throw new Error("Expected image");
-    expect(existsSync(markdownImageSource(imageEvent.item.text))).toBe(true);
+    if (imageEvent.type !== "timeline" || imageEvent.item.type !== "tool_call")
+      throw new Error("Expected image_generation tool_call");
+    const source = imageEvent.item.images?.[0]?.source;
+    expect(source).toMatch(/paseo-attachments(?:-[^\\/]+)?[\\/].+\.png$/);
+    expect(existsSync(source!)).toBe(true);
+    rmSync(source!, { force: true });
   } finally {
     await session.close();
   }

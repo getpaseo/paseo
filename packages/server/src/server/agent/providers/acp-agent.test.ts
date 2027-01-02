@@ -166,7 +166,7 @@ interface ACPSessionInternals {
   connection: ReturnType<typeof fakeACPConnection> | ClientConnection;
   activeForegroundTurnId: string | null;
   configOptions: SessionConfigOption[];
-  translateSessionUpdate(update: SessionUpdate): AgentStreamEvent[];
+  translateSessionUpdate(update: SessionUpdate): Promise<AgentStreamEvent[]>;
   acpMcpServers(): unknown[];
 }
 
@@ -1242,12 +1242,12 @@ describe("ACP selection validity helpers", () => {
 });
 
 describe("ACP search tool details", () => {
-  function completedSearchDetail(
+  async function completedSearchDetail(
     start: Record<string, unknown>,
     end: Record<string, unknown>,
-  ): unknown {
+  ): Promise<unknown> {
     const internals = asInternals<ACPSessionInternals>(createSession());
-    internals.translateSessionUpdate({
+    await internals.translateSessionUpdate({
       sessionUpdate: "tool_call",
       toolCallId: "ws-1",
       kind: "search",
@@ -1255,7 +1255,7 @@ describe("ACP search tool details", () => {
       title: "Web search:",
       ...start,
     } as SessionUpdate);
-    const events = internals.translateSessionUpdate({
+    const events = await internals.translateSessionUpdate({
       sessionUpdate: "tool_call_update",
       toolCallId: "ws-1",
       status: "completed",
@@ -1268,8 +1268,8 @@ describe("ACP search tool details", () => {
     return last.item.detail;
   }
 
-  test("reads a Grok web search query and its sources", () => {
-    const detail = completedSearchDetail(
+  test("reads a Grok web search query and its sources", async () => {
+    const detail = await completedSearchDetail(
       { rawInput: { variant: "WebSearch", backend: true } },
       {
         title: "Web search:",
@@ -1305,8 +1305,8 @@ describe("ACP search tool details", () => {
     });
   });
 
-  test("shows the page a Grok open_page action opened", () => {
-    const detail = completedSearchDetail(
+  test("shows the page a Grok open_page action opened", async () => {
+    const detail = await completedSearchDetail(
       { rawInput: { variant: "WebSearch", backend: true } },
       {
         rawOutput: {
@@ -1326,8 +1326,8 @@ describe("ACP search tool details", () => {
     });
   });
 
-  test("lists web resource_link content blocks as results", () => {
-    const detail = completedSearchDetail(
+  test("lists web resource_link content blocks as results", async () => {
+    const detail = await completedSearchDetail(
       { title: "Search the web", rawInput: { query: "acp spec" } },
       {
         content: [
@@ -1363,8 +1363,8 @@ describe("ACP search tool details", () => {
     });
   });
 
-  test("keeps a file search as a plain search", () => {
-    const detail = completedSearchDetail(
+  test("keeps a file search as a plain search", async () => {
+    const detail = await completedSearchDetail(
       { title: "Find a.ts", rawInput: { pattern: "*.ts" } },
       {
         content: [
@@ -1410,7 +1410,7 @@ describe("ACPAgentSession Zed parity", () => {
       modelId: "sonnet",
     });
 
-    const modeEvents = asInternals<ACPSessionInternals>(validSession).translateSessionUpdate({
+    const modeEvents = await asInternals<ACPSessionInternals>(validSession).translateSessionUpdate({
       sessionUpdate: "current_mode_update",
       currentModeId: "default",
     });
@@ -1502,7 +1502,7 @@ describe("ACPAgentSession Zed parity", () => {
     const session = createSession();
     const internals = asInternals<ACPSessionInternals>(session);
 
-    const events = internals.translateSessionUpdate({
+    const events = await internals.translateSessionUpdate({
       sessionUpdate: "config_option_update",
       configOptions: [
         selectConfigOption("mode", ["default", "plan"], "plan"),
@@ -1557,11 +1557,11 @@ describe("ACPAgentSession Zed parity", () => {
     const session = createSession();
     const internals = asInternals<ACPSessionInternals>(session);
 
-    internals.translateSessionUpdate({
+    await internals.translateSessionUpdate({
       sessionUpdate: "current_mode_update",
       currentModeId: "plan",
     });
-    const events = internals.translateSessionUpdate({
+    const events = await internals.translateSessionUpdate({
       sessionUpdate: "config_option_update",
       configOptions: [selectConfigOption("model", ["sonnet"], "sonnet")],
     });
@@ -1578,11 +1578,11 @@ describe("ACPAgentSession Zed parity", () => {
     const session = createSession();
     const internals = asInternals<ACPSessionInternals>(session);
 
-    const configEvents = internals.translateSessionUpdate({
+    const configEvents = await internals.translateSessionUpdate({
       sessionUpdate: "config_option_update",
       configOptions: [selectConfigOption("mode", ["default", "plan"], "plan")],
     });
-    const modeEvents = internals.translateSessionUpdate({
+    const modeEvents = await internals.translateSessionUpdate({
       sessionUpdate: "current_mode_update",
       currentModeId: "default",
     });
@@ -2080,7 +2080,7 @@ describe("ACPAgentSession Zed parity", () => {
     const session = createCopilotSessionWithConfig();
     const internals = asInternals<ACPSessionInternals>(session);
 
-    const events = internals.translateSessionUpdate({
+    const events = await internals.translateSessionUpdate({
       sessionUpdate: "config_option_update",
       configOptions: [
         copilotModeConfigOption("https://agentclientprotocol.com/protocol/session-modes#agent"),
@@ -3865,7 +3865,7 @@ describe("ACPAgentSession slash commands", () => {
 
     const listCommandsPromise = session.listCommands();
 
-    asInternals<ACPSessionInternals>(session).translateSessionUpdate({
+    await asInternals<ACPSessionInternals>(session).translateSessionUpdate({
       sessionUpdate: "available_commands_update",
       availableCommands: [
         {

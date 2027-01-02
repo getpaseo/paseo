@@ -644,25 +644,34 @@ export function splitCodexMcpToolResultImages(result: unknown): CodexMcpToolResu
   }
 
   const images: CodexMcpToolResultImage[] = [];
-  const content = result.content.map((block) => {
+  const remainingContent: unknown[] = [];
+  for (const block of result.content) {
     const image = readMcpImageContent(block);
-    if (!image) {
-      return block;
+    if (image) {
+      images.push(image);
+      continue;
     }
-    images.push(image);
-    return { type: "text", text: "[image]" };
-  });
+    remainingContent.push(block);
+  }
 
   if (images.length === 0) {
     return { images, output: result };
   }
 
+  if (remainingContent.length > 0) {
+    return {
+      images,
+      output: {
+        ...result,
+        content: remainingContent,
+      },
+    };
+  }
+
+  const { content: _omittedContent, ...rest } = result;
   return {
     images,
-    output: {
-      ...result,
-      content,
-    },
+    output: toNullableObject(rest),
   };
 }
 
@@ -1023,10 +1032,15 @@ function mapFileChangeItem(
   };
 }
 
+interface CodexMappedThreadItemResult {
+  envelope: CodexNormalizedToolCallEnvelope;
+  images: CodexMcpToolResultImage[];
+}
+
 function mapMcpToolCallItem(
   item: z.infer<typeof CodexMcpToolCallItemSchema>,
   options?: CodexMapperOptions,
-): CodexNormalizedToolCallEnvelope | null {
+): CodexMappedThreadItemResult | null {
   const tool = item.tool.trim();
   if (!tool) {
     return null;
@@ -1034,19 +1048,22 @@ function mapMcpToolCallItem(
   const name = buildMcpToolName(item.server, tool);
   const server = item.server?.trim();
   const input = item.arguments ?? null;
-  const { output } = splitCodexMcpToolResultImages(item.result ?? null);
+  const { images, output } = splitCodexMcpToolResultImages(item.result ?? null);
   const error = item.error ?? null;
-  const status = normalizeToolCallStatus(item.status, error, output);
+  const status = normalizeToolCallStatus(item.status, error, item.result ?? output);
 
   return {
-    callId: item.id,
-    name,
-    ...(server ? { mcp: { server, tool } } : {}),
-    input,
-    output,
-    status,
-    error,
-    cwd: options?.cwd ?? null,
+    envelope: {
+      callId: item.id,
+      name,
+      ...(server ? { mcp: { server, tool } } : {}),
+      input,
+      output,
+      status,
+      error,
+      cwd: options?.cwd ?? null,
+    },
+    images,
   };
 }
 
@@ -1151,16 +1168,16 @@ function mapSubAgentActivityItem(
 function mapThreadItemToNormalizedEnvelope(
   item: z.infer<typeof CodexToolThreadItemSchema>,
   options?: CodexMapperOptions,
-): CodexNormalizedToolCallEnvelope | null {
+): CodexMappedThreadItemResult | null {
   switch (item.type) {
     case "commandExecution":
-      return mapCommandExecutionItem(item);
+      return { envelope: mapCommandExecutionItem(item), images: [] };
     case "fileChange":
-      return mapFileChangeItem(item, options);
+      return { envelope: mapFileChangeItem(item, options), images: [] };
     case "mcpToolCall":
       return mapMcpToolCallItem(item, options);
     case "webSearch":
-      return mapWebSearchItem(item);
+      return { envelope: mapWebSearchItem(item), images: [] };
     default: {
       const exhaustiveCheck: never = item;
       throw new Error(`Unhandled Codex thread item type: ${String(exhaustiveCheck)}`);
@@ -1179,25 +1196,33 @@ export function commandExitMessage(exitCode: number | null | undefined): string 
   return null;
 }
 
-export function mapCodexToolCallFromThreadItem(
+export function mapCodexToolCallFromThreadItemWithImages(
   item: unknown,
   options?: CodexMapperOptions,
-): ToolCallTimelineItem | null {
+): { item: ToolCallTimelineItem; images: CodexMcpToolResultImage[] } | null {
   const parsed = CodexThreadItemSchema.safeParse(item);
   if (!parsed.success) {
     return null;
   }
   if (parsed.data.type === "collabAgentToolCall") {
-    return mapCollabAgentToolCallItem(parsed.data);
+    return { item: mapCollabAgentToolCallItem(parsed.data), images: [] };
   }
   if (parsed.data.type === "subAgentActivity") {
-    return mapSubAgentActivityItem(parsed.data);
+    return { item: mapSubAgentActivityItem(parsed.data), images: [] };
   }
-  const envelope = mapThreadItemToNormalizedEnvelope(parsed.data, options);
-  if (!envelope) {
+  const mapped = mapThreadItemToNormalizedEnvelope(parsed.data, options);
+  if (!mapped) {
     return null;
   }
-  return toToolCallFromNormalizedEnvelope(envelope);
+  const toolCall = toToolCallFromNormalizedEnvelope(mapped.envelope);
+  return toolCall ? { item: toolCall, images: mapped.images } : null;
+}
+
+export function mapCodexToolCallFromThreadItem(
+  item: unknown,
+  options?: CodexMapperOptions,
+): ToolCallTimelineItem | null {
+  return mapCodexToolCallFromThreadItemWithImages(item, options)?.item ?? null;
 }
 
 export function mapCodexToolCallEnvelope(params: {
