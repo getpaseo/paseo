@@ -76,3 +76,20 @@ function compareSelectorKeys(left: string, right: string): number {
   if (a.kind !== b.kind) return a.kind === "ext" ? -1 : 1;
   return a.value.localeCompare(b.value);
 }
+
+/** Group only rows with identical choices. Remembered keys without a plugin stay individually resettable. */
+export function groupFilePanelSettingsRows<Candidate extends FilePanelCandidate>(
+  rows: readonly FilePanelSettingsRow<Candidate>[],
+): FilePanelSettingsRow<Candidate>[][] {
+  const groups = new Map<string, FilePanelSettingsRow<Candidate>[]>();
+  for (const row of rows) {
+    // All candidate lists are subsequences of the same ordered catalog.
+    const key = asksForFilePanel(row.candidates)
+      ? JSON.stringify(row.candidates.map((panel) => panel.id))
+      : row.selectorKey;
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  return [...groups.values()];
+}

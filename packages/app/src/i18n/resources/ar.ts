@@ -3322,6 +3322,9 @@ export const ar: TranslationResources = {
     },
     files: {
       title: "الملفات",
+      mixed: "مختلط",
+      applyToAll: "تطبيق على الكل",
+      askAgainAll: "السؤال مجددًا للكل",
       askEveryTime: "اسأل في كل مرة",
       askAgain: "اسأل مجددًا",
       askAgainFor: "اسأل مجددًا عن {{label}}",

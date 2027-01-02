@@ -3241,6 +3241,9 @@ export const zhCN: TranslationResources = {
     },
     files: {
       title: "文件",
+      mixed: "混合",
+      applyToAll: "应用到全部",
+      askAgainAll: "全部恢复询问",
       askEveryTime: "每次询问",
       askAgain: "重新询问",
       askAgainFor: "重新询问 {{label}}",

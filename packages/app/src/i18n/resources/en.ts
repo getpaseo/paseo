@@ -3273,6 +3273,9 @@ export const en = {
     },
     files: {
       title: "Files",
+      mixed: "Mixed",
+      applyToAll: "Apply to all",
+      askAgainAll: "Ask again for all",
       askEveryTime: "Ask every time",
       askAgain: "Ask again",
       askAgainFor: "Ask again for {{label}}",
