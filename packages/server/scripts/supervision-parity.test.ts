@@ -20,6 +20,13 @@ describe("supervision parity", () => {
     expect(daemonRunner).not.toContain("src/server/index.ts");
   });
 
+  test("supervisor does not probe desktop's packaged node-entrypoint-runner", () => {
+    const daemonRunner = readFileSync(new URL("./supervisor-main.ts", import.meta.url), "utf8");
+
+    expect(daemonRunner).not.toContain("node-entrypoint-runner");
+    expect(daemonRunner).not.toContain("resolvePackagedNodeEntrypointRunnerPath");
+  });
+
   test("dev runner waits asynchronously for supervisor shutdown", () => {
     const devRunner = readFileSync(new URL("./dev-runner.ts", import.meta.url), "utf8");
 
