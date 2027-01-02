@@ -3,9 +3,14 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { flushDraftPersistStorage, useDraftStore } from "@/stores/draft-store";
-import { DraftStoreStateSchema } from "@/stores/draft-store/state";
+import {
+  applyPersistedDraftStorageUpdate,
+  flushDraftPersistStorage,
+  useDraftStore,
+} from "@/stores/draft-store";
+import { DRAFT_STORE_VERSION, DraftStoreStateSchema } from "@/stores/draft-store/state";
 import { submitAgentInput } from "@/composer/submit";
+import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
 import type { AttachmentMetadata, ComposerAttachment } from "@/attachments/types";
 import { createWorkspaceFileAttachment } from "@/attachments/workspace-file";
 
@@ -751,71 +756,62 @@ describe("useAgentInputDraft live contract", () => {
     expect(rendersDuringSwitch).toBe(2);
   });
 
-  it("keeps the pre-send active draft persisted across >200ms throttle and flushDraftPersistStorage until send settles", async () => {
-    vi.useFakeTimers();
-    try {
-      vi.setSystemTime(new Date("2027-01-01T00:00:00.000Z"));
-      garbageCollectAttachmentsSpy.mockClear();
+  async function mountInFlightDraftHarness(draftKey: string) {
+    let latest: ReturnType<typeof useLiveAgentInputDraft> | null = null;
+    function getLatest() {
+      if (!latest) throw new Error("Expected live draft result");
+      return latest;
+    }
+    function Probe() {
+      latest = useLiveAgentInputDraft(draftKey);
+      return null;
+    }
 
-      const draftKey = "agent:in-flight-persist";
-      const image: AttachmentMetadata = {
-        id: "img-in-flight",
-        mimeType: "image/png",
-        storageType: "native-file",
-        storageKey: "/document/paseo-native-attachments/img-in-flight.png",
-        createdAt: 100,
-      };
-      const readStoredDraft = () => {
-        const raw = asyncStorage.get("paseo-drafts");
-        expect(raw).toBeTruthy();
-        const envelope = JSON.parse(raw!) as { version: number; state: unknown };
-        const parsed = DraftStoreStateSchema.parse(envelope.state);
-        return parsed.drafts[draftKey];
-      };
+    const root = createTestRoot(document.getElementById("root")!);
+    await act(async () => {
+      root.render(<Probe />);
+    });
 
-      let latest: ReturnType<typeof useLiveAgentInputDraft> | null = null;
-      function getLatest() {
-        if (!latest) throw new Error("Expected live draft result");
-        return latest;
-      }
-      function Probe() {
-        latest = useLiveAgentInputDraft(draftKey);
-        return null;
-      }
+    const readStoredDraft = () => {
+      const raw = asyncStorage.get("paseo-drafts");
+      expect(raw).toBeTruthy();
+      const envelope = JSON.parse(raw!) as { version: number; state: unknown };
+      return DraftStoreStateSchema.parse(envelope.state).drafts[draftKey];
+    };
 
-      const container = document.getElementById("root")!;
-      const root = createTestRoot(container);
+    const setDraft = async (
+      text: string,
+      attachments: Extract<ComposerAttachment, { kind: "image" }>[] = [],
+    ) => {
       await act(async () => {
-        root.render(<Probe />);
-      });
-
-      await act(async () => {
-        useDraftStore.getState().editDraftText({ draftKey, text: "send me" });
-        getLatest().setAttachments([{ kind: "image", metadata: image }]);
+        useDraftStore.getState().editDraftText({ draftKey, text });
+        if (attachments.length > 0) {
+          getLatest().setAttachments(attachments);
+        }
       });
       await flushDraftPersistStorage();
-      expect(readStoredDraft()).toMatchObject({
-        lifecycle: "active",
-        input: { text: "send me", attachments: [{ kind: "image", metadata: image }] },
-      });
+    };
 
-      // Advance past the 200ms throttle so clearing writes synchronously to AsyncStorage.
-      vi.advanceTimersByTime(300);
-
-      let resolveDeliver!: () => void;
-      const deliverPromise = new Promise<void>((resolve) => {
-        resolveDeliver = resolve;
+    const startSend = async (
+      message: string,
+      attachments: Extract<ComposerAttachment, { kind: "image" }>[] = [],
+    ) => {
+      let resolve!: () => void;
+      let reject!: (error: Error) => void;
+      const deliver = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
       });
-      let submitPromise!: Promise<string>;
+      let promise!: Promise<string>;
       await act(async () => {
-        submitPromise = submitAgentInput<ComposerAttachment>({
-          message: "send me",
-          attachments: [{ kind: "image", metadata: image }],
+        promise = submitAgentInput<ComposerAttachment>({
+          message,
+          attachments,
           isAgentRunning: false,
           canSubmit: true,
           holdDraftForSend: getLatest().holdForSend,
           queueMessage: async () => {},
-          submitMessage: () => deliverPromise,
+          submitMessage: () => deliver,
           getDraftRevision: getLatest().getRevision,
           clearDraft: getLatest().clear,
           setUserInput: (text) => useDraftStore.getState().editDraftText({ draftKey, text }),
@@ -824,27 +820,74 @@ describe("useAgentInputDraft live contract", () => {
           setIsProcessing: () => {},
         });
       });
+      return {
+        promise,
+        resolve: async () => {
+          await act(async () => {
+            resolve();
+            await promise;
+          });
+        },
+        reject: async (error: Error) => {
+          await act(async () => {
+            reject(error);
+            await promise;
+          });
+        },
+      };
+    };
+
+    return { getLatest, readStoredDraft, setDraft, startSend };
+  }
+
+  it("keeps the pre-send active draft persisted across >200ms throttle and flushDraftPersistStorage until send settles", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2027-01-01T00:00:00.000Z"));
+      const draftKey = "agent:in-flight-persist";
+      const image: AttachmentMetadata = {
+        id: "img-in-flight",
+        mimeType: "image/png",
+        storageType: "native-file",
+        storageKey: "/document/paseo-native-attachments/img-in-flight.png",
+        createdAt: 100,
+      };
+      const harness = await mountInFlightDraftHarness(draftKey);
+      await harness.setDraft("send me", [{ kind: "image", metadata: image }]);
+      expect(harness.readStoredDraft()).toMatchObject({
+        lifecycle: "active",
+        input: { text: "send me", attachments: [{ kind: "image", metadata: image }] },
+      });
+
+      // Advance past the 200ms throttle so clearing writes synchronously to AsyncStorage.
+      vi.advanceTimersByTime(300);
+      const send = await harness.startSend("send me", [{ kind: "image", metadata: image }]);
 
       // Composer is visually cleared in memory while delivery is in flight.
-      expect(getLatest().textSource.getSnapshot()).toBe("");
+      expect(harness.getLatest().textSource.getSnapshot()).toBe("");
       expect(useDraftStore.getState().drafts[draftKey]).toMatchObject({
         lifecycle: "abandoned",
         input: { text: "", attachments: [] },
       });
 
       // Persisted storage still holds the pre-send active draft both synchronously and after flush.
-      expect(readStoredDraft()).toMatchObject({
+      expect(harness.readStoredDraft()).toMatchObject({
         lifecycle: "active",
         input: { text: "send me", attachments: [{ kind: "image", metadata: image }] },
       });
       await flushDraftPersistStorage();
-      expect(readStoredDraft()).toMatchObject({
+      const savedRaw = asyncStorage.get("paseo-drafts")!;
+      expect(harness.readStoredDraft()).toMatchObject({
         lifecycle: "active",
         input: { text: "send me", attachments: [{ kind: "image", metadata: image }] },
       });
 
-      // Simulate eviction mid-send: wipe memory and rehydrate from AsyncStorage.
-      const savedRaw = asyncStorage.get("paseo-drafts")!;
+      // Settle the original submit first so the in-memory GC retention map is empty
+      // (simulating process death, where only AsyncStorage survives).
+      await send.resolve();
+      expect(collectRetainedAttachmentIds().has("img-in-flight")).toBe(false);
+
+      garbageCollectAttachmentsSpy.mockClear();
       await act(async () => {
         useDraftStore.setState({ drafts: {}, createModalDraft: null });
         asyncStorage.set("paseo-drafts", savedRaw);
@@ -857,13 +900,9 @@ describe("useAgentInputDraft live contract", () => {
         attachments: [{ kind: "image", metadata: image }],
       });
       expect(garbageCollectAttachmentsSpy).toHaveBeenCalled();
-      const lastGcCall = garbageCollectAttachmentsSpy.mock.calls.at(-1)?.[0];
-      expect(lastGcCall?.referencedIds.has("img-in-flight")).toBe(true);
-
-      await act(async () => {
-        resolveDeliver();
-        await submitPromise;
-      });
+      expect(
+        garbageCollectAttachmentsSpy.mock.calls.at(-1)?.[0].referencedIds.has("img-in-flight"),
+      ).toBe(true);
     } finally {
       vi.useRealTimers();
     }
@@ -873,62 +912,20 @@ describe("useAgentInputDraft live contract", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2027-01-01T00:01:00.000Z"));
-      const draftKey = "agent:in-flight-sent";
-      const readStoredDraft = () => {
-        const raw = asyncStorage.get("paseo-drafts");
-        const envelope = JSON.parse(raw!) as { state: unknown };
-        return DraftStoreStateSchema.parse(envelope.state).drafts[draftKey];
-      };
+      const harness = await mountInFlightDraftHarness("agent:in-flight-sent");
+      await harness.setDraft("will send");
 
-      let latest: ReturnType<typeof useLiveAgentInputDraft> | null = null;
-      function getLatest() {
-        if (!latest) throw new Error("Expected live draft result");
-        return latest;
-      }
-      function Probe() {
-        latest = useLiveAgentInputDraft(draftKey);
-        return null;
-      }
-
-      const root = createTestRoot(document.getElementById("root")!);
-      await act(async () => {
-        root.render(<Probe />);
-      });
-
-      useDraftStore.getState().editDraftText({ draftKey, text: "will send" });
-      await flushDraftPersistStorage();
-
-      let resolveDeliver!: () => void;
-      const submitPromise = submitAgentInput<ComposerAttachment>({
-        message: "will send",
-        attachments: [],
-        isAgentRunning: false,
-        canSubmit: true,
-        holdDraftForSend: getLatest().holdForSend,
-        queueMessage: async () => {},
-        submitMessage: () =>
-          new Promise<void>((resolve) => {
-            resolveDeliver = resolve;
-          }),
-        getDraftRevision: getLatest().getRevision,
-        clearDraft: getLatest().clear,
-        setUserInput: (text) => useDraftStore.getState().editDraftText({ draftKey, text }),
-        setAttachments: () => getLatest().setAttachments([]),
-        setSendError: () => {},
-        setIsProcessing: () => {},
-      });
-
+      const send = await harness.startSend("will send");
       // Within the 200ms throttle window, flushDraftPersistStorage still writes the pre-send draft.
       await flushDraftPersistStorage();
-      expect(readStoredDraft()).toMatchObject({
+      expect(harness.readStoredDraft()).toMatchObject({
         lifecycle: "active",
         input: { text: "will send", attachments: [] },
       });
 
-      resolveDeliver();
-      await submitPromise;
+      await send.resolve();
       await flushDraftPersistStorage();
-      expect(readStoredDraft()).toMatchObject({
+      expect(harness.readStoredDraft()).toMatchObject({
         lifecycle: "sent",
         input: { text: "", attachments: [] },
       });
@@ -942,105 +939,43 @@ describe("useAgentInputDraft live contract", () => {
     try {
       vi.setSystemTime(new Date("2027-01-01T00:02:00.000Z"));
       const draftKey = "agent:in-flight-edit";
-      const readStoredDraft = () => {
-        const raw = asyncStorage.get("paseo-drafts");
-        const envelope = JSON.parse(raw!) as { state: unknown };
-        return DraftStoreStateSchema.parse(envelope.state).drafts[draftKey];
-      };
-
-      let latest: ReturnType<typeof useLiveAgentInputDraft> | null = null;
-      function getLatest() {
-        if (!latest) throw new Error("Expected live draft result");
-        return latest;
-      }
-      function Probe() {
-        latest = useLiveAgentInputDraft(draftKey);
-        return null;
-      }
-
-      const root = createTestRoot(document.getElementById("root")!);
-      await act(async () => {
-        root.render(<Probe />);
-      });
-
-      useDraftStore.getState().editDraftText({ draftKey, text: "first draft" });
-      await flushDraftPersistStorage();
+      const harness = await mountInFlightDraftHarness(draftKey);
+      await harness.setDraft("first draft");
       vi.advanceTimersByTime(300);
 
-      let rejectFirst!: (error: Error) => void;
-      const firstSubmit = submitAgentInput<ComposerAttachment>({
-        message: "first draft",
-        attachments: [],
-        isAgentRunning: false,
-        canSubmit: true,
-        holdDraftForSend: getLatest().holdForSend,
-        queueMessage: async () => {},
-        submitMessage: () =>
-          new Promise<void>((_resolve, reject) => {
-            rejectFirst = reject;
-          }),
-        getDraftRevision: getLatest().getRevision,
-        clearDraft: getLatest().clear,
-        setUserInput: (text) => useDraftStore.getState().editDraftText({ draftKey, text }),
-        setAttachments: () => getLatest().setAttachments([]),
-        setSendError: () => {},
-        setIsProcessing: () => {},
-      });
-
-      expect(readStoredDraft()).toMatchObject({
+      const first = await harness.startSend("first draft");
+      expect(harness.readStoredDraft()).toMatchObject({
         lifecycle: "active",
         input: { text: "first draft", attachments: [] },
       });
 
       // User starts typing a new draft mid-send.
-      useDraftStore.getState().editDraftText({ draftKey, text: "second draft" });
-      await flushDraftPersistStorage();
-      expect(readStoredDraft()).toMatchObject({
+      await harness.setDraft("second draft");
+      expect(harness.readStoredDraft()).toMatchObject({
         lifecycle: "active",
         input: { text: "second draft", attachments: [] },
       });
 
       // Old send fails after user edited: second draft stays intact.
-      rejectFirst(new Error("offline"));
-      await expect(firstSubmit).resolves.toBe("failed");
+      await first.reject(new Error("offline"));
+      await expect(first.promise).resolves.toBe("failed");
       await flushDraftPersistStorage();
-      expect(readStoredDraft()).toMatchObject({
+      expect(harness.readStoredDraft()).toMatchObject({
         lifecycle: "active",
         input: { text: "second draft", attachments: [] },
       });
 
-      // User sends second draft and edits while it is in flight, then clears back to empty:
+      // User sends second draft, edits while it is in flight, then clears back to empty:
       // the old hold must stay released so the cleared state persists as abandoned.
-      let resolveSecond!: () => void;
-      const secondSubmit = submitAgentInput<ComposerAttachment>({
-        message: "second draft",
-        attachments: [],
-        isAgentRunning: false,
-        canSubmit: true,
-        holdDraftForSend: getLatest().holdForSend,
-        queueMessage: async () => {},
-        submitMessage: () =>
-          new Promise<void>((resolve) => {
-            resolveSecond = resolve;
-          }),
-        getDraftRevision: getLatest().getRevision,
-        clearDraft: getLatest().clear,
-        setUserInput: (text) => useDraftStore.getState().editDraftText({ draftKey, text }),
-        setAttachments: () => getLatest().setAttachments([]),
-        setSendError: () => {},
-        setIsProcessing: () => {},
-      });
-
-      useDraftStore.getState().editDraftText({ draftKey, text: "temp" });
-      useDraftStore.getState().editDraftText({ draftKey, text: "" });
-      await flushDraftPersistStorage();
-      expect(readStoredDraft()).toMatchObject({
+      const second = await harness.startSend("second draft");
+      await harness.setDraft("temp");
+      await harness.setDraft("");
+      expect(harness.readStoredDraft()).toMatchObject({
         lifecycle: "abandoned",
         input: { text: "", attachments: [] },
       });
 
-      resolveSecond();
-      await secondSubmit;
+      await second.resolve();
     } finally {
       vi.useRealTimers();
     }
@@ -1050,7 +985,6 @@ describe("useAgentInputDraft live contract", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2027-01-01T00:03:00.000Z"));
-      const draftKey = "agent:in-flight-fail";
       const image: AttachmentMetadata = {
         id: "img-fail",
         mimeType: "image/png",
@@ -1058,69 +992,20 @@ describe("useAgentInputDraft live contract", () => {
         storageKey: "/document/paseo-native-attachments/img-fail.png",
         createdAt: 200,
       };
-      const readStoredDraft = () => {
-        const raw = asyncStorage.get("paseo-drafts");
-        const envelope = JSON.parse(raw!) as { state: unknown };
-        return DraftStoreStateSchema.parse(envelope.state).drafts[draftKey];
-      };
-
-      let latest: ReturnType<typeof useLiveAgentInputDraft> | null = null;
-      function getLatest() {
-        if (!latest) throw new Error("Expected live draft result");
-        return latest;
-      }
-      function Probe() {
-        latest = useLiveAgentInputDraft(draftKey);
-        return null;
-      }
-
-      const root = createTestRoot(document.getElementById("root")!);
-      await act(async () => {
-        root.render(<Probe />);
-      });
-
-      await act(async () => {
-        useDraftStore.getState().editDraftText({ draftKey, text: "retry me" });
-        getLatest().setAttachments([{ kind: "image", metadata: image }]);
-      });
-      await flushDraftPersistStorage();
+      const harness = await mountInFlightDraftHarness("agent:in-flight-fail");
+      await harness.setDraft("retry me", [{ kind: "image", metadata: image }]);
       vi.advanceTimersByTime(300);
 
-      let rejectDeliver!: (error: Error) => void;
-      let submitPromise!: Promise<string>;
-      await act(async () => {
-        submitPromise = submitAgentInput<ComposerAttachment>({
-          message: "retry me",
-          attachments: [{ kind: "image", metadata: image }],
-          isAgentRunning: false,
-          canSubmit: true,
-          holdDraftForSend: getLatest().holdForSend,
-          queueMessage: async () => {},
-          submitMessage: () =>
-            new Promise<void>((_resolve, reject) => {
-              rejectDeliver = reject;
-            }),
-          getDraftRevision: getLatest().getRevision,
-          clearDraft: getLatest().clear,
-          setUserInput: (text) => useDraftStore.getState().editDraftText({ draftKey, text }),
-          setAttachments: (next) => getLatest().setAttachments(imageAttachmentsOnly(next)),
-          setSendError: () => {},
-          setIsProcessing: () => {},
-        });
-      });
-
-      expect(readStoredDraft()).toMatchObject({
+      const send = await harness.startSend("retry me", [{ kind: "image", metadata: image }]);
+      expect(harness.readStoredDraft()).toMatchObject({
         lifecycle: "active",
         input: { text: "retry me", attachments: [{ kind: "image", metadata: image }] },
       });
 
-      await act(async () => {
-        rejectDeliver(new Error("boom"));
-        await expect(submitPromise).resolves.toBe("failed");
-      });
+      await send.reject(new Error("boom"));
+      await expect(send.promise).resolves.toBe("failed");
       await flushDraftPersistStorage();
-
-      expect(readStoredDraft()).toMatchObject({
+      expect(harness.readStoredDraft()).toMatchObject({
         lifecycle: "active",
         input: { text: "retry me", attachments: [{ kind: "image", metadata: image }] },
       });
@@ -1133,90 +1018,26 @@ describe("useAgentInputDraft live contract", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2027-01-01T00:04:00.000Z"));
-      const draftKey = "agent:in-flight-overlap";
-      const readStoredDraft = () => {
-        const raw = asyncStorage.get("paseo-drafts");
-        const envelope = JSON.parse(raw!) as { state: unknown };
-        return DraftStoreStateSchema.parse(envelope.state).drafts[draftKey];
-      };
-
-      let latest: ReturnType<typeof useLiveAgentInputDraft> | null = null;
-      function getLatest() {
-        if (!latest) throw new Error("Expected live draft result");
-        return latest;
-      }
-      function Probe() {
-        latest = useLiveAgentInputDraft(draftKey);
-        return null;
-      }
-
-      const root = createTestRoot(document.getElementById("root")!);
-      await act(async () => {
-        root.render(<Probe />);
-      });
-
-      useDraftStore.getState().editDraftText({ draftKey, text: "first" });
-      await flushDraftPersistStorage();
+      const harness = await mountInFlightDraftHarness("agent:in-flight-overlap");
+      await harness.setDraft("first");
       vi.advanceTimersByTime(300);
 
-      let resolveFirst!: () => void;
-      const firstSubmit = submitAgentInput<ComposerAttachment>({
-        message: "first",
-        attachments: [],
-        isAgentRunning: false,
-        canSubmit: true,
-        holdDraftForSend: getLatest().holdForSend,
-        queueMessage: async () => {},
-        submitMessage: () =>
-          new Promise<void>((resolve) => {
-            resolveFirst = resolve;
-          }),
-        getDraftRevision: getLatest().getRevision,
-        clearDraft: getLatest().clear,
-        setUserInput: (text) => useDraftStore.getState().editDraftText({ draftKey, text }),
-        setAttachments: () => getLatest().setAttachments([]),
-        setSendError: () => {},
-        setIsProcessing: () => {},
-      });
-
-      useDraftStore.getState().editDraftText({ draftKey, text: "second" });
-      await flushDraftPersistStorage();
+      const first = await harness.startSend("first");
+      await harness.setDraft("second");
       vi.advanceTimersByTime(300);
 
-      let resolveSecond!: () => void;
-      const secondSubmit = submitAgentInput<ComposerAttachment>({
-        message: "second",
-        attachments: [],
-        isAgentRunning: false,
-        canSubmit: true,
-        holdDraftForSend: getLatest().holdForSend,
-        queueMessage: async () => {},
-        submitMessage: () =>
-          new Promise<void>((resolve) => {
-            resolveSecond = resolve;
-          }),
-        getDraftRevision: getLatest().getRevision,
-        clearDraft: getLatest().clear,
-        setUserInput: (text) => useDraftStore.getState().editDraftText({ draftKey, text }),
-        setAttachments: () => getLatest().setAttachments([]),
-        setSendError: () => {},
-        setIsProcessing: () => {},
-      });
-
-      // Earlier send finishes first; the second draft must stay held on disk.
-      resolveFirst();
-      await firstSubmit;
+      const second = await harness.startSend("second");
+      await first.resolve();
       vi.advanceTimersByTime(300);
       await flushDraftPersistStorage();
-      expect(readStoredDraft()).toMatchObject({
+      expect(harness.readStoredDraft()).toMatchObject({
         lifecycle: "active",
         input: { text: "second", attachments: [] },
       });
 
-      resolveSecond();
-      await secondSubmit;
+      await second.resolve();
       await flushDraftPersistStorage();
-      expect(readStoredDraft()).toMatchObject({
+      expect(harness.readStoredDraft()).toMatchObject({
         lifecycle: "sent",
         input: { text: "", attachments: [] },
       });
@@ -1224,4 +1045,58 @@ describe("useAgentInputDraft live contract", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(["submitted", "failed"] as const)(
+    "preserves a newer cross-tab draft with the same version when an in-flight send finishes (%s)",
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date("2027-01-01T00:05:00.000Z"));
+        const draftKey = `agent:in-flight-cross-tab-${outcome}`;
+        const harness = await mountInFlightDraftHarness(draftKey);
+        await harness.setDraft("from tab A");
+        vi.advanceTimersByTime(300);
+
+        const send = await harness.startSend("from tab A");
+        const localRecord = useDraftStore.getState().drafts[draftKey]!;
+        const incomingEnvelope = JSON.stringify({
+          version: DRAFT_STORE_VERSION,
+          state: {
+            drafts: {
+              [draftKey]: {
+                input: { text: "from tab B", attachments: [] },
+                lifecycle: "active",
+                updatedAt: localRecord.updatedAt + 1000,
+                version: localRecord.version,
+              },
+            },
+            createModalDraft: null,
+          },
+        });
+
+        await act(async () => {
+          expect(applyPersistedDraftStorageUpdate(incomingEnvelope)).toBe(true);
+        });
+        await flushDraftPersistStorage();
+        expect(harness.readStoredDraft()).toMatchObject({
+          lifecycle: "active",
+          input: { text: "from tab B", attachments: [] },
+        });
+
+        if (outcome === "submitted") {
+          await send.resolve();
+        } else {
+          await send.reject(new Error("offline"));
+        }
+        await expect(send.promise).resolves.toBe(outcome);
+        await flushDraftPersistStorage();
+        expect(harness.readStoredDraft()).toMatchObject({
+          lifecycle: "active",
+          input: { text: "from tab B", attachments: [] },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });

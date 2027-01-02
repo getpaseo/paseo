@@ -545,7 +545,10 @@ describe("submitAgentInput", () => {
       events.push("hold:start");
       clearComposer();
       events.push("hold:end");
-      return release;
+      return {
+        isCurrent: () => true,
+        release,
+      };
     });
 
     const submitPromise = submitAgentInput({
@@ -600,7 +603,10 @@ describe("submitAgentInput", () => {
     const release = vi.fn();
     const holdDraftForSend = vi.fn((clearComposer: () => void) => {
       clearComposer();
-      return release;
+      return {
+        isCurrent: () => true,
+        release,
+      };
     });
     const setUserInput = vi.fn();
     const setAttachments = vi.fn();
@@ -634,7 +640,10 @@ describe("submitAgentInput", () => {
   it("does not invoke holdDraftForSend when submitBehavior is preserve-and-lock", async () => {
     const holdDraftForSend = vi.fn((clearComposer: () => void) => {
       clearComposer();
-      return vi.fn();
+      return {
+        isCurrent: () => true,
+        release: vi.fn(),
+      };
     });
 
     await expect(
@@ -658,4 +667,48 @@ describe("submitAgentInput", () => {
 
     expect(holdDraftForSend).not.toHaveBeenCalled();
   });
+
+  it.each(["submitted", "failed"] as const)(
+    "skips clearing and restoring when holdDraftForSend reports the draft is no longer current (%s)",
+    async (outcome) => {
+      const release = vi.fn();
+      const clearDraft = vi.fn();
+      const setUserInput = vi.fn();
+      const setAttachments = vi.fn();
+      const holdDraftForSend = vi.fn((clearComposer: () => void) => {
+        clearComposer();
+        return {
+          isCurrent: () => false,
+          release,
+        };
+      });
+
+      const result = await submitAgentInput({
+        message: "stale message",
+        attachments: [{ id: "img-1" }],
+        isAgentRunning: false,
+        canSubmit: true,
+        holdDraftForSend,
+        queueMessage: vi.fn(),
+        submitMessage: async () => {
+          if (outcome === "failed") {
+            throw new Error("offline");
+          }
+        },
+        // Same numeric revision simulates a cross-tab merge with a newer timestamp and same version.
+        getDraftRevision: () => 7,
+        clearDraft,
+        setUserInput,
+        setAttachments,
+        setSendError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      });
+
+      expect(result).toBe(outcome);
+      expect(clearDraft).not.toHaveBeenCalled();
+      expect(setUserInput).toHaveBeenCalledTimes(1);
+      expect(setAttachments).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+    },
+  );
 });

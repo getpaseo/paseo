@@ -275,14 +275,7 @@ export function createLocalFileAttachmentStore(params: {
     },
 
     async garbageCollect({ referencedIds }): Promise<void> {
-      const sweepDirectory = async (directory: string, createIfMissing: boolean): Promise<void> => {
-        const info = await fileSystem.getInfo(directory);
-        if (!info.exists || !info.isDirectory) {
-          if (!createIfMissing) {
-            return;
-          }
-          await fileSystem.makeDirectory(directory, { intermediates: true });
-        }
+      const deleteUnreferencedEntries = async (directory: string): Promise<void> => {
         const entries = await fileSystem.listDirectory(directory);
         await Promise.all(
           entries.map(async (entryName) => {
@@ -298,10 +291,15 @@ export function createLocalFileAttachmentStore(params: {
       };
 
       if (baseDirectory) {
-        await sweepDirectory(baseDirectory, true);
+        await ensureDirectory(fileSystem, baseDirectory);
+        await deleteUnreferencedEntries(baseDirectory);
       }
       for (const legacyDirectory of legacyDirectories) {
-        await sweepDirectory(legacyDirectory, false);
+        const info = await fileSystem.getInfo(legacyDirectory);
+        if (!info.exists || !info.isDirectory) {
+          continue;
+        }
+        await deleteUnreferencedEntries(legacyDirectory);
       }
     },
   };

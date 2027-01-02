@@ -24,7 +24,7 @@ import {
   type ProviderSelectionState,
 } from "@/provider-selection/provider-selection";
 import { findThinkingOptionReplacement } from "@/provider-selection/resolve-agent-form";
-import { useDraftStore, type DraftInput } from "@/stores/draft-store";
+import { useDraftStore, type DraftInput, type DraftSendHold } from "@/stores/draft-store";
 import { useShallow } from "zustand/shallow";
 import type { ComposerTextSource } from "@/composer/text-source";
 import { isWeb } from "@/constants/platform";
@@ -72,7 +72,7 @@ export interface AgentInputDraft {
   setAttachments: (updater: AttachmentUpdater) => void;
   getRevision: () => number;
   clear: (lifecycle: "sent" | "abandoned") => void;
-  holdForSend: (clear: () => void) => () => void;
+  holdForSend: (clear: () => void) => DraftSendHold;
   isHydrated: boolean;
   attachmentFocusRequestId: number;
   composerState: DraftComposerState | null;

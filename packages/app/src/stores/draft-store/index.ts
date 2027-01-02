@@ -47,6 +47,11 @@ import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { applyMetadataPatch } from "@/composer/draft/metadata";
 import { hasDraftContent } from "@/composer/draft/input-draft-core";
 
+export interface DraftSendHold {
+  isCurrent: () => boolean;
+  release: () => void;
+}
+
 export type { DraftInput, DraftLifecycleState } from "./state";
 
 interface DraftStoreActions {
@@ -77,9 +82,9 @@ interface DraftStoreActions {
   }) => void;
   /**
    * Runs a synchronous composer clear while keeping the pre-send active draft persisted on disk
-   * until a later edit, `clearDraftInput("sent")`, restore, or the returned release runs.
+   * until a later edit, cross-tab update, `clearDraftInput("sent")`, restore, or release.
    */
-  holdDraftForSend: (input: { draftKey: string; clear: () => void }) => () => void;
+  holdDraftForSend: (input: { draftKey: string; clear: () => void }) => DraftSendHold;
   discardOrphanedWorkspaceDrafts: (openDraftKeys: ReadonlySet<string>) => boolean;
   /** Plugin metadata the draft will create its agent with; see `composer/draft/metadata`. */
   patchDraftMetadata: (input: { draftKey: string; patch: Record<string, JsonValue> }) => void;
@@ -116,11 +121,23 @@ const stagedDraftText = new Map<string, AfterPaintPublication<string>>();
 interface InFlightDraftHold {
   token: number;
   record: DraftRecord;
-  submittedVersion: number | null;
+  phase: "clearing" | "pending";
+  submittedRecord: DraftRecord | undefined;
 }
 
 let nextInFlightDraftToken = 1;
 const inFlightDrafts = new Map<string, InFlightDraftHold>();
+
+function isInFlightHoldCurrent(
+  draftKey: string,
+  entry: InFlightDraftHold,
+  drafts: Record<string, DraftRecord>,
+): boolean {
+  if (entry.phase === "clearing") {
+    return true;
+  }
+  return drafts[draftKey] === entry.submittedRecord;
+}
 
 function reconcileAndApplyInFlightDrafts(
   drafts: Record<string, DraftRecord>,
@@ -130,12 +147,9 @@ function reconcileAndApplyInFlightDrafts(
   }
   let nextDrafts: Record<string, DraftRecord> | null = null;
   for (const [draftKey, entry] of inFlightDrafts) {
-    if (entry.submittedVersion !== null) {
-      const currentVersion = drafts[draftKey]?.version ?? 0;
-      if (currentVersion !== entry.submittedVersion) {
-        inFlightDrafts.delete(draftKey);
-        continue;
-      }
+    if (!isInFlightHoldCurrent(draftKey, entry, drafts)) {
+      inFlightDrafts.delete(draftKey);
+      continue;
     }
     nextDrafts ??= { ...drafts };
     nextDrafts[draftKey] = entry.record;
@@ -518,14 +532,20 @@ export const useDraftStore = create<DraftStore>()(
         const record = get().drafts[draftKey];
         if (!record || record.lifecycle !== "active" || !hasDraftContent(record.input)) {
           clear();
-          return () => {};
+          get().flushDraftText(draftKey);
+          const submittedRecord = get().drafts[draftKey];
+          return {
+            isCurrent: () => get().drafts[draftKey] === submittedRecord,
+            release: () => {},
+          };
         }
 
         const token = nextInFlightDraftToken++;
         const entry: InFlightDraftHold = {
           token,
           record,
-          submittedVersion: null,
+          phase: "clearing",
+          submittedRecord: undefined,
         };
         inFlightDrafts.set(draftKey, entry);
 
@@ -539,12 +559,18 @@ export const useDraftStore = create<DraftStore>()(
           throw error;
         }
 
-        entry.submittedVersion = get().drafts[draftKey]?.version ?? 0;
+        entry.phase = "pending";
+        entry.submittedRecord = get().drafts[draftKey];
 
-        return () => {
-          if (inFlightDrafts.get(draftKey)?.token === token) {
-            inFlightDrafts.delete(draftKey);
-          }
+        return {
+          isCurrent: () =>
+            inFlightDrafts.get(draftKey)?.token === token &&
+            isInFlightHoldCurrent(draftKey, entry, get().drafts),
+          release: () => {
+            if (inFlightDrafts.get(draftKey)?.token === token) {
+              inFlightDrafts.delete(draftKey);
+            }
+          },
         };
       },
 
@@ -730,7 +756,6 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
     if (previousRecord === nextRecord) {
       continue;
     }
-    inFlightDrafts.delete(draftKey);
     const previousText = activeDraftText(previousRecord);
     const nextText = activeDraftText(nextRecord);
     if (previousText !== nextText) {

@@ -38,6 +38,11 @@ function collectManagedAttachmentIds(attachments: readonly unknown[]): string[] 
   return ids;
 }
 
+export interface DraftSendHold {
+  isCurrent: () => boolean;
+  release: () => void;
+}
+
 export interface AgentInputSubmitActionInput<TAttachment> {
   message: string;
   attachments: TAttachment[];
@@ -52,7 +57,7 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   /** Runs the synchronous composer clear while keeping the pre-send active draft persisted on disk. */
-  holdDraftForSend?: (clearComposer: () => void) => () => void;
+  holdDraftForSend?: (clearComposer: () => void) => DraftSendHold;
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
   getDraftRevision: () => number;
@@ -67,7 +72,7 @@ function clearComposerForSubmit<TAttachment>(
     AgentInputSubmitActionInput<TAttachment>,
     "holdDraftForSend" | "setUserInput" | "setAttachments"
   >,
-): (() => void) | undefined {
+): DraftSendHold | undefined {
   const clearComposer = () => {
     input.setUserInput("");
     input.setAttachments([]);
@@ -77,6 +82,20 @@ function clearComposerForSubmit<TAttachment>(
   }
   clearComposer();
   return undefined;
+}
+
+function isSubmittedDraftCurrent<TAttachment>(input: {
+  shouldClearOnSubmit: boolean;
+  draftHold: DraftSendHold | undefined;
+  submittedRevision: number | null;
+  getDraftRevision: AgentInputSubmitActionInput<TAttachment>["getDraftRevision"];
+}): boolean {
+  if (!input.shouldClearOnSubmit) {
+    return false;
+  }
+  return input.draftHold
+    ? input.draftHold.isCurrent()
+    : input.getDraftRevision() === input.submittedRevision;
 }
 
 export async function submitAgentInput<TAttachment>(
@@ -108,28 +127,35 @@ export async function submitAgentInput<TAttachment>(
     retainAttachmentForGarbageCollection(id),
   );
 
-  let releaseDraftHold: (() => void) | undefined;
+  let draftHold: DraftSendHold | undefined;
 
   try {
     // Clear immediately so the submitted timeline row and composer state stay in sync.
     if (shouldClearOnSubmit) {
-      releaseDraftHold = clearComposerForSubmit(input);
+      draftHold = clearComposerForSubmit(input);
     }
     const submittedRevision = shouldClearOnSubmit ? input.getDraftRevision() : null;
     input.setSendError(null);
     input.setIsProcessing(true);
+    const isCurrentDraft = () =>
+      isSubmittedDraftCurrent({
+        shouldClearOnSubmit,
+        draftHold,
+        submittedRevision,
+        getDraftRevision: input.getDraftRevision,
+      });
 
     try {
       const deliver = shouldQueue ? input.queueMessage : input.submitMessage;
       await deliver({ message: trimmedMessage, attachments });
-      if (!shouldClearOnSubmit || input.getDraftRevision() === submittedRevision) {
+      if (!shouldClearOnSubmit || isCurrentDraft()) {
         input.clearDraft("sent");
       }
       input.setIsProcessing(false);
       return shouldQueue ? "queued" : "submitted";
     } catch (error) {
       input.onSubmitError?.(error);
-      if (shouldClearOnSubmit && input.getDraftRevision() === submittedRevision) {
+      if (isCurrentDraft()) {
         input.setUserInput(trimmedMessage);
         input.setAttachments(attachments);
       }
@@ -140,7 +166,7 @@ export async function submitAgentInput<TAttachment>(
       return "failed";
     }
   } finally {
-    releaseDraftHold?.();
+    draftHold?.release();
     for (const release of releaseAttachments) {
       release();
     }

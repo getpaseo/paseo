@@ -159,7 +159,7 @@ import { useIsInputLive } from "./input/use-input-live";
 import type { MessageInputKeyboardActionKind } from "./input/state";
 import { resolveActiveSendBehavior } from "./input/state";
 import type { ActionDeclined, ActionInvocation } from "@/actions";
-import { submitAgentInput } from "@/composer/submit";
+import { submitAgentInput, type DraftSendHold } from "@/composer/submit";
 import { ComposerRecall, recallArrowsFromKey, type RecallArrowsKey } from "@/composer/recall";
 import type { PromptReservedKey } from "@/rich-text";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
@@ -603,7 +603,7 @@ interface ComposerProps {
   cwd: string;
   getDraftRevision: () => number;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
-  holdDraftForSend?: (clearComposer: () => void) => () => void;
+  holdDraftForSend?: (clearComposer: () => void) => DraftSendHold;
   /** When true, auto-focuses the text input on web. */
   autoFocus?: boolean;
   /** Changing this value requests focus again while autoFocus remains true. */
