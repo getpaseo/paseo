@@ -552,7 +552,6 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       readonly output?: JsonObject;
       readonly ending?: StepEnding;
       readonly now?: Date;
-      readonly freeCapacity?: boolean;
     },
   ): Promise<{ readonly done: boolean }> => {
     const attemptPatch: SettleStepAttemptInput["attempt"] = {
@@ -581,10 +580,32 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       await afterRunEnded(settled.ended);
       return { done: false };
     }
-    if (completion.freeCapacity === true) {
-      await wakeNextInLine(workflow.id, attempt.stepId);
-    }
+    await wakeNextInLine(workflow.id, attempt.stepId);
     return { done: settled.run.status !== "paused" };
+  };
+
+  /**
+   * Mints step auth and rechecks attempt ownership before any external action starts, so both agent
+   * and integration launch paths enforce the exact same post-mint guard.
+   */
+  const mintOwnedStepAuth = async (
+    runId: string,
+    attemptId: string,
+    authSpec: Readonly<Record<string, AuthGrantIR>> | undefined,
+  ): Promise<
+    | { readonly taken: true; readonly reason: string; readonly leases: readonly ActiveAuthLease[] }
+    | {
+        readonly taken: false;
+        readonly secrets: Record<string, string>;
+        readonly leases: readonly ActiveAuthLease[];
+      }
+  > => {
+    const { secrets, leases } = await mintStepAuth(attemptId, authSpec);
+    const taken = await findTakenAttempt(runId, attemptId);
+    if (taken !== undefined) {
+      return { taken: true, reason: taken.reason, leases };
+    }
+    return { taken: false, secrets, leases };
   };
 
   /**
@@ -608,11 +629,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         return handleStepFailure(workflow, runId, step, attempt, message, false, []);
       }
     }
-    return settleCompletedAttempt(workflow, run, attempt, {
-      outcome,
-      output,
-      freeCapacity: true,
-    });
+    return settleCompletedAttempt(workflow, run, attempt, { outcome, output });
   };
 
   /** Probes, mints and starts. Every way out is a launch result, a rejection included. */
@@ -636,11 +653,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       if (runner.canStart !== undefined && !(await runner.canStart(request.target))) {
         return { result: parked("target_unavailable"), leases };
       }
-      const auth = await mintStepAuth(attempt.id, authSpec);
+      const auth = await mintOwnedStepAuth(request.runId, attempt.id, authSpec);
       leases = auth.leases;
-      const taken = await findTakenAttempt(request.runId, attempt.id);
-      if (taken !== undefined) {
-        return { result: { status: "taken", reason: taken.reason }, leases };
+      if (auth.taken) {
+        return { result: { status: "taken", reason: auth.reason }, leases };
       }
       return { result: await runner.start({ ...request, secrets: auth.secrets }), leases };
     } catch (error) {
@@ -799,15 +815,14 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return handleStepFailure(workflow, run.id, step, attempt, message, false, []);
     }
 
-    let mintedLeases: ActiveAuthLease[] = [];
+    let mintedLeases: readonly ActiveAuthLease[] = [];
     let execResult;
     try {
-      const authResult = await mintStepAuth(attempt.id, step.auth);
-      mintedLeases = authResult.leases;
-      const taken = await findTakenAttempt(run.id, attempt.id);
-      if (taken !== undefined) {
+      const auth = await mintOwnedStepAuth(run.id, attempt.id, step.auth);
+      mintedLeases = auth.leases;
+      if (auth.taken) {
         await revokeLeases(attempt.id, mintedLeases);
-        await withdrawAttempt(workflow, attempt, taken.reason);
+        await withdrawAttempt(workflow, attempt, auth.reason);
         return { done: false };
       }
 
@@ -857,13 +872,12 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     return settleCompletedAttempt(workflow, run, attempt, {
       outcome: execResult.outcome,
       output: execResult.output,
-      freeCapacity: true,
     });
   };
 
   /**
-   * Ends the call the run is waiting on, once the called run has ended or the step has timed out.
-   * `true` when the run then has a next step to take.
+   * Ends the call the run is waiting on, once the called run has ended, the step has timed out, or
+   * a workflow update removed/replaced the call state. `true` when the run has a next step to take.
    */
   const settleCall = async (workflow: WorkflowIR, runId: string): Promise<boolean> => {
     const run = await store.loadRun(runId);
@@ -871,46 +885,38 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     if (run === undefined || call === undefined) {
       return false;
     }
+
+    const { targetRunId, wakeAt } = call.wait;
     const step = workflow.states[call.attempt.stepId];
+    let result: SettleStepAttemptInput["attempt"] | undefined;
+    let next: StepSettlementNext;
     if (step?.kind !== "workflow") {
       const error =
         step === undefined
           ? `unknown state "${call.attempt.stepId}"`
           : `state "${call.attempt.stepId}" is no longer a workflow step`;
-      const settled = await store.settleStepAttempt({
-        runId,
-        attemptId: call.attempt.id,
-        expectedTargetRunId: call.wait.targetRunId,
-        allowPaused: false,
-        attempt: { status: "failed", error },
-        next: { kind: "end", end: { status: "failed", terminalReason: error } },
-        now: clock.now(),
-      });
-      if (settled?.ended !== undefined) {
-        await afterRunEnded(settled.ended);
-      }
-      return false;
-    }
-
-    const { targetRunId, wakeAt } = call.wait;
-    const target = targetRunId === null ? undefined : await store.loadRun(targetRunId);
-    let result: SettleStepAttemptInput["attempt"] | undefined = readCallResult(step, target);
-    if (result === undefined && wakeAt !== undefined && wakeAt <= clock.now()) {
-      result = { status: "timed_out" };
-    }
-    if (result === undefined) {
-      return false;
-    }
-
-    // Routes and outputs read the step as it will be once this attempt has ended.
-    const projected = projectAttempt(run, call.attempt.id, result);
-    let next: StepSettlementNext;
-    if (result.status === "failed") {
-      next = decideAfterFailure(workflow, projected, step.id, result.error);
+      result = { status: "failed", error };
+      next = { kind: "end", end: { status: "failed", terminalReason: error } };
     } else {
-      const ending: StepEnding =
-        result.status === "completed" ? { outcome: result.outcome } : { engineResult: "timed_out" };
-      next = decideAfterStep(workflow, projected, step.id, ending);
+      const target = targetRunId === null ? undefined : await store.loadRun(targetRunId);
+      result = readCallResult(step, target);
+      if (result === undefined && wakeAt !== undefined && wakeAt <= clock.now()) {
+        result = { status: "timed_out" };
+      }
+      if (result === undefined) {
+        return false;
+      }
+      // Routes and outputs read the step as it will be once this attempt has ended.
+      const projected = projectAttempt(run, call.attempt.id, result);
+      if (result.status === "failed") {
+        next = decideAfterFailure(workflow, projected, step.id, result.error);
+      } else {
+        const ending: StepEnding =
+          result.status === "completed"
+            ? { outcome: result.outcome }
+            : { engineResult: "timed_out" };
+        next = decideAfterStep(workflow, projected, step.id, ending);
+      }
     }
 
     const settled = await store.settleStepAttempt({

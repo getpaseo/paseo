@@ -108,6 +108,40 @@ states:
     on_error: { finish: failed, reason: call_failed }
 `;
 
+const gatedCallee = `
+id: gated_callee
+inputs: { pr: { type: string, required: true } }
+key: "pr:\${{ inputs.pr }}"
+on_conflict: { active: queue, success: replace }
+on:
+  - event: workflow.call
+    next: ask
+  - event: manual.run
+    next: ask
+states:
+  ask:
+    kind: gate
+    title: Approve?
+    timeout: 1m
+    choices: [{ id: yes, label: Yes }]
+    on: { yes: { finish: success, outcome: approved } }
+    on_timeout: { finish: skipped, outcome: timed_out }
+`;
+
+const gatedCaller = `
+id: gated_caller
+on: [{ event: manual.run, next: call_it }]
+states:
+  call_it:
+    kind: workflow
+    workflow: gated_callee
+    inputs: { pr: "1" }
+    on:
+      approved: { finish: success, outcome: saw_approved }
+      timed_out: { finish: skipped, outcome: saw_timeout }
+    on_error: { finish: failed, reason: call_failed }
+`;
+
 const looped = `
 id: looped
 on: [{ event: manual.run, next: work }]
@@ -457,38 +491,6 @@ states:
   });
 
   it("wakes waiting callers and promotes queued runs even when onGateResolved rejects", async () => {
-    const gatedCallee = `
-id: gated_callee
-inputs: { pr: { type: string, required: true } }
-key: "pr:\${{ inputs.pr }}"
-on_conflict: { active: queue, success: replace }
-on:
-  - event: workflow.call
-    next: ask
-  - event: manual.run
-    next: ask
-states:
-  ask:
-    kind: gate
-    title: Approve?
-    timeout: 1m
-    choices: [{ id: yes, label: Yes }]
-    on: { yes: { finish: success, outcome: approved } }
-    on_timeout: { finish: skipped, outcome: timed_out }
-`;
-    const gatedCaller = `
-id: gated_caller
-on: [{ event: manual.run, next: call_it }]
-states:
-  call_it:
-    kind: workflow
-    workflow: gated_callee
-    inputs: { pr: "1" }
-    on:
-      approved: { finish: success, outcome: saw_approved }
-      timed_out: { finish: skipped, outcome: saw_timeout }
-    on_error: { finish: failed, reason: call_failed }
-`;
     const baseGates = createFakeGateSink();
     const flakyGates = {
       ...baseGates,
@@ -515,30 +517,6 @@ states:
   });
 
   it("wakes waiting callers even when onGateExpired rejects during tick", async () => {
-    const gatedCallee = `
-id: gated_callee
-on: [{ event: workflow.call, next: ask }]
-states:
-  ask:
-    kind: gate
-    title: Approve?
-    timeout: 1m
-    choices: [{ id: yes, label: Yes }]
-    on: { yes: { finish: success, outcome: approved } }
-    on_timeout: { finish: skipped, outcome: timed_out }
-`;
-    const gatedCaller = `
-id: gated_caller
-on: [{ event: manual.run, next: call_it }]
-states:
-  call_it:
-    kind: workflow
-    workflow: gated_callee
-    on:
-      approved: { finish: success, outcome: saw_approved }
-      timed_out: { finish: skipped, outcome: saw_timeout }
-    on_error: { finish: failed, reason: call_failed }
-`;
     const baseGates = createFakeGateSink();
     const flakyGates = {
       ...baseGates,
@@ -884,10 +862,6 @@ states:
 
   it("yields to a queued concurrency waiter before a looping step re-enters itself", async () => {
     const order: string[] = [];
-    const responses = new Map<string, ("again" | "done")[]>([
-      ["run_2", ["again", "done"]],
-      ["run_3", ["done"]],
-    ]);
     const runner = createFakeAgentRunner((request) => {
       order.push(request.runId);
       return { status: "running", executionId: request.executionId };
@@ -906,19 +880,23 @@ states:
     on_max_loops_exceeded: failed
 `;
     const host = createHost([concurrentLoop], { engine: { runner } });
-    // Hold run_1 in flight while run_2 and run_3 queue behind concurrency: 1.
+    // Hold first in flight while second and third queue behind concurrency: 1.
     const first = await host.engine.start({ workflowId: "fair" });
     const second = await host.engine.start({ workflowId: "fair" });
     const third = await host.engine.start({ workflowId: "fair" });
     expect(second.status).toBe("waiting");
     expect(third.status).toBe("waiting");
 
+    const responses = new Map<string, ("again" | "done")[]>([
+      [second.id, ["again", "done"]],
+      [third.id, ["done"]],
+    ]);
     runner.setHandler((request) => {
       order.push(request.runId);
       const outcome = responses.get(request.runId)?.shift() ?? "done";
       return { status: "completed", outcome };
     });
-    // Completing run_1 wakes run_2; run_2 synchronously loops (`again`) and must yield to run_3.
+    // Completing first wakes second; second synchronously loops (`again`) and must yield to third.
     await host.engine.completeAgentStep({
       runId: first.id,
       executionId: first.attempts[0]!.executionId,
