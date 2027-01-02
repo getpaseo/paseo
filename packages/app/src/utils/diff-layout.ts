@@ -85,100 +85,211 @@ export type SplitDiffRow =
       right: SplitDiffDisplayLine | null;
     };
 
-function toSplitDisplayLine(cell: NumberedDiffCell | null): SplitDiffDisplayLine | null {
-  if (!cell) {
-    return null;
-  }
-
+function createReviewTarget(
+  filePath: string,
+  hunkHeader: string,
+  hunkIndex: number,
+  lineIndex: number,
+  oldLineNumber: number | null,
+  newLineNumber: number | null,
+  side: ReviewSide,
+  lineNumber: number,
+  lineType: ReviewableLineType,
+  content: string,
+): ReviewableDiffTarget {
   return {
-    type: cell.lineType,
-    content: cell.content,
-    ...(cell.line.tokens ? { tokens: cell.line.tokens } : {}),
-    lineNumber: cell.lineNumber,
-    reviewTarget: toReviewTarget(cell),
-    hunkIndex: cell.hunkIndex,
-    lineIndex: cell.lineIndex,
-    side: cell.side,
+    key: `${filePath}:${side}:${lineNumber}`,
+    filePath,
+    hunkHeader,
+    hunkIndex,
+    lineIndex,
+    oldLineNumber,
+    newLineNumber,
+    side,
+    lineNumber,
+    lineType,
+    content,
   };
 }
 
-function toReviewTarget(cell: NumberedDiffCell): ReviewableDiffTarget {
+function createSplitDisplayLine(
+  line: DiffLine,
+  lineType: ReviewableLineType,
+  filePath: string,
+  hunkHeader: string,
+  hunkIndex: number,
+  lineIndex: number,
+  oldLineNumber: number | null,
+  newLineNumber: number | null,
+  side: ReviewSide,
+  lineNumber: number,
+): SplitDiffDisplayLine {
+  const reviewTarget = createReviewTarget(
+    filePath,
+    hunkHeader,
+    hunkIndex,
+    lineIndex,
+    oldLineNumber,
+    newLineNumber,
+    side,
+    lineNumber,
+    lineType,
+    line.content,
+  );
+  if (line.tokens) {
+    return {
+      type: lineType,
+      content: line.content,
+      tokens: line.tokens,
+      lineNumber,
+      reviewTarget,
+      hunkIndex,
+      lineIndex,
+      side,
+    };
+  }
   return {
-    key: cell.key,
-    filePath: cell.filePath,
-    hunkHeader: cell.hunkHeader,
-    hunkIndex: cell.hunkIndex,
-    lineIndex: cell.lineIndex,
-    oldLineNumber: cell.oldLineNumber,
-    newLineNumber: cell.newLineNumber,
-    side: cell.side,
-    lineNumber: cell.lineNumber,
-    lineType: cell.lineType,
-    content: cell.content,
+    type: lineType,
+    content: line.content,
+    lineNumber,
+    reviewTarget,
+    hunkIndex,
+    lineIndex,
+    side,
   };
 }
 
 function getHunkHeader(hunk: ParsedDiffFile["hunks"][number]): string {
-  const headerLine = hunk.lines.find((line) => line.type === "header");
-  return headerLine?.content ?? "@@";
+  const lines = hunk.lines;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (line.type === "header") {
+      return line.content;
+    }
+  }
+  return "@@";
+}
+
+function createNumberedCell(
+  filePath: string,
+  hunkHeader: string,
+  hunkIndex: number,
+  lineIndex: number,
+  line: DiffLine,
+  lineType: ReviewableLineType,
+  oldLineNumber: number | null,
+  newLineNumber: number | null,
+  side: ReviewSide,
+  lineNumber: number,
+): NumberedDiffCell {
+  return {
+    key: `${filePath}:${side}:${lineNumber}`,
+    filePath,
+    hunkHeader,
+    hunkIndex,
+    lineIndex,
+    oldLineNumber,
+    newLineNumber,
+    side,
+    lineNumber,
+    lineType,
+    content: line.content,
+    line,
+  };
 }
 
 export function buildNumberedDiffHunks(file: ParsedDiffFile): NumberedDiffHunk[] {
+  const hunks = file.hunks;
+  const filePath = file.path;
   const numberedHunks: NumberedDiffHunk[] = [];
-  for (const [hunkIndex, hunk] of file.hunks.entries()) {
+
+  for (let hunkIndex = 0; hunkIndex < hunks.length; hunkIndex += 1) {
+    const hunk = hunks[hunkIndex]!;
     let oldLineNo = hunk.oldStart;
     let newLineNo = hunk.newStart;
     const hunkHeader = getHunkHeader(hunk);
+    const hunkLines = hunk.lines;
     const lines: NumberedDiffLine[] = [];
 
-    for (const [lineIndex, line] of hunk.lines.entries()) {
+    for (let lineIndex = 0; lineIndex < hunkLines.length; lineIndex += 1) {
+      const line = hunkLines[lineIndex]!;
+      const type = line.type;
       let oldLineNumber: number | null = null;
       let newLineNumber: number | null = null;
+      let oldCell: NumberedDiffCell | null = null;
+      let newCell: NumberedDiffCell | null = null;
 
-      if (line.type === "remove") {
+      if (type === "remove") {
         oldLineNumber = oldLineNo;
         oldLineNo += 1;
-      } else if (line.type === "add") {
+        oldCell = createNumberedCell(
+          filePath,
+          hunkHeader,
+          hunkIndex,
+          lineIndex,
+          line,
+          "remove",
+          oldLineNumber,
+          null,
+          "old",
+          oldLineNumber,
+        );
+      } else if (type === "add") {
         newLineNumber = newLineNo;
         newLineNo += 1;
-      } else if (line.type === "context") {
+        newCell = createNumberedCell(
+          filePath,
+          hunkHeader,
+          hunkIndex,
+          lineIndex,
+          line,
+          "add",
+          null,
+          newLineNumber,
+          "new",
+          newLineNumber,
+        );
+      } else if (type === "context") {
         oldLineNumber = oldLineNo;
         newLineNumber = newLineNo;
         oldLineNo += 1;
         newLineNo += 1;
+        oldCell = createNumberedCell(
+          filePath,
+          hunkHeader,
+          hunkIndex,
+          lineIndex,
+          line,
+          "context",
+          oldLineNumber,
+          newLineNumber,
+          "old",
+          oldLineNumber,
+        );
+        newCell = createNumberedCell(
+          filePath,
+          hunkHeader,
+          hunkIndex,
+          lineIndex,
+          line,
+          "context",
+          oldLineNumber,
+          newLineNumber,
+          "new",
+          newLineNumber,
+        );
       }
-
-      const oldCell = buildNumberedCell({
-        filePath: file.path,
-        hunkHeader,
-        hunkIndex,
-        lineIndex,
-        line,
-        oldLineNumber,
-        newLineNumber,
-        side: "old",
-      });
-      const newCell = buildNumberedCell({
-        filePath: file.path,
-        hunkHeader,
-        hunkIndex,
-        lineIndex,
-        line,
-        oldLineNumber,
-        newLineNumber,
-        side: "new",
-      });
 
       lines.push({
         key: `${hunkIndex}-${lineIndex}`,
-        filePath: file.path,
+        filePath,
         hunkHeader,
         hunkIndex,
         lineIndex,
         line,
         oldLineNumber,
         newLineNumber,
-        unifiedCell: line.type === "remove" ? oldCell : newCell,
+        unifiedCell: type === "remove" ? oldCell : newCell,
         oldCell,
         newCell,
       });
@@ -190,120 +301,220 @@ export function buildNumberedDiffHunks(file: ParsedDiffFile): NumberedDiffHunk[]
   return numberedHunks;
 }
 
-function buildNumberedCell(input: {
-  filePath: string;
-  hunkHeader: string;
-  hunkIndex: number;
-  lineIndex: number;
-  line: DiffLine;
-  oldLineNumber: number | null;
-  newLineNumber: number | null;
-  side: ReviewSide;
-}): NumberedDiffCell | null {
-  if (input.line.type === "header") {
-    return null;
-  }
-  if (input.line.type === "remove" && input.side !== "old") {
-    return null;
-  }
-  if (input.line.type === "add" && input.side !== "new") {
-    return null;
-  }
-
-  const lineNumber = input.side === "old" ? input.oldLineNumber : input.newLineNumber;
-  if (lineNumber === null) {
-    return null;
-  }
-
-  return {
-    key: buildReviewableDiffTargetKey({
-      filePath: input.filePath,
-      side: input.side,
-      lineNumber,
-    }),
-    filePath: input.filePath,
-    hunkHeader: input.hunkHeader,
-    hunkIndex: input.hunkIndex,
-    lineIndex: input.lineIndex,
-    oldLineNumber: input.oldLineNumber,
-    newLineNumber: input.newLineNumber,
-    side: input.side,
-    lineNumber,
-    lineType: input.line.type,
-    content: input.line.content,
-    line: input.line,
-  };
-}
-
 export function buildUnifiedDiffLines(file: ParsedDiffFile): UnifiedDiffDisplayLine[] {
-  return buildNumberedDiffHunks(file).flatMap((hunk) =>
-    hunk.lines.map((numberedLine) => ({
-      key: numberedLine.key,
-      hunkIndex: numberedLine.hunkIndex,
-      lineIndex: numberedLine.lineIndex,
-      line: numberedLine.line,
-      lineNumber: numberedLine.unifiedCell?.lineNumber ?? null,
-      reviewTarget: numberedLine.unifiedCell ? toReviewTarget(numberedLine.unifiedCell) : null,
-    })),
-  );
+  const result: UnifiedDiffDisplayLine[] = [];
+  const filePath = file.path;
+  const hunks = file.hunks;
+
+  for (let hunkIndex = 0; hunkIndex < hunks.length; hunkIndex += 1) {
+    const hunk = hunks[hunkIndex]!;
+    const hunkLines = hunk.lines;
+    const hunkHeader = getHunkHeader(hunk);
+    let oldLineNo = hunk.oldStart;
+    let newLineNo = hunk.newStart;
+
+    for (let lineIndex = 0; lineIndex < hunkLines.length; lineIndex += 1) {
+      const line = hunkLines[lineIndex]!;
+      const type = line.type;
+      let lineNumber: number | null = null;
+      let reviewTarget: ReviewableDiffTarget | null = null;
+
+      if (type === "remove") {
+        const oldLineNumber = oldLineNo;
+        oldLineNo += 1;
+        lineNumber = oldLineNumber;
+        reviewTarget = createReviewTarget(
+          filePath,
+          hunkHeader,
+          hunkIndex,
+          lineIndex,
+          oldLineNumber,
+          null,
+          "old",
+          oldLineNumber,
+          "remove",
+          line.content,
+        );
+      } else if (type === "add") {
+        const newLineNumber = newLineNo;
+        newLineNo += 1;
+        lineNumber = newLineNumber;
+        reviewTarget = createReviewTarget(
+          filePath,
+          hunkHeader,
+          hunkIndex,
+          lineIndex,
+          null,
+          newLineNumber,
+          "new",
+          newLineNumber,
+          "add",
+          line.content,
+        );
+      } else if (type === "context") {
+        const oldLineNumber = oldLineNo;
+        const newLineNumber = newLineNo;
+        oldLineNo += 1;
+        newLineNo += 1;
+        lineNumber = newLineNumber;
+        reviewTarget = createReviewTarget(
+          filePath,
+          hunkHeader,
+          hunkIndex,
+          lineIndex,
+          oldLineNumber,
+          newLineNumber,
+          "new",
+          newLineNumber,
+          "context",
+          line.content,
+        );
+      }
+
+      result.push({
+        key: `${hunkIndex}-${lineIndex}`,
+        hunkIndex,
+        lineIndex,
+        line,
+        lineNumber,
+        reviewTarget,
+      });
+    }
+  }
+
+  return result;
 }
 
 export function buildSplitDiffRows(file: ParsedDiffFile): SplitDiffRow[] {
   const rows: SplitDiffRow[] = [];
+  const filePath = file.path;
+  const hunks = file.hunks;
+  const pendingRemovals: SplitDiffDisplayLine[] = [];
+  const pendingAdditions: SplitDiffDisplayLine[] = [];
 
-  for (const hunk of buildNumberedDiffHunks(file)) {
-    const headerLine = hunk.lines.find((line) => line.line.type === "header");
+  const flushPendingRows = () => {
+    const removalCount = pendingRemovals.length;
+    const additionCount = pendingAdditions.length;
+    if (removalCount === 0 && additionCount === 0) {
+      return;
+    }
+    const pairCount = removalCount > additionCount ? removalCount : additionCount;
+    for (let index = 0; index < pairCount; index += 1) {
+      rows.push({
+        kind: "pair",
+        left: index < removalCount ? pendingRemovals[index]! : null,
+        right: index < additionCount ? pendingAdditions[index]! : null,
+      });
+    }
+    pendingRemovals.length = 0;
+    pendingAdditions.length = 0;
+  };
+
+  for (let hunkIndex = 0; hunkIndex < hunks.length; hunkIndex += 1) {
+    const hunk = hunks[hunkIndex]!;
+    const hunkLines = hunk.lines;
+    let hunkHeader = "@@";
+    let headerLineIndex = 0;
+    for (let i = 0; i < hunkLines.length; i += 1) {
+      const line = hunkLines[i]!;
+      if (line.type === "header") {
+        hunkHeader = line.content;
+        headerLineIndex = i;
+        break;
+      }
+    }
+
     rows.push({
       kind: "header",
-      content: hunk.hunkHeader,
-      hunkIndex: hunk.hunkIndex,
-      lineIndex: headerLine?.lineIndex ?? 0,
+      content: hunkHeader,
+      hunkIndex,
+      lineIndex: headerLineIndex,
     });
 
-    let pendingRemovals: NumberedDiffCell[] = [];
-    let pendingAdditions: NumberedDiffCell[] = [];
+    let oldLineNo = hunk.oldStart;
+    let newLineNo = hunk.newStart;
 
-    const flushPendingRows = () => {
-      const pairCount = Math.max(pendingRemovals.length, pendingAdditions.length);
-      for (let index = 0; index < pairCount; index += 1) {
-        const removal = pendingRemovals[index] ?? null;
-        const addition = pendingAdditions[index] ?? null;
-        rows.push({
-          kind: "pair",
-          left: toSplitDisplayLine(removal),
-          right: toSplitDisplayLine(addition),
-        });
-      }
-      pendingRemovals = [];
-      pendingAdditions = [];
-    };
+    for (let lineIndex = 0; lineIndex < hunkLines.length; lineIndex += 1) {
+      const line = hunkLines[lineIndex]!;
+      const type = line.type;
 
-    for (const numberedLine of hunk.lines) {
-      if (numberedLine.line.type === "header") {
+      if (type === "header") {
         continue;
       }
 
-      if (numberedLine.line.type === "remove") {
-        if (numberedLine.oldCell) {
-          pendingRemovals.push(numberedLine.oldCell);
-        }
+      if (type === "remove") {
+        const oldLineNumber = oldLineNo;
+        oldLineNo += 1;
+        pendingRemovals.push(
+          createSplitDisplayLine(
+            line,
+            "remove",
+            filePath,
+            hunkHeader,
+            hunkIndex,
+            lineIndex,
+            oldLineNumber,
+            null,
+            "old",
+            oldLineNumber,
+          ),
+        );
         continue;
       }
 
-      if (numberedLine.line.type === "add") {
-        if (numberedLine.newCell) {
-          pendingAdditions.push(numberedLine.newCell);
-        }
+      if (type === "add") {
+        const newLineNumber = newLineNo;
+        newLineNo += 1;
+        pendingAdditions.push(
+          createSplitDisplayLine(
+            line,
+            "add",
+            filePath,
+            hunkHeader,
+            hunkIndex,
+            lineIndex,
+            null,
+            newLineNumber,
+            "new",
+            newLineNumber,
+          ),
+        );
         continue;
       }
 
       flushPendingRows();
 
-      if (numberedLine.line.type === "context") {
+      if (type === "context") {
+        const oldLineNumber = oldLineNo;
+        const newLineNumber = newLineNo;
+        oldLineNo += 1;
+        newLineNo += 1;
         rows.push({
           kind: "pair",
-          left: toSplitDisplayLine(numberedLine.oldCell),
-          right: toSplitDisplayLine(numberedLine.newCell),
+          left: createSplitDisplayLine(
+            line,
+            "context",
+            filePath,
+            hunkHeader,
+            hunkIndex,
+            lineIndex,
+            oldLineNumber,
+            newLineNumber,
+            "old",
+            oldLineNumber,
+          ),
+          right: createSplitDisplayLine(
+            line,
+            "context",
+            filePath,
+            hunkHeader,
+            hunkIndex,
+            lineIndex,
+            oldLineNumber,
+            newLineNumber,
+            "new",
+            newLineNumber,
+          ),
         });
       }
     }
