@@ -1287,4 +1287,35 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
     expect(launcher.helperPid).toBe(helperPidBefore);
     expect(warnings).toEqual([]);
   });
+
+  test("retains SIGKILL in helper death error and fails pending commands once", async () => {
+    const launcher = createProcessLauncher({ mode: "proxy" });
+    launchers.push(launcher);
+    await launcher.start();
+    const helperPid = launcher.helperPid!;
+
+    const child = launcher.spawn("sleep", ["60"], { stdio: ["ignore", "pipe", "pipe"] });
+    const events: string[] = [];
+    const errors: string[] = [];
+    const settled = new Promise<void>((resolve) => {
+      child.on("error", (err: Error) => {
+        events.push("error");
+        errors.push(err.message);
+      });
+      child.on("close", () => {
+        events.push("close");
+        resolve();
+      });
+    });
+    await waitUntil(() => child.pid !== undefined, 3_000, "child to receive spawned IPC");
+
+    process.kill(helperPid, "SIGKILL");
+    await settled;
+
+    expect(events).toEqual(["error", "close"]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(
+      /Process launcher helper (IPC disconnected|exited) unexpectedly \(code=null, signal=SIGKILL\)/,
+    );
+  });
 });

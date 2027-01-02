@@ -1,4 +1,4 @@
-import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
+import { spawn as nodeSpawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
@@ -22,6 +22,7 @@ const WORKER_FILE_NAME = "process-launcher-worker.cjs";
 const MAX_SUN_PATH_BYTES = 103;
 const HEADER_READ_TIMEOUT_MS = 5_000;
 const CLOSE_GRACE_TIMEOUT_MS = 2_000;
+const DISCONNECT_EXIT_GRACE_MS = 100;
 const MAX_STALL_EXTENSIONS = 1;
 
 const STRIPPED_HELPER_ENV_KEYS = new Set([
@@ -47,9 +48,38 @@ export interface HelperCommandSpec {
   readonly args: readonly string[];
 }
 
+export interface HelperProcess {
+  readonly connected: boolean;
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+  readonly channel?: {
+    ref?(): void;
+    unref?(): void;
+  } | null;
+  on(event: "message", listener: (raw: unknown) => void): this;
+  on(event: "error", listener: (error: Error) => void): this;
+  once(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
+  once(event: "disconnect", listener: () => void): this;
+  send(message: DaemonToHelperMessage): boolean;
+  kill(signal?: NodeJS.Signals | number): boolean;
+  disconnect(): void;
+  ref(): void;
+  unref(): void;
+}
+
+export type SpawnHelperProcess = (
+  command: string,
+  args: readonly string[],
+  options: {
+    readonly env: NodeJS.ProcessEnv;
+    readonly stdio: ["ignore", "ignore", "ignore", "ipc"];
+  },
+) => HelperProcess;
+
 export interface ProxySessionOptions {
   readonly socketBaseDir?: string;
   readonly helperCommand?: HelperCommandSpec;
+  readonly spawnHelper?: SpawnHelperProcess;
   readonly responseTimeoutMs: number;
   readonly logger?: ProxySessionLogger;
   readonly onRetireRequested: (session: ProxySession, reason: string) => void;
@@ -143,7 +173,7 @@ export class ProxySession {
   private readonly entries = new Map<number, SessionEntry>();
   private readonly queuedDispatches: SessionEntry[] = [];
   private readonly abandonedIds = new Map<number, AbandonedSpawn>();
-  private helper: ChildProcess | null = null;
+  private helper: HelperProcess | null = null;
   private helperPidValue: number | null = null;
   private nextRequestId = 1;
   private ipcMessagesReceived = 0;
@@ -151,7 +181,11 @@ export class ProxySession {
   private readyTimer: NodeJS.Timeout | null = null;
   private readyImmediate: NodeJS.Immediate | null = null;
   private retiredCleanupTimer: NodeJS.Timeout | null = null;
+  private disconnectGraceTimer: NodeJS.Timeout | null = null;
+  private disconnectGraceImmediate: NodeJS.Immediate | null = null;
+  private pendingDisconnect: { ipcError: Error | null } | null = null;
   private unexpectedDeathHandled = false;
+  private rejectReady: ((error: Error) => void) | null = null;
   private closePromise: Promise<void> | null = null;
   readonly ready: Promise<void>;
 
@@ -165,11 +199,13 @@ export class ProxySession {
   }
 
   get helperPid(): number | null {
-    return this.status === "ready" ? this.helperPidValue : null;
+    return this.status === "ready" && this.pendingDisconnect === null ? this.helperPidValue : null;
   }
 
   get isAcceptingSpawns(): boolean {
-    return this.status === "starting" || this.status === "ready";
+    return (
+      (this.status === "starting" || this.status === "ready") && this.pendingDisconnect === null
+    );
   }
 
   get isRetired(): boolean {
@@ -208,14 +244,14 @@ export class ProxySession {
       this.maybeCloseRetired();
     };
 
-    if (this.status === "starting") {
+    if (this.status === "starting" && this.pendingDisconnect === null) {
       this.entries.set(id, entry);
       this.queuedDispatches.push(entry);
       this.updateHelperRef();
       return settleEntry;
     }
 
-    if (this.status === "ready") {
+    if (this.status === "ready" && this.pendingDisconnect === null) {
       this.entries.set(id, entry);
       this.updateHelperRef();
       this.sendSpawnEntry(entry);
@@ -311,9 +347,10 @@ export class ProxySession {
 
   private spawnHelperAndWaitReady(socketPath: string, command: HelperCommandSpec): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      let helper: ChildProcess;
+      const spawnHelper = this.options.spawnHelper ?? nodeSpawn;
+      let helper: HelperProcess;
       try {
-        helper = nodeSpawn(command.executable, command.args, {
+        helper = spawnHelper(command.executable, command.args, {
           env: buildHelperEnv(),
           stdio: ["ignore", "ignore", "ignore", "ipc"],
         });
@@ -324,21 +361,27 @@ export class ProxySession {
 
       this.helper = helper;
       let settledReady = false;
+      let settledDeath = false;
 
       const rejectReady = (error: Error): void => {
         if (settledReady) {
           return;
         }
         settledReady = true;
+        settledDeath = true;
+        this.rejectReady = null;
         this.clearReadyTimer();
+        this.clearDisconnectGraceTimer();
         reject(error);
       };
+      this.rejectReady = rejectReady;
 
       const resolveReady = (pid: number): void => {
-        if (settledReady) {
+        if (settledReady || this.pendingDisconnect !== null) {
           return;
         }
         settledReady = true;
+        this.rejectReady = null;
         this.clearReadyTimer();
         this.helperPidValue = pid;
         if (this.status === "starting") {
@@ -379,17 +422,25 @@ export class ProxySession {
         this.handleHelperMessage(raw);
       });
 
-      helper.on("error", (error: Error) => {
-        if (!settledReady) {
-          rejectReady(error);
+      const handleHelperDeath = (
+        reason: "disconnect" | "exit",
+        code: number | null,
+        signal: NodeJS.Signals | null,
+      ): void => {
+        if (settledDeath) {
           return;
         }
-        this.handleUnexpectedDeath(error, false);
-      });
-
-      helper.once("exit", (code, signal) => {
+        settledDeath = true;
+        this.clearDisconnectGraceTimer();
+        const message =
+          reason === "disconnect"
+            ? "Process launcher helper IPC disconnected unexpectedly"
+            : "Process launcher helper exited unexpectedly";
+        const ipcError = this.pendingDisconnect?.ipcError ?? null;
+        const ipcContext =
+          ipcError && code === null && signal === null ? `; IPC error: ${ipcError.message}` : "";
         const deathError = createErrnoError(
-          `Process launcher helper exited unexpectedly (code=${String(code)}, signal=${String(signal)})`,
+          `${message} (code=${String(code)}, signal=${String(signal)})${ipcContext}`,
           "EPIPE",
           -os.constants.errno.EPIPE,
         );
@@ -398,22 +449,61 @@ export class ProxySession {
           return;
         }
         this.handleUnexpectedDeath(deathError, false);
+      };
+
+      helper.on("error", (error: Error) => {
+        if (settledDeath) {
+          return;
+        }
+        if (this.pendingDisconnect !== null) {
+          // Preserve IPC error details as fallback context while waiting for `exit`
+          // to supply code/signal; settle only once when `exit` or the timer fires.
+          this.pendingDisconnect.ipcError = error;
+          return;
+        }
+        settledDeath = true;
+        if (!settledReady) {
+          rejectReady(error);
+          return;
+        }
+        this.handleUnexpectedDeath(error, false);
+      });
+
+      helper.once("exit", (code, signal) => {
+        handleHelperDeath(this.pendingDisconnect !== null ? "disconnect" : "exit", code, signal);
       });
 
       helper.once("disconnect", () => {
-        if (this.status === "closing" || this.status === "closed") {
+        if (
+          settledDeath ||
+          this.unexpectedDeathHandled ||
+          this.status === "closing" ||
+          this.status === "closed"
+        ) {
           return;
         }
-        const disconnectError = createErrnoError(
-          "Process launcher helper IPC disconnected unexpectedly",
-          "EPIPE",
-          -os.constants.errno.EPIPE,
-        );
-        if (!settledReady) {
-          rejectReady(disconnectError);
-          return;
+        this.pendingDisconnect = { ipcError: null };
+        // Clear timers that can no longer succeed once IPC is gone so they cannot
+        // race with the grace window and replace the terminating code/signal.
+        this.clearReadyTimer();
+        this.clearRetiredCleanupTimer();
+        for (const entry of this.entries.values()) {
+          this.clearEntryTimers(entry);
         }
-        this.handleUnexpectedDeath(disconnectError, false);
+        // On Linux a SIGKILLed helper can emit "disconnect" before "exit" reports
+        // the terminating signal. Wait briefly (and past one I/O poll) for "exit"
+        // so pending commands retain code/signal even across an event-loop stall,
+        // with a bounded fallback when "exit" never arrives.
+        this.clearDisconnectGraceTimer();
+        this.disconnectGraceTimer = setTimeout(() => {
+          this.disconnectGraceTimer = null;
+          this.disconnectGraceImmediate = setImmediate(() => {
+            this.disconnectGraceImmediate = null;
+            handleHelperDeath("disconnect", helper.exitCode, helper.signalCode);
+          });
+          this.disconnectGraceImmediate.unref();
+        }, DISCONNECT_EXIT_GRACE_MS);
+        this.disconnectGraceTimer.unref();
       });
 
       const initMessage: DaemonToHelperMessage = {
@@ -798,6 +888,7 @@ export class ProxySession {
     this.helperPidValue = null;
     this.clearReadyTimer();
     this.clearRetiredCleanupTimer();
+    this.clearDisconnectGraceTimer();
 
     if (this.helper && this.helper.exitCode === null && this.helper.signalCode === null) {
       try {
@@ -822,6 +913,8 @@ export class ProxySession {
         ? (error as NodeJS.ErrnoException)
         : createErrnoError(String(error), "EPIPE", -os.constants.errno.EPIPE);
 
+    this.rejectReady?.(crashError);
+
     for (const entry of entriesToFail) {
       this.clearEntryTimers(entry);
       entry.handle.handleHelperLost(crashError);
@@ -835,12 +928,14 @@ export class ProxySession {
     this.status = "closing";
     this.clearReadyTimer();
     this.clearRetiredCleanupTimer();
+    this.clearDisconnectGraceTimer();
 
     const closeError = createErrnoError(
       "Process launcher was closed before command completed",
       "EPIPE",
       -os.constants.errno.EPIPE,
     );
+    this.rejectReady?.(closeError);
 
     const queued = this.queuedDispatches.splice(0, this.queuedDispatches.length);
     for (const entry of queued) {
@@ -923,7 +1018,11 @@ export class ProxySession {
   }
 
   private scheduleRetiredCleanupIfNeeded(): void {
-    if (this.status !== "retired" || this.retiredCleanupTimer !== null) {
+    if (
+      this.status !== "retired" ||
+      this.retiredCleanupTimer !== null ||
+      this.pendingDisconnect !== null
+    ) {
       return;
     }
     if (this.entries.size > 0 || this.abandonedIds.size === 0) {
@@ -993,6 +1092,17 @@ export class ProxySession {
     if (this.retiredCleanupTimer !== null) {
       clearTimeout(this.retiredCleanupTimer);
       this.retiredCleanupTimer = null;
+    }
+  }
+
+  private clearDisconnectGraceTimer(): void {
+    if (this.disconnectGraceTimer !== null) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
+    }
+    if (this.disconnectGraceImmediate !== null) {
+      clearImmediate(this.disconnectGraceImmediate);
+      this.disconnectGraceImmediate = null;
     }
   }
 
