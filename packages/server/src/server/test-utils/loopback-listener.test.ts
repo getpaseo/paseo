@@ -9,9 +9,9 @@ describe("listenOnIpv6LoopbackOnly", () => {
     await Promise.all(listeners.splice(0).map((listener) => listener.close()));
   });
 
-  it("binds ::1 below the ephemeral range so resolveLocalServiceHost picks ::1 under concurrency", async () => {
+  async function openTrackedListeners(count: number): Promise<LoopbackListener[]> {
     const results = await Promise.allSettled(
-      Array.from({ length: 10 }, () => listenOnIpv6LoopbackOnly()),
+      Array.from({ length: count }, () => listenOnIpv6LoopbackOnly()),
     );
     const opened: LoopbackListener[] = [];
     let firstError: unknown;
@@ -26,6 +26,11 @@ describe("listenOnIpv6LoopbackOnly", () => {
     if (firstError !== undefined) {
       throw firstError;
     }
+    return opened;
+  }
+
+  it("binds ::1 below the ephemeral range so resolveLocalServiceHost picks ::1 under concurrency", async () => {
+    const opened = await openTrackedListeners(10);
 
     for (const listener of opened) {
       expect(listener.port).toBeGreaterThanOrEqual(20_000);
