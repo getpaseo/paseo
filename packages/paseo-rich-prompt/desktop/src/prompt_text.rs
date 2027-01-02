@@ -93,7 +93,7 @@ fn default_font_family() -> String {
     }
 }
 
-fn effective_default_font_family() -> String {
+pub(crate) fn effective_default_font_family() -> String {
     react_native_gpui::default_font_family().unwrap_or_else(default_font_family)
 }
 
@@ -191,9 +191,12 @@ impl SharedPromptLayoutCache {
                         return false;
                     }
                     let offered = entry.key.wrap_width().unwrap_or(f32::INFINITY);
-                    let pill_width_unchanged =
-                        tokens.is_empty() || req >= crate::core::MAX_PILL_WIDTH;
-                    pill_width_unchanged && entry.doc.width <= req && req <= offered
+                    // Only reuse shrunk widths when a post-pill run cannot later be narrowed by
+                    // exact shaping before a second pill, and never when a pill could clamp below
+                    // `MAX_PILL_WIDTH`.
+                    let shrunk_reuse_exact =
+                        tokens.is_empty() || (tokens.len() == 1 && req >= crate::core::MAX_PILL_WIDTH);
+                    shrunk_reuse_exact && entry.doc.width <= req && req <= offered
                 })
             })?;
         let entry = self.entries.remove(pos)?;

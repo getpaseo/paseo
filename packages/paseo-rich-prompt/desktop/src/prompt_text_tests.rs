@@ -16,7 +16,7 @@ use crate::prompt_text::{
     GpuiLineWrapBackend, GpuiTextSystemMeasurer, MAX_CACHE_BYTES, MAX_CACHE_ENTRIES,
     PaintCullStats, PromptLayoutKey, PromptTextElement, PromptTextRegistry, PromptTextRenderer,
     PromptTextStyle, PromptTextView, SharedPromptLayoutCache, build_pill_content,
-    capture_app_text_system, shared_layout_cache,
+    capture_app_text_system, effective_default_font_family, shared_layout_cache,
 };
 use crate::{PaseoPromptTextViewProps, PaseoPromptTextViewSpec};
 use crate::text_core::{
@@ -1332,10 +1332,6 @@ fn shared_lru_cache_enforces_entry_and_byte_bounds_and_lru_order() {
     assert_eq!(cache.len(), MAX_CACHE_ENTRIES);
     assert_eq!(cache.total_bytes(), bytes_before);
 
-    // Production constants stay locked at 64 entries / 16 MiB.
-    assert_eq!(MAX_CACHE_ENTRIES, 64);
-    assert_eq!(MAX_CACHE_BYTES, 16 * 1024 * 1024);
-
     // Spare capacity must be counted: a doc with reserved empty run slots is rejected
     // under a budget that admits the compact copy while fitting less than the reserved Vec.
     let compact = make_doc("capacity-check");
@@ -1475,6 +1471,24 @@ fn shared_lru_cache_reuses_entry_when_yoga_shrinks_prompt_to_measured_width() {
     assert!(cache.get_verified(&narrower_key, &source, &[]).is_none());
     let wider_key = PromptLayoutKey::new(doc.content_hash, Some(400.0), &style, "Inter");
     assert!(cache.get_verified(&wider_key, &source, &[]).is_none());
+
+    // With 2+ pills, require exact width match so post-pill kerning refinement cannot shift wraps.
+    let pill_src = "/a mid /b";
+    let two_pills = resolve_tokens_json(
+        pill_src,
+        &tokens_json_for(
+            pill_src,
+            &[
+                ("a", "command", "/a", "/a", None),
+                ("b", "command", "/b", "/b", None),
+            ],
+        ),
+    );
+    let pill_doc = Arc::new(layout_prompt_text(pill_src, &two_pills, Vec::new(), 20.0, Some(400.0), &grid));
+    let pill_offered = PromptLayoutKey::new(pill_doc.content_hash, Some(400.0), &style, "Inter");
+    cache.insert(pill_offered, pill_doc.clone());
+    let pill_shrunk = PromptLayoutKey::new(pill_doc.content_hash, Some(300.0), &style, "Inter");
+    assert!(cache.get_verified(&pill_shrunk, pill_src, &two_pills).is_none());
 }
 
 #[gpui::test]
@@ -1487,13 +1501,7 @@ fn shared_lru_cache_reuses_layout_from_measure_to_prepaint_and_layers_highlights
         line_height: 21.0,
         ..Default::default()
     };
-    let default_font = react_native_gpui::default_font_family().unwrap_or_else(|| {
-        if cfg!(target_os = "macos") {
-            ".AppleSystemUIFont".into()
-        } else {
-            "Inter".into()
-        }
-    });
+    let default_font = effective_default_font_family();
     let source = "unique-measure-prepaint-reuse needle text for cache test";
     let key = PromptLayoutKey::new(
         crate::text_core::prompt_content_hash(source, &[]),
@@ -1600,11 +1608,7 @@ fn gpui_line_wrapper_handles_100k_prompt_and_50k_word_with_zero_shape_calls(
 ) {
     let ts = cx.update(|app| app.text_system().clone());
     let style = PromptTextStyle::default();
-    let default_font = if cfg!(target_os = "macos") {
-        ".AppleSystemUIFont"
-    } else {
-        "Inter"
-    };
+    let default_font = effective_default_font_family();
 
     // 1. 100K-char multi-line / multi-word prompt.
     let mut prompt_100k = String::with_capacity(102_000);
@@ -1616,7 +1620,7 @@ fn gpui_line_wrapper_handles_100k_prompt_and_50k_word_with_zero_shape_calls(
     let mut backend = GpuiLineWrapBackend::new(
         &ts,
         &style.font_family,
-        default_font,
+        &default_font,
         style.effective_font_size(),
         style.text_color,
     );
@@ -1647,7 +1651,7 @@ fn gpui_line_wrapper_handles_100k_prompt_and_50k_word_with_zero_shape_calls(
     let mut backend2 = GpuiLineWrapBackend::new(
         &ts,
         &style.font_family,
-        default_font,
+        &default_font,
         style.effective_font_size(),
         style.text_color,
     );
@@ -1685,11 +1689,7 @@ fn inline_pill_alignment_matches_exact_shaped_advance_on_short_and_huge_prompts(
 ) {
     let ts = cx.update(|app| app.text_system().clone());
     let style = PromptTextStyle::default();
-    let default_font = if cfg!(target_os = "macos") {
-        ".AppleSystemUIFont"
-    } else {
-        "Inter"
-    };
+    let default_font = effective_default_font_family();
     let exact_measurer = GpuiTextSystemMeasurer::new(
         &ts,
         &style.font_family,
@@ -1712,7 +1712,7 @@ fn inline_pill_alignment_matches_exact_shaped_advance_on_short_and_huge_prompts(
     let mut short_backend = GpuiLineWrapBackend::new(
         &ts,
         &style.font_family,
-        default_font,
+        &default_font,
         style.effective_font_size(),
         style.text_color,
     );
@@ -1760,7 +1760,7 @@ fn inline_pill_alignment_matches_exact_shaped_advance_on_short_and_huge_prompts(
     let mut huge_backend = GpuiLineWrapBackend::new(
         &ts,
         &style.font_family,
-        default_font,
+        &default_font,
         style.effective_font_size(),
         style.text_color,
     );

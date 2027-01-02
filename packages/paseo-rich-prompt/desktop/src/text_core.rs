@@ -90,14 +90,13 @@ pub fn visible_line_range(
     mask_top: f32,
     mask_bottom: f32,
 ) -> Range<usize> {
-    if line_count == 0
-        || !line_height.is_finite()
-        || line_height <= 0.0
-        || !origin_y.is_finite()
-        || !mask_top.is_finite()
-        || !mask_bottom.is_finite()
-        || mask_bottom <= mask_top
-    {
+    let has_lines = line_count > 0;
+    let has_valid_line_height = line_height.is_finite() && line_height > 0.0;
+    let has_valid_mask = origin_y.is_finite()
+        && mask_top.is_finite()
+        && mask_bottom.is_finite()
+        && mask_bottom > mask_top;
+    if !has_lines || !has_valid_line_height || !has_valid_mask {
         return 0..0;
     }
     let rel_top = mask_top - origin_y;
