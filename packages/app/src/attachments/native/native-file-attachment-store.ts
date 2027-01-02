@@ -6,6 +6,8 @@ export function createNativeFileAttachmentStore() {
   return createLocalFileAttachmentStore({
     storageType: "native-file",
     baseDirectoryName: "paseo-native-attachments",
+    baseDirectory: "document",
+    legacyBaseDirectories: ["cache"],
     fileSystem: createExpoAttachmentFileSystem(),
     resolvePreviewUrl: async (attachment) => pathToFileUri(attachment.storageKey),
   });

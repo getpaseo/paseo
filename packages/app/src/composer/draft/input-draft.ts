@@ -25,7 +25,7 @@ import {
   type ProviderSelectionState,
 } from "@/provider-selection/provider-selection";
 import { findThinkingOptionReplacement } from "@/provider-selection/resolve-agent-form";
-import { useDraftStore, type DraftInput } from "@/stores/draft-store";
+import { useDraftStore, type DraftInput, type DraftSendHold } from "@/stores/draft-store";
 import { useShallow } from "zustand/shallow";
 import type { ComposerTextSource } from "@/composer/text-source";
 import { isWeb } from "@/constants/platform";
@@ -73,6 +73,7 @@ export interface AgentInputDraft {
   setAttachments: (updater: AttachmentUpdater) => void;
   getRevision: () => number;
   clear: (lifecycle: "sent" | "abandoned") => void;
+  holdForSend: (clear: () => void) => DraftSendHold;
   isHydrated: boolean;
   attachmentFocusRequestId: number;
   composerState: DraftComposerState | null;
@@ -212,6 +213,12 @@ function useDraftInputCore(draftKey: string): BaseAgentInputDraft {
     [draftKey],
   );
 
+  const holdForSend = useCallback(
+    (clearComposer: () => void) =>
+      useDraftStore.getState().holdDraftForSend({ draftKey, clear: clearComposer }),
+    [draftKey],
+  );
+
   useEffect(() => {
     const flush = () => useDraftStore.getState().flushDraftText(draftKey);
     const flushWhenHidden = () => {
@@ -262,6 +269,7 @@ function useDraftInputCore(draftKey: string): BaseAgentInputDraft {
     setAttachments,
     getRevision,
     clear,
+    holdForSend,
     isHydrated,
     attachmentFocusRequestId,
   };
