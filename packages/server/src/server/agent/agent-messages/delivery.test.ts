@@ -4,7 +4,7 @@ import {
   AgentTurnBusyError,
   AgentTurnChangedError,
 } from "../agent-prompt.js";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -288,7 +288,7 @@ test("canceling a completion wait leaves queued delivery intact", async () => {
 test("batches retain each sender's attachment context and image order", async () => {
   let prompt: AgentPromptInput = "";
   const clock = createClock();
-  const paseoHome = await mkdtemp(join(tmpdir(), "paseo-delivery-images-"));
+  const paseoHome = await realpath(await mkdtemp(join(tmpdir(), "paseo-delivery-images-")));
   onTestFinished(() => rm(paseoHome, { recursive: true, force: true }));
   const delivery = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),

@@ -1,6 +1,6 @@
 import { test, expect, beforeAll, afterAll } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
 import { execSync } from "node:child_process";
@@ -500,6 +500,7 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
           JSON.parse(line) as { input: { type: string; content: Array<Record<string, unknown>> } },
       );
     expect(loggedLines).toHaveLength(3);
+    const resolvedUploadPath = await realpath(upload.file!.path);
     for (const logged of loggedLines) {
       expect(logged.input.type).toBe("message");
       const imageBlocks = logged.input.content.filter((block) => block.type === "image");
@@ -514,7 +515,7 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
       expect(JSON.stringify(logged)).not.toContain("uploadedImage");
       expect(logged.input.content).toContainEqual({
         type: "text",
-        text: `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${upload.file!.path}\n</paseo-image-paths>`,
+        text: `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${resolvedUploadPath}\n</paseo-image-paths>`,
       });
     }
 
