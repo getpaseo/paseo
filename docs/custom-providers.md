@@ -67,21 +67,22 @@ A provider that extends `codex` with `OPENAI_BASE_URL` in `env` routes to that e
 
 ## Provider override reference
 
-| Field              | Notes                                                                 |
-| ------------------ | --------------------------------------------------------------------- |
-| `extends`          | A registered provider ID, or `"acp"`. Required for a custom provider. |
-| `label`            | Required for a custom provider.                                       |
-| `description`      | Agents read it when they list providers.                              |
-| `command`          | String array. Required for ACP.                                       |
-| `env`              | String map.                                                           |
-| `options`          | See [Provider options](#provider-options).                            |
-| `models`           | Replaces the discovered model list.                                   |
-| `additionalModels` | Adds models, or updates the fields you set on one with the same `id`. |
-| `disallowedTools`  | Tool names, such as `WebSearch` for a third-party Claude endpoint.    |
-| `paseoTools`       | See [Limit Paseo tools](../public-docs/mcp.md).                       |
-| `enabled`          | `false` hides the provider.                                           |
-| `order`            | Lowest first in provider lists. Entries without it follow.            |
-| `instanceSettings` | Values for the settings the provider declares. No secrets.            |
+| Field              | Notes                                                                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `extends`          | A registered provider ID, or `"acp"`. Required for a custom provider.                                                           |
+| `label`            | Required for a custom provider.                                                                                                 |
+| `description`      | Agents read it when they list providers.                                                                                        |
+| `icon`             | Path to a self-contained SVG up to 64 KiB, absolute or relative to `PASEO_HOME`. Invalid files leave the current icon in place. |
+| `command`          | String array. Required for ACP.                                                                                                 |
+| `env`              | String map.                                                                                                                     |
+| `options`          | See [Provider options](#provider-options).                                                                                      |
+| `models`           | Replaces the discovered model list.                                                                                             |
+| `additionalModels` | Adds models, or updates the fields you set on one with the same `id`.                                                           |
+| `disallowedTools`  | Tool names, such as `WebSearch` for a third-party Claude endpoint.                                                              |
+| `paseoTools`       | See [Limit Paseo tools](../public-docs/mcp.md).                                                                                 |
+| `enabled`          | `false` hides the provider.                                                                                                     |
+| `order`            | Lowest first in provider lists. Entries without it follow.                                                                      |
+| `instanceSettings` | Values for the settings the provider declares. No secrets.                                                                      |
 
 A model has `id`, `label`, and optional `description`, `isDefault` and `thinkingOptions`. A thinking option has `id`, `label`, and optional `description` and `isDefault`.
 
