@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import type { JsonValue, ToolCallImage } from "@getpaseo/protocol/agent-types";
+import type { ToolCallImage } from "@getpaseo/protocol/agent-types";
 import {
   getRasterImageMimeTypeFromPath,
   normalizeRasterImageMimeType,
+  parseBase64DataUri,
 } from "@getpaseo/protocol/raster-image";
 import type { PluginAttachments } from "../attachments.js";
 
@@ -13,21 +14,6 @@ export interface ExtractedAcpImage {
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function stripBase64DataUriPrefix(raw: string): { base64: string; mimeType?: string } {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("data:")) {
-    return { base64: trimmed };
-  }
-  const separator = trimmed.indexOf(";base64,");
-  if (separator < 0 || separator >= 256) {
-    return { base64: trimmed };
-  }
-  return {
-    mimeType: trimmed.slice(5, separator),
-    base64: trimmed.slice(separator + 8),
-  };
 }
 
 function decodeBase64Bytes(base64: string): Uint8Array | null {
@@ -50,13 +36,13 @@ function extractImageContentBlock(block: Record<string, unknown>): ExtractedAcpI
   if (!rawData) {
     return null;
   }
-  const parsed = stripBase64DataUriPrefix(rawData);
+  const parsed = parseBase64DataUri(rawData);
   const suppliedMime = nonEmptyString(block.mimeType) ?? parsed.mimeType;
   const mimeType = normalizeRasterImageMimeType(suppliedMime);
-  if (!mimeType || !parsed.base64) {
+  if (!mimeType || !parsed.data) {
     return null;
   }
-  return { base64: parsed.base64, mimeType };
+  return { base64: parsed.data, mimeType };
 }
 
 function resolveBlobResourceMimeType(
@@ -78,19 +64,33 @@ function extractBlobResourceBlock(block: Record<string, unknown>): ExtractedAcpI
   if (!rawBlob) {
     return null;
   }
-  const parsed = stripBase64DataUriPrefix(rawBlob);
+  const parsed = parseBase64DataUri(rawBlob);
   const mimeType = resolveBlobResourceMimeType(block.resource, parsed.mimeType);
-  if (!mimeType || !parsed.base64) {
+  if (!mimeType || !parsed.data) {
     return null;
   }
-  return { base64: parsed.base64, mimeType };
+  return { base64: parsed.data, mimeType };
+}
+
+/** Returns true for ACP image blocks and raster blob resources that should be omitted from text output. */
+export function isAcpToolImageContentBlock(block: unknown): boolean {
+  if (!isObjectRecord(block)) {
+    return false;
+  }
+  if (block.type === "image") {
+    return true;
+  }
+  if (block.type === "resource") {
+    return extractBlobResourceBlock(block) !== null;
+  }
+  return false;
 }
 
 /**
  * Extracts inline raster images from ACP `tool_call` / `tool_call_update` `content` blocks,
  * supporting both `ContentBlock::Image` and raster `ContentBlock::Resource(BlobResourceContents)`.
  */
-export function extractAcpToolCallImages(content: JsonValue | undefined): ExtractedAcpImage[] {
+export function extractAcpToolCallImages(content: unknown): ExtractedAcpImage[] {
   if (!Array.isArray(content)) {
     return [];
   }

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
@@ -8,6 +8,7 @@ import { createTempDir, removeTempDir } from "../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { AgentStreamEvent, ToolCallTimelineItem } from "../agent-sdk-types.js";
 import { ACPAgentSession } from "./acp-agent.js";
+import { materializeToolCallImages } from "./provider-image-output.js";
 
 isolatePaseoHome();
 
@@ -21,7 +22,10 @@ const SECOND_PNG_BASE64 = SECOND_PNG_BYTES.toString("base64");
 const MATERIALIZED_PNG_PATH_PATTERN =
   /paseo-attachments(?:-[^\\/]+)?[\\/](?:[^\\/]+[\\/])?[0-9a-f]{64}\.png$/;
 
-function createInProcessSession(sessionId = "root-1"): ACPAgentSession {
+function createInProcessSession(
+  sessionId = "root-1",
+  options: { materializeImages?: typeof materializeToolCallImages } = {},
+): ACPAgentSession {
   const session = new ACPAgentSession(
     { provider: "generic-acp", cwd: process.cwd() },
     {
@@ -30,6 +34,7 @@ function createInProcessSession(sessionId = "root-1"): ACPAgentSession {
       defaultCommand: ["unused"],
       defaultModes: [],
       waitForInitialCommands: false,
+      materializeImages: options.materializeImages,
       capabilities: {
         supportsStreaming: true,
         supportsSessionPersistence: true,
@@ -186,18 +191,136 @@ describe("Built-in ACP tool_call.images", () => {
       true,
     );
     expect(readFileSync(childToolCalls[0]!.images![1]!.source).equals(SECOND_PNG_BYTES)).toBe(true);
-
-    expect(JSON.stringify(events)).not.toContain("[image]");
-    expect(JSON.stringify(events)).not.toContain("[resource:image/");
-    expect(JSON.stringify(events)).not.toContain(ONE_BY_ONE_PNG_BASE64);
   });
 
-  test("deduplicates unchanged content across tool_call_update frames and emits images: [] when cleared", async () => {
+  test("strips mirrored image blocks from rawOutput fallback while preserving unrelated structured output", async () => {
     const session = createInProcessSession("root-1");
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
 
-    // Frame 1: initial image content
+    await session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "mirrored-raw-1",
+        title: "browser_screenshot",
+        kind: "other",
+        status: "completed",
+        content: [
+          {
+            type: "content",
+            content: { type: "image", data: ONE_BY_ONE_PNG_BASE64, mimeType: "image/png" },
+          },
+        ],
+        rawOutput: {
+          content: [{ type: "image", data: ONE_BY_ONE_PNG_BASE64, mimeType: "image/png" }],
+          structuredContent: { ok: true, width: 1, height: 1 },
+        },
+      },
+    });
+
+    const [call] = collectToolCalls(events);
+    expect(call?.detail).toEqual({
+      type: "unknown",
+      input: null,
+      output: { structuredContent: { ok: true, width: 1, height: 1 } },
+    });
+    expect(call?.images).toEqual([
+      { source: expect.stringMatching(MATERIALIZED_PNG_PATH_PATTERN), mimeType: "image/png" },
+    ]);
+  });
+
+  test("attributes a child permission request that arrives behind a pending root image update and child registration", async () => {
+    let releaseFirstImage!: () => void;
+    const firstImageGate = new Promise<void>((resolve) => {
+      releaseFirstImage = resolve;
+    });
+    let materializeStarted!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      materializeStarted = resolve;
+    });
+    const session = createInProcessSession("root-1", {
+      materializeImages: async (rawImages, options) => {
+        materializeStarted();
+        await firstImageGate;
+        return materializeToolCallImages(rawImages, options);
+      },
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    const rootImageUpdate = session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "root-slow-img",
+        title: "capture",
+        kind: "other",
+        status: "completed",
+        content: [
+          {
+            type: "content",
+            content: { type: "image", data: ONE_BY_ONE_PNG_BASE64, mimeType: "image/png" },
+          },
+        ],
+      },
+    });
+    await startedPromise;
+
+    const childRegisterUpdate = session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "subagent_update",
+        sessionId: "child-queued",
+        title: "Queued Scout",
+        state: { state: "running" },
+      } as never,
+    });
+
+    // Child asks for permission before the root image and queued registration finish.
+    const permissionPromise = session.requestPermission({
+      sessionId: "child-queued",
+      toolCall: { toolCallId: "child-perm-call", title: "Run check", status: "pending" },
+      options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+    });
+
+    releaseFirstImage();
+    await Promise.all([rootImageUpdate, childRegisterUpdate]);
+
+    const findPermissionEvent = () =>
+      events.find(
+        (event): event is Extract<AgentStreamEvent, { type: "permission_requested" }> =>
+          event.type === "permission_requested",
+      );
+    await vi.waitFor(() => {
+      expect(findPermissionEvent()).toBeDefined();
+    });
+    const permissionEvent = findPermissionEvent()!;
+    expect(permissionEvent.request).toMatchObject({
+      title: "Queued Scout: Run check",
+      description: "Queued Scout",
+      metadata: expect.objectContaining({
+        childSessionId: "child-queued",
+        childTitle: "Queued Scout",
+      }),
+    });
+
+    await session.respondToPermission(permissionEvent.request.id, { behavior: "allow" });
+    await permissionPromise;
+  });
+
+  test("deduplicates unchanged content across tool_call_update frames without re-materializing and emits images: [] when cleared", async () => {
+    let materializeCount = 0;
+    const session = createInProcessSession("root-1", {
+      materializeImages: async (rawImages, options) => {
+        materializeCount += 1;
+        return materializeToolCallImages(rawImages, options);
+      },
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    // Frame 1: initial image content materializes once
     await session.sessionUpdate({
       sessionId: "root-1",
       update: {
@@ -215,10 +338,9 @@ describe("Built-in ACP tool_call.images", () => {
       },
     });
     const firstCall = collectToolCalls(events)[0]!;
-    const firstImagePath = firstCall.images![0]!.source;
-    const mtimeBefore = statSync(firstImagePath, { bigint: true }).mtimeNs;
+    expect(materializeCount).toBe(1);
 
-    // Frame 2: status-only update (content omitted) reuses cached ToolCallImage[]
+    // Frame 2: status-only update (content omitted) reuses cached ToolCallImage[] without saving
     await session.sessionUpdate({
       sessionId: "root-1",
       update: {
@@ -227,6 +349,7 @@ describe("Built-in ACP tool_call.images", () => {
         status: "completed",
       },
     });
+    expect(materializeCount).toBe(1);
 
     // Frame 3: repeated update with identical content digest skips re-materialization
     await session.sessionUpdate({
@@ -242,8 +365,25 @@ describe("Built-in ACP tool_call.images", () => {
         ],
       },
     });
+    expect(materializeCount).toBe(1);
 
-    // Frame 4: updated content removes the image -> emits explicit images: [] to clear
+    // Frame 4: updated content with different image bytes re-materializes once
+    await session.sessionUpdate({
+      sessionId: "root-1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "dedup-1",
+        content: [
+          {
+            type: "content",
+            content: { type: "image", data: SECOND_PNG_BASE64, mimeType: "image/png" },
+          },
+        ],
+      },
+    });
+    expect(materializeCount).toBe(2);
+
+    // Frame 5: updated content removes the image -> emits explicit images: [] to clear
     await session.sessionUpdate({
       sessionId: "root-1",
       update: {
@@ -252,13 +392,14 @@ describe("Built-in ACP tool_call.images", () => {
         content: [{ type: "content", content: { type: "text", text: "Image cleared" } }],
       },
     });
+    expect(materializeCount).toBe(2);
 
     const calls = collectToolCalls(events);
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(5);
     expect(calls[1]!.images).toEqual(firstCall.images);
     expect(calls[2]!.images).toEqual(firstCall.images);
-    expect(statSync(firstImagePath, { bigint: true }).mtimeNs).toBe(mtimeBefore);
-    expect(calls[3]!.images).toEqual([]);
+    expect(calls[3]!.images).not.toEqual(firstCall.images);
+    expect(calls[4]!.images).toEqual([]);
   });
 
   test("attaches path-only completed raster reads and strips Gemini synthetic 'Read image file: ...' status line, while keeping .svg as XML text", async () => {

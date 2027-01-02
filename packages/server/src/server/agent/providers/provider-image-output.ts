@@ -8,6 +8,7 @@ import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
 import {
   isSafeToolCallImageSource,
   normalizeRasterImageMimeType,
+  parseBase64DataUri,
   resolveRasterImageFormat,
 } from "@getpaseo/protocol/raster-image";
 import { createProviderImageMessageId } from "@getpaseo/protocol/timeline-turn";
@@ -149,21 +150,6 @@ export async function materializeProviderImageBytes(input: {
     extension: format.extension,
     writeContent: (file) => file.writeFile(input.bytes),
   });
-}
-
-function parseBase64DataUri(raw: string): { data: string; mimeType?: string } {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("data:")) {
-    return { data: trimmed };
-  }
-  const separator = trimmed.indexOf(";base64,");
-  if (separator < 0 || separator >= 256) {
-    return { data: trimmed };
-  }
-  return {
-    mimeType: trimmed.slice(5, separator),
-    data: trimmed.slice(separator + 8),
-  };
 }
 
 export async function materializeProviderImage(image: {
@@ -332,12 +318,19 @@ export function sanitizeToolCallImages(
   return kept.length > 0 ? kept : undefined;
 }
 
-function pushSafeToolCallImageCandidate(
-  candidates: ToolCallImage[],
-  source: string | null | undefined,
-  mimeType: string | null | undefined,
-  alt: string | undefined,
-): boolean {
+interface PushToolCallImageCandidateInput {
+  candidates: ToolCallImage[];
+  source: string | null | undefined;
+  mimeType: string | null | undefined;
+  alt: string | undefined;
+}
+
+function pushSafeToolCallImageCandidate({
+  candidates,
+  source,
+  mimeType,
+  alt,
+}: PushToolCallImageCandidateInput): boolean {
   const trimmed = nonEmptyString(source);
   if (!trimmed || !isSafeToolCallImageSource(trimmed)) {
     return false;
@@ -351,11 +344,17 @@ function pushSafeToolCallImageCandidate(
   return true;
 }
 
-function resolveInlineImageData(
-  image: ProviderImageOutput,
-  rawPath: string | null,
-  rawUrl: string | null,
-): string | null {
+interface ResolveInlineImageDataInput {
+  image: ProviderImageOutput;
+  rawPath: string | null;
+  rawUrl: string | null;
+}
+
+function resolveInlineImageData({
+  image,
+  rawPath,
+  rawUrl,
+}: ResolveInlineImageDataInput): string | null {
   if (typeof image.data === "string") {
     return image.data;
   }
@@ -368,61 +367,94 @@ function resolveInlineImageData(
   return null;
 }
 
+interface ResolvedMaterializeToolCallImagesContext extends Omit<
+  MaterializeToolCallImagesOptions,
+  "materialize" | "materializeBytes"
+> {
+  materialize: typeof materializeProviderImage;
+  materializeBytes: typeof materializeProviderImageBytes;
+}
+
 async function materializeSingleToolCallImage(
   image: ProviderImageOutput,
   candidates: ToolCallImage[],
-  options: {
-    fallbackFilePath?: string | null;
-    logger?: Pick<Logger, "warn">;
-    callId?: string | null;
-    materialize: typeof materializeProviderImage;
-    materializeBytes: typeof materializeProviderImageBytes;
-  },
+  context: ResolvedMaterializeToolCallImagesContext,
 ): Promise<void> {
   const alt = nonEmptyString(image.altText) ?? undefined;
   const explicitMimeType = nonEmptyString(image.mimeType);
   const rawPath = nonEmptyString(image.path);
   const rawUrl = nonEmptyString(image.url);
   const inlineBytes = image.bytes ?? null;
-  const inlineData = resolveInlineImageData(image, rawPath, rawUrl);
+  const inlineData = resolveInlineImageData({ image, rawPath, rawUrl });
 
   if (inlineBytes === null && inlineData === null) {
-    if (!pushSafeToolCallImageCandidate(candidates, rawPath, explicitMimeType, alt)) {
-      pushSafeToolCallImageCandidate(candidates, rawUrl, explicitMimeType, alt);
+    if (
+      !pushSafeToolCallImageCandidate({
+        candidates,
+        source: rawPath,
+        mimeType: explicitMimeType,
+        alt,
+      })
+    ) {
+      pushSafeToolCallImageCandidate({
+        candidates,
+        source: rawUrl,
+        mimeType: explicitMimeType,
+        alt,
+      });
     }
     return;
   }
 
-  const dataUriMimeType =
-    inlineData !== null ? nonEmptyString(parseBase64DataUri(inlineData).mimeType) : null;
+  let dataUriMimeType: string | null = null;
+  if (inlineData !== null) {
+    dataUriMimeType = nonEmptyString(parseBase64DataUri(inlineData).mimeType);
+  }
   const fallbackMimeType = dataUriMimeType ?? explicitMimeType;
   try {
-    const saved =
-      inlineBytes !== null
-        ? await options.materializeBytes({ bytes: inlineBytes, mimeType: explicitMimeType ?? "" })
-        : await options.materialize({ data: inlineData!, mimeType: explicitMimeType });
+    let saved: MaterializedProviderImage;
+    if (inlineBytes !== null) {
+      saved = await context.materializeBytes({
+        bytes: inlineBytes,
+        mimeType: explicitMimeType ?? "",
+      });
+    } else {
+      saved = await context.materialize({ data: inlineData!, mimeType: explicitMimeType });
+    }
     candidates.push({
       source: saved.path,
       mimeType: saved.mimeType,
       ...(alt !== undefined ? { alt } : {}),
     });
   } catch (error) {
-    options.logger?.warn(
+    context.logger?.warn(
       {
         err: error,
-        ...(options.callId ? { callId: options.callId } : {}),
+        ...(context.callId ? { callId: context.callId } : {}),
       },
       "tool_call_image_materialize_failed",
     );
-    if (pushSafeToolCallImageCandidate(candidates, rawPath, fallbackMimeType, alt)) {
-      return;
-    }
     if (
-      pushSafeToolCallImageCandidate(candidates, options.fallbackFilePath, fallbackMimeType, alt)
+      pushSafeToolCallImageCandidate({
+        candidates,
+        source: rawPath,
+        mimeType: fallbackMimeType,
+        alt,
+      })
     ) {
       return;
     }
-    pushSafeToolCallImageCandidate(candidates, rawUrl, fallbackMimeType, alt);
+    if (
+      pushSafeToolCallImageCandidate({
+        candidates,
+        source: context.fallbackFilePath,
+        mimeType: fallbackMimeType,
+        alt,
+      })
+    ) {
+      return;
+    }
+    pushSafeToolCallImageCandidate({ candidates, source: rawUrl, mimeType: fallbackMimeType, alt });
   }
 }
 
@@ -439,7 +471,7 @@ export async function materializeToolCallImages(
     return undefined;
   }
 
-  const context = {
+  const context: ResolvedMaterializeToolCallImagesContext = {
     fallbackFilePath: options.fallbackFilePath,
     logger: options.logger,
     callId: options.callId,

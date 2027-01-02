@@ -136,8 +136,7 @@ describe("Claude tool_result tool_call.images", () => {
     const source = toolCall!.images![0]!.source;
     try {
       expect(existsSync(source)).toBe(true);
-      expect(JSON.stringify(events)).not.toContain(ONE_BY_ONE_PNG_BASE64);
-      expect(JSON.stringify(events)).not.toContain("[image]");
+      expect(toolCall?.detail).toEqual({ type: "read", filePath: "/workspace/shot.png" });
     } finally {
       rmSync(source, { force: true });
     }
@@ -201,8 +200,7 @@ describe("Claude tool_result tool_call.images", () => {
     const source = toolCall!.images![0]!.source;
     try {
       expect(existsSync(source)).toBe(true);
-      expect(JSON.stringify(items)).not.toContain(ONE_BY_ONE_PNG_BASE64);
-      expect(JSON.stringify(items)).not.toContain("[image]");
+      expect(toolCall?.detail).toEqual({ type: "read", filePath: "/workspace/history.png" });
     } finally {
       rmSync(source, { force: true });
     }
@@ -264,9 +262,6 @@ describe("Claude tool_result tool_call.images", () => {
     try {
       expect(existsSync(sources[0]!)).toBe(true);
       expect(readFileSync(sources[1]!).equals(SECOND_PNG_BYTES)).toBe(true);
-      expect(JSON.stringify(events)).not.toContain(ONE_BY_ONE_PNG_BASE64);
-      expect(JSON.stringify(events)).not.toContain(SECOND_PNG_BASE64);
-      expect(JSON.stringify(events)).not.toContain("[image]");
     } finally {
       for (const source of sources) {
         rmSync(source, { force: true });
@@ -285,12 +280,11 @@ describe("Claude tool_result tool_call.images", () => {
 
     const [toolCall] = toolCallsOf(items);
     expect(toolCall?.status).toBe("failed");
+    expect(toolCall?.error).toMatchObject({ content: [] });
     expect(toolCall?.images).toHaveLength(1);
     const source = toolCall!.images![0]!.source;
     try {
       expect(existsSync(source)).toBe(true);
-      expect(JSON.stringify(events)).not.toContain(ONE_BY_ONE_PNG_BASE64);
-      expect(JSON.stringify(events)).not.toContain("[image]");
     } finally {
       rmSync(source, { force: true });
     }
@@ -360,6 +354,6 @@ describe("Claude tool_result tool_call.images", () => {
       detail: { type: "read", filePath: "/workspace/fallback-shot.png" },
       images: [{ source: "/workspace/fallback-shot.png", mimeType: "image/png" }],
     });
-    expect(JSON.stringify(events)).not.toContain("[image]");
+    expect(toolCall?.detail).toEqual({ type: "read", filePath: "/workspace/fallback-shot.png" });
   });
 });

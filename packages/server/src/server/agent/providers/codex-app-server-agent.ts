@@ -87,9 +87,9 @@ import {
   fileChangesToPreview,
   mapCodexToolCallEnvelope,
   mapCodexToolCallFromThreadItem,
+  mapCodexToolCallFromThreadItemWithImages,
   normalizeCommandExecutionCommand,
   normalizeCollabAgentChildStatus,
-  splitCodexMcpToolResultImages,
 } from "./codex/tool-call-mapper.js";
 import { normalizeCodexThreadItemType } from "./codex/thread-item-type.js";
 import { mapCodexSleepItem } from "./codex/sleep-item.js";
@@ -2338,11 +2338,15 @@ function isCodexImageGenerationInProgressStatus(status: unknown): boolean {
   );
 }
 
-function mapCodexImageViewItem(
-  itemId: string,
-  normalizedItem: Record<string, unknown>,
-  inFlight: boolean,
-): ToolCallTimelineItem | null {
+function mapCodexImageViewItem({
+  itemId,
+  normalizedItem,
+  inFlight,
+}: {
+  itemId: string;
+  normalizedItem: Record<string, unknown>;
+  inFlight: boolean;
+}): ToolCallTimelineItem | null {
   const filePath = firstStringField(normalizedItem, ["path"]);
   if (!filePath) {
     return null;
@@ -2451,29 +2455,33 @@ async function mapCodexThreadImageItem(
     return null;
   }
   if (normalizedType === "imageView") {
-    return mapCodexImageViewItem(itemId, normalizedItem, options?.inFlight === true);
+    return mapCodexImageViewItem({
+      itemId,
+      normalizedItem,
+      inFlight: options?.inFlight === true,
+    });
   }
   return await mapCodexImageGenerationItem(itemId, normalizedItem, options);
 }
 
 async function mapCodexToolThreadItem(
-  normalizedType: string,
   normalizedItem: Record<string, unknown>,
   options?: { cwd?: string | null; logger?: Pick<Logger, "warn"> },
 ): Promise<ToolCallTimelineItem | null> {
-  const toolCall = mapCodexToolCallFromThreadItem(normalizedItem, { cwd: options?.cwd ?? null });
-  if (!toolCall || normalizedType !== "mcpToolCall") {
-    return toolCall;
-  }
-  const { images: rawMcpImages } = splitCodexMcpToolResultImages(normalizedItem.result);
-  if (rawMcpImages.length === 0) {
-    return toolCall;
-  }
-  const images = await materializeToolCallImages(rawMcpImages, {
-    logger: options?.logger,
-    callId: toolCall.callId,
+  const mapped = mapCodexToolCallFromThreadItemWithImages(normalizedItem, {
+    cwd: options?.cwd ?? null,
   });
-  return images !== undefined ? { ...toolCall, images } : toolCall;
+  if (!mapped) {
+    return null;
+  }
+  if (mapped.images.length === 0) {
+    return mapped.item;
+  }
+  const images = await materializeToolCallImages(mapped.images, {
+    logger: options?.logger,
+    callId: mapped.item.callId,
+  });
+  return images !== undefined ? { ...mapped.item, images } : mapped.item;
 }
 
 function mapCodexAgentMessage(item: Record<string, unknown>): AgentTimelineItem {
@@ -2510,7 +2518,7 @@ export async function threadItemToTimeline(
     return await mapCodexThreadImageItem(normalizedType, normalizedItem, options);
   }
   if (normalizedType && CODEX_TOOL_THREAD_ITEM_TYPES.has(normalizedType)) {
-    return await mapCodexToolThreadItem(normalizedType, normalizedItem, options);
+    return await mapCodexToolThreadItem(normalizedItem, options);
   }
   if (normalizedType === "sleep") {
     return mapCodexSleepItem(normalizedItem, options);

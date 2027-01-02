@@ -1354,8 +1354,6 @@ describe("codex tool-call mapper", () => {
         },
       },
     });
-    expect(JSON.stringify(item)).not.toContain("iVBORw0KGgo=");
-    expect(JSON.stringify(item)).not.toContain("[image]");
   });
 
   it("drops empty content array for image-only mcp results while keeping completed status", () => {

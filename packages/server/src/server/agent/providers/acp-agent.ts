@@ -1,9 +1,6 @@
 import type { ProviderOptions, ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
-import {
-  getRasterImageMimeTypeFromPath,
-  normalizeRasterImageMimeType,
-} from "@getpaseo/protocol/raster-image";
+import { getRasterImageMimeTypeFromPath } from "@getpaseo/protocol/raster-image";
 import { readFileStamp } from "../../../utils/file-stamp.js";
 import { isWebUrl } from "./tool-call-detail-primitives.js";
 import {
@@ -28,6 +25,9 @@ import type { ProviderCatalogRefreshMode, ProviderLaunch } from "@getpaseo/plugi
 import {
   AcpSubagentSessions,
   contentBlockToText,
+  digestExtractedAcpImages,
+  extractAcpToolCallImages,
+  isAcpToolImageContentBlock,
   resolveSubAgentToolCallDetail,
   type AcpSubagentRecord,
   type AcpSubagentRow,
@@ -833,6 +833,7 @@ interface ACPAgentSessionOptions {
   interruptKillGraceMs?: number;
   terminateProcess?: ProcessTerminator;
   spawnProcess?: ACPProcessSpawner;
+  materializeImages?: typeof materializeToolCallImages;
 }
 
 export interface SpawnedACPProcess {
@@ -2504,6 +2505,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
   private readonly interruptKillGraceMs: number;
   private readonly terminateProcess: ProcessTerminator;
   private readonly spawnChildProcess: ACPProcessSpawner;
+  private readonly materializeImages: typeof materializeToolCallImages;
 
   constructor(config: AgentSessionConfig, options: ACPAgentSessionOptions) {
     this.provider = options.provider;
@@ -2511,6 +2513,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
     this.interruptKillGraceMs = options.interruptKillGraceMs ?? ACP_INTERRUPT_KILL_GRACE_MS;
     this.terminateProcess = options.terminateProcess ?? terminateWithTreeKill;
     this.spawnChildProcess = options.spawnProcess ?? spawnProcess;
+    this.materializeImages = options.materializeImages ?? materializeToolCallImages;
     this.baseCapabilities = { ...options.capabilities };
     this.logger = options.logger.child({ module: "agent", provider: options.provider });
     this.subagents = this.createSubagentSessions();
@@ -3714,10 +3717,6 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       }
     }
 
-    const isRootSession = params.sessionId === this.sessionId;
-    const child = this.subagents.getChild(params.sessionId);
-    const turnId = isRootSession ? this.activeForegroundTurnId : null;
-
     const pendingSessionUpdate = this.sessionUpdateQueues.get(params.sessionId);
     if (pendingSessionUpdate) {
       await pendingSessionUpdate.catch(() => undefined);
@@ -3725,6 +3724,10 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
         return { outcome: { outcome: "cancelled" } };
       }
     }
+
+    const isRootSession = params.sessionId === this.sessionId;
+    const child = this.subagents.getChild(params.sessionId);
+    const turnId = isRootSession ? this.activeForegroundTurnId : null;
 
     // Match Zed acp.rs:3189-3220 when Paseo is not handling the request locally.
     const requestId = randomUUID();
@@ -4765,7 +4768,7 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
         imageContentDigest: digest,
       };
     }
-    const materialized = await materializeToolCallImages(
+    const materialized = await this.materializeImages(
       extracted.map((image) => ({
         data: image.base64,
         mimeType: image.mimeType,
@@ -5484,11 +5487,6 @@ interface ToolSnapshotContext {
   subagents?: Pick<AcpSubagentSessions, "getChild">;
 }
 
-interface ExtractedAcpToolImage {
-  readonly base64: string;
-  readonly mimeType: string;
-}
-
 const SYNTHETIC_READ_IMAGE_STATUS_LINE = /^Read image file:\s*\S[^\r\n]*$/i;
 
 function isSyntheticReadImageStatusLine(content: string | undefined): boolean {
@@ -5504,111 +5502,29 @@ function isSyntheticReadImageStatusLine(content: string | undefined): boolean {
   );
 }
 
-function nonEmptyAcpString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
-}
-
-function stripAcpBase64DataUriPrefix(raw: string): { base64: string; mimeType?: string } {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("data:")) {
-    return { base64: trimmed };
-  }
-  const separator = trimmed.indexOf(";base64,");
-  if (separator < 0 || separator >= 256) {
-    return { base64: trimmed };
-  }
-  return {
-    mimeType: trimmed.slice(5, separator),
-    base64: trimmed.slice(separator + 8),
-  };
-}
-
-function extractAcpImageContentBlock(block: Record<string, unknown>): ExtractedAcpToolImage | null {
-  const rawData = nonEmptyAcpString(block.data);
-  if (!rawData) {
-    return null;
-  }
-  const parsed = stripAcpBase64DataUriPrefix(rawData);
-  const suppliedMime = nonEmptyAcpString(block.mimeType) ?? parsed.mimeType;
-  const mimeType = normalizeRasterImageMimeType(suppliedMime);
-  if (!mimeType || !parsed.base64) {
-    return null;
-  }
-  return { base64: parsed.base64, mimeType };
-}
-
-function extractAcpBlobResourceBlock(block: Record<string, unknown>): ExtractedAcpToolImage | null {
-  if (!isRecord(block.resource)) {
-    return null;
-  }
-  const rawBlob = nonEmptyAcpString(block.resource.blob);
-  if (!rawBlob) {
-    return null;
-  }
-  const parsed = stripAcpBase64DataUriPrefix(rawBlob);
-  const explicitMime = nonEmptyAcpString(block.resource.mimeType) ?? parsed.mimeType;
-  let mimeType: string | null = null;
-  if (explicitMime !== undefined) {
-    mimeType = normalizeRasterImageMimeType(explicitMime);
-  } else if (typeof block.resource.uri === "string") {
-    mimeType = getRasterImageMimeTypeFromPath(block.resource.uri);
-  }
-  if (!mimeType || !parsed.base64) {
-    return null;
-  }
-  return { base64: parsed.base64, mimeType };
-}
-
-function extractAcpToolCallImages(
-  content: ToolCallContent[] | null | undefined,
-): ExtractedAcpToolImage[] {
-  if (!content) {
-    return [];
-  }
-  const extracted: ExtractedAcpToolImage[] = [];
-  for (const item of content) {
-    if (item.type !== "content" || !isRecord(item.content)) {
-      continue;
+function stripInlineImageBlocksFromRawOutput(rawOutput: unknown): unknown {
+  if (Array.isArray(rawOutput)) {
+    const remaining = rawOutput.filter((block) => !isAcpToolImageContentBlock(block));
+    if (remaining.length === rawOutput.length) {
+      return rawOutput;
     }
-    const block = item.content;
-    let image: ExtractedAcpToolImage | null = null;
-    if (block.type === "image") {
-      image = extractAcpImageContentBlock(block);
-    } else if (block.type === "resource") {
-      image = extractAcpBlobResourceBlock(block);
-    }
-    if (image) {
-      extracted.push(image);
-    }
+    return remaining.length > 0 ? remaining : null;
   }
-  return extracted;
-}
-
-function digestExtractedAcpImages(images: readonly ExtractedAcpToolImage[]): string | null {
-  if (images.length === 0) {
-    return null;
+  if (!isRecord(rawOutput) || !Array.isArray(rawOutput.content)) {
+    return rawOutput;
   }
-  const hash = createHash("sha256");
-  for (const image of images) {
-    hash.update(image.mimeType);
-    hash.update("\0");
-    hash.update(image.base64);
-    hash.update("\0");
+  const remainingContent = rawOutput.content.filter((block) => !isAcpToolImageContentBlock(block));
+  if (remainingContent.length === rawOutput.content.length) {
+    return rawOutput;
   }
-  return hash.digest("hex");
-}
-
-function isAcpToolImageContentBlock(block: unknown): boolean {
-  if (!isRecord(block)) {
-    return false;
+  if (remainingContent.length > 0) {
+    return {
+      ...rawOutput,
+      content: remainingContent,
+    };
   }
-  if (block.type === "image") {
-    return true;
-  }
-  if (block.type === "resource") {
-    return extractAcpBlobResourceBlock(block) !== null;
-  }
-  return false;
+  const { content: _omittedContent, ...rest } = rawOutput;
+  return Object.keys(rest).length > 0 ? rest : null;
 }
 
 function mapToolSnapshotToTimeline({
@@ -5878,7 +5794,7 @@ function buildDefaultToolDetail(context: MapToolDetailContext): ToolCallDetail {
   return {
     type: "unknown",
     input: snapshot.rawInput ?? null,
-    output: snapshot.rawOutput ?? null,
+    output: stripInlineImageBlocksFromRawOutput(snapshot.rawOutput) ?? null,
   };
 }
 

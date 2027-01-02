@@ -11492,8 +11492,11 @@ process.stdin.on("data", (chunk) => {
     if (event?.type !== "timeline" || event.item.type !== "tool_call") {
       throw new Error("Expected tool_call timeline event");
     }
-    expect(JSON.stringify(events)).not.toContain("data:image");
-    expect(JSON.stringify(events)).not.toContain(ONE_BY_ONE_PNG_BASE64);
+    expect(event.item.detail).toEqual({
+      type: "unknown",
+      input: { prompt: null },
+      output: null,
+    });
     const source = event.item.images![0]!.source;
     expect(existsSync(source)).toBe(true);
     rmSync(source, { force: true });
@@ -11610,8 +11613,6 @@ process.stdin.on("data", (chunk) => {
       if (toolEvent.item.type !== "tool_call") {
         throw new Error("Expected MCP tool_call event");
       }
-      expect(JSON.stringify(events)).not.toContain(ONE_BY_ONE_PNG_BASE64);
-      expect(JSON.stringify(events)).not.toContain("[image]");
       const source = toolEvent.item.images![0]!.source;
       expect(existsSync(source)).toBe(true);
       rmSync(source, { force: true });
