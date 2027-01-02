@@ -175,7 +175,7 @@ export function createNativeDictationAudioInputController(
       }
     }
 
-    if (event.fallbackReason === "disconnected" || event.fallbackReason === "connect_failed") {
+    if (event.fallbackReason !== null) {
       emitFallback({
         reason: event.fallbackReason,
         deviceName: resolveFallbackDeviceName(event),

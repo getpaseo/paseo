@@ -1,11 +1,16 @@
-import type { AudioInputDevice, AudioInputDeviceKind } from "@getpaseo/expo-two-way-audio";
+import type {
+  AudioInputDevice,
+  AudioInputDeviceKind,
+  AudioInputFallbackReason,
+} from "@getpaseo/expo-two-way-audio";
 
 export type DictationAudioInputKind = AudioInputDeviceKind;
 export type DictationAudioInputDevice = AudioInputDevice;
 
-export type DictationAudioInputFallback =
-  | { readonly reason: "disconnected"; readonly deviceName: string | null }
-  | { readonly reason: "connect_failed"; readonly deviceName: string | null };
+export interface DictationAudioInputFallback {
+  readonly reason: AudioInputFallbackReason;
+  readonly deviceName: string | null;
+}
 
 export interface DictationAudioInputSnapshot {
   readonly isSupported: boolean;
