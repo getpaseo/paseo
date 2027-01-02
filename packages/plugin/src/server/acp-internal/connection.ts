@@ -62,7 +62,7 @@ import type {
   RunAcpProviderOptions,
 } from "../acp.js";
 import { isAuthRequiredError, readAuthMethods } from "./authentication.js";
-import { AcpFormElicitation } from "./elicitation.js";
+import { AcpFormElicitation, type AcpElicitationToolOutput } from "./elicitation.js";
 import { ObserverSessionTree } from "./observer-session-tree.js";
 import { readSessionModels, type AcpSessionModels } from "./session-models.js";
 import { standardToolCallDetail } from "./tool-call-detail.js";
@@ -671,6 +671,7 @@ interface PendingToolPermission extends PendingPermissionBase {
 interface PendingElicitation extends PendingPermissionBase {
   kind: "elicitation";
   form: AcpFormElicitation;
+  toolCallId: string | undefined;
   resolve(response: CreateElicitationResponse): void;
 }
 
@@ -1693,7 +1694,8 @@ class AcpRuntime {
     const active = this.activePrompt;
     if (active?.cancelling && pending.turnId === active.turnId) return;
     if (pending.kind === "elicitation") {
-      this.closePermission(permissionId, () => pending.resolve(pending.form.respond(response)));
+      const resolved = pending.form.respondWithOutput(response);
+      this.resolveElicitation(permissionId, pending, resolved.response, resolved.output);
       return;
     }
     if (pending.kind === "prompt") {
@@ -1718,7 +1720,16 @@ class AcpRuntime {
   private finishTurnPermissions(turnId: string | undefined): void {
     for (const [permissionId, pending] of this.permissions) {
       if (pending.turnId !== turnId) continue;
-      this.closePermission(permissionId, () => pending.cancel());
+      if (pending.kind === "elicitation") {
+        this.resolveElicitation(
+          permissionId,
+          pending,
+          { action: "cancel" },
+          { action: "cancel", cancelled: true },
+        );
+      } else {
+        this.closePermission(permissionId, () => pending.cancel());
+      }
     }
   }
 
@@ -1739,6 +1750,54 @@ class AcpRuntime {
       permissionId,
     });
     if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+  }
+
+  private resolveElicitation(
+    permissionId: string,
+    pending: PendingElicitation,
+    response: CreateElicitationResponse,
+    output: AcpElicitationToolOutput,
+  ): void {
+    this.closePermission(permissionId, () => {
+      this.recordElicitationOutput(pending.toolCallId, output);
+      pending.resolve(response);
+    });
+  }
+
+  /**
+   * Preserves the resolved form elicitation answer on its parent tool call when the agent
+   * does not emit a `rawOutput` of its own (e.g., Antigravity's `ask_question`).
+   */
+  private recordElicitationOutput(
+    toolCallId: string | undefined,
+    output: AcpElicitationToolOutput,
+  ): void {
+    if (!toolCallId) return;
+    const tool = this.toolCalls.get(toolCallId);
+    if (!tool || tool.source.output !== null) return;
+    const source: AcpToolCallSnapshot = { ...tool.source, output };
+    const context: AcpToolCallContext = {
+      sessionId: this.options.boundarySessionId,
+      mcpServerNames: this.mcpServerNames,
+      previous: tool.presentation,
+      contentUpdated: false,
+    };
+    let presentation: AcpToolCallSnapshot = source;
+    for (const transformer of this.transformers) {
+      presentation = transformer.toolCall?.(presentation, context) ?? presentation;
+    }
+    this.toolCalls.set(toolCallId, {
+      ...tool,
+      source,
+      presentation,
+    });
+    if (tool.included && tool.publishedToolRow) {
+      this.emit({
+        type: "timeline.item",
+        sessionId: this.options.boundarySessionId,
+        item: toolTimelineItem(presentation),
+      });
+    }
   }
 
   /** Registers a question for the user. Every permission goes through here and `closePermission`. */
@@ -2318,6 +2377,7 @@ class AcpRuntime {
         {
           kind: "elicitation",
           form,
+          toolCallId,
           resolve,
           cancel: () => resolve({ action: "cancel" }),
           turnId,
@@ -3878,7 +3938,7 @@ function mergeToolCallSnapshot(
     kind: firstText(update.kind, current?.kind),
     status: firstDefined(update.status, current?.status, "pending") ?? "pending",
     input: jsonValue(firstDefined(update.rawInput, current?.input, null)),
-    output: jsonValue(firstDefined(update.rawOutput, current?.output, null)),
+    output: jsonValue(update.rawOutput ?? current?.output ?? null),
     locations: update.locations?.map((location) => location.path) ?? current?.locations ?? [],
     content: update.content === undefined ? current?.content : jsonValue(update.content),
   };

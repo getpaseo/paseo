@@ -8875,6 +8875,198 @@ describe("ACP form elicitation", () => {
     }
   });
 
+  it("records resolved elicitation answers on the parent tool_call when the agent omits rawOutput", async () => {
+    const { harness, connection, events, finishPrompt } = await openInTurn();
+    try {
+      const agent = harness.instances[1]!;
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "ask-1",
+          name: "ask_question",
+          title: "Run ask_question",
+          kind: "other",
+          status: "in_progress",
+          rawInput: {
+            questions: [{ question: "Pick one:", options: ["alpha", "beta"] }],
+          },
+        },
+      });
+      await waitForEvent(
+        events,
+        (e) => e.type === "timeline.item" && e.item.type === "tool_call" && e.item.id === "ask-1",
+      );
+
+      const response = agent.request("elicitation/create", formPayload({ toolCallId: "ask-1" }));
+      const event = (await waitForEvent(
+        events,
+        (e) => e.type === "session.permission",
+      )) as PermissionEvent;
+
+      await connection.send(
+        replyPermission(event.request.id, {
+          behavior: "allow",
+          updatedInput: { answers: { Question: "beta" } },
+        }),
+      );
+      await expect(response).resolves.toEqual({ action: "accept", content: { q1: "2" } });
+
+      // Agent completes the tool call without rawOutput (and even explicit null rawOutput).
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "ask-1",
+          status: "completed",
+          rawOutput: null,
+        },
+      });
+
+      const completed = await waitForEvent(
+        events,
+        (e) =>
+          e.type === "timeline.item" &&
+          e.item.type === "tool_call" &&
+          e.item.id === "ask-1" &&
+          e.item.status === "completed",
+      );
+      expect(completed).toMatchObject({
+        type: "timeline.item",
+        item: {
+          type: "tool_call",
+          id: "ask-1",
+          name: "ask_question",
+          status: "completed",
+          detail: {
+            type: "unknown",
+            output: {
+              action: "accept",
+              answers: { "Pick one:": "beta" },
+            },
+          },
+        },
+      });
+
+      // Declining a second question records a cancelled output.
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "ask-2",
+          name: "ask_question",
+          title: "Run ask_question",
+          kind: "other",
+          status: "in_progress",
+          rawInput: {
+            questions: [{ question: "Pick one:", options: ["alpha", "beta"] }],
+          },
+        },
+      });
+      await waitForEvent(
+        events,
+        (e) => e.type === "timeline.item" && e.item.type === "tool_call" && e.item.id === "ask-2",
+      );
+
+      const declined = agent.request("elicitation/create", formPayload({ toolCallId: "ask-2" }));
+      const secondEvent = (await waitForEvent(
+        events,
+        (e) => e.type === "session.permission" && e.request.id !== event.request.id,
+      )) as PermissionEvent;
+      await connection.send(replyPermission(secondEvent.request.id, { behavior: "deny" }));
+      await expect(declined).resolves.toEqual({ action: "decline" });
+
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "ask-2",
+          status: "completed",
+        },
+      });
+      const declinedCompleted = await waitForEvent(
+        events,
+        (e) =>
+          e.type === "timeline.item" &&
+          e.item.type === "tool_call" &&
+          e.item.id === "ask-2" &&
+          e.item.status === "completed",
+      );
+      expect(declinedCompleted).toMatchObject({
+        item: {
+          detail: {
+            type: "unknown",
+            output: { action: "decline", cancelled: true },
+          },
+        },
+      });
+
+      // When an agent does emit its own rawOutput, it takes precedence over the recorded fallback.
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "ask-3",
+          name: "ask_question",
+          title: "Run ask_question",
+          kind: "other",
+          status: "in_progress",
+          rawInput: {
+            questions: [{ question: "Pick one:", options: ["alpha", "beta"] }],
+          },
+        },
+      });
+      await waitForEvent(
+        events,
+        (e) => e.type === "timeline.item" && e.item.type === "tool_call" && e.item.id === "ask-3",
+      );
+      const third = agent.request("elicitation/create", formPayload({ toolCallId: "ask-3" }));
+      const thirdEvent = (await waitForEvent(
+        events,
+        (e) =>
+          e.type === "session.permission" &&
+          e.request.id !== event.request.id &&
+          e.request.id !== secondEvent.request.id,
+      )) as PermissionEvent;
+      await connection.send(
+        replyPermission(thirdEvent.request.id, {
+          behavior: "allow",
+          updatedInput: { answers: { Question: "alpha" } },
+        }),
+      );
+      await expect(third).resolves.toEqual({ action: "accept", content: { q1: "1" } });
+
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "ask-3",
+          status: "completed",
+          rawOutput: "A1: alpha",
+        },
+      });
+      const agentOutputCompleted = await waitForEvent(
+        events,
+        (e) =>
+          e.type === "timeline.item" &&
+          e.item.type === "tool_call" &&
+          e.item.id === "ask-3" &&
+          e.item.status === "completed",
+      );
+      expect(agentOutputCompleted).toMatchObject({
+        item: {
+          detail: {
+            type: "unknown",
+            output: "A1: alpha",
+          },
+        },
+      });
+      finishPrompt();
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("declines url mode, unsupported schemas, out-of-turn requests, and mismatched sessions", async () => {
     let duringOpenResult: unknown;
     const { harness, connection, events } = await openSession({
