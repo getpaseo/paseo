@@ -7734,12 +7734,12 @@ export class AgentManager {
   async deleteAgent(agentId: string, options?: { caller?: DaemonCaller }): Promise<void> {
     await this.runLifecycleMutation(agentId, async () => {
       const registry = this.requireRegistry();
-      const live = this.getAgent(agentId);
-      const known = live ?? (await registry.get(agentId));
       const preClosure = this.capturePreClosureActiveState(agentId);
       const releaseGuard = this.beginAgentArchive(agentId);
       try {
         await this.stopPendingResume(agentId);
+        const live = this.getAgent(agentId);
+        const known = live ?? (await registry.get(agentId));
         // Preserve the last durable record across close, including while the provider is draining.
         registry.beginDelete(agentId);
         try {

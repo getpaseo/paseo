@@ -457,12 +457,13 @@ export class AgentTimeline {
         throw new Error("Cannot delete an agent record with a child timeline");
       }
       await this.backendFor(scope).delete(scope, deleteRecord);
-      this.deliveries.delete(sizeKey(scope));
       if (scope.subagentId !== undefined) {
+        this.deliveries.delete(sizeKey(scope));
         this.sizes.delete(sizeKey(scope));
         return;
       }
       this.memoryAgents.delete(scope.agentId);
+      this.forgetAgentScopes(this.deliveries, scope.agentId);
       this.forgetResidentSizes(scope.agentId);
     });
   }
@@ -945,10 +946,14 @@ export class AgentTimeline {
 
   /** Stops reporting sizes for an agent and its children, such as when the agent closes. */
   forgetResidentSizes(agentId: string): void {
-    this.sizes.delete(sizeKey({ agentId }));
+    this.forgetAgentScopes(this.sizes, agentId);
+  }
+
+  private forgetAgentScopes<T>(entries: Map<string, T>, agentId: string): void {
+    entries.delete(sizeKey({ agentId }));
     const childPrefix = sizeKey({ agentId, subagentId: "" });
-    for (const key of this.sizes.keys()) {
-      if (key.startsWith(childPrefix)) this.sizes.delete(key);
+    for (const key of entries.keys()) {
+      if (key.startsWith(childPrefix)) entries.delete(key);
     }
   }
 
