@@ -324,9 +324,9 @@ describe("relay-transport control lifecycle", () => {
     expect(serializedLogs).not.toContain('"url"');
   });
 
-  function startTransport() {
+  function startTransport(logger = createMockLogger()) {
     const controller = startRelayTransport({
-      logger: createMockLogger() as unknown as pino.Logger,
+      logger: logger as unknown as pino.Logger,
       attachSocket: async (socket) => {
         attached.push(socket);
       },
@@ -410,17 +410,7 @@ describe("relay-transport control lifecycle", () => {
   test("stopping clears pending data-socket open timers immediately without waiting for close", async () => {
     vi.useFakeTimers();
     const logger = createMockLogger();
-    const controller = startRelayTransport({
-      logger: logger as unknown as pino.Logger,
-      attachSocket: async (socket) => {
-        attached.push(socket);
-      },
-      relayEndpoint: "relay.example.test:443",
-      relayUseTls: true,
-      serverId: "srv_test",
-      createWebSocket: relay.createWebSocket,
-    });
-    controllers.push(controller);
+    const controller = startTransport(logger);
 
     const control = relay.sockets[0];
     control.open();
