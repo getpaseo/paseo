@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import {
   sliceProjectedRowsAfter,
@@ -8,6 +9,7 @@ import type { AgentTimelineItem } from "../agent-sdk-types.js";
 import type { AgentTimelineFetchOptions } from "../agent-timeline-store-types.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
 import type { DaemonDatabase, ReadSql, WriteSql } from "../../database/index.js";
+import type { PromptRowsPage } from "./internal/backend.js";
 import { MemoryTimelineBackend } from "./internal/memory-backend.js";
 import {
   FIND_DELIVERED_PROMPTS_SQL,
@@ -716,6 +718,56 @@ describe("SQLite timeline reads", () => {
     expect(database.rowsRead).toBeLessThan(5);
     await timeline.close();
     database.close();
+  });
+
+  it("answers another chat between two batches of a long chat's prompts", async () => {
+    const steps: Array<
+      { kind: "read"; count: number } | "other chat" | { kind: "list"; count: number }
+    > = [];
+    class RecordingBackend extends SqliteTimelineBackend {
+      override promptRows(target: TimelineScope, page?: PromptRowsPage) {
+        const rows = super.promptRows(target, page);
+        steps.push({ kind: "read", count: rows.length });
+        return rows;
+      }
+    }
+    const timeline = new AgentTimeline(new RecordingBackend(openTestTimelineDatabase()));
+    const other: TimelineScope = { agentId: "other" };
+    await timeline.create(scope, { epoch: "e" });
+    await timeline.create(other, { epoch: "e" });
+    await timeline.append(
+      scope,
+      Array.from({ length: 150 }, (_, index) =>
+        entry({ type: "user_message", text: `Prompt ${index}`, messageId: `m${index}` }),
+      ),
+    );
+
+    const listed = timeline
+      .readPrompts(scope)
+      .then(({ rows }) => steps.push({ kind: "list", count: rows.length }));
+    await setImmediate();
+    await timeline.describe(other);
+    steps.push("other chat");
+    await listed;
+
+    const otherIndex = steps.indexOf("other chat");
+    expect(otherIndex).toBeGreaterThan(0);
+    const countsOf = (entries: typeof steps) =>
+      entries.map((step) => {
+        expect(typeof step === "object" && step.kind === "read").toBe(true);
+        return typeof step === "object" ? step.count : -1;
+      });
+    const beforeCounts = countsOf(steps.slice(0, otherIndex));
+    const afterCounts = countsOf(steps.slice(otherIndex + 1, -1));
+    const allCounts = [...beforeCounts, ...afterCounts];
+    expect(beforeCounts.some((count) => count > 0)).toBe(true);
+    expect(afterCounts.some((count) => count > 0)).toBe(true);
+    expect(allCounts.slice(0, -1).every((count) => count > 0 && count < 150)).toBe(true);
+    expect(allCounts.at(-1)).toBeGreaterThanOrEqual(0);
+    expect(allCounts.at(-1)).toBeLessThan(150);
+    expect(allCounts.reduce((sum, count) => sum + count, 0)).toBe(150);
+    expect(steps.at(-1)).toEqual({ kind: "list", count: 150 });
+    await timeline.close();
   });
 
   it("uses timeline_rows_client_message in EXPLAIN QUERY PLAN for FIND_SUBMITTED_PROMPT_RECORD_SQL", () => {

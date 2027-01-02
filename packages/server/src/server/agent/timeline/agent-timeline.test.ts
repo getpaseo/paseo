@@ -26,7 +26,7 @@ import {
   type TimelineScope,
 } from "./index.js";
 import { MemoryTimelineBackend } from "./internal/memory-backend.js";
-import { UnknownTimelineError } from "./internal/backend.js";
+import { UnknownTimelineError, type PromptRowsPage } from "./internal/backend.js";
 
 const root = (agentId: string): TimelineScope => ({ agentId });
 
@@ -2848,6 +2848,76 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       expect(batchesRead).toBe(1);
       expect(rewindCompletion).not.toBeNull();
       expect((await rewindCompletion!).kind).toBe("retired");
+    });
+
+    it("lists a prompt that a seed placed at sequence 0", async () => {
+      const backend = create();
+      const timeline = new AgentTimeline(backend);
+      const scope = root("seeded-at-zero");
+      await timeline.create(scope, {
+        epoch: "e-zero",
+        nextSeq: 0,
+        entries: [
+          { item: { type: "user_message", text: "first" } },
+          { item: { type: "user_message", text: "second" } },
+        ],
+      });
+
+      const prompts = [
+        [0, "first"],
+        [1, "second"],
+      ];
+      const { rows } = await timeline.readPrompts(scope);
+      expect(rows.map((row) => [row.seqStart, row.item.text])).toEqual(prompts);
+      const unpaged = await backend.promptRows(scope);
+      expect(unpaged.map((row) => [row.seqStart, row.item.text])).toEqual(prompts);
+    });
+
+    it("lists the same prompts when one is added and others are retired after the first batch", async () => {
+      let afterFirstBatch: (() => void) | null = null;
+      class ChangeMidListBackend extends DeferredTimelineBackend {
+        override async promptRows(scope: TimelineScope, page?: PromptRowsPage) {
+          const rows = await super.promptRows(scope, page);
+          afterFirstBatch?.();
+          afterFirstBatch = null;
+          return rows;
+        }
+      }
+      const timeline = new AgentTimeline(new ChangeMidListBackend(create()));
+      const scope = root("list-prompts");
+      await timeline.create(scope, { epoch: "e-list" });
+      const ids = Array.from({ length: 150 }, (_, index) => `u-${index + 1}`);
+      await timeline.append(
+        scope,
+        ids.map((messageId) => ({
+          item: { type: "user_message" as const, text: "prompt", messageId },
+        })),
+      );
+      const intent = await timeline.beginRewind(scope, "u-100");
+      await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+
+      let changes: Promise<unknown> | null = null;
+      afterFirstBatch = () => {
+        changes = Promise.all([
+          timeline.completeRewind(scope, intent.id),
+          append(timeline, scope.agentId, {
+            type: "user_message",
+            text: "prompt",
+            messageId: "added",
+          }),
+        ]);
+      };
+      const listed = await timeline.readPrompts(scope);
+      await changes;
+      const listedAfter = await timeline.readPrompts(scope);
+
+      expect(listed.head.retirementCount).toBe(0);
+      expect(listed.rows.map((row) => row.item.messageId)).toEqual(ids);
+      expect(listedAfter.head.retirementCount).toBe(1);
+      expect(listedAfter.rows.map((row) => row.item.messageId)).toEqual([
+        ...ids.slice(0, 99),
+        "added",
+      ]);
     });
 
     it("reports the canonical stored row seqStart on every commit across folds and updates", async () => {
