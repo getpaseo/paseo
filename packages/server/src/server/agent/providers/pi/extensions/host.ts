@@ -92,7 +92,7 @@ export class PiExtensionHost {
         for (const [id, follower] of this.followers) void this.readFollower(id, follower);
         void this.pollExtensions();
       }, 250);
-      this.followTimer.unref?.();
+      this.followTimer.unref();
     }
   }
 
