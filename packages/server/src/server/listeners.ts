@@ -34,7 +34,7 @@ function parseSocketTarget(listen: string): Exclude<ListenTarget, { type: "tcp" 
 
 function parseListenPort(value: string, listen: string): number {
   const port = Number(value);
-  if (!/^\d+$/.test(value.trim()) || port > 65535) {
+  if (!/^[+-]?\d+$/.test(value.trim()) || port < 0 || port > 65535) {
     throw new Error(`Invalid port in listen string: ${listen}`);
   }
   return port;

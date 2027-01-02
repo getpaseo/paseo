@@ -798,10 +798,8 @@ export function editPersistedConfig(
   }
   if ("unset" in edit) delete object[key];
   else object[key] = edit.value;
-  if (
-    (field === "daemon.listen" || field === "daemon") &&
-    typeof config.daemon?.listen === "string"
-  ) {
+  const editsListen = field === "daemon.listen" || field === "daemon";
+  if (editsListen && typeof config.daemon?.listen === "string") {
     parseMainListenTarget(config.daemon.listen);
   }
   savePersistedConfig(paseoHome, config);

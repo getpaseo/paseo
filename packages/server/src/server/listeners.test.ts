@@ -7,6 +7,7 @@ import {
   createDaemonListeners,
   createExtraListeners,
   inspectTailscaleNetwork,
+  parseMainListenTarget,
   splitListen,
 } from "./listeners.js";
 
@@ -245,4 +246,11 @@ test("re-probes a waiting Tailscale listener immediately on refreshStatus", asyn
     await listeners.stop();
     blocker.close();
   }
+});
+
+test.each([
+  ["127.0.0.1:+6799", 6799],
+  [":-0", -0],
+] as const)("preserves signed primary port in %s", (listen, port) => {
+  expect(parseMainListenTarget(listen)).toEqual({ type: "tcp", host: "127.0.0.1", port });
 });
