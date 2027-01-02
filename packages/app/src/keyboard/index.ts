@@ -21,8 +21,13 @@ export { KeyboardRoot } from "./internal/keyboard-root";
 export {
   subscribeHardwareKeyboard,
   subscribeHardwareKeyboardClaimedShortcuts,
+  subscribeHardwareTerminalKeys,
 } from "./internal/sources/hardware";
-export type { ClaimedShortcut, HardwareKeyboardEvent } from "./internal/sources/hardware";
+export type {
+  ClaimedShortcut,
+  HardwareKeyboardEvent,
+  HardwareTerminalKey,
+} from "./internal/sources/hardware";
 export {
   hasSoftwareKeyboard,
   usesDesktopBindings,

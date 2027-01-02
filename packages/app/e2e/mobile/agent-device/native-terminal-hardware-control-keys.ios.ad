@@ -1,0 +1,28 @@
+context platform=ios timeout=90000 retries=0
+env APP_ID=sh.paseo.debug
+
+# Start on an iPad with a workspace open.
+open "${APP_ID}"
+wait "id=\"workspace-new-tab-button\"" 30000
+press "id=\"workspace-new-tab-button\""
+wait "id=\"workspace-new-tab-menu-terminal\"" 10000
+press "id=\"workspace-new-tab-menu-terminal\""
+wait "id=\"terminal-surface\"" 10000
+wait 2000
+press "id=\"terminal-surface\""
+type "not-a-command" --delay-ms 0
+keyboard press u --modifiers control
+type "printf '__AD_IOS_%s__\\n' CTRL_OK" --delay-ms 0
+press "id=\"terminal-key-enter\""
+wait "text" "__AD_IOS_CTRL_OK__" 10000
+type "printf '__AD_IOS_%s__\\n' OK" --delay-ms 0
+keyboard press left --modifiers option
+type "WORD_" --delay-ms 0
+press "id=\"terminal-key-enter\""
+wait "text" "__AD_IOS_WORD_OK__" 10000
+keyboard press l --modifiers control
+wait absent "text=\"__AD_IOS_WORD_OK__\"" 10000
+keyboard press up
+press "id=\"terminal-key-enter\""
+wait "text" "__AD_IOS_WORD_OK__" 10000
+close

@@ -6,7 +6,24 @@ import {
   TERMINAL_INPUT_CONTEXT_MENU_HIDDEN,
   TERMINAL_INPUT_HITBOX_SIZE,
 } from "./terminal-input.native";
-import { createNativeTerminalKeyEvent, resolveHardwareTerminalKey } from "./terminal-key-events";
+import type { HardwareTerminalKey } from "@/keyboard";
+import { overlays } from "@/keyboard/internal/overlays";
+import { encodeTerminalKeyInput } from "@getpaseo/protocol/terminal-key-input";
+import {
+  createHardwareTerminalKeyHandler,
+  createNativeTerminalKeyEvent,
+  resolveHardwareTerminalKey,
+} from "./terminal-key-events";
+
+function sentToTerminal(press: Partial<HardwareTerminalKey> & { key: string }): string[] {
+  const sent: string[] = [];
+  const handleKey = createHardwareTerminalKeyHandler({
+    sendInput: (data) => sent.push(data),
+    sendKey: (event) => sent.push(encodeTerminalKeyInput(event)),
+  });
+  handleKey({ ctrl: false, alt: false, meta: false, ...press });
+  return sent;
+}
 
 describe("native terminal typed input", () => {
   function inputData(change: { data: string; shouldClear: boolean }): string {
@@ -162,6 +179,38 @@ describe("native terminal typed input", () => {
       meta: false,
     });
   });
+
+  it.each([
+    { name: "Ctrl+L", press: { key: "l", ctrl: true }, expected: "\x0c" },
+    { name: "Ctrl+D", press: { key: "d", ctrl: true }, expected: "\x04" },
+    { name: "Escape", press: { key: "Escape" }, expected: "\x1b" },
+    { name: "ArrowUp", press: { key: "ArrowUp" }, expected: "\x1b[A" },
+    { name: "Option+ArrowLeft", press: { key: "ArrowLeft", alt: true }, expected: "\x1bb" },
+    { name: "Option+ArrowRight", press: { key: "ArrowRight", alt: true }, expected: "\x1bf" },
+    { name: "Cmd+ArrowLeft", press: { key: "ArrowLeft", meta: true }, expected: "\x01" },
+    { name: "Cmd+ArrowRight", press: { key: "ArrowRight", meta: true }, expected: "\x05" },
+    { name: "Option+Backspace", press: { key: "Backspace", alt: true }, expected: "\x1b\x7f" },
+  ])("sends $name from a physical keyboard as the shell expects", ({ press, expected }) => {
+    expect(sentToTerminal(press)).toEqual([expected]);
+  });
+
+  it.each([
+    { manageFocus: true, expected: [] },
+    { manageFocus: false, expected: ["\x0c"] },
+  ])(
+    "yields physical keys only to an overlay that takes focus: $manageFocus",
+    ({ manageFocus, expected }) => {
+      const closeOverlay = overlays.register({
+        manageFocus,
+        getLayer: () => 0,
+        getKeys: () => ["Escape"],
+        onKeyDown: () => false,
+      });
+      const sent = sentToTerminal({ key: "l", ctrl: true });
+      closeOverlay();
+      expect(sent).toEqual(expected);
+    },
+  );
 
   it("keeps the hidden input from owning terminal long-press selection", () => {
     expect({

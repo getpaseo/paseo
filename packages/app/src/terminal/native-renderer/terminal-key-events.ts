@@ -1,3 +1,7 @@
+import type { TerminalKeyEvent } from "@/components/terminal-emulator-contract";
+import { hasFocusManagingOverlay, type HardwareTerminalKey } from "@/keyboard";
+import { resolveMacTerminalEditingShortcut } from "@/utils/terminal-keys";
+
 export type NativeTerminalKey = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
 
 export interface NativeTerminalKeyEvent {
@@ -43,5 +47,26 @@ export function createNativeTerminalKeyEvent(
     shift: modifiers.shift ?? false,
     alt: modifiers.alt ?? false,
     meta: modifiers.meta ?? false,
+  };
+}
+
+export function createHardwareTerminalKeyHandler(target: {
+  sendInput: (data: string) => void;
+  sendKey: (event: TerminalKeyEvent) => void;
+}): (event: HardwareTerminalKey) => void {
+  return ({ key, ctrl, alt, meta }) => {
+    if (hasFocusManagingOverlay()) return;
+    const editingSequence = resolveMacTerminalEditingShortcut({
+      key,
+      ctrlKey: ctrl,
+      shiftKey: false,
+      altKey: alt,
+      metaKey: meta,
+    });
+    if (editingSequence !== null) {
+      target.sendInput(editingSequence);
+      return;
+    }
+    target.sendKey({ key, ctrl, shift: false, alt, meta });
   };
 }

@@ -13,7 +13,7 @@ Actions live in `@/actions`; keybindings live in `@/keyboard` (importing `@/acti
 
 ## iOS Hardware Keys & Pre-Typing Claims
 
-The iOS press stream reaches JS after the focused text control types. Only keys a text control would type are pre-claimed with `UIKeyCommand` (composer Return, top overlay Enter/arrows, active Shift/Option shortcuts). Never claim Cmd or Ctrl combos on iOS.
+The iOS press stream reaches JS after the focused text control types. Only keys a text control would type are pre-claimed with `UIKeyCommand` (composer Return, top overlay Enter/arrows, active Shift/Option shortcuts). Never claim Cmd or Ctrl combos on iOS, except while the terminal input has focus: UIKit would otherwise run Ctrl+letter, Option/Cmd+arrow and Option+Backspace as text editing in the hidden input, and the terminal would miss them. A shortcut bound to one of these keys wins over the terminal.
 
 Register composer Return on every iOS device (only physical keys trigger `UIKeyCommand`; ignore idiom and `GCKeyboard`).
 

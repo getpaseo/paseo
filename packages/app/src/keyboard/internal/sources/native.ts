@@ -35,6 +35,12 @@ function isTypingCombo(combo: KeyCombo, isChordContinuation: boolean): boolean {
   return Boolean(combo.shift || combo.alt);
 }
 
+/** The iOS terminal takes Ctrl and Cmd+Left/Right natively, so a shortcut on them needs a claim. */
+function isTerminalCombo(combo: KeyCombo): boolean {
+  if (combo.shift) return false;
+  return Boolean(combo.ctrl) || combo.code === "ArrowLeft" || combo.code === "ArrowRight";
+}
+
 function addClaimedCombo(
   claimed: Map<string, ClaimedShortcut>,
   combo: KeyCombo,
@@ -75,7 +81,7 @@ function claimedShortcuts(
   activeScopes: ActiveScopes,
 ): ClaimedShortcut[] {
   if (!policy?.enabled) return [];
-  const typingKeysOnly = claimPolicy === "typing-keys";
+  const typingKeysOnly = claimPolicy !== "every-shortcut";
   const context = {
     isMac: policy.isMac,
     usesDesktopBindings: policy.usesDesktopBindings,
@@ -94,7 +100,11 @@ function claimedShortcuts(
     // action's pass-through policy applies to the completing step alone.
     const completes = binding.parsedChord.length === step + 1;
     if (completes && !binding.preventDefault) continue;
-    if (typingKeysOnly && !isTypingCombo(combo, step > 0)) continue;
+    const isTerminalClaim =
+      claimPolicy === "typing-and-terminal-keys" &&
+      context.focusScope === "terminal" &&
+      isTerminalCombo(combo);
+    if (typingKeysOnly && !isTerminalClaim && !isTypingCombo(combo, step > 0)) continue;
     // A text field's first key is checked without the scope stack, so a scoped
     // binding never takes a key the field would type or edit with. A pending
     // chord already started inside its scope, and keeps its claim while that

@@ -4,11 +4,13 @@ import GameController
 
 private let hardwareSubmitEventName = "onHardwareKeyboardSubmit"
 private let hardwareShortcutEventName = "onHardwareKeyboardShortcut"
+private let hardwareTerminalKeyEventName = "onHardwareKeyboardTerminalKey"
 
 private weak var activeModule: PaseoHardwareKeyboardModule?
 private var isHardwareSubmitEnabled = false
 private var overlayKeys: Set<String> = []
 private var claimedShortcuts: [ClaimedShortcut] = []
+private var areTerminalKeysClaimed = false
 
 /// UIKit spells non-character keys as sentinel input strings rather than as the
 /// character they would type. JS sends the DOM `code` and the mapping lives
@@ -31,6 +33,8 @@ struct ClaimedShortcutRecord: Record {
   @Field var code: String = ""
   @Field var shift: Bool = false
   @Field var alt: Bool = false
+  @Field var ctrl: Bool = false
+  @Field var meta: Bool = false
 }
 
 private let claimableKeyInputs: [String: String] = [
@@ -53,8 +57,27 @@ private func claimedShortcut(_ record: ClaimedShortcutRecord) -> ClaimedShortcut
   var modifierFlags: UIKeyModifierFlags = []
   if record.shift { modifierFlags.insert(.shift) }
   if record.alt { modifierFlags.insert(.alternate) }
+  if record.ctrl { modifierFlags.insert(.control) }
+  if record.meta { modifierFlags.insert(.command) }
   return ClaimedShortcut(input: input, modifierFlags: modifierFlags)
 }
+
+private let terminalNamedKeys: [String: String] = [
+  UIKeyCommand.inputEscape: "Escape",
+  UIKeyCommand.inputUpArrow: "ArrowUp", UIKeyCommand.inputDownArrow: "ArrowDown",
+  UIKeyCommand.inputLeftArrow: "ArrowLeft", UIKeyCommand.inputRightArrow: "ArrowRight",
+]
+
+private let backspaceInput = "\u{8}"
+
+private let terminalEditingChords: [(input: String, modifierFlags: UIKeyModifierFlags)] = [
+  (UIKeyCommand.inputLeftArrow, .alternate), (UIKeyCommand.inputRightArrow, .alternate),
+  (UIKeyCommand.inputLeftArrow, .command), (UIKeyCommand.inputRightArrow, .command),
+  (backspaceInput, .alternate),
+]
+
+/// Ctrl+Space is left out because iPadOS switches the input language with it.
+private let terminalControlInputs = "abcdefghijklmnopqrstuvwxyz[]\\/".map(String.init)
 
 /// Whether the first responder is mid-IME-composition.
 ///
@@ -73,7 +96,12 @@ public class PaseoHardwareKeyboardModule: Module {
   public func definition() -> ModuleDefinition {
     Name("PaseoHardwareKeyboard")
 
-    Events(hardwareSubmitEventName, hardwareShortcutEventName, "onHardwareKeyboardPresenceChanged")
+    Events(
+      hardwareSubmitEventName,
+      hardwareShortcutEventName,
+      hardwareTerminalKeyEventName,
+      "onHardwareKeyboardPresenceChanged"
+    )
 
     OnCreate {
       activeModule = self
@@ -107,6 +135,13 @@ public class PaseoHardwareKeyboardModule: Module {
       }
     }
 
+    Function("setTerminalKeysClaimed") { (claimed: Bool) in
+      DispatchQueue.main.async {
+        areTerminalKeysClaimed = claimed
+        UIMenuSystem.main.setNeedsRebuild()
+      }
+    }
+
     OnDestroy {
       self.keyboardObservers.forEach(NotificationCenter.default.removeObserver)
       self.keyboardObservers = []
@@ -115,6 +150,7 @@ public class PaseoHardwareKeyboardModule: Module {
         isHardwareSubmitEnabled = false
         overlayKeys = []
         claimedShortcuts = []
+        areTerminalKeysClaimed = false
       }
     }
   }
@@ -123,10 +159,23 @@ public class PaseoHardwareKeyboardModule: Module {
     sendEvent(hardwareSubmitEventName, [:])
   }
 
+  fileprivate func emitHardwareTerminalKey(_ command: UIKeyCommand) {
+    guard let input = command.input else { return }
+    let namedKey = input == backspaceInput ? "Backspace" : terminalNamedKeys[input]
+    sendEvent(hardwareTerminalKeyEventName, [
+      "key": namedKey ?? input,
+      "ctrl": command.modifierFlags.contains(.control),
+      "alt": command.modifierFlags.contains(.alternate),
+      "meta": command.modifierFlags.contains(.command),
+    ])
+  }
+
   fileprivate func emitHardwareKeyboardPress(_ press: UIPress, isRepeat: Bool) {
     guard let key = press.key else { return }
     let code = hardwareKeyCode(key)
-    let characters = key.characters
+    // With Ctrl held, `characters` is a control character that no shortcut matches.
+    let isControlHeld = key.modifierFlags.contains(.control)
+    let characters = isControlHeld ? key.charactersIgnoringModifiers : key.characters
     let named = namedKeyInputs.first { $0.value == characters }?.key
     let keyName: String
     if code.hasPrefix("Meta") { keyName = "Meta" }
@@ -186,6 +235,9 @@ public final class PaseoHardwareKeyboardWindow: UIWindow {
     if !isComposingText() {
       commands.append(contentsOf: overlayKeys.compactMap(makeShortcutCommand))
       commands.append(contentsOf: claimedShortcuts.map(makeClaimedCommand))
+      if areTerminalKeysClaimed {
+        commands.append(contentsOf: makeTerminalCommands())
+      }
     }
     return commands
   }
@@ -229,6 +281,30 @@ public final class PaseoHardwareKeyboardWindow: UIWindow {
     )
     if #available(iOS 15.0, *) { command.wantsPriorityOverSystemBehavior = true }
     return command
+  }
+
+  /// Unclaimed, these keys edit the hidden input instead of reaching the terminal.
+  /// The command reports the key because UIKit repeats a held command, not a held press.
+  private func makeTerminalCommands() -> [UIKeyCommand] {
+    let namedCommands = terminalNamedKeys.keys.map { makeTerminalCommand(input: $0, modifierFlags: []) }
+    let controlCommands = terminalControlInputs.map { makeTerminalCommand(input: $0, modifierFlags: .control) }
+    let editingCommands = terminalEditingChords.map(makeTerminalCommand)
+    return namedCommands + controlCommands + editingCommands
+  }
+
+  private func makeTerminalCommand(input: String, modifierFlags: UIKeyModifierFlags) -> UIKeyCommand {
+    let command = UIKeyCommand(
+      input: input,
+      modifierFlags: modifierFlags,
+      action: #selector(handleHardwareTerminalKey(_:))
+    )
+    command.wantsPriorityOverSystemBehavior = true
+    return command
+  }
+
+  @objc
+  private func handleHardwareTerminalKey(_ sender: UIKeyCommand) {
+    activeModule?.emitHardwareTerminalKey(sender)
   }
 
   @objc
