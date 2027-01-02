@@ -84,6 +84,30 @@ interface CapturedLogRecord {
   payload: unknown;
 }
 
+interface LargeRegistryProbeResult {
+  blockingMs: number;
+  filesystemRequests: number;
+  yields: number;
+  activeWatchers: number;
+  backfilledTailProjectKey: boolean;
+  archivedMissingWorkspace: boolean;
+}
+
+interface RecordedRootWatch {
+  rootPath: string;
+  closed: boolean;
+}
+
+function setProjectArchived(
+  projects: Map<string, ReturnType<typeof createPersistedProjectRecord>>,
+  projectId: string,
+  archivedAt: string | null,
+): void {
+  const record = projects.get(projectId);
+  if (!record) throw new Error(`Expected project ${projectId} to exist`);
+  projects.set(projectId, { ...record, archivedAt });
+}
+
 function createCapturingLogger() {
   const infoRecords: CapturedLogRecord[] = [];
   const warnRecords: CapturedLogRecord[] = [];
@@ -2539,16 +2563,12 @@ describe("WorkspaceReconciliationService", () => {
       blockingMs,
       filesystemRequests,
       yields,
+      activeWatchers,
       backfilledTailProjectKey,
       archivedMissingWorkspace,
-    } = JSON.parse(stdout) as {
-      blockingMs: number;
-      filesystemRequests: number;
-      yields: number;
-      backfilledTailProjectKey: boolean;
-      archivedMissingWorkspace: boolean;
-    };
+    } = JSON.parse(stdout) as LargeRegistryProbeResult;
     expect(blockingMs).toBeLessThan(500);
+    expect(activeWatchers).toBe(998);
     expect(backfilledTailProjectKey).toBe(true);
     expect(archivedMissingWorkspace).toBe(true);
     expect(filesystemRequests).toBeGreaterThan(0);
@@ -2592,7 +2612,7 @@ describe("WorkspaceReconciliationService", () => {
       );
     }
 
-    const watched: Array<{ rootPath: string; closed: boolean }> = [];
+    const watched: RecordedRootWatch[] = [];
     const git = new TestCheckouts();
     const realCheckout = createCheckout(realDir, {
       isGit: true,
@@ -2645,8 +2665,7 @@ describe("WorkspaceReconciliationService", () => {
       ]);
 
       // Archiving one spelling keeps the shared watcher alive until all equivalent spellings archive.
-      const winA = projects.get("p-win-a");
-      if (winA) projects.set("p-win-a", { ...winA, archivedAt: timestamp });
+      setProjectArchived(projects, "p-win-a", timestamp);
       await service.reconcileNow();
       expect(watched.filter((entry) => !entry.closed).map((entry) => entry.rootPath)).toContain(
         winCanonical,
@@ -2658,7 +2677,7 @@ describe("WorkspaceReconciliationService", () => {
 
       // Trailing-separator and Windows case/separator variants each deduplicate to one checkout read.
       git.reads.length = 0;
-      if (winA) projects.set("p-win-a", { ...winA, archivedAt: null });
+      setProjectArchived(projects, "p-win-a", null);
       await service.reconcileGitMetadata();
       expect(git.reads.filter((cwd) => cwd === realDir || cwd === trailingSlashRoot)).toEqual([
         realDir,
@@ -2668,10 +2687,8 @@ describe("WorkspaceReconciliationService", () => {
       ]);
 
       // Archiving both Windows spellings closes the shared watcher.
-      const currentWinA = projects.get("p-win-a");
-      const currentWinB = projects.get("p-win-b");
-      if (currentWinA) projects.set("p-win-a", { ...currentWinA, archivedAt: timestamp });
-      if (currentWinB) projects.set("p-win-b", { ...currentWinB, archivedAt: timestamp });
+      setProjectArchived(projects, "p-win-a", timestamp);
+      setProjectArchived(projects, "p-win-b", timestamp);
       await service.reconcileNow();
       expect(watched.filter((entry) => !entry.closed).map((entry) => entry.rootPath)).not.toContain(
         winCanonical,

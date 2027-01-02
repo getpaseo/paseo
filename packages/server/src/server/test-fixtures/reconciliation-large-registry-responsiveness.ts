@@ -8,7 +8,11 @@ import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
 } from "../workspace-registry.js";
-import { WorkspaceReconciliationService } from "../workspace-reconciliation-service.js";
+import {
+  WorkspaceReconciliationService,
+  type ProjectRootWatch,
+} from "../workspace-reconciliation-service.js";
+import { watchDirectory } from "../../utils/watch-directory.js";
 import { deriveProjectKey } from "../project-key.js";
 
 const rootPath = process.argv[2];
@@ -63,10 +67,24 @@ for (let i = 0; i < TOTAL_ROOTS; i++) {
   }
 }
 
+let activeWatchers = 0;
+const watchProjectRoot: ProjectRootWatch = (targetRoot, options, onChange, onError) => {
+  const watcher = watchDirectory(targetRoot, options, onChange);
+  watcher.on("error", onError);
+  activeWatchers++;
+  return {
+    close: () => {
+      activeWatchers--;
+      watcher.close();
+    },
+  };
+};
+
 const service = new WorkspaceReconciliationService({
   projectRegistry,
   workspaceRegistry,
   logger: createTestLogger(),
+  watchProjectRoot,
   clock: {
     setTimeout: (cb, ms) => setTimeout(() => void cb(), ms),
     clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
@@ -122,6 +140,7 @@ try {
       blockingMs: measured.blockingMs,
       filesystemRequests: measured.filesystemRequests,
       yields: measured.yields,
+      activeWatchers,
       backfilledTailProjectKey: updatedTailProject.projectKey === expectedTailKey,
       archivedMissingWorkspace: typeof missingWorkspace.archivedAt === "string",
     }),
