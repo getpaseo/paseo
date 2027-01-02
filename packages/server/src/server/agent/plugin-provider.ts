@@ -745,7 +745,8 @@ class ProviderRuntime {
     tree.clear();
   }
 
-  removeSession(sessionId: string, providerSessionId: string, tree: SessionIngressTree): void {
+  removeSession(session: ProviderRuntimeSession): void {
+    const { id: sessionId, providerId: providerSessionId, ingressTree: tree } = session;
     this.sessions.delete(sessionId);
     if (tree.providerSessions.get(providerSessionId)?.id === sessionId) {
       tree.providerSessions.delete(providerSessionId);
@@ -1027,7 +1028,7 @@ class ProviderRuntime {
     }
     session.accept(mapped);
     if (mapped.type === "session.closed") {
-      this.removeSession(session.id, session.providerId, session.ingressTree);
+      this.removeSession(session);
     }
   }
 
@@ -1325,7 +1326,7 @@ class ProviderRuntimeSession {
     this.releasePostReady();
     if (this.restoration === "parent" || this.closedByProvider) {
       await this.drainIngress();
-      this.runtime.removeSession(this.id, this.providerSessionId, this.ingressTree);
+      this.runtime.removeSession(this);
       return;
     }
     this.closePromise ??= this.closeNativeSession().catch((error) => {
@@ -1365,7 +1366,7 @@ class ProviderRuntimeSession {
     }
     this.closeFailure = null;
     // A failed close still needs its routing for a subsequent session.closed ack.
-    this.runtime.removeSession(this.id, this.providerSessionId, this.ingressTree);
+    this.runtime.removeSession(this);
   }
 
   beginOpen(requestId: string): Promise<void> {

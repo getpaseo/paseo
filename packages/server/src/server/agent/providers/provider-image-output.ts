@@ -34,10 +34,14 @@ export interface MaterializedProviderImage {
   path: string;
 }
 
-export type ProviderImageMaterializer = (image: {
+export interface MaterializeProviderImageInput {
   data: string;
   mimeType: string | null;
-}) => Promise<MaterializedProviderImage>;
+}
+
+export type ProviderImageMaterializer = (
+  image: MaterializeProviderImageInput,
+) => Promise<MaterializedProviderImage>;
 
 const PRIVATE_ATTACHMENT_DIR_MODE = 0o700;
 const MATERIALIZED_IMAGE_FILE_MODE = 0o600;
@@ -118,10 +122,9 @@ function parseInlineImageData(
   return { mimeType, data: rawData };
 }
 
-export async function materializeProviderImage(image: {
-  data: string;
-  mimeType: string | null;
-}): Promise<MaterializedProviderImage> {
+export async function materializeProviderImage(
+  image: MaterializeProviderImageInput,
+): Promise<MaterializedProviderImage> {
   const maxEncodedCharacters = Math.ceil(MAX_PROVIDER_IMAGE_BYTES / 3) * 4;
   // Check length before inspecting/copying the payload, including a bounded data URI header.
   if (image.data.length > maxEncodedCharacters + MAX_DATA_URI_HEADER_CHARS) {
