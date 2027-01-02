@@ -1591,6 +1591,111 @@ describe("Grok Build questions", () => {
   });
 });
 
+describe("Grok Build MCP form elicitation", () => {
+  const formSchema = {
+    type: "object",
+    required: ["token", "confirm"],
+    properties: {
+      token: { type: "string", title: "API Token", description: "Paste your Linear token" },
+      confirm: { type: "boolean", title: "Confirm", description: "Save token?" },
+    },
+  };
+  const elicit = (
+    overrides: Record<string, unknown> = {},
+    method = "_x.ai/mcp/elicit",
+  ): FakeGrok => ({
+    asks: [
+      {
+        method,
+        params: {
+          sessionId: "grok-session",
+          toolCallId: "call-elicit",
+          serverName: "linear",
+          message: "Provide Linear credentials",
+          mode: "form",
+          requestedSchema: formSchema,
+          extraField: "ignored",
+          ...overrides,
+        },
+      },
+    ],
+  });
+
+  it.each(["_x.ai/mcp/elicit", "x.ai/mcp/elicit"])(
+    "bridges %s form accept and preserves serverName in the title",
+    async (method) => {
+      const session = await asked(elicit({}, method));
+
+      expect(session.request).toMatchObject({
+        name: "Question",
+        kind: "question",
+        title: "linear",
+        description: "Provide Linear credentials",
+      });
+      await expect(
+        session.answer({
+          behavior: "allow",
+          updatedInput: { answers: { "API Token": "secret-123", Confirm: "Yes" } },
+        }),
+      ).resolves.toEqual({
+        outcome: "accept",
+        content: { token: "secret-123", confirm: true },
+      });
+    },
+  );
+
+  it("returns outcome decline when the user denies the form", async () => {
+    const session = await asked(elicit());
+
+    await expect(session.answer({ behavior: "deny" })).resolves.toEqual({
+      outcome: "decline",
+    });
+  });
+
+  it("returns outcome cancel when the user stops the turn", async () => {
+    const session = await asked(elicit());
+
+    await session.connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session",
+    });
+    await session.until("session.turn", (event) => event.state !== "started");
+
+    await expect(session.reply()).resolves.toEqual({ outcome: "cancel" });
+  });
+
+  it.each([
+    [
+      "url mode",
+      elicit({
+        mode: "url",
+        url: "https://example.com/auth",
+        elicitationId: "elicit-1",
+        requestedSchema: undefined,
+      }),
+    ],
+    ["missing requestedSchema", elicit({ requestedSchema: undefined })],
+    ["non-object requestedSchema", elicit({ requestedSchema: "invalid" })],
+    ["missing serverName", elicit({ serverName: undefined })],
+    ["missing message", elicit({ message: undefined })],
+    [
+      "unsupported number field",
+      elicit({
+        requestedSchema: { type: "object", properties: { count: { type: "number" } } },
+      }),
+    ],
+  ])("declines %s without prompting the user", async (_label, grok) => {
+    const session = await connect(grok);
+    await session.open();
+    await session.prompt();
+
+    const log = await readLog(session.directory);
+    expect(log.find((entry) => entry.id === "ask-0")?.result).toEqual({ outcome: "decline" });
+    expect(session.events.some((event) => event.type === "session.permission")).toBe(false);
+  });
+});
+
 describe("Grok Build plan approval", () => {
   const id = "call-plan\nfc_0";
   const plan = "# Create hello.txt\n\n- Add `hello.txt`.";

@@ -221,6 +221,18 @@ export interface AcpRequestContext extends AcpContext {
   promptPermission(
     request: Omit<ProviderPermissionRequest, "id">,
   ): Promise<ProviderPermissionResponse>;
+  /**
+   * Shows an MCP form elicitation on the question card and resolves with the user's answer.
+   * Resolves `{ action: "cancel" }` when the turn ends or is stopped, the session closes, or the
+   * agent disconnects. Declines at once when no active turn can show the form (including when the
+   * turn that was running as the request arrived has already ended) or when `requestedSchema` is
+   * unsupported.
+   */
+  promptFormElicitation(request: {
+    message: string;
+    requestedSchema: Readonly<Record<string, JsonValue>>;
+    title?: string;
+  }): Promise<{ action: "accept" | "decline" | "cancel"; content?: Record<string, JsonValue> }>;
   /** Publishes an update to the session. */
   emit(update: AcpVendorUpdate): void;
   /**

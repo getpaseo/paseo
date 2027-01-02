@@ -15,6 +15,7 @@ import type {
 import { z } from "zod";
 import { selectGrokAuthMethod } from "./auth.js";
 import { grokEnv } from "./cli.js";
+import { elicitGrokMcpForm } from "./elicit.js";
 import { mapGrokError } from "./errors.js";
 import { createGrokInstallation } from "./installation.js";
 import {
@@ -88,6 +89,8 @@ const extensionRequests = new Map<string, ExtensionAnswer>([
   ["x.ai/ask_user_question", askGrokQuestions],
   ["_x.ai/exit_plan_mode", approveGrokPlan],
   ["x.ai/exit_plan_mode", approveGrokPlan],
+  ["_x.ai/mcp/elicit", elicitGrokMcpForm],
+  ["x.ai/mcp/elicit", elicitGrokMcpForm],
 ]);
 
 // Grok answers extension requests with the payload under a second `result`.

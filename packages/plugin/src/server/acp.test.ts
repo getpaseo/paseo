@@ -13300,6 +13300,358 @@ describe("ACP agent extension requests", () => {
   });
 });
 
+describe("ACP promptFormElicitation", () => {
+  function formElicitingTransformer(hooks?: {
+    onEnter?: () => void;
+    beforePrompt?: () => Promise<void>;
+  }) {
+    const outcomes: Array<{
+      action: "accept" | "decline" | "cancel";
+      content?: Record<string, JsonValue>;
+    }> = [];
+    const transformer: AcpTransformer = {
+      async request(request, context) {
+        if (request.method !== "_vendor/elicit") return { handled: false };
+        hooks?.onEnter?.();
+        await hooks?.beforePrompt?.();
+        const params = request.params as {
+          message: string;
+          requestedSchema: Record<string, JsonValue>;
+          title?: string;
+        };
+        const response = await context.promptFormElicitation(params);
+        outcomes.push(response);
+        return { handled: true, result: response };
+      },
+    };
+    return { transformer, outcomes };
+  }
+
+  const richSchema: Record<string, JsonValue> = {
+    type: "object",
+    required: ["name", "confirm", "env", "targets"],
+    properties: {
+      name: { type: "string", title: "Name", description: "Release name" },
+      confirm: { type: "boolean", title: "Confirm", description: "Proceed?" },
+      env: {
+        type: "string",
+        title: "Environment",
+        description: "Target env",
+        enum: ["staging", "prod"],
+      },
+      targets: {
+        type: "array",
+        title: "Targets",
+        description: "Platforms",
+        items: {
+          anyOf: [
+            { const: "web", title: "Web" },
+            { const: "ios", title: "iOS" },
+          ],
+        },
+        minItems: 1,
+      },
+    },
+  };
+
+  it("accepts string, boolean, enum, and multi-select fields with explicit title", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [formElicitingTransformer().transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+
+    const reply = agent().request("_vendor/elicit", {
+      title: "deploy-mcp",
+      message: "Configure deployment",
+      requestedSchema: richSchema,
+    });
+    await waitForEvent(events, (event) => event.type === "session.permission");
+    const [permission] = permissionRequests(events);
+    expect(permission).toMatchObject({
+      name: "Question",
+      kind: "question",
+      title: "deploy-mcp",
+      description: "Configure deployment",
+    });
+
+    await connection.send({
+      type: "session.permission",
+      sessionId: "session-1",
+      permissionId: permission.id,
+      response: {
+        behavior: "allow",
+        updatedInput: {
+          answers: {
+            Name: "release-1",
+            Confirm: "Yes",
+            Environment: "prod",
+            Targets: "Web, iOS",
+          },
+        },
+      },
+    });
+
+    await expect(reply).resolves.toEqual({
+      action: "accept",
+      content: {
+        name: "release-1",
+        confirm: true,
+        env: "prod",
+        targets: ["web", "ios"],
+      },
+    });
+    expect(events).toContainEqual({
+      type: "session.permission_resolved",
+      sessionId: "session-1",
+      permissionId: permission.id,
+    });
+  });
+
+  it("declines when the user denies the form", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [formElicitingTransformer().transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+
+    const reply = agent().request("_vendor/elicit", {
+      title: "deploy-mcp",
+      message: "Configure deployment",
+      requestedSchema: richSchema,
+    });
+    await waitForEvent(events, (event) => event.type === "session.permission");
+    const [permission] = permissionRequests(events);
+
+    await connection.send({
+      type: "session.permission",
+      sessionId: "session-1",
+      permissionId: permission.id,
+      response: { behavior: "deny" },
+    });
+
+    await expect(reply).resolves.toEqual({ action: "decline" });
+  });
+
+  it("cancels a pending form when the user stops the turn", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
+          return true;
+        },
+      },
+      transformers: [formElicitingTransformer().transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+
+    const reply = agent().request("_vendor/elicit", {
+      message: "Configure deployment",
+      requestedSchema: richSchema,
+    });
+    await waitForEvent(events, (event) => event.type === "session.permission");
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "stop-1",
+      sessionId: "session-1",
+    });
+
+    await expect(reply).resolves.toEqual({ action: "cancel" });
+    expect(await turnEnded(events, "acp:m-1")).toMatchObject({ state: "canceled" });
+    expect(events.some((event) => event.type === "session.permission_resolved")).toBe(true);
+  });
+
+  it("cancels a pending form when the turn ends", async () => {
+    const { connection, events, agent } = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [formElicitingTransformer().transformer],
+    });
+    await sendPrompt(connection, "m-1");
+    await waitForEvent(events, (event) => event.type === "session.turn");
+
+    const reply = agent().request("_vendor/elicit", {
+      message: "Configure deployment",
+      requestedSchema: richSchema,
+    });
+    await waitForEvent(events, (event) => event.type === "session.permission");
+
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+
+    await expect(reply).resolves.toEqual({ action: "cancel" });
+    expect(events.some((event) => event.type === "session.permission_resolved")).toBe(true);
+  });
+
+  it("cancels a pending form when the connection closes", async () => {
+    const provider = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [formElicitingTransformer().transformer],
+    });
+    await sendPrompt(provider.connection, "m-1");
+    await waitForEvent(provider.events, (event) => event.type === "session.turn");
+
+    const reply = provider.agent().request("_vendor/elicit", {
+      message: "Configure deployment",
+      requestedSchema: richSchema,
+    });
+    await waitForEvent(provider.events, (event) => event.type === "session.permission");
+
+    await provider.connection.close();
+
+    await expect(reply).resolves.toEqual({ action: "cancel" });
+  });
+
+  it("cancels a pending form when the agent disconnects", async () => {
+    const form = formElicitingTransformer();
+    const provider = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [form.transformer],
+    });
+    await sendPrompt(provider.connection, "m-1");
+    await waitForEvent(provider.events, (event) => event.type === "session.turn");
+
+    void provider.agent().request("_vendor/elicit", {
+      message: "Configure deployment",
+      requestedSchema: richSchema,
+    });
+    await waitForEvent(provider.events, (event) => event.type === "session.permission");
+
+    provider.agent().closeFromAgent();
+
+    await waitForEvent(provider.events, (event) => event.type === "session.runtime_failed");
+    await expect.poll(() => form.outcomes).toEqual([{ action: "cancel" }]);
+  });
+
+  it("auto-declines unsupported schemas and out-of-turn requests without prompting", async () => {
+    let duringOpen: Promise<unknown> | undefined;
+    const openSessionResult = await openExtensionSession({
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method !== "session/new") return false;
+          duringOpen = instance.request("_vendor/elicit", {
+            message: "During open",
+            requestedSchema: richSchema,
+          });
+          void duringOpen.then(() =>
+            instance.respond(request, { sessionId: "connector-session", configOptions: [] }),
+          );
+          return true;
+        },
+      },
+      transformers: [formElicitingTransformer().transformer],
+    });
+
+    await expect(duringOpen).resolves.toEqual({ action: "decline" });
+    await expect(
+      openSessionResult.agent().request("_vendor/elicit", {
+        message: "While idle",
+        requestedSchema: richSchema,
+      }),
+    ).resolves.toEqual({ action: "decline" });
+    expect(permissionRequests(openSessionResult.events)).toEqual([]);
+
+    const active = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [formElicitingTransformer().transformer],
+    });
+    await sendPrompt(active.connection, "m-1");
+    await waitForEvent(active.events, (event) => event.type === "session.turn");
+
+    for (const requestedSchema of [
+      { type: "object", properties: { count: { type: "number" } } },
+      { type: "object", properties: { count: { type: "integer" } } },
+      { type: "object", properties: {} },
+    ]) {
+      await expect(
+        active.agent().request("_vendor/elicit", {
+          message: "Unsupported",
+          requestedSchema,
+        }),
+      ).resolves.toEqual({ action: "decline" });
+    }
+    expect(permissionRequests(active.events)).toEqual([]);
+  });
+
+  it("declines after turn end and cancels after Stop when the handler awaits before prompting", async () => {
+    let markEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const ended = await openExtensionSession({
+      harness: holdPrompts,
+      transformers: [
+        formElicitingTransformer({ onEnter: markEntered, beforePrompt: () => gate }).transformer,
+      ],
+    });
+    await sendPrompt(ended.connection, "m-1");
+    await waitForEvent(ended.events, (event) => event.type === "session.turn");
+
+    const afterEnd = ended.agent().request("_vendor/elicit", {
+      message: "Late form",
+      requestedSchema: richSchema,
+    });
+    await entered;
+    ended.agent().respond(heldPrompt(ended.agent()), { stopReason: "end_turn" });
+    await turnEnded(ended.events, "acp:m-1");
+    release();
+
+    await expect(afterEnd).resolves.toEqual({ action: "decline" });
+    expect(permissionRequests(ended.events)).toEqual([]);
+
+    let markStoppedEntered!: () => void;
+    const stoppedEntered = new Promise<void>((resolve) => {
+      markStoppedEntered = resolve;
+    });
+    let releaseStopped!: () => void;
+    const stoppedGate = new Promise<void>((resolve) => {
+      releaseStopped = resolve;
+    });
+    const stopped = await openExtensionSession({
+      harness: {
+        ...holdPrompts,
+        handleMessage(instance, message) {
+          if (!("method" in message) || message.method !== "session/cancel") return false;
+          instance.respond(heldPrompt(instance), { stopReason: "cancelled" });
+          return true;
+        },
+      },
+      transformers: [
+        formElicitingTransformer({
+          onEnter: markStoppedEntered,
+          beforePrompt: () => stoppedGate,
+        }).transformer,
+      ],
+    });
+    await sendPrompt(stopped.connection, "m-2");
+    await waitForEvent(stopped.events, (event) => event.type === "session.turn");
+
+    const afterStop = stopped.agent().request("_vendor/elicit", {
+      message: "Stopped form",
+      requestedSchema: richSchema,
+    });
+    await stoppedEntered;
+    await stopped.connection.send({
+      type: "session.interrupt",
+      requestId: "stop-2",
+      sessionId: "session-1",
+    });
+    await turnEnded(stopped.events, "acp:m-2");
+    releaseStopped();
+
+    await expect(afterStop).resolves.toEqual({ action: "cancel" });
+    expect(permissionRequests(stopped.events)).toEqual([]);
+  });
+});
+
 describe("ACP notifications from other native sessions", () => {
   function observingTransformer() {
     const observed: Array<{ method: string; params: JsonValue }> = [];

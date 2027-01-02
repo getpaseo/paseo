@@ -66,7 +66,11 @@ import type {
   RunAcpProviderOptions,
 } from "../acp.js";
 import { isAuthRequiredError, readAuthMethods } from "./authentication.js";
-import { AcpFormElicitation } from "./elicitation.js";
+import {
+  AcpFormElicitation,
+  type AcpFormElicitationInput,
+  type AcpFormElicitationResponse,
+} from "./elicitation.js";
 import { ObserverSessionTree } from "./observer-session-tree.js";
 import { readSessionModels, type AcpSessionModels } from "./session-models.js";
 import { standardToolCallDetail } from "./tool-call-detail.js";
@@ -741,7 +745,7 @@ interface PendingToolPermission extends PendingPermissionBase {
 interface PendingElicitation extends PendingPermissionBase {
   kind: "elicitation";
   form: AcpFormElicitation;
-  resolve(response: CreateElicitationResponse): void;
+  resolve(response: AcpFormElicitationResponse): void;
 }
 
 /** A question a transformer asked through `AcpRequestContext.promptPermission`. */
@@ -1909,12 +1913,13 @@ class AcpRuntime {
    * Binds questions to the moment their agent request arrived. A handler can still be working when
    * that turn ends or the user presses Stop, and must not ask the user afterwards.
    */
-  private promptPermissionForRequest(): AcpRequestContext["promptPermission"] {
-    const turn = this.activePrompt;
-    const stops = this.stopCount;
+  private promptPermissionForRequest(captured: {
+    turn: ActivePrompt | null;
+    stops: number;
+  }): AcpRequestContext["promptPermission"] {
     return (request) => {
-      const wasStopped = this.stopCount !== stops;
-      const turnEnded = turn !== null && this.activePrompt !== turn;
+      const wasStopped = this.stopCount !== captured.stops;
+      const turnEnded = captured.turn !== null && this.activePrompt !== captured.turn;
       const expired = wasStopped || turnEnded;
       if (expired || !this.canAskUser()) {
         return Promise.resolve({ behavior: "deny" });
@@ -1925,7 +1930,7 @@ class AcpRuntime {
           {
             kind: "prompt",
             ownerSessionId: this.nativeSessionId,
-            turnId: turn?.turnId,
+            turnId: captured.turn?.turnId,
             resolve,
             cancel: () => resolve({ behavior: "deny" }),
           },
@@ -1935,8 +1940,37 @@ class AcpRuntime {
     };
   }
 
+  private promptFormElicitationForRequest(captured: {
+    turn: ActivePrompt | null;
+    stops: number;
+  }): AcpRequestContext["promptFormElicitation"] {
+    return (request) => {
+      const wasStopped = this.stopCount !== captured.stops;
+      if (this.isShuttingDown() || this.activePrompt?.cancelling || wasStopped) {
+        return Promise.resolve({ action: "cancel" });
+      }
+      if (!this.isOpen || !captured.turn || this.activePrompt !== captured.turn) {
+        return Promise.resolve({ action: "decline" });
+      }
+      return this.promptForm(
+        {
+          mode: "form",
+          message: request.message,
+          requestedSchema: request.requestedSchema,
+        },
+        {
+          ownerSessionId: this.nativeSessionId,
+          title: request.title,
+          turnId: captured.turn.turnId,
+        },
+      );
+    };
+  }
+
   private async incomingRequest(method: string, params: unknown): Promise<Record<string, unknown>> {
-    const promptPermission = this.promptPermissionForRequest();
+    const capturedTurn = { turn: this.activePrompt, stops: this.stopCount };
+    const promptPermission = this.promptPermissionForRequest(capturedTurn);
+    const promptFormElicitation = this.promptFormElicitationForRequest(capturedTurn);
     await this.notificationLane;
     const request = { method, params: jsonValue(params ?? null) };
     const context: AcpRequestContext = {
@@ -1944,6 +1978,7 @@ class AcpRuntime {
       request: this.request,
       config: this.publishingConfigAccess(),
       promptPermission,
+      promptFormElicitation,
       emit: (update) => this.emitVendorUpdate(update),
     };
     for (const transformer of this.transformers) {
@@ -2435,6 +2470,43 @@ class AcpRuntime {
     });
   }
 
+  private promptForm(
+    request: AcpFormElicitationInput,
+    options: {
+      ownerSessionId: string;
+      toolName?: string;
+      toolCallId?: string;
+      title?: string;
+      turnId: string | undefined;
+    },
+    signal?: AbortSignal,
+  ): Promise<AcpFormElicitationResponse> {
+    const form = AcpFormElicitation.parse(request, {
+      toolName: options.toolName,
+      title: options.title,
+    });
+    if (!form) {
+      return Promise.resolve({ action: "decline" });
+    }
+    const permissionId = options.toolCallId
+      ? `elicitation:${options.toolCallId}:${++this.elicitationSequence}`
+      : `elicitation:${++this.elicitationSequence}`;
+    return new Promise((resolve) => {
+      this.openPermission(
+        {
+          kind: "elicitation",
+          ownerSessionId: options.ownerSessionId,
+          form,
+          resolve,
+          cancel: () => resolve({ action: "cancel" }),
+          turnId: options.turnId,
+        },
+        { id: permissionId, ...form.request },
+        signal,
+      );
+    });
+  }
+
   private async createElicitation(
     request: CreateElicitationRequest,
     signal?: AbortSignal,
@@ -2455,28 +2527,8 @@ class AcpRuntime {
         : undefined;
     const toolName =
       isRootSession && toolCallId ? this.toolCalls.get(toolCallId)?.presentation.name : undefined;
-    const form = AcpFormElicitation.parse(request, { toolName });
-    if (!form) {
-      return { action: "decline" };
-    }
-    const permissionId = toolCallId
-      ? `elicitation:${toolCallId}:${++this.elicitationSequence}`
-      : `elicitation:${++this.elicitationSequence}`;
     const turnId = isRootSession ? this.activePrompt?.turnId : undefined;
-    return new Promise((resolve) => {
-      this.openPermission(
-        {
-          kind: "elicitation",
-          ownerSessionId,
-          form,
-          resolve,
-          cancel: () => resolve({ action: "cancel" }),
-          turnId,
-        },
-        { id: permissionId, ...form.request },
-        signal,
-      );
-    });
+    return this.promptForm(request, { ownerSessionId, toolName, toolCallId, turnId }, signal);
   }
 
   private shouldBypassSessionUpdateRouter(message: unknown): boolean {
