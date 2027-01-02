@@ -15,8 +15,15 @@ describe("redirectSystemPath", () => {
     expect(redirectSystemPath({ path, initial: true })).toBe("/");
   });
 
-  it.each(connectionLinks)("leaves a running app where it is for %s", (path) => {
-    expect(redirectSystemPath({ path, initial: false })).toBeNull();
+  it.each([...connectionLinks, "paseo://expo-sharing"])(
+    "leaves a running app where it is for %s",
+    (path) => {
+      expect(redirectSystemPath({ path, initial: false })).toBeNull();
+    },
+  );
+
+  it("starts the app at its root for a cold-start share", () => {
+    expect(redirectSystemPath({ path: "paseo://expo-sharing", initial: true })).toBe("/");
   });
 
   it.each(["paseo://h/server-1/agent/agent-1", "paseo://settings/appearance", "paseo:///"])(

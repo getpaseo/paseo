@@ -19,7 +19,7 @@ Keep `RootErrorBoundary` above `ExpoRoot` in `src/root-app.tsx` and reload to `/
 - Keep Settings detail routes as separate siblings so `router.dismissTo()` matches distinct route names.
 - Keep host routes outside the store-ready protected group so cold deep links survive daemon startup.
 - Keep Add host in-place via `useAddHost()`, never an `addHost` query param (retained routes replay it when appearance changes remount content).
-- `+native-intent` must intercept pairing links before the router handles them.
+- `+native-intent` must intercept pairing and [share intake](share-intake.md) links before the router handles them.
 - Repeated global hops must `POP_TO` the mounted host route or Expo Router appends hidden workspace decks. See [retained panel measurement rules](coding-standards.md#retained-panel-measurements).
 - Direct `window.history.replaceState` calls must pass `window.history.state` (Expo Router stores the entry id there).
 - Hidden host routes retain local params while app-wide routes are foregrounded; active-workspace observers must prefer the pathname except during cold mount (`/`).

@@ -24,6 +24,17 @@ function readTrimmedEnv(key) {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+const SHARE_EXTENSION_ACTIVATION_RULE = `SUBQUERY (
+  extensionItems,
+  $extensionItem,
+  SUBQUERY (
+    $extensionItem.attachments,
+    $attachment,
+    ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.data"
+    || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url"
+  ).@count > 0
+).@count > 0`;
+
 function resolveSecretFile(params) {
   const fromEnv = readTrimmedEnv(params.envKey);
   if (fromEnv) {
@@ -222,6 +233,23 @@ module.exports = ({ config } = {}) => {
       withAndroidTransparentNavigationBar,
       ...buildProfile.notificationPlugins,
       "expo-audio",
+      [
+        "expo-sharing",
+        {
+          ios: {
+            enabled: true,
+            // The dictionary activation keys only match documents that expose a file URL. A .pptx
+            // from many apps registers only its own type, so match anything that conforms to
+            // public.data (files, images, text) or public.url (links).
+            activationRule: SHARE_EXTENSION_ACTIVATION_RULE,
+          },
+          android: {
+            enabled: true,
+            singleShareMimeTypes: ["*/*"],
+            multipleShareMimeTypes: ["*/*"],
+          },
+        },
+      ],
       [
         "expo-gradle-jvmargs",
         {
