@@ -1,3 +1,4 @@
+import type { Logger } from "pino";
 import { connectToLocalService } from "./local-service-connection.js";
 import type {
   RunningServiceRuntimeEntry,
@@ -28,19 +29,25 @@ function toServiceKey(workspaceId: string, scriptName: string): string {
 export class ScriptHealthMonitor {
   private readonly runtimeStore: WorkspaceScriptRuntimeStore;
   private readonly onChange: (workspaceId: string, scripts: ScriptHealthEntry[]) => void;
+  private readonly logger?: Pick<Logger, "warn">;
+  private readonly probePortFn: (port: number) => Promise<boolean>;
   private readonly pollIntervalMs: number;
   private readonly probeTimeoutMs: number;
   private readonly graceMs: number;
   private readonly failuresBeforeStopped: number;
   private readonly serviceStates = new Map<string, ServiceHealthState>();
   private readonly lastEmittedSnapshots = new Map<string, string>();
+  private readonly activeProbeCancels = new Set<() => void>();
 
   private intervalHandle: NodeJS.Timeout | null = null;
-  private pollInFlight = false;
+  private lifecycleGeneration = 0;
+  private inFlightGeneration: number | null = null;
 
   constructor({
     runtimeStore,
     onChange,
+    logger,
+    probePort,
     pollIntervalMs = 3_000,
     probeTimeoutMs = 500,
     graceMs = 5_000,
@@ -48,6 +55,8 @@ export class ScriptHealthMonitor {
   }: {
     runtimeStore: WorkspaceScriptRuntimeStore;
     onChange: (workspaceId: string, scripts: ScriptHealthEntry[]) => void;
+    logger?: Pick<Logger, "warn">;
+    probePort?: (port: number) => Promise<boolean>;
     pollIntervalMs?: number;
     probeTimeoutMs?: number;
     graceMs?: number;
@@ -55,6 +64,8 @@ export class ScriptHealthMonitor {
   }) {
     this.runtimeStore = runtimeStore;
     this.onChange = onChange;
+    this.logger = logger;
+    this.probePortFn = probePort ?? ((port) => this.connectProbePort(port));
     this.pollIntervalMs = pollIntervalMs;
     this.probeTimeoutMs = probeTimeoutMs;
     this.graceMs = graceMs;
@@ -72,15 +83,23 @@ export class ScriptHealthMonitor {
     }
 
     this.intervalHandle = setInterval(() => {
-      void this.poll();
+      void this.poll().catch(() => {});
     }, this.pollIntervalMs);
+    this.intervalHandle.unref?.();
   }
 
   stop(): void {
+    this.lifecycleGeneration += 1;
     if (this.intervalHandle) {
       clearInterval(this.intervalHandle);
       this.intervalHandle = null;
     }
+    const cancels = Array.from(this.activeProbeCancels);
+    this.activeProbeCancels.clear();
+    for (const cancel of cancels) {
+      cancel();
+    }
+    this.inFlightGeneration = null;
   }
 
   invalidateWorkspace(workspaceId: string): void {
@@ -116,11 +135,12 @@ export class ScriptHealthMonitor {
   }
 
   private async poll(): Promise<void> {
-    if (this.pollInFlight) {
+    if (!this.intervalHandle || this.inFlightGeneration === this.lifecycleGeneration) {
       return;
     }
 
-    this.pollInFlight = true;
+    const generation = this.lifecycleGeneration;
+    this.inFlightGeneration = generation;
     try {
       const services = this.runtimeStore.listRunningServices();
       const activeKeys = new Set(
@@ -133,8 +153,12 @@ export class ScriptHealthMonitor {
         .map((service) => ({ service, state: this.getOrCreateState(service, now) }))
         .filter(({ state }) => now - state.registeredAt >= this.graceMs);
       const healthResults = await Promise.all(
-        probeTargets.map(({ service }) => this.probePort(service.port)),
+        probeTargets.map(({ service }) => this.probePortFn(service.port)),
       );
+      if (!this.intervalHandle || this.lifecycleGeneration !== generation) {
+        return;
+      }
+
       for (let i = 0; i < probeTargets.length; i += 1) {
         const { service, state } = probeTargets[i];
         const isHealthy = healthResults[i];
@@ -158,6 +182,9 @@ export class ScriptHealthMonitor {
       this.pruneRemovedServices(activeKeys);
 
       for (const workspaceId of changedWorkspaceIds) {
+        if (!this.intervalHandle || this.lifecycleGeneration !== generation) {
+          return;
+        }
         const scripts = this.buildWorkspaceScriptList(workspaceId);
         const snapshot = JSON.stringify(scripts);
         if (snapshot === this.lastEmittedSnapshots.get(workspaceId)) {
@@ -167,8 +194,12 @@ export class ScriptHealthMonitor {
         this.lastEmittedSnapshots.set(workspaceId, snapshot);
         this.onChange(workspaceId, scripts);
       }
+    } catch (error) {
+      this.logger?.warn({ err: error }, "Script health poll failed");
     } finally {
-      this.pollInFlight = false;
+      if (this.inFlightGeneration === generation) {
+        this.inFlightGeneration = null;
+      }
     }
   }
 
@@ -220,9 +251,16 @@ export class ScriptHealthMonitor {
     });
   }
 
-  private probePort(port: number): Promise<boolean> {
+  private connectProbePort(port: number): Promise<boolean> {
     return new Promise((resolve) => {
-      const socket = connectToLocalService(port);
+      let socket: ReturnType<typeof connectToLocalService>;
+      try {
+        socket = connectToLocalService(port);
+      } catch {
+        resolve(false);
+        return;
+      }
+
       let settled = false;
 
       const finish = (healthy: boolean) => {
@@ -230,14 +268,19 @@ export class ScriptHealthMonitor {
           return;
         }
         settled = true;
+        this.activeProbeCancels.delete(cancel);
         socket.destroy();
         resolve(healthy);
       };
 
+      const cancel = () => finish(false);
+
+      this.activeProbeCancels.add(cancel);
       socket.setTimeout(this.probeTimeoutMs);
       socket.once("connect", () => finish(true));
       socket.once("timeout", () => finish(false));
       socket.once("error", () => finish(false));
+      socket.once("close", () => finish(false));
     });
   }
 }

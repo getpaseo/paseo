@@ -1,9 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { scheduler } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { findFreePort } from "./workspace-service-port-allocator.js";
 import { ScriptHealthMonitor, type ScriptHealthEntry } from "./script-health-monitor.js";
@@ -591,5 +593,281 @@ describe("ScriptHealthMonitor", () => {
         health: "unhealthy",
       },
     ]);
+  });
+
+  it("does not emit an unhandled rejection when a runtime store lookup fails during poll", async () => {
+    vi.useFakeTimers();
+
+    const healthy = await startTcpServer();
+    servers.add(healthy.server);
+
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    registerRunningService(runtimeStore, {
+      workspaceId: "workspace-a",
+      scriptName: "api",
+      port: healthy.port,
+    });
+
+    const realListRunningServices = runtimeStore.listRunningServices.bind(runtimeStore);
+    let shouldFail = false;
+    runtimeStore.listRunningServices = () => {
+      if (shouldFail) {
+        shouldFail = false;
+        throw new Error("store lookup failed");
+      }
+      return realListRunningServices();
+    };
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+
+    const onChange = vi.fn<(workspaceId: string, services: ScriptHealthEntry[]) => void>();
+    const monitor = new ScriptHealthMonitor({
+      runtimeStore,
+      onChange,
+      pollIntervalMs: 1_000,
+      probeTimeoutMs: 100,
+      graceMs: 0,
+    });
+
+    try {
+      // Seed state before enabling the failing poll lookup.
+      monitor.start();
+      shouldFail = true;
+
+      await advancePoll(1_000);
+      expect(unhandledRejections).toEqual([]);
+      expect(onChange).not.toHaveBeenCalled();
+
+      // Next poll tick recovers cleanly after the failed poll.
+      await advancePoll(1_000);
+      expect(unhandledRejections).toEqual([]);
+      expect(monitor.getHealthForScript("workspace-a", "api")).toBe("healthy");
+      expect(onChange).toHaveBeenCalledTimes(1);
+    } finally {
+      monitor.stop();
+      process.off("unhandledRejection", onUnhandledRejection);
+    }
+  });
+
+  it("does not emit an unhandled rejection when probing an out-of-range port", async () => {
+    vi.useFakeTimers();
+
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    registerRunningService(runtimeStore, {
+      workspaceId: "workspace-a",
+      scriptName: "bad-port",
+      port: 70_000,
+    });
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+
+    const onChange = vi.fn<(workspaceId: string, services: ScriptHealthEntry[]) => void>();
+    const monitor = new ScriptHealthMonitor({
+      runtimeStore,
+      onChange,
+      pollIntervalMs: 1_000,
+      probeTimeoutMs: 100,
+      graceMs: 0,
+      failuresBeforeStopped: 1,
+    });
+
+    try {
+      monitor.start();
+      await advancePoll(1_000);
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      monitor.stop();
+      process.off("unhandledRejection", onUnhandledRejection);
+    }
+  });
+
+  it("does not mutate health state or invoke onChange after stop() while a poll is in flight", async () => {
+    vi.useFakeTimers();
+
+    const healthy = await startTcpServer();
+    servers.add(healthy.server);
+
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    registerRunningService(runtimeStore, {
+      workspaceId: "workspace-a",
+      scriptName: "api",
+      port: healthy.port,
+    });
+
+    const onChange = vi.fn<(workspaceId: string, services: ScriptHealthEntry[]) => void>();
+    const monitor = new ScriptHealthMonitor({
+      runtimeStore,
+      onChange,
+      pollIntervalMs: 1_000,
+      probeTimeoutMs: 100,
+      graceMs: 0,
+      failuresBeforeStopped: 1,
+    });
+
+    monitor.start();
+    expect(monitor.getHealthForScript("workspace-a", "api")).toBe("pending");
+
+    // Advance synchronously so poll() initiates the async TCP probe, then stop() before it resolves.
+    vi.advanceTimersByTime(1_000);
+    monitor.stop();
+
+    for (let i = 0; i < 20; i += 1) {
+      await scheduler.yield();
+    }
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(monitor.getHealthForScript("workspace-a", "api")).toBe("pending");
+  });
+
+  it("unrefs its polling interval so an active monitor does not keep Node alive", async () => {
+    const execFileAsync = promisify(execFile);
+    const monitorUrl = pathToFileURL(
+      path.resolve(import.meta.dirname, "script-health-monitor.ts"),
+    ).href;
+    const storeUrl = pathToFileURL(
+      path.resolve(import.meta.dirname, "workspace-script-runtime-store.ts"),
+    ).href;
+
+    const script = `
+      const { ScriptHealthMonitor } = await import(${JSON.stringify(monitorUrl)});
+      const { WorkspaceScriptRuntimeStore } = await import(${JSON.stringify(storeUrl)});
+      const monitor = new ScriptHealthMonitor({
+        runtimeStore: new WorkspaceScriptRuntimeStore(),
+        onChange: () => {},
+        pollIntervalMs: 60_000,
+      });
+      monitor.start();
+      process.stdout.write("unref-ok");
+      // Intentionally do NOT call monitor.stop(): the interval must be unref'd.
+    `;
+
+    const result = await execFileAsync(
+      process.execPath,
+      ["--import", "tsx", "--input-type=module", "-e", script],
+      { timeout: 10_000 },
+    );
+    expect(result.stdout.trim()).toBe("unref-ok");
+  });
+
+  it("catches async probe rejections, logs a warning, and recovers on the next poll", async () => {
+    vi.useFakeTimers();
+
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    registerRunningService(runtimeStore, {
+      workspaceId: "workspace-a",
+      scriptName: "api",
+      port: 4123,
+    });
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+
+    const warn = vi.fn();
+    let shouldReject = true;
+    const onChange = vi.fn<(workspaceId: string, services: ScriptHealthEntry[]) => void>();
+    const monitor = new ScriptHealthMonitor({
+      runtimeStore,
+      onChange,
+      logger: { warn },
+      probePort: async () => {
+        if (shouldReject) {
+          shouldReject = false;
+          throw new Error("probe rejected");
+        }
+        return true;
+      },
+      pollIntervalMs: 1_000,
+      graceMs: 0,
+    });
+
+    try {
+      monitor.start();
+      await advancePoll(1_000);
+      expect(unhandledRejections).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(onChange).not.toHaveBeenCalled();
+      expect(monitor.getHealthForScript("workspace-a", "api")).toBe("pending");
+
+      await advancePoll(1_000);
+      expect(unhandledRejections).toEqual([]);
+      expect(monitor.getHealthForScript("workspace-a", "api")).toBe("healthy");
+      expect(onChange).toHaveBeenCalledTimes(1);
+    } finally {
+      monitor.stop();
+      process.off("unhandledRejection", onUnhandledRejection);
+    }
+  });
+
+  it("ignores stale poll completions across stop() and restart()", async () => {
+    vi.useFakeTimers();
+
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    registerRunningService(runtimeStore, {
+      workspaceId: "workspace-a",
+      scriptName: "api",
+      port: 4123,
+    });
+
+    let resolveFirstProbe!: (healthy: boolean) => void;
+    let probeCalls = 0;
+    const onChange = vi.fn<(workspaceId: string, services: ScriptHealthEntry[]) => void>();
+    const monitor = new ScriptHealthMonitor({
+      runtimeStore,
+      onChange,
+      probePort: () => {
+        probeCalls += 1;
+        if (probeCalls === 1) {
+          return new Promise<boolean>((resolve) => {
+            resolveFirstProbe = resolve;
+          });
+        }
+        return Promise.resolve(false);
+      },
+      pollIntervalMs: 1_000,
+      graceMs: 0,
+      failuresBeforeStopped: 1,
+    });
+
+    try {
+      monitor.start();
+      vi.advanceTimersByTime(1_000);
+      expect(probeCalls).toBe(1);
+
+      // Stop and immediately restart while run 1's probe is still pending.
+      monitor.stop();
+      monitor.start();
+
+      // Run 2 polls and marks the service unhealthy without being blocked by run 1.
+      await advancePoll(1_000);
+      expect(probeCalls).toBe(2);
+      expect(monitor.getHealthForScript("workspace-a", "api")).toBe("unhealthy");
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenLastCalledWith("workspace-a", [
+        {
+          scriptName: "api",
+          port: 4123,
+          health: "unhealthy",
+        },
+      ]);
+
+      // Resolving the stale run 1 probe as healthy must not mutate state or emit onChange.
+      resolveFirstProbe(true);
+      await scheduler.yield();
+      expect(monitor.getHealthForScript("workspace-a", "api")).toBe("unhealthy");
+      expect(onChange).toHaveBeenCalledTimes(1);
+    } finally {
+      monitor.stop();
+    }
   });
 });
