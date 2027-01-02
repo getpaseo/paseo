@@ -548,24 +548,24 @@ describe("voice turn controller", () => {
 
     await harness.controller.start();
     harness.detector.emit("speech_started");
-    await settleSerialQueue();
+    await harness.flushQueue();
     harness.detector.emit("speech_stopped");
-    await settleSerialQueue();
+    await harness.flushQueue();
     harness.sttSessions[0]?.emitCommitted({ segmentId: "segment-1", previousSegmentId: null });
 
     // The user goes on before the first transcript is back.
     harness.detector.emit("speech_started");
-    await settleSerialQueue();
+    await harness.flushQueue();
     harness.sttSessions[0]?.emitTranscript({
       segmentId: "segment-1",
       transcript: "look at the start page",
       isFinal: true,
     });
-    await settleSerialQueue();
+    await harness.flushQueue();
     expect(harness.onFinalTranscript).not.toHaveBeenCalled();
 
     harness.detector.emit("speech_stopped");
-    await settleSerialQueue();
+    await harness.flushQueue();
     harness.sttSessions[0]?.emitCommitted({
       segmentId: "segment-2",
       previousSegmentId: "segment-1",
@@ -575,7 +575,7 @@ describe("voice turn controller", () => {
       transcript: "and make the button bigger",
       isFinal: true,
     });
-    await settleSerialQueue();
+    await harness.flushQueue();
 
     expect(harness.onFinalTranscript).toHaveBeenCalledTimes(1);
     expect(harness.onFinalTranscript).toHaveBeenCalledWith(
@@ -590,14 +590,14 @@ describe("voice turn controller", () => {
 
     await harness.controller.start();
     harness.detector.emit("speech_started");
-    await settleSerialQueue();
+    await harness.flushQueue();
     harness.detector.emit("speech_stopped");
-    await settleSerialQueue();
+    await harness.flushQueue();
     harness.sttSessions[0]?.emitCommitted({ segmentId: "segment-1", previousSegmentId: null });
     harness.detector.emit("speech_started");
-    await settleSerialQueue();
+    await harness.flushQueue();
     harness.detector.emit("speech_stopped");
-    await settleSerialQueue();
+    await harness.flushQueue();
     harness.sttSessions[0]?.emitCommitted({
       segmentId: "segment-2",
       previousSegmentId: "segment-1",
@@ -607,7 +607,7 @@ describe("voice turn controller", () => {
       transcript: "two",
       isFinal: true,
     });
-    await settleSerialQueue();
+    await harness.flushQueue();
     expect(harness.onFinalTranscript).not.toHaveBeenCalled();
 
     harness.sttSessions[0]?.emitTranscript({
@@ -615,7 +615,7 @@ describe("voice turn controller", () => {
       transcript: "one",
       isFinal: true,
     });
-    await settleSerialQueue();
+    await harness.flushQueue();
 
     expect(harness.onFinalTranscript).toHaveBeenCalledTimes(1);
     expect(harness.onFinalTranscript).toHaveBeenCalledWith(
@@ -685,12 +685,66 @@ describe("voice turn controller", () => {
     );
   });
 
-  it("drops low-confidence hallucination segments when another carried segment is confident, and marks all-low-confidence turns", async () => {
+  it.each([
+    {
+      name: "drops a low-confidence resumed hallucination when the carried segment is confident",
+      first: {
+        transcript: "look at the start page",
+        language: "en",
+        avgLogprob: -0.2,
+        isLowConfidence: false,
+      },
+      second: {
+        transcript: "Thank you.",
+        avgLogprob: -1.8,
+        isLowConfidence: true,
+      },
+      expected: {
+        transcript: "look at the start page",
+        language: "en",
+        avgLogprob: -0.2,
+      },
+      expectLowConfidence: false,
+    },
+    {
+      name: "drops a low-confidence carried hallucination when the resumed segment is confident",
+      first: {
+        transcript: "Thank you.",
+        avgLogprob: -1.7,
+        isLowConfidence: true,
+      },
+      second: {
+        transcript: "make the button bigger",
+        language: "en",
+        avgLogprob: -0.15,
+        isLowConfidence: false,
+      },
+      expected: {
+        transcript: "make the button bigger",
+        language: "en",
+        avgLogprob: -0.15,
+      },
+      expectLowConfidence: false,
+    },
+    {
+      name: "keeps isLowConfidence when both carried and resumed segments are low-confidence",
+      first: {
+        transcript: "Thank you.",
+        isLowConfidence: true,
+      },
+      second: {
+        transcript: "Bye.",
+        isLowConfidence: true,
+      },
+      expected: {
+        isLowConfidence: true,
+      },
+      expectLowConfidence: true,
+    },
+  ])("$name", async ({ first, second, expected, expectLowConfidence }) => {
     const harness = createControllerHarness();
 
     await harness.controller.start();
-
-    // Case 1: confident Turn A followed by low-confidence Turn B hallucination.
     harness.detector.emit("speech_started");
     await harness.flushQueue();
     harness.detector.emit("speech_stopped");
@@ -701,11 +755,8 @@ describe("voice turn controller", () => {
     await harness.flushQueue();
     harness.sttSessions[0]?.emitTranscript({
       segmentId: "segment-1",
-      transcript: "look at the start page",
       isFinal: true,
-      language: "en",
-      avgLogprob: -0.2,
-      isLowConfidence: false,
+      ...first,
     });
     harness.detector.emit("speech_stopped");
     await harness.flushQueue();
@@ -715,104 +766,16 @@ describe("voice turn controller", () => {
     });
     harness.sttSessions[0]?.emitTranscript({
       segmentId: "segment-2",
-      transcript: "Thank you.",
       isFinal: true,
-      avgLogprob: -1.8,
-      isLowConfidence: true,
+      ...second,
     });
     await harness.flushQueue();
 
     expect(harness.onFinalTranscript).toHaveBeenCalledTimes(1);
-    expect(harness.onFinalTranscript).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        transcript: "look at the start page",
-        language: "en",
-        avgLogprob: -0.2,
-      }),
-    );
-    expect(harness.onFinalTranscript.mock.calls[0]?.[0]?.isLowConfidence).toBeUndefined();
-
-    // Case 2: low-confidence Turn A followed by confident Turn B.
-    harness.detector.emit("speech_started");
-    await harness.flushQueue();
-    harness.detector.emit("speech_stopped");
-    await harness.flushQueue();
-    harness.sttSessions[0]?.emitCommitted({
-      segmentId: "segment-3",
-      previousSegmentId: "segment-2",
-    });
-    harness.detector.emit("speech_started");
-    await harness.flushQueue();
-    harness.sttSessions[0]?.emitTranscript({
-      segmentId: "segment-3",
-      transcript: "Thank you.",
-      isFinal: true,
-      avgLogprob: -1.7,
-      isLowConfidence: true,
-    });
-    harness.detector.emit("speech_stopped");
-    await harness.flushQueue();
-    harness.sttSessions[0]?.emitCommitted({
-      segmentId: "segment-4",
-      previousSegmentId: "segment-3",
-    });
-    harness.sttSessions[0]?.emitTranscript({
-      segmentId: "segment-4",
-      transcript: "make the button bigger",
-      isFinal: true,
-      language: "en",
-      avgLogprob: -0.15,
-      isLowConfidence: false,
-    });
-    await harness.flushQueue();
-
-    expect(harness.onFinalTranscript).toHaveBeenCalledTimes(2);
-    expect(harness.onFinalTranscript).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        transcript: "make the button bigger",
-        language: "en",
-        avgLogprob: -0.15,
-      }),
-    );
-    expect(harness.onFinalTranscript.mock.calls[1]?.[0]?.isLowConfidence).toBeUndefined();
-
-    // Case 3: both carried and resumed turns are low-confidence.
-    harness.detector.emit("speech_started");
-    await harness.flushQueue();
-    harness.detector.emit("speech_stopped");
-    await harness.flushQueue();
-    harness.sttSessions[0]?.emitCommitted({
-      segmentId: "segment-5",
-      previousSegmentId: "segment-4",
-    });
-    harness.detector.emit("speech_started");
-    await harness.flushQueue();
-    harness.sttSessions[0]?.emitTranscript({
-      segmentId: "segment-5",
-      transcript: "Thank you.",
-      isFinal: true,
-      isLowConfidence: true,
-    });
-    harness.detector.emit("speech_stopped");
-    await harness.flushQueue();
-    harness.sttSessions[0]?.emitCommitted({
-      segmentId: "segment-6",
-      previousSegmentId: "segment-5",
-    });
-    harness.sttSessions[0]?.emitTranscript({
-      segmentId: "segment-6",
-      transcript: "Bye.",
-      isFinal: true,
-      isLowConfidence: true,
-    });
-    await harness.flushQueue();
-
-    expect(harness.onFinalTranscript).toHaveBeenCalledTimes(3);
-    expect(harness.onFinalTranscript).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        isLowConfidence: true,
-      }),
-    );
+    expect(harness.onFinalTranscript).toHaveBeenCalledWith(expect.objectContaining(expected));
+    if (!expectLowConfidence) {
+      expect(harness.onFinalTranscript.mock.calls[0]?.[0]?.isLowConfidence).toBeUndefined();
+    }
   });
 
   it("holds a pending transcript that arrives while onSpeechStarted barge-in is awaiting", async () => {
