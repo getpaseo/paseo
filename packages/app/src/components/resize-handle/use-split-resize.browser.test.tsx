@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import {
   createNativePointerCapabilitiesSource,
+  createPointerCapabilitiesSource,
   PointerCapabilitiesProvider,
+  type PointerCapabilitiesSource,
 } from "@/hooks/pointer-capabilities";
 import { SplitLayout, type SplitLayoutProps } from "@/components/split-layout";
 import type { SplitNode } from "@/stores/workspace-layout-store";
@@ -69,7 +71,11 @@ function dividerSeparators(): HTMLElement[] {
 
 async function mountSplit(
   props: Partial<SplitLayoutProps> & { root: SplitNode },
-  options?: { nativePointer?: boolean; onRender?: React.ProfilerOnRenderCallback },
+  options?: {
+    nativePointer?: boolean;
+    pointerSource?: PointerCapabilitiesSource;
+    onRender?: React.ProfilerOnRenderCallback;
+  },
 ) {
   const layout = (
     <SplitLayout
@@ -89,14 +95,55 @@ async function mountSplit(
   ) : (
     layout
   );
-  const tree = options?.nativePointer ? (
-    <PointerCapabilitiesProvider value={createNativePointerCapabilitiesSource()}>
-      {profiled}
-    </PointerCapabilitiesProvider>
+  const source =
+    options?.pointerSource ??
+    (options?.nativePointer ? createNativePointerCapabilitiesSource() : null);
+  const tree = source ? (
+    <PointerCapabilitiesProvider value={source}>{profiled}</PointerCapabilitiesProvider>
   ) : (
     profiled
   );
   await act(async () => root.render(tree));
+}
+
+function createControllablePointerSource() {
+  class FakeMediaQueryList {
+    private readonly listeners = new Set<() => void>();
+    constructor(
+      readonly media: string,
+      public matches: boolean,
+    ) {}
+    addEventListener(_type: "change", listener: () => void) {
+      this.listeners.add(listener);
+    }
+    removeEventListener(_type: "change", listener: () => void) {
+      this.listeners.delete(listener);
+    }
+    setMatches(matches: boolean) {
+      this.matches = matches;
+      for (const listener of this.listeners) listener();
+    }
+  }
+
+  const fine = new FakeMediaQueryList("(hover: hover) and (pointer: fine)", true);
+  const anyFine = new FakeMediaQueryList("(any-hover: hover) and (any-pointer: fine)", true);
+  const anyCoarse = new FakeMediaQueryList("(any-pointer: coarse)", false);
+  const primaryCoarse = new FakeMediaQueryList("(pointer: coarse)", false);
+  const queries = [fine, anyFine, anyCoarse, primaryCoarse];
+  const findQuery = (query: string) =>
+    queries.find((entry) => entry.media === query) as unknown as MediaQueryList;
+  const pointerSource = createPointerCapabilitiesSource(findQuery);
+
+  return {
+    pointerSource,
+    setMode(mode: "pointer" | "touch") {
+      const isTouch = mode === "touch";
+      fine.setMatches(!isTouch);
+      anyFine.setMatches(!isTouch);
+      anyCoarse.setMatches(isTouch);
+      primaryCoarse.setMatches(isTouch);
+    },
+  };
 }
 
 describe("useSplitResize through SplitLayout", () => {
@@ -385,5 +432,105 @@ describe("useSplitResize through SplitLayout", () => {
     const [, sizes] = onResize.mock.calls[0] as [string, number[]];
     expect(sizes[0]).toBeCloseTo(460 / 801, 1);
     expect(sizes[1]).toBeCloseTo(341 / 801, 1);
+  });
+
+  it("keeps an active split drag mounted across mid-drag pointer changes and switches after release", async () => {
+    const { pointerSource, setMode } = createControllablePointerSource();
+    const onResize = vi.fn();
+    await mountSplit(
+      {
+        root: group("columns", "horizontal", [pane("left"), pane("right")]),
+        onResize,
+      },
+      { pointerSource },
+    );
+    await expect.poll(() => paneWidth("left")).toBe(400);
+
+    // 1. Web-pointer drag survives switching to touch mode mid-drag, then swaps on release.
+    const pointerSeparator = dividerSeparators()[0]!;
+    expect(getComputedStyle(pointerSeparator).cursor).toBe("col-resize");
+    act(() => {
+      pointerSeparator.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 1,
+          button: 0,
+          clientX: 400,
+          clientY: 200,
+        }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerId: 1,
+          button: 0,
+          clientX: 480,
+          clientY: 200,
+        }),
+      );
+      setMode("touch");
+      window.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerId: 1,
+          button: 0,
+          clientX: 560,
+          clientY: 200,
+        }),
+      );
+    });
+    expect(getComputedStyle(dividerSeparators()[0]!).cursor).toBe("col-resize");
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 1,
+          button: 0,
+          clientX: 560,
+          clientY: 200,
+        }),
+      );
+    });
+    expect(onResize).toHaveBeenCalledTimes(1);
+    const [, webSizes] = onResize.mock.calls[0] as [string, number[]];
+    expect(webSizes[0]).toBeCloseTo(0.7, 1);
+    expect(webSizes[1]).toBeCloseTo(0.3, 1);
+    await expect
+      .poll(() => getComputedStyle(dividerSeparators()[0]!).cursor)
+      .not.toBe("col-resize");
+
+    // Commit the resized ratio like the parent workspace layout store does before the next drag.
+    await mountSplit(
+      {
+        root: group("columns", "horizontal", [pane("left"), pane("right")]),
+        savedSizes: { columns: webSizes },
+        onResize,
+      },
+      { pointerSource },
+    );
+    await expect.poll(() => paneWidth("left")).toBeCloseTo(560, -1);
+
+    // 2. Gesture-pan drag survives switching back to fine pointer mid-drag, then swaps on release.
+    const touchSeparator = dividerSeparators()[0]!;
+    const rect = touchSeparator.getBoundingClientRect();
+    const startX = Math.round(rect.left + rect.width / 2);
+    const y = Math.round(rect.top + rect.height / 2);
+    await mouse("mouseMoved", startX, y, 0);
+    await mouse("mousePressed", startX, y);
+    await mouse("mouseMoved", startX - 10, y);
+    await mouse("mouseMoved", startX - 20, y);
+    await expect.poll(() => paneWidth("left")).toBeCloseTo(startX - 20, -1);
+    act(() => setMode("pointer"));
+    expect(getComputedStyle(dividerSeparators()[0]!).cursor).not.toBe("col-resize");
+    for (const targetX of [startX - 30, startX - 40, startX - 50, startX - 60]) {
+      await mouse("mouseMoved", targetX, y);
+      await expect.poll(() => paneWidth("left")).toBeCloseTo(targetX, -1);
+    }
+    await mouse("mouseReleased", startX - 60, y);
+
+    await expect.poll(() => onResize.mock.calls.length).toBe(2);
+    const [, touchSizes] = onResize.mock.calls[1] as [string, number[]];
+    expect(touchSizes[0]).toBeCloseTo((startX - 60) / 801, 1);
+    await expect.poll(() => getComputedStyle(dividerSeparators()[0]!).cursor).toBe("col-resize");
   });
 });

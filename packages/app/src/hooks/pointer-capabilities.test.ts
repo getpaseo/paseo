@@ -8,6 +8,7 @@ import {
   hasTouchPrimaryPointer as hasGpuiTouchPrimaryPointer,
   useIsTouchPrimaryPointer as useGpuiIsTouchPrimaryPointer,
   usePointerCapabilities as useGpuiPointerCapabilities,
+  usePrefersFinePointer as useGpuiPrefersFinePointer,
 } from "./pointer-capabilities.gpui";
 
 class FakeMediaQueryList {
@@ -180,6 +181,7 @@ describe("pointer capabilities per target", () => {
   it("reports fine pointer without touch screen on GPUI", () => {
     expect(useGpuiPointerCapabilities()).toEqual({ finePointer: true, touchScreen: false });
     expect(hasGpuiFinePointer()).toBe(true);
+    expect(useGpuiPrefersFinePointer()).toBe(true);
     expect(hasGpuiTouchPrimaryPointer()).toBe(false);
     expect(useGpuiIsTouchPrimaryPointer()).toBe(false);
   });
