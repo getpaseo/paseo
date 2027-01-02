@@ -12,6 +12,7 @@ import Pause from "lucide-react-native/icons/pause";
 import Pencil from "lucide-react-native/icons/pencil";
 import X from "lucide-react-native/icons/x";
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
+import { resolveAgentSender } from "@/agent-presentation";
 import { useAgentQueue } from "@/agent-queue";
 import { Button } from "@/components/ui/button";
 import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
@@ -70,7 +71,7 @@ export function ComposerQueueTrack({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const { model, queue } = useAgentQueue(serverId, agentId);
-  const titles = useSessionStore(useShallow(selectSenderTitles(queue.items, serverId)));
+  const titles = useSessionStore(useShallow(selectSenderTitles(queue.items, serverId, agentId)));
   const deliveredIds = useSessionStore((state) =>
     queue.items.length > 0
       ? state.sessions[serverId]?.observedDeliveredQueueIds.get(agentId)
@@ -174,15 +175,22 @@ function LineIcon({ children }: { children: ReactNode }): ReactElement {
   return <View style={styles.lineIcon}>{children}</View>;
 }
 
-function selectSenderTitles(items: readonly PaseoAgentQueueItem[], hostId: string) {
+function selectSenderTitles(
+  items: readonly PaseoAgentQueueItem[],
+  hostId: string,
+  recipientAgentId: string,
+) {
   return (state: ReturnType<typeof useSessionStore.getState>): Record<string, string> => {
     const titles: Record<string, string> = {};
     for (const { sender } of items) {
       if (sender.kind !== "agent_message" && sender.kind !== "agent_notification") continue;
-      const session = state.sessions[sender.serverId ?? hostId];
-      const agent =
-        session?.agents.get(sender.agentId) ?? session?.agentDetails.get(sender.agentId);
-      if (agent?.title) titles[sender.agentId] = agent.title;
+      const { title } = resolveAgentSender(
+        state.sessions,
+        { id: sender.agentId, serverId: sender.serverId },
+        hostId,
+        recipientAgentId,
+      );
+      if (title) titles[sender.agentId] = title;
     }
     return titles;
   };

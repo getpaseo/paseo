@@ -27,6 +27,30 @@ function findAgent(session: SessionAgents | undefined, agentId: string): Agent |
   return session?.agents?.get(agentId) ?? session?.agentDetails?.get(agentId) ?? null;
 }
 
+export function resolveAgentSender(
+  sessions: Record<string, SessionAgents>,
+  sender: { id: string; serverId?: string },
+  recipientHostId?: string,
+  recipientAgentId?: string,
+) {
+  const senderHostId = sender.serverId ?? recipientHostId;
+  const session = senderHostId ? sessions[senderHostId] : undefined;
+  const agent = findAgent(session, sender.id);
+  if (!agent) return { provider: undefined, title: undefined };
+  const recipient =
+    recipientHostId && recipientAgentId
+      ? findAgent(sessions[recipientHostId], recipientAgentId)
+      : null;
+  const crossWorkspace =
+    (senderHostId && recipientHostId && senderHostId !== recipientHostId) ||
+    (agent.workspaceId && recipient?.workspaceId && agent.workspaceId !== recipient.workspaceId);
+  const workspaceTitle =
+    crossWorkspace && agent.workspaceId
+      ? session?.workspaces.get(agent.workspaceId)?.title?.trim()
+      : null;
+  return { provider: agent.provider, title: workspaceTitle || agent.title };
+}
+
 export function useAgentDescriptor(
   target: { kind: "agent"; agentId: string },
   context: { serverId: string },
