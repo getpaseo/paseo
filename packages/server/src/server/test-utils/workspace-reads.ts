@@ -1,6 +1,10 @@
 import { openDaemonDatabase } from "../database/index.js";
 import { WorkspaceRegistryTable, workspaceRegistrySchema } from "../workspace-registry-table.js";
-import type { ArchivedWorkspaceQuery, WorkspaceRegistry } from "../workspace-registry.js";
+import type {
+  ArchivedWorkspaceQuery,
+  WorkspaceIdFilter,
+  WorkspaceRegistry,
+} from "../workspace-registry.js";
 
 type ListingRegistry = Pick<WorkspaceRegistry, "listAll">;
 
@@ -43,6 +47,12 @@ export const workspaceReadsFromListAll = {
   },
   async listArchived(this: ListingRegistry, query: ArchivedWorkspaceQuery) {
     return queryListed(this, (table) => table.readArchived(query));
+  },
+  async listMetadataByIds(this: ListingRegistry, workspaceIds: readonly string[]) {
+    return queryListed(this, (table) => table.readMetadataByIds(workspaceIds));
+  },
+  async listWorkspaceIdsByFilter(this: ListingRegistry, filter: WorkspaceIdFilter) {
+    return queryListed(this, (table) => table.readWorkspaceIdsByFilter(filter));
   },
   async listUntrusted(this: ListingRegistry) {
     return queryListed(this, (table) => table.readUntrusted());

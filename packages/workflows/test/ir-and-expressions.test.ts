@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defineWorkflow, expr, ref, step, terminal, tpl } from "../src/dsl.js";
+import { defineWorkflow, expr, ref, step, finish, tpl } from "../src/dsl.js";
 import {
   evaluateExpression,
   evaluateStringExpression,
@@ -23,11 +23,15 @@ const sampleContext: ExpressionContext = {
     reproduce: {
       outcome: "reproduced",
       outputs: { root_cause: "race condition", contributor_pr: null },
+      status: "completed",
+      error: null,
       attempts: 1,
     },
     fix: {
       outcome: "pr_ready",
       outputs: { pr_number: 108, head_sha: "abc123" },
+      status: "completed",
+      error: null,
       attempts: 2,
     },
   },
@@ -91,8 +95,7 @@ describe("static WorkflowIR validation", () => {
     expect(() =>
       defineWorkflow({
         id: "bad-target",
-        on: { "acme.go": {} },
-        initial: "first",
+        on: [{ event: "acme.go", next: "first" }],
         steps: {
           first: step.agent({
             prompt: "hi",
@@ -107,14 +110,13 @@ describe("static WorkflowIR validation", () => {
     expect(() =>
       defineWorkflow({
         id: "unguarded-cycle",
-        on: { "acme.go": {} },
-        initial: "a",
+        on: [{ event: "acme.go", next: "a" }],
         steps: {
           a: step.agent({ prompt: "a", on: { ok: "b" } }),
           b: step.agent({
             prompt: "b",
             outcomes: ["retry", "ok"],
-            on: { retry: "a", ok: terminal.done() },
+            on: { retry: "a", ok: finish.success() },
           }),
         },
       }),
@@ -125,14 +127,13 @@ describe("static WorkflowIR validation", () => {
     expect(() =>
       defineWorkflow({
         id: "missing-exceeded",
-        on: { "acme.go": {} },
-        initial: "a",
+        on: [{ event: "acme.go", next: "a" }],
         steps: {
           a: step.agent({ prompt: "a", maxLoops: 3, on: { ok: "b" } }),
           b: step.agent({
             prompt: "b",
             outcomes: ["retry", "ok"],
-            on: { retry: "a", ok: terminal.done() },
+            on: { retry: "a", ok: finish.success() },
           }),
         },
       }),
@@ -142,19 +143,18 @@ describe("static WorkflowIR validation", () => {
   it("accepts cycles guarded by maxLoops + onMaxLoopsExceeded", () => {
     const ir = defineWorkflow({
       id: "guarded-cycle",
-      on: { "acme.go": {} },
-      initial: "a",
+      on: [{ event: "acme.go", next: "a" }],
       steps: {
         a: step.agent({
           prompt: "a",
           maxLoops: 3,
           on: { ok: "b" },
-          onMaxLoopsExceeded: terminal.failed("loop_limit"),
+          onMaxLoopsExceeded: finish.failed("loop_limit"),
         }),
         b: step.agent({
           prompt: "b",
           outcomes: ["retry", "ok"],
-          on: { retry: "a", ok: terminal.done() },
+          on: { retry: "a", ok: finish.success() },
         }),
       },
     });
@@ -165,12 +165,11 @@ describe("static WorkflowIR validation", () => {
     expect(() =>
       defineWorkflow({
         id: "bad-step-ref",
-        on: { "acme.go": {} },
-        initial: "first",
+        on: [{ event: "acme.go", next: "first" }],
         steps: {
           first: step.agent({
             prompt: tpl`Look at ${ref("steps.ghost.outputs.pr_number")}`,
-            on: { ok: terminal.done() },
+            on: { ok: finish.success() },
           }),
         },
       }),
@@ -181,14 +180,13 @@ describe("static WorkflowIR validation", () => {
     expect(() =>
       defineWorkflow({
         id: "bad-gate",
-        on: { "acme.go": {} },
-        initial: "ask",
+        on: [{ event: "acme.go", next: "ask" }],
         steps: {
           ask: step.gate({
             title: "Decide",
             recommended: "missing",
             choices: [{ id: "yes", label: "Yes" }],
-            on: { yes: terminal.done() },
+            on: { yes: finish.success() },
           }),
         },
       }),
@@ -198,13 +196,12 @@ describe("static WorkflowIR validation", () => {
       version: 1,
       id: "bad-sleep",
       enabled: true,
-      on: { "acme.go": {} },
-      initial: "nap",
+      on: [{ event: "acme.go", next: "nap" }],
       states: {
         nap: {
           id: "nap",
           kind: "sleep",
-          on: { done: { terminal: "done" } },
+          on: { done: { finish: "success" } },
         },
       },
     };

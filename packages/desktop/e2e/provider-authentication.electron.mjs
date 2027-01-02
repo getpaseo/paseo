@@ -24,6 +24,7 @@ export function seedAuthenticationFixtures(paseoHome, rootDir) {
 
 export async function runAuthenticationRegression({
   page,
+  serverId,
   daemonPort,
   url,
   externalOpenLog,
@@ -41,7 +42,7 @@ export async function runAuthenticationRegression({
       operation: "browser-url",
       url,
     });
-    await openProviderAccount(page);
+    await openProviderAccount(page, serverId);
     await chooseBrowserSignIn(page);
     const previousLaunches = externalOpenLog ? fs.readFileSync(externalOpenLog, "utf8") : null;
     const popups = [];
@@ -87,8 +88,12 @@ export async function runAuthenticationRegression({
   }
 }
 
-async function openProviderAccount(page) {
+async function openProviderAccount(page, serverId) {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
+  // A lone host starts open. With a second host saved, it can start closed.
+  const host = page.getByTestId(`settings-host-${serverId}`);
+  await expect(host).toBeEnabled();
+  if ((await host.getAttribute("aria-expanded")) === "false") await host.click();
   await page.getByTestId("settings-host-section-providers").click();
   await openProviderDetails(page);
 }

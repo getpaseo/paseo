@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import FileText from "lucide-react-native/icons/file-text";
+import Power from "lucide-react-native/icons/power";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import ShieldAlert from "lucide-react-native/icons/shield-alert";
 import ShieldCheck from "lucide-react-native/icons/shield-check";
@@ -20,12 +21,14 @@ import { pluginDisplayName } from "@/plugins/plugin-list";
 import { useHostFeature } from "@/runtime/host-features";
 import type { PluginChange, PluginOperationKind } from "./operations";
 
+const ThemedPower = withUnistyles(Power);
 const ThemedRotate = withUnistyles(RotateCw);
 const ThemedShieldAlert = withUnistyles(ShieldAlert);
 const ThemedShieldCheck = withUnistyles(ShieldCheck);
 const ThemedShieldOff = withUnistyles(ShieldOff);
 const ThemedLogs = withUnistyles(FileText);
 const ThemedTrash = withUnistyles(Trash2);
+const powerIcon = <ThemedPower size={14} uniProps={mutedIconColorMapping} />;
 const reloadIcon = <ThemedRotate size={14} uniProps={mutedIconColorMapping} />;
 const requiredIcon = <ThemedShieldAlert size={14} uniProps={mutedIconColorMapping} />;
 const shieldAllowIcon = <ThemedShieldCheck size={14} uniProps={mutedIconColorMapping} />;
@@ -33,7 +36,13 @@ const shieldBlockIcon = <ThemedShieldOff size={14} uniProps={mutedIconColorMappi
 const logsIcon = <ThemedLogs size={14} uniProps={mutedIconColorMapping} />;
 const removeIcon = <ThemedTrash size={14} uniProps={mutedIconColorMapping} />;
 
-export type InstalledAction = "logs" | "reload" | "required" | "clientExecution" | "uninstall";
+export type InstalledAction =
+  | "power"
+  | "logs"
+  | "reload"
+  | "required"
+  | "clientExecution"
+  | "uninstall";
 
 /**
  * What this account can do to a plugin on one host. The items draw from this list, so a menu that
@@ -51,6 +60,7 @@ export function useInstalledActions(
   const decision = usePluginExecutionDecision(serverId, plugin?.id ?? "");
   const actions: InstalledAction[] = [];
   if (!plugin) return actions;
+  if (canManage) actions.push("power");
   if (canManage && logsSupported) actions.push("logs");
   if (canManage) actions.push("reload");
   if (canManage && requiredSupported) actions.push("required");
@@ -58,6 +68,34 @@ export function useInstalledActions(
   if (decision !== null) actions.push("clientExecution");
   if (canManage) actions.push("uninstall");
   return actions;
+}
+
+/** Turns one plugin off or on. `onChange` asks before it disables a required one. */
+function PowerItem({
+  plugin,
+  pendingAction,
+  onChange,
+}: {
+  plugin: PluginListItem;
+  pendingAction?: PluginOperationKind;
+  onChange(change: PluginChange): void;
+}) {
+  const { t } = useTranslation();
+  const { enabled } = plugin;
+  const toggle = useCallback(() => onChange(enabled ? "disable" : "enable"), [enabled, onChange]);
+  return (
+    <DropdownMenuItem
+      leading={powerIcon}
+      onSelect={toggle}
+      disabled={pendingAction !== undefined}
+      status={pendingAction === "enable" || pendingAction === "disable" ? "pending" : "idle"}
+      pendingLabel={t(
+        enabled ? "settings.plugins.actions.disabling" : "settings.plugins.actions.enabling",
+      )}
+    >
+      {t(enabled ? "settings.plugins.actions.disable" : "settings.plugins.actions.enable")}
+    </DropdownMenuItem>
+  );
 }
 
 function RequiredItem({
@@ -132,6 +170,9 @@ export function InstalledPluginItems({
   const reload = useCallback(() => onChange("reload"), [onChange]);
   return (
     <>
+      {actions.includes("power") ? (
+        <PowerItem plugin={plugin} pendingAction={pendingAction} onChange={onChange} />
+      ) : null}
       {actions.includes("logs") ? (
         <DropdownMenuItem leading={logsIcon} onSelect={onOpenLogs}>
           {t("settings.plugins.logs.action")}

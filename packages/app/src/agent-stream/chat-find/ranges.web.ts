@@ -1,5 +1,6 @@
 import { promptMatchRanges } from "@/rich-text";
-import { textRunMatches } from "@/utils/text-run-ranges.web";
+import { textRunMatches, type TextRun } from "@/utils/text-run-ranges.web";
+import { findPattern } from "./pattern";
 
 const BLOCKS = [
   ...["p", "pre", "li", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6"].flatMap((tag) => [
@@ -36,54 +37,54 @@ function searchedElements(row: HTMLElement): Iterable<HTMLElement> {
   return row.querySelectorAll<HTMLElement>('[data-message-text="true"]');
 }
 
-function renderedTextGroups(content: HTMLElement, pluginRow: boolean): Text[][] {
-  const groups: Text[][] = [];
+/** The searched string a node draws, if it draws any. A line break inside a block is whitespace. */
+function drawnText(node: Node): string | null {
+  if (node instanceof Text) return node.data;
+  return node instanceof HTMLBRElement ? "\n" : null;
+}
+
+/** Whether a plugin row shows what a node draws. */
+function isDrawn(node: Node): boolean {
+  // A line break breaks the line as long as it has a box, even an invisible one.
+  if (node instanceof HTMLBRElement) return node.checkVisibility();
+  return !!node.parentElement?.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+}
+
+function renderedTextGroups(content: HTMLElement, pluginRow: boolean): TextRun[][] {
+  const groups: TextRun[][] = [];
   // In a plugin row each div (a React Native View or Text) bounds a match.
   const blocks = pluginRow ? `${BLOCKS},div` : BLOCKS;
-  let group: { block: Element; texts: Text[] } | undefined;
+  let group: { block: Element; runs: TextRun[] } | undefined;
   const walker = document.createTreeWalker(content, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
   let node: Node | null;
   while ((node = walker.nextNode())) {
-    if (node instanceof Element) {
-      // Even an empty nested block separates the text before and after it.
-      if (node.matches(blocks)) group = undefined;
+    // Even an empty nested block separates the text before and after it.
+    if (node instanceof Element && node.matches(blocks)) {
+      group = undefined;
       continue;
     }
-    if (!(node instanceof Text) || node.parentElement?.closest(IGNORED)) continue;
-    if (
-      pluginRow &&
-      !node.parentElement?.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-    )
-      continue;
+    const text = drawnText(node);
+    if (text === null || node.parentElement?.closest(IGNORED)) continue;
+    if (pluginRow && !isDrawn(node)) continue;
     const block = node.parentElement?.closest(blocks) ?? content;
     if (group?.block !== block) {
-      group = { block, texts: [] };
-      groups.push(group.texts);
+      group = { block, runs: [] };
+      groups.push(group.runs);
     }
-    group.texts.push(node);
+    group.runs.push({ node, text });
   }
   return groups;
 }
 
 /** Local offsets belong to the DOM that supplied the text, never to a host parser. */
 export function findRenderedMatches(row: HTMLElement, query: string): Range[] {
-  if (!query.trim()) return [];
-  const source = query
-    .trim()
-    .split(/\s+/)
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("\\s+");
-  const pattern = new RegExp(source, "giu");
+  const pattern = findPattern(query);
+  if (!pattern) return [];
   const pluginRow = row.dataset.pluginRow === "true";
   return Array.from(searchedElements(row)).flatMap(
     (content) =>
       // A sent prompt shortens what it names, so it is searched as written.
       promptMatchRanges(content, pattern) ??
-      renderedTextGroups(content, pluginRow).flatMap((texts) =>
-        textRunMatches(
-          texts.map((node) => ({ node, text: node.data })),
-          pattern,
-        ),
-      ),
+      renderedTextGroups(content, pluginRow).flatMap((runs) => textRunMatches(runs, pattern)),
   );
 }

@@ -21,6 +21,7 @@ import type {
   AgentStreamEvent,
   AgentSlashCommand,
   AgentUsage,
+  ConversationRewindResult,
   FetchCatalogOptions,
 } from "../agent/agent-sdk-types.js";
 import type { AgentPermissionRequest, AgentPermissionResponse } from "../agent/agent-sdk-types.js";
@@ -146,6 +147,7 @@ export interface TestAgentClientOptions {
   onSession?: (session: { id: string; emit: (event: AgentStreamEvent) => void }) => void;
   beforeCreateSession?: (config: AgentSessionConfig) => Promise<void>;
   beforeResumeSession?: (handle: AgentPersistenceHandle) => Promise<void>;
+  archiveNativeSession?: (handle: AgentPersistenceHandle) => Promise<void>;
   closeSession?: () => Promise<void>;
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeStartAcknowledged?: () => Promise<void>;
@@ -1088,6 +1090,11 @@ export class FakeAgentSession implements AgentSession {
     await this.closeSession?.();
   }
 
+  /** Rewind support, unused unless the client's capabilities enable it. */
+  async revertConversation(_input: { messageId: string }): Promise<ConversationRewindResult> {
+    return { kind: "at_target" };
+  }
+
   listCommands?: () => Promise<AgentSlashCommand[]> = async () => {
     this.onListCommands?.({ resumePurpose: this.resumePurpose });
     if (typeof this.commands === "function") {
@@ -1403,6 +1410,9 @@ export class FakeAgentSession implements AgentSession {
 }
 
 class FakeAgentClient implements AgentClient {
+  get archiveNativeSession() {
+    return this.options.archiveNativeSession;
+  }
   readonly capabilities: AgentCapabilityFlags;
   readonly supportsLaunchWrap?: boolean;
 

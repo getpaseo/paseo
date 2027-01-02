@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { withFreshness } from "@/data/query";
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "@getpaseo/protocol/notification-preferences";
 import {
   APP_SETTINGS_KEY,
   APP_SETTINGS_QUERY_KEY,
+  createAppSettingsQueryOptions,
   DEFAULT_APP_SETTINGS,
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_CODE_FONT_SIZE,
@@ -15,9 +17,11 @@ import {
   loadSettingsFromStorage,
   parseClampedFontSize,
   parseTerminalScrollbackLines,
+  resetAppSettings,
   resolveContentMaxWidth,
   sanitizeFontFamily,
   saveAppSettings,
+  type KeyValueStorage,
   type SettingsDeps,
 } from "./storage";
 import { createFakeDesktopBridge, createInMemoryKeyValueStorage } from "./fakes";
@@ -639,6 +643,253 @@ describe("saveAppSettings", () => {
         { key: "search", visible: true },
       ],
     });
+  });
+
+  it("reconciles legacy-only storage once for a seeded query and skips remount reads after success", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [LEGACY_SETTINGS_KEY]: JSON.stringify({ theme: "claude", uiBaseFontSize: 17 }),
+      }),
+    });
+    const queryClient = new QueryClient();
+    let loaderCalls = 0;
+    const options = withFreshness(
+      createAppSettingsQueryOptions({
+        initialSettings: DEFAULT_CLIENT_SETTINGS,
+        queryFn: ({ signal }) => {
+          loaderCalls += 1;
+          return loadAppSettingsFromStorage(deps, { signal });
+        },
+      }),
+    );
+
+    const firstDone = new Promise<void>((resolve) => {
+      const observer = new QueryObserver(queryClient, options);
+      const unsubscribe = observer.subscribe((result) => {
+        if (!result.isFetching && result.dataUpdatedAt > 0) {
+          unsubscribe();
+          observer.destroy();
+          resolve();
+        }
+      });
+    });
+
+    await firstDone;
+    expect(loaderCalls).toBe(1);
+    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({
+      theme: "claude",
+      uiBaseFontSize: 17,
+      contentFontSize: 17,
+    });
+
+    const remount = new QueryObserver(queryClient, options);
+    const remountUnsub = remount.subscribe(() => {});
+    await Promise.resolve();
+    expect(loaderCalls).toBe(1);
+    remountUnsub();
+    remount.destroy();
+  });
+
+  it("prevents a delayed startup read from clobbering saveAppSettings or resetAppSettings", async () => {
+    for (const action of ["save", "reset"] as const) {
+      let releaseStartupRead: ((value: string | null) => void) | null = null;
+      let startupReadStarted = false;
+      let resolveStartupDone!: () => void;
+      const startupDone = new Promise<void>((resolve) => {
+        resolveStartupDone = resolve;
+      });
+      const baseStorage = createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ theme: "claude", sendBehavior: "interrupt" }),
+      });
+      const delayedStorage: KeyValueStorage = {
+        getItem: (key) => {
+          if (key === APP_SETTINGS_KEY && !startupReadStarted) {
+            startupReadStarted = true;
+            return new Promise<string | null>((resolve) => {
+              releaseStartupRead = resolve;
+            });
+          }
+          return baseStorage.getItem(key);
+        },
+        setItem: (key, value) => baseStorage.setItem(key, value),
+        removeItem: (key) => baseStorage.removeItem(key),
+      };
+      const deps: SettingsDeps = {
+        storage: delayedStorage,
+        desktop: createFakeDesktopBridge(),
+      };
+      const queryClient = new QueryClient();
+      const options = withFreshness(
+        createAppSettingsQueryOptions({
+          initialSettings: { ...DEFAULT_CLIENT_SETTINGS, theme: "claude" },
+          queryFn: ({ signal }) =>
+            loadAppSettingsFromStorage(deps, { signal }).finally(resolveStartupDone),
+        }),
+      );
+
+      const observer = new QueryObserver(queryClient, options);
+      const unsubscribe = observer.subscribe(() => {});
+      expect(releaseStartupRead).not.toBeNull();
+
+      const expectedTheme = action === "save" ? "light" : "system";
+      const mutation =
+        action === "save"
+          ? saveAppSettings({ queryClient, updates: { theme: "light" }, deps })
+          : resetAppSettings({ queryClient, deps });
+      await mutation;
+
+      releaseStartupRead!(JSON.stringify({ theme: "claude", sendBehavior: "interrupt" }));
+      await startupDone;
+
+      expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({
+        theme: expectedTheme,
+      });
+      expect(JSON.parse(baseStorage.entries.get(APP_SETTINGS_KEY) ?? "null")).toMatchObject({
+        theme: expectedTheme,
+      });
+      unsubscribe();
+      observer.destroy();
+    }
+  });
+
+  it("preserves legacy preferences when saving an edit before a delayed startup read finishes", async () => {
+    let releaseStartupRead: ((value: string | null) => void) | null = null;
+    let startupReadStarted = false;
+    let resolveStartupDone!: () => void;
+    const startupDone = new Promise<void>((resolve) => {
+      resolveStartupDone = resolve;
+    });
+    const baseStorage = createInMemoryKeyValueStorage({
+      [LEGACY_SETTINGS_KEY]: JSON.stringify({ theme: "claude", uiBaseFontSize: 17 }),
+    });
+    const delayedStorage: KeyValueStorage = {
+      getItem: (key) => {
+        if (key === APP_SETTINGS_KEY && !startupReadStarted) {
+          startupReadStarted = true;
+          return new Promise<string | null>((resolve) => {
+            releaseStartupRead = resolve;
+          });
+        }
+        return baseStorage.getItem(key);
+      },
+      setItem: (key, value) => baseStorage.setItem(key, value),
+      removeItem: (key) => baseStorage.removeItem(key),
+    };
+    const deps: SettingsDeps = {
+      storage: delayedStorage,
+      desktop: createFakeDesktopBridge(),
+    };
+    const queryClient = new QueryClient();
+    const options = withFreshness(
+      createAppSettingsQueryOptions({
+        initialSettings: DEFAULT_CLIENT_SETTINGS,
+        queryFn: ({ signal }) =>
+          loadAppSettingsFromStorage(deps, { signal }).finally(resolveStartupDone),
+      }),
+    );
+
+    const observer = new QueryObserver(queryClient, options);
+    const unsubscribe = observer.subscribe(() => {});
+    expect(releaseStartupRead).not.toBeNull();
+
+    await saveAppSettings({ queryClient, updates: { theme: "light" }, deps });
+    releaseStartupRead!(null);
+    await startupDone;
+
+    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({
+      theme: "light",
+      uiBaseFontSize: 17,
+      contentFontSize: 17,
+    });
+    expect(JSON.parse(baseStorage.entries.get(APP_SETTINGS_KEY) ?? "null")).toMatchObject({
+      theme: "light",
+      uiBaseFontSize: 17,
+      contentFontSize: 17,
+    });
+    unsubscribe();
+    observer.destroy();
+  });
+
+  it("serializes overlapping functional updates against a zero-timestamp seed and delayed recovery", async () => {
+    let releaseStartupRead: ((value: string | null) => void) | null = null;
+    let startupReadStarted = false;
+    let resolveStartupDone!: () => void;
+    const startupDone = new Promise<void>((resolve) => {
+      resolveStartupDone = resolve;
+    });
+    const baseStorage = createInMemoryKeyValueStorage({
+      [LEGACY_SETTINGS_KEY]: JSON.stringify({ theme: "claude", uiBaseFontSize: 17 }),
+    });
+    const delayedStorage: KeyValueStorage = {
+      getItem: (key) => {
+        if (key === APP_SETTINGS_KEY && !startupReadStarted) {
+          startupReadStarted = true;
+          return new Promise<string | null>((resolve) => {
+            releaseStartupRead = resolve;
+          });
+        }
+        return baseStorage.getItem(key);
+      },
+      setItem: (key, value) => baseStorage.setItem(key, value),
+      removeItem: (key) => baseStorage.removeItem(key),
+    };
+    const deps: SettingsDeps = {
+      storage: delayedStorage,
+      desktop: createFakeDesktopBridge(),
+    };
+    const queryClient = new QueryClient();
+    const options = withFreshness(
+      createAppSettingsQueryOptions({
+        initialSettings: DEFAULT_CLIENT_SETTINGS,
+        queryFn: ({ signal }) =>
+          loadAppSettingsFromStorage(deps, { signal }).finally(resolveStartupDone),
+      }),
+    );
+
+    const observer = new QueryObserver(queryClient, options);
+    const unsubscribe = observer.subscribe(() => {});
+    expect(releaseStartupRead).not.toBeNull();
+
+    const saves = Promise.all([
+      saveAppSettings({
+        queryClient,
+        updates: (current) => ({
+          sidebarNavItems: [...current.sidebarNavItems, { key: "history", visible: false }],
+        }),
+        deps,
+      }),
+      saveAppSettings({
+        queryClient,
+        updates: (current) => ({
+          sidebarNavItems: [...current.sidebarNavItems, { key: "search", visible: true }],
+        }),
+        deps,
+      }),
+    ]);
+
+    releaseStartupRead!(null);
+    await Promise.all([saves, startupDone]);
+
+    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({
+      theme: "claude",
+      uiBaseFontSize: 17,
+      contentFontSize: 17,
+      sidebarNavItems: [
+        { key: "history", visible: false },
+        { key: "search", visible: true },
+      ],
+    });
+    expect(JSON.parse(baseStorage.entries.get(APP_SETTINGS_KEY) ?? "null")).toMatchObject({
+      theme: "claude",
+      uiBaseFontSize: 17,
+      contentFontSize: 17,
+      sidebarNavItems: [
+        { key: "history", visible: false },
+        { key: "search", visible: true },
+      ],
+    });
+    unsubscribe();
+    observer.destroy();
   });
 });
 

@@ -1,13 +1,14 @@
 import appPackage from "../../package.json";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type ReactNode } from "react";
+import { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { APP_SETTINGS_KEY, useAppSettings } from "@/hooks/use-settings";
+import { APP_SETTINGS_KEY, DEFAULT_CLIENT_SETTINGS, useAppSettings } from "@/hooks/use-settings";
+import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -16,24 +17,9 @@ import { darkPureBlackTheme, darkTheme, THEME_TO_UNISTYLES } from "@/styles/them
 import { AppearanceProvider, useContributedThemes } from "./provider";
 import { useThemeOptions } from "./theme-options";
 import { catalogFixture } from "@/plugins/catalog-fixture";
+import { MOCHA_CONTRIBUTION } from "@/plugins/themes/fixture";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
-const MOCHA_CONTRIBUTION: PluginThemeContribution = {
-  id: "mocha",
-  name: "Catppuccin Mocha",
-  appearance: "dark",
-  colors: {
-    background: "#1e1e2e",
-    foreground: "#cdd6f4",
-    raised: "#313244",
-    control: "#45475a",
-    border: "#45475a",
-    accent: "#cba6f7",
-    mutedForeground: "#a6adc8",
-    ring: "#6c7086",
-  },
-};
 
 const MOCHA_FORK_CONTRIBUTION: PluginThemeContribution = {
   ...MOCHA_CONTRIBUTION,
@@ -445,5 +431,46 @@ describe("AppearanceProvider System dark side", () => {
     expect(UnistylesRuntime.hasAdaptiveThemes).toBe(false);
     expect(UnistylesRuntime.themeName).toBe(THEME_TO_UNISTYLES.dark);
     expect(surface(THEME_TO_UNISTYLES.dark)).toBe(TEAL);
+  });
+
+  it("renders children on the first commit when settings are synchronously hydrated", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, {
+      ...DEFAULT_CLIENT_SETTINGS,
+      theme: "claude",
+    });
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+
+    let childPresentOnFirstCommit = false;
+    function FirstCommitObserver() {
+      useLayoutEffect(() => {
+        childPresentOnFirstCommit = container?.querySelector("[data-hydrated-child]") !== null;
+      }, []);
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <AppearanceProvider>
+            <div data-hydrated-child="true">
+              <Probe />
+            </div>
+          </AppearanceProvider>
+          <FirstCommitObserver />
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(childPresentOnFirstCommit).toBe(true);
+    expect(UnistylesRuntime.themeName).toBe(THEME_TO_UNISTYLES.claude);
+
+    await select("light", "light");
+    expect(UnistylesRuntime.themeName).toBe("light");
   });
 });

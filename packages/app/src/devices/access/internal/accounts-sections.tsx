@@ -14,11 +14,11 @@ import {
   SettingsSection,
 } from "@/components/settings";
 import { useSettingsRowLayout } from "@/components/settings/row-density";
+import { useSettingsPageWidth } from "@/components/settings/page-width";
 import { Button } from "@/components/ui/button";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   formatDurationLabel,
   formatSessionHint,
@@ -26,13 +26,10 @@ import {
   describeSessionStatus,
 } from "@/devices/device-display";
 import { StatusDot } from "@/components/ui/status-dot";
-import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE } from "@/styles/theme";
 import type { InviteTargetAccount } from "./invite-form-model";
 import {
   describeInviteExpiry,
-  describeSignedInAccount,
   type AccountIdentity,
   type AccountRole,
   type AccountView,
@@ -46,6 +43,9 @@ import type { AccessActions } from "./use-access-actions";
 
 /** Wide enough for the avatar, so device and invitee names sit on the account name's rail. */
 const LEADING_SLOT_WIDTH = 20;
+
+/** Below this, a name beside its role, summary and Edit button is cut to a few letters. */
+const INLINE_SUMMARY_MIN_PAGE_WIDTH = 480;
 
 const ThemedLink = withUnistyles(Link);
 
@@ -99,36 +99,6 @@ function useAccountRowMarks(serverId: string, account: AccountIdentity) {
   );
   const roleBadge = useMemo(() => <RoleBadge role={account.role} />, [account.role]);
   return { avatar, roleBadge };
-}
-
-/** Who this device is signed in as on a host, for a page outside Devices. */
-export function SignedInAccountSection({ serverId }: { serverId: string }) {
-  const isConnected = useHostRuntimeIsConnected(serverId);
-  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo);
-  const account = describeSignedInAccount({
-    isConnected,
-    currentAccount: serverInfo?.currentAccount,
-    serverPermissions: serverInfo?.permissions,
-  });
-  return account ? <SignedInAccountCard serverId={serverId} account={account} /> : null;
-}
-
-function SignedInAccountCard({
-  serverId,
-  account,
-}: {
-  serverId: string;
-  account: AccountIdentity;
-}) {
-  const { t } = useTranslation();
-  const { avatar, roleBadge } = useAccountRowMarks(serverId, account);
-  return (
-    <SettingsSection title={t("devices.access.yourAccountTitle")}>
-      <SettingsCard testID="host-page-account-card">
-        <SettingsRow label={account.label} leading={avatar} labelAccessory={roleBadge} />
-      </SettingsCard>
-    </SettingsSection>
-  );
 }
 
 export interface AccountsSectionActions extends Pick<AccessActions, "revokeInvitation"> {
@@ -284,7 +254,7 @@ function AccountRow({
   onEditProfile?: () => void;
 }) {
   const { t } = useTranslation();
-  const isCompact = useIsCompactFormFactor();
+  const isNarrow = useSettingsPageWidth() < INLINE_SUMMARY_MIN_PAGE_WIDTH;
   const summary = accountSummary(account, t);
   const showAddDevice = onAddDevice !== undefined && account.canAddDevice;
   const showRemove = account.removal !== null;
@@ -312,8 +282,8 @@ function AccountRow({
       leading={avatar}
       labelAccessory={roleBadge}
       control={editButton}
-      hint={isCompact ? summary : undefined}
-      summary={isCompact ? undefined : summary}
+      hint={isNarrow ? summary : undefined}
+      summary={isNarrow ? undefined : summary}
       defaultExpanded={defaultExpanded}
       testID={`devices-account-${account.id}`}
     >

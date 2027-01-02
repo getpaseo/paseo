@@ -2,14 +2,32 @@ import type { StepAttemptRecord, WorkflowRunSnapshot } from "../index.js";
 import type { WorkflowIR } from "../ir.js";
 import type { ExpressionContext, StepEvalState } from "./expression.js";
 
+/** The step as of `attempt`, given what its earlier attempts left behind. */
+function stepState(prev: StepEvalState | undefined, attempt: StepAttemptRecord): StepEvalState {
+  // A timed out attempt has no outcome or output, and still replaces an earlier attempt's.
+  const reports = attempt.status === "completed" || attempt.status === "timed_out";
+  let outcome = prev?.outcome;
+  let outputs = prev?.outputs;
+  if (reports) {
+    outcome = attempt.outcome;
+    outputs = attempt.output;
+  }
+  return {
+    outcome: outcome ?? null,
+    outputs: outputs ?? null,
+    status: attempt.status,
+    error: attempt.error ?? null,
+    attempts: Math.max(prev?.attempts ?? 0, attempt.attempt),
+  };
+}
+
 /**
  * The expression scope the engine evaluates a run's expressions against. Hosts that evaluate
  * workflow expressions themselves (previews, UIs) build the scope here so they see exactly what
  * the engine sees.
  *
  * `execution.id` is the attempt's execution id when evaluating inside a step attempt (step
- * inputs, prompts, outcomes), and the run id otherwise (conditions between steps, terminal
- * outputs, published payloads).
+ * inputs, prompts, outcomes), and the run id otherwise (finish outputs, published payloads).
  */
 export function buildExpressionContext(
   workflow: WorkflowIR,
@@ -18,27 +36,7 @@ export function buildExpressionContext(
 ): ExpressionContext {
   const stepMap: Record<string, StepEvalState> = {};
   for (const attempt of run.attempts) {
-    const prev = stepMap[attempt.stepId];
-    const attemptsCount = Math.max(prev?.attempts ?? 0, attempt.attempt);
-    // A timed out attempt has no outcome or output, and still replaces an earlier attempt's.
-    if (attempt.status === "completed" || attempt.status === "timed_out") {
-      stepMap[attempt.stepId] = {
-        outcome: attempt.outcome ?? null,
-        outputs: attempt.output ?? null,
-        attempts: attemptsCount,
-      };
-    } else if (prev === undefined) {
-      stepMap[attempt.stepId] = {
-        outcome: null,
-        outputs: null,
-        attempts: attemptsCount,
-      };
-    } else {
-      stepMap[attempt.stepId] = {
-        ...prev,
-        attempts: attemptsCount,
-      };
-    }
+    stepMap[attempt.stepId] = stepState(stepMap[attempt.stepId], attempt);
   }
 
   return {

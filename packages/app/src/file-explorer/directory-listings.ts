@@ -37,19 +37,21 @@ export async function reloadExplorerDirectoryBatch({
   getState,
   updateState,
   listDirectory,
+  onMissingDirectories,
   fallbackError,
 }: {
   paths: readonly string[];
   getState: () => AgentFileExplorerState | undefined;
   updateState: UpdateExplorerState;
   listDirectory: (path: string) => Promise<ExplorerDirectory>;
+  onMissingDirectories: (paths: ReadonlySet<string>) => void;
   fallbackError: string;
 }): Promise<void> {
   const initial = getState();
   if (!initial || paths.length === 0) return;
   const generation = initial.listingGeneration;
   const initialDirectories = initial.directories;
-  const loaded = new Map<string, ExplorerDirectory>();
+  const loaded = new Map<string, ExplorerDirectory | null>();
   let pendingError: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let next = 0;
@@ -61,6 +63,7 @@ export async function reloadExplorerDirectoryBatch({
     timer = undefined;
     if (loaded.size === 0 && pendingError === null) return;
     if (getState()?.listingGeneration !== generation) return;
+    const missing = new Set<string>();
     updateState((state) => {
       if (state.listingGeneration !== generation) return state;
       let directories = state.directories;
@@ -68,12 +71,17 @@ export async function reloadExplorerDirectoryBatch({
         const previous = initialDirectories.get(path);
         if (state.directories.get(path) === previous) {
           if (directories === state.directories) directories = new Map(directories);
-          const directory = reuseUnchangedEntries(previous, listing);
-          directories.set(path, directory);
+          if (listing === null) {
+            directories.delete(path);
+            missing.add(path);
+          } else {
+            directories.set(path, reuseUnchangedEntries(previous, listing));
+          }
         }
       }
       return { ...state, directories, lastError: state.lastError ?? pendingError };
     });
+    if (missing.size > 0) onMissingDirectories(missing);
     loaded.clear();
     pendingError = null;
   }
@@ -85,7 +93,12 @@ export async function reloadExplorerDirectoryBatch({
         const listing = await listDirectory(path);
         loaded.set(listing.path, listing);
       } catch (error) {
-        pendingError ??= error instanceof Error ? error.message : fallbackError;
+        // The daemon sends listing errors as text. Expanded folders can disappear between refreshes.
+        if (path !== "." && error instanceof Error && error.message.startsWith("ENOENT:")) {
+          loaded.set(path, null);
+        } else {
+          pendingError ??= error instanceof Error ? error.message : fallbackError;
+        }
       }
       if (getState()?.listingGeneration !== generation) return;
       timer ??= setTimeout(publish, REFRESH_PUBLISH_INTERVAL_MS);

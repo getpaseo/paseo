@@ -43,8 +43,6 @@ import {
 import { getHostName } from "./host-name.js";
 import { applyWindowsNoDefaultCurrentDirectoryInExePath } from "./paseo-env.js";
 import path from "node:path";
-import { createMcpHandler } from "@modelcontextprotocol/server";
-import { toNodeHandler } from "@modelcontextprotocol/node";
 import type { Logger } from "pino";
 
 import {
@@ -751,6 +749,7 @@ async function assemblePaseoDaemon({
     authenticationOptions: dependencies.authenticationOptions,
     usageAgents: {
       hasAgent: (id) => agentManager.getAgent(id) !== null,
+      hasStoredAgent: async (id) => (await agentStorage.get(id)) !== null,
       usageSession: (id) => agentManager.usageSession(id),
       usageProviders: () => providerSnapshotManager.listUsageProviders(),
       resolveLaunch: (provider) => providerSnapshotManager.resolveUsageLaunch(provider),
@@ -2143,6 +2142,7 @@ async function assemblePaseoDaemon({
         }),
       );
 
+      const { createMcpHandler } = await import("@modelcontextprotocol/server");
       const handler = createMcpHandler(() => agentMcpServer, {
         legacy: "stateless",
         onerror: (err: Error) => {
@@ -2233,6 +2233,7 @@ async function assemblePaseoDaemon({
         const generalPaseoToolsEnabled =
           mcpEnabled && agentManager.isPaseoToolsEnabled() && isPaseoToolPolicyEnabled(policy);
         const voiceOnly = voiceActive && !generalPaseoToolsEnabled;
+        const { toNodeHandler } = await import("@modelcontextprotocol/node");
         const { handler } = await createAgentMcpSession(callerAgentId, { voiceOnly });
         try {
           // express.json() already consumed the stream, so hand the parsed body over.

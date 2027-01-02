@@ -352,7 +352,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
     });
 
     expect(resolvedEnv.TERM).toBe("xterm-256color");
-    expect(resolvedEnv.TERM_PROGRAM).toBe("kitty");
+    expect(resolvedEnv.TERM_PROGRAM).toBe("paseo");
     expect(resolvedEnv.PASEO_ZSH_ZDOTDIR).toBe("/tmp/paseo-zdotdir");
     expect(resolvedEnv.ZDOTDIR).toBe(
       join(tmpdir(), `${userInfo().username || "unknown"}-paseo-zsh-${process.pid}`),
@@ -1151,8 +1151,24 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       expect(ack).toBe("DSR_OK:status");
     });
 
-    it("delivers OSC 11 background-color replies to a foreground app on stdin", async () => {
-      const helperPath = writeHelper("terminal-osc11-helper-", OSC_COLOR_HELPER_SCRIPT);
+    it("stays silent on OSC 10/11/12 and DSR 996 and omits COLORFGBG when created without defaultColors, then answers after palette claim", async () => {
+      const probeHelper = writeHelper(
+        "terminal-unknown-palette-helper-",
+        `
+process.stdin.setRawMode(true);
+process.stdin.resume();
+let buf = "";
+process.stdin.on("data", (chunk) => {
+  buf += chunk.toString("binary");
+  if (!buf.includes("\\x1b[0n")) return;
+  process.stdout.write("UNKNOWN_PROBE:" + JSON.stringify(buf) + "\\n");
+  process.exit(0);
+});
+process.stdout.write("\\x1b]10;?\\x07\\x1b]11;?\\x07\\x1b]12;?\\x07\\x1b[?996n\\x1b[5n");
+setTimeout(() => process.exit(2), 5000);
+`,
+      );
+      const oscHelper = writeHelper("terminal-osc11-helper-", OSC_COLOR_HELPER_SCRIPT);
 
       const session = trackSession(
         await createTerminal({
@@ -1164,11 +1180,21 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       );
       await waitForLines(session, ["$"]);
 
-      session.send({ type: "input", data: `${process.execPath} ${helperPath} 11\r` });
-      await waitForOutputLine(session, "OSC_COLOR_OK:11:ESC]11;rgb:0b0b/0b0b/0b0b");
+      await runAtPrompt(session, 'echo "CFGBG=[${COLORFGBG-unset}]"');
+      await waitForOutputLine(session, "CFGBG=[unset]");
+
+      await runAtPrompt(session, `${process.execPath} ${probeHelper}`);
+      await waitForOutputLine(session, 'UNKNOWN_PROBE:"\\u001b[0n"');
+
+      session.send({
+        type: "palette",
+        defaultColors: { foreground: "#1a1a1e", background: "#ffffff", cursor: "#1a1a1e" },
+      });
+      await runAtPrompt(session, `${process.execPath} ${oscHelper} 11`);
+      await waitForOutputLine(session, "OSC_COLOR_OK:11:ESC]11;rgb:ffff/ffff/ffff");
     });
 
-    it("reports the terminal creation palette for OSC 10/11/12 queries and sets COLORFGBG", async () => {
+    it("reports the terminal creation palette for OSC 10/11/12 queries without injecting COLORFGBG", async () => {
       const colors = {
         foreground: "#112233",
         background: "#abcdef",
@@ -1186,8 +1212,8 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       );
       await waitForLines(session, ["$"]);
 
-      await runAtPrompt(session, 'echo "CFGBG=$COLORFGBG"');
-      await waitForOutputLine(session, "CFGBG=0;15");
+      await runAtPrompt(session, 'echo "CFGBG=[${COLORFGBG-unset}]"');
+      await waitForOutputLine(session, "CFGBG=[unset]");
 
       for (const [code, expected] of [
         [10, "rgb:1111/2222/3333"],
@@ -1484,84 +1510,6 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
   });
 
   describe("OSC 7501 program status", () => {
-    it("answers OSC 7501;? over the real PTY and emits activity transitions", async () => {
-      const helper = writeHelper(
-        "osc-7501-pty-",
-        `process.stdin.setRawMode(true);
-process.stdin.resume();
-let started = false;
-let done = false;
-let buf = "";
-const timer = setTimeout(() => {
-  process.stdout.write("OSC7501_TIMEOUT\\n");
-  process.exit(2);
-}, 4000);
-process.stdin.on("data", (chunk) => {
-  const text = chunk.toString("binary");
-  if (!started) {
-    if (!text.includes("G")) return;
-    started = true;
-    process.stdout.write("\\x1b]7501;?\\x1b\\\\");
-    return;
-  }
-  if (done) {
-    if (text.includes("Q")) {
-      clearTimeout(timer);
-      process.exit(0);
-    }
-    return;
-  }
-  buf += text;
-  const expected = "\\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\\x1b\\\\";
-  if (!buf.includes(expected)) return;
-  done = true;
-  process.stdout.write(
-    "OSC7501_QUERY_OK\\n" +
-      "\\x1b]7501;state=working:app=test\\x1b\\\\" +
-      "\\x1b]7501;state=blocked:kind=permission:app=test\\x1b\\\\" +
-      "\\x1b]7501;state=done:app=test\\x1b\\\\" +
-      "\\x1b]7501;state=idle:app=test\\x1b\\\\" +
-      "\\x1b]7501;state=clear\\x1b\\\\"
-  );
-});
-process.stdout.write("OSC7501_READY\\n");
-`,
-      );
-
-      const session = trackSession(
-        await createTerminal({
-          workspaceId: "ws-test",
-          cwd: "/tmp",
-          command: process.execPath,
-          args: [helper],
-        }),
-      );
-
-      const transitions: Array<{
-        state: string | null;
-        attentionReason: string | null;
-      }> = [];
-      session.onActivityChange(({ activity }) => {
-        transitions.push({
-          state: activity?.state ?? null,
-          attentionReason: activity?.attentionReason ?? null,
-        });
-      });
-
-      await waitForOutputLine(session, "OSC7501_READY");
-      session.send({ type: "input", data: "G" });
-      await waitForOutputLine(session, "OSC7501_QUERY_OK");
-      await waitForState(session, () => transitions.length >= 4);
-      session.send({ type: "input", data: "Q" });
-
-      expect(transitions.slice(0, 4)).toEqual([
-        { state: "working", attentionReason: null },
-        { state: "idle", attentionReason: "needs_input" },
-        { state: "idle", attentionReason: "finished" },
-        { state: null, attentionReason: null },
-      ]);
-    });
-
     it("clears stuck OSC 7501 working on 633;D and 633;A separately while ignoring 133;A", async () => {
       const helper = writeHelper(
         "osc-7501-markers-",

@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useMemo, useRef, useState } fro
 import { Platform, type View } from "react-native";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useDismissKeyboardOnOpen } from "@/components/ui/keyboard-dismiss";
+import { hasSoftwareKeyboard } from "@/keyboard";
 import {
   closeSubPage,
   goBack as goBackPath,
@@ -134,7 +135,7 @@ export function useMenuState({
       setInternalAnchorRect(null);
     }
   }
-  useDismissKeyboardOnOpen(isOpen);
+  useDismissKeyboardOnOpen(isOpen, hasSoftwareKeyboard);
   useDismissibleOverlay(isOpen, () => setOpen(false));
 
   const selectItem = useCallback(

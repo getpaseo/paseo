@@ -36,9 +36,11 @@ import { partitionSessions, type LiveClients } from "./live-clients";
 import { summarizePermissions } from "./scope-summary";
 import { StatusDot, type StatusDotTone } from "@/components/ui/status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
+import type { RelayRowProps } from "./relay-row";
 import { UPDATES_DOCS_URL } from "./updates-docs";
 import { useEveryConnection, useLiveClients } from "./use-live-clients";
 import type { DaemonPasswordMode } from "./daemon-password-form-model";
+import { WaysToConnectRow } from "./ways-to-connect";
 
 const RELATIVE_TIME_REFRESH_MS = 60_000;
 
@@ -426,12 +428,24 @@ function ConnectedClientsCardBody({
   );
 }
 
+function describePassword(
+  t: TFunction,
+  password: { managedByEnv: boolean; configured: boolean; besideAccessControl: boolean },
+): string | undefined {
+  if (password.managedByEnv) return t("devices.access.passwordEnvHint");
+  if (password.besideAccessControl) return undefined;
+  return t(
+    password.configured ? "devices.access.passwordSetHint" : "devices.access.passwordNotSetHint",
+  );
+}
+
 export function DevicesAccessSection({
   serverId,
   disabled,
   serverInfo,
   connections,
   accessControl,
+  waysToConnect,
   callout,
 }: {
   serverId: string;
@@ -445,6 +459,8 @@ export function DevicesAccessSection({
    * connect there, so the password row drops its own hint.
    */
   accessControl?: ReactNode;
+  /** The last row: the ways into the host, for whoever may change them. */
+  waysToConnect?: RelayRowProps | null;
   /** Shown under the card. */
   callout?: ReactNode;
 }) {
@@ -468,20 +484,11 @@ export function DevicesAccessSection({
 
   const showPassword = supportsPasswordManagement && canManagePassword;
 
-  if (!showPassword && !accessControl) {
+  if (!showPassword && !accessControl && !waysToConnect) {
     return null;
   }
 
   const rowDisabled = disabled || passwordManagedByEnv;
-
-  let passwordHint: string | undefined;
-  if (passwordManagedByEnv) {
-    passwordHint = t("devices.access.passwordEnvHint");
-  } else if (!accessControl) {
-    passwordHint = t(
-      passwordConfigured ? "devices.access.passwordSetHint" : "devices.access.passwordNotSetHint",
-    );
-  }
 
   return (
     <>
@@ -493,13 +500,18 @@ export function DevicesAccessSection({
               summary={t(
                 passwordConfigured ? "devices.access.passwordOn" : "devices.access.passwordOff",
               )}
-              hint={passwordHint}
+              hint={describePassword(t, {
+                managedByEnv: passwordManagedByEnv,
+                configured: passwordConfigured,
+                besideAccessControl: Boolean(accessControl),
+              })}
               disabled={rowDisabled}
               onPress={handleOpenPasswordSheet}
               testID="devices-password-row"
             />
           ) : null}
           {accessControl}
+          {waysToConnect ? <WaysToConnectRow {...waysToConnect} /> : null}
         </SettingsCard>
         {callout}
       </SettingsSection>

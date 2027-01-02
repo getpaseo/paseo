@@ -5,6 +5,7 @@ import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { openSettings } from "./app";
 import { connectToConfirmedHost, openPairingLink } from "./host-confirmation";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
+import { expandWaysToConnect } from "./pair-device";
 import { pairingLinkFor } from "./relay-host";
 import { expectAppRoute } from "./route-assertions";
 import { openSettingsHostSection, selectSettingsHost } from "./settings";
@@ -176,6 +177,7 @@ export async function openDevicesPageOverRelay(
   await openSettings(page);
   await selectSettingsHost(page, daemon.serverId);
   await openSettingsHostSection(page, daemon.serverId, "devices");
+  await expandWaysToConnect(page);
 }
 
 /** The relay this page came through is gone, so the row keeps what it last knew and locks. */

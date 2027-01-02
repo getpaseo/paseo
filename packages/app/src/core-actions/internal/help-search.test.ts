@@ -98,6 +98,48 @@ describe("filterShortcutHelpSections", () => {
     expect(matchedRowIds("cmd+n", overrides)).not.toContain(NEW_WORKSPACE);
   });
 
+  // Defaults are written Cmd first, while recording writes Cmd last. The order a
+  // combo happens to be stored in must not decide which queries find it.
+  describe.each(["Cmd+Shift+K", "Shift+Cmd+K"])("a shortcut stored as %s", (stored) => {
+    const overrides = { [NEW_WORKSPACE_BINDING]: stored };
+
+    it.each([
+      "cmd shift k",
+      "cmd+shift+k",
+      "command shift k",
+      "shift cmd k",
+      "shift+command+k",
+      "⇧⌘k",
+    ])("is found by %s", (query) => {
+      expect(matchedRowIds(query, overrides)).toContain(NEW_WORKSPACE);
+    });
+
+    it.each(["cmd k", "cmd+k", "command k"])("is not found by %s", (query) => {
+      expect(matchedRowIds(query, overrides)).not.toContain(NEW_WORKSPACE);
+    });
+  });
+
+  it("finds a recorded shortcut by its modifiers in any order", () => {
+    const overrides = { [NEW_WORKSPACE_BINDING]: "Ctrl+Alt+Shift+Cmd+K" };
+
+    expect(matchedRowIds("cmd option shift ctrl k", overrides)).toContain(NEW_WORKSPACE);
+    expect(matchedRowIds("shift+ctrl+alt+cmd+k", overrides)).toContain(NEW_WORKSPACE);
+  });
+
+  it("finds a shortcut on Windows and Linux by its modifiers in any order", () => {
+    const { keybindings } = createCoreRegistries();
+    const windows = buildShortcutSections({
+      bindings: keybindings.getBindings(),
+      platform: { isMac: false, usesDesktopBindings: true },
+      translate,
+    });
+    const search = (query: string) =>
+      filterShortcutHelpSections({ sections: windows, query, shortcutOs: "non-mac" });
+
+    expect(search("ctrl shift p")).not.toEqual([]);
+    expect(search("shift+control+p")).toEqual(search("ctrl shift p"));
+  });
+
   it("still finds an unassigned row by its label", () => {
     const overrides = { [NEW_WORKSPACE_BINDING]: UNASSIGNED_COMBO };
 

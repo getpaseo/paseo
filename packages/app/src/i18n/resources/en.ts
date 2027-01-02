@@ -648,6 +648,13 @@ export const en = {
       linkCopiedLabel: "Link",
       openFailed: "Couldn't open link",
     },
+    imageActions: {
+      copyImage: "Copy Image",
+      saveImageAs: "Save Image As…",
+      imageCopiedLabel: "Image",
+      copyFailed: "Couldn't copy image",
+      saveFailed: "Couldn't save image",
+    },
     fileActions: {
       revealInFiles: "Reveal in Files",
       openInDefaultApp: "Open in default app",
@@ -785,6 +792,7 @@ export const en = {
         reservedName: "This name is reserved",
         invalidName: "Use up to 80 characters",
         notFound: "Profile not found",
+        loadFailed: "Unable to load browser profiles",
         saveFailed: "Unable to save profile",
         attachFailed: "Unable to open browser profile",
       },
@@ -2017,7 +2025,6 @@ export const en = {
     openPath: "Open path",
   },
   branchSwitcher: {
-    triggerTooltip: "Switch workspace branch",
     currentBranch: "Current branch: {{branchName}}. Press to switch branch.",
     detachedHead: "Detached at {{commit}}. Press to switch branch.",
     unknown: "Unknown branch",
@@ -2243,6 +2250,7 @@ export const en = {
   devices: {
     title: "Devices",
     waysToConnect: "Ways to connect",
+    waysToConnectOff: "Off",
     docs: "Docs",
     docsAccessibility: "Open connectivity documentation",
     refresh: "Refresh",
@@ -3180,12 +3188,9 @@ export const en = {
     loading: "Loading settings...",
     loadFailed: "Unable to load settings",
     groups: {
-      app: "This device",
-      host: "Host",
-    },
-    hostPicker: {
-      switchHost: "Switch host",
-      local: "Local",
+      app: "This app",
+      onThisDevice: "On this device",
+      onThisHost: "On this host",
     },
     backToWorkspace: "Back",
     addHost: "Add host",
@@ -3216,9 +3221,6 @@ export const en = {
       about: "About",
     },
     clientHosts: {
-      title: "Saved hosts",
-      info: "Hosts this device connects to. Names, icons, badges, and routes here only affect this device.",
-      backToHosts: "Back to hosts",
       routesTitle: "How this device connects",
       routesInfo:
         "Saved routes this device uses to reach this host. Paseo picks the fastest available route.",
@@ -3344,7 +3346,7 @@ export const en = {
     },
     hostSections: {
       projects: "Projects",
-      connections: "Connections",
+      connection: "Connection",
       agents: "Agents",
       tools: "Tools & prompts",
       agentProfiles: "Agent profiles",
@@ -3857,6 +3859,8 @@ export const en = {
     shortcuts: {
       dialogTitle: "Shortcuts",
       searchPlaceholder: "Search shortcuts",
+      clearSearch: "Clear search",
+      noSearchMatches: 'No shortcuts match "{{query}}"',
       unavailableOnMobile: "Keyboard shortcuts are only available on desktop",
       capturePrompt: "Press shortcut...",
       captureIndexPrompt: "End with a number from 1 to 9.",
@@ -3965,7 +3969,7 @@ export const en = {
         guidance: "Remove this host and add it again with its password.",
       },
       appearance: {
-        title: "Appearance",
+        title: "Name & icon",
         name: {
           label: "Name",
         },

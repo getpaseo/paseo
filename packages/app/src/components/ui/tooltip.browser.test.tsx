@@ -1,8 +1,10 @@
 import { act, createRef, useCallback, useMemo, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Text } from "react-native";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { Pressable, Text, View } from "react-native";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { DropdownMenu } from "./dropdown-menu";
+import { ToolbarButton } from "./pane-content-toolbar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 
 let root: Root;
@@ -12,6 +14,7 @@ const scrollerStyle = { height: 160, overflowY: "auto" } as const;
 const spacerStyle = { height: 300 };
 const shortSpacerStyle = { height: 50 };
 const stageStyle = { height: 600, overflow: "hidden" } as const;
+const triggerRowStyle = { display: "flex", gap: 24, alignItems: "center" } as const;
 
 beforeEach(() => {
   container = document.createElement("div");
@@ -250,4 +253,97 @@ it("keeps keyboard focus on a disabled-on-mobile tooltip trigger across 600px re
   await expect.poll(() => window.innerWidth).toBe(1000);
   expect(link.element()).toBe(initialElement);
   await expect.element(link).toHaveFocus();
+});
+
+it("shows the tooltip when hovering a menu ToolbarButton", async () => {
+  act(() => {
+    root.render(
+      <DropdownMenu>
+        <ToolbarButton kind="menu" label="New tab" testID="workspace-new-tab-button">
+          <Text>+</Text>
+        </ToolbarButton>
+      </DropdownMenu>,
+    );
+  });
+
+  await page.getByTestId("workspace-new-tab-button").hover();
+  const tooltip = page.getByRole("tooltip");
+  await expect.element(tooltip).toBeVisible();
+  expect(tooltip.element().textContent).toContain("New tab");
+});
+
+it("opens non-Pressable View and Text tooltips and fires Pressable callbacks once on hover", async () => {
+  const triggerHoverIn = vi.fn();
+  const triggerHoverOut = vi.fn();
+  const childHoverIn = vi.fn();
+  const childHoverOut = vi.fn();
+  const childPointerEnter = vi.fn();
+  const childPointerLeave = vi.fn();
+
+  act(() => {
+    root.render(
+      <div style={triggerRowStyle}>
+        <Tooltip delayDuration={0}>
+          <TooltipTrigger asChild>
+            <View testID="view-trigger">
+              <Text>Help</Text>
+            </View>
+          </TooltipTrigger>
+          <TooltipContent>
+            <Text>Help tip</Text>
+          </TooltipContent>
+        </Tooltip>
+        <Tooltip delayDuration={0}>
+          <TooltipTrigger asChild>
+            <Text testID="text-trigger">Status</Text>
+          </TooltipTrigger>
+          <TooltipContent>
+            <Text>Status tip</Text>
+          </TooltipContent>
+        </Tooltip>
+        <Tooltip delayDuration={0}>
+          <TooltipTrigger asChild onHoverIn={triggerHoverIn} onHoverOut={triggerHoverOut}>
+            <Pressable
+              accessibilityRole="button"
+              onHoverIn={childHoverIn}
+              onHoverOut={childHoverOut}
+              onPointerEnter={childPointerEnter}
+              onPointerLeave={childPointerLeave}
+            >
+              <Text>Settings</Text>
+            </Pressable>
+          </TooltipTrigger>
+          <TooltipContent>
+            <Text>Settings tip</Text>
+          </TooltipContent>
+        </Tooltip>
+        <button type="button">Outside</button>
+      </div>,
+    );
+  });
+
+  const outside = page.getByRole("button", { name: "Outside" });
+  const tooltip = page.getByRole("tooltip");
+
+  await page.getByTestId("view-trigger").hover();
+  await expect.element(tooltip).toHaveTextContent("Help tip");
+  await outside.hover();
+  await expect.element(tooltip).not.toBeInTheDocument();
+
+  await page.getByTestId("text-trigger").hover();
+  await expect.element(tooltip).toHaveTextContent("Status tip");
+  await outside.hover();
+  await expect.element(tooltip).not.toBeInTheDocument();
+
+  await page.getByRole("button", { name: "Settings" }).hover();
+  await expect.element(tooltip).toHaveTextContent("Settings tip");
+  expect(childPointerEnter).toHaveBeenCalledTimes(1);
+  expect(childHoverIn).toHaveBeenCalledTimes(1);
+  expect(triggerHoverIn).toHaveBeenCalledTimes(1);
+
+  await outside.hover();
+  await expect.element(tooltip).not.toBeInTheDocument();
+  expect(childPointerLeave).toHaveBeenCalledTimes(1);
+  expect(childHoverOut).toHaveBeenCalledTimes(1);
+  expect(triggerHoverOut).toHaveBeenCalledTimes(1);
 });

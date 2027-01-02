@@ -1,8 +1,9 @@
 /* oxlint-disable import/no-unassigned-import -- Install runtime globals before app modules evaluate. */
 import "./bootstrap";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { AppRegistry } from "react-native";
+import { AppRegistry, DeviceEventEmitter } from "react-native";
 import { HostRuntimeStore } from "../src/runtime/host-runtime";
+import { subscribeToNetworkRecovery } from "../src/runtime/network-change-listener";
 
 AppRegistry.registerComponent("Paseo", () => () => null);
 
@@ -39,6 +40,32 @@ async function pair(store, link) {
 async function pingOverRelay(store, serverId) {
   const client = await waitFor(() => store.getClient(serverId), "a connected relay client");
   await client.ping({ timeoutMs: 10_000 });
+  return client;
+}
+
+async function roundTripCompressedPayload({ store, serverId, label, requestId, timeoutMs }) {
+  const client = await waitFor(() => store.getClient(serverId), "a connected relay client");
+  const pong = await client.ping({ requestId, timeoutMs });
+  if (pong.requestId !== requestId) {
+    throw new Error(`${label} ping requestId mismatch: got ${pong.requestId.length} chars`);
+  }
+}
+
+async function verifyNetworkDidChangeRecovery() {
+  let calls = 0;
+  const unsubscribe = subscribeToNetworkRecovery(() => {
+    calls += 1;
+  });
+  try {
+    // Native smoke check: confirm DeviceEventEmitter delivers "networkDidChange" through
+    // network-change-listener.gpui.ts. Exact debounce reset and unsubscribe timing are
+    // verified with fake timers in network-change-listener.test.ts.
+    DeviceEventEmitter.emit("networkDidChange");
+    await waitFor(() => calls >= 1, "networkDidChange recovery callback");
+  } finally {
+    unsubscribe();
+  }
+  console.log("RELAY_REGRESSION_PASS network-did-change-recovery");
 }
 
 // The app's own E2E switch: boot() loads the saved hosts and stops, instead of
@@ -46,7 +73,7 @@ async function pingOverRelay(store, serverId) {
 // only its fixture daemons whatever is running on the developer's machine.
 const E2E_STORAGE_KEY = "@paseo:e2e";
 
-async function verify(name, { link, hostLabel }) {
+async function verify(name, { link, hostLabel, expectCompression }) {
   await AsyncStorage.setItem(E2E_STORAGE_KEY, "1");
   const store = new HostRuntimeStore();
   await store.boot();
@@ -56,6 +83,27 @@ async function verify(name, { link, hostLabel }) {
 
   await pingOverRelay(store, outcome.serverId);
   console.log(`RELAY_REGRESSION_PASS ${name} encrypted-round-trip`);
+
+  if (expectCompression) {
+    await roundTripCompressedPayload({
+      store,
+      serverId: outcome.serverId,
+      label: "compressed",
+      requestId: `deflate-${'{"agent":"demo","text":"repeated relay payload"},'.repeat(5200)}`,
+      timeoutMs: 15_000,
+    });
+    console.log(`RELAY_REGRESSION_PASS ${name} deflate-raw-round-trip`);
+    // ~5.7 MiB raw (matching the real active-directory snapshot size); this repeated JSON
+    // compresses into a single <512 KiB deflate-raw frame over ProtectedChannel.
+    await roundTripCompressedPayload({
+      store,
+      serverId: outcome.serverId,
+      label: "large compressed",
+      requestId: `large-${'{"agent":"demo","text":"large relay payload verification"},'.repeat(100_000)}`,
+      timeoutMs: 30_000,
+    });
+    console.log(`RELAY_REGRESSION_PASS ${name} large-payload-round-trip`);
+  }
 
   // A second store reads the saved registry, the way the app does after a restart.
   const restarted = new HostRuntimeStore();
@@ -70,6 +118,7 @@ async function verify(name, { link, hostLabel }) {
 
 async function run() {
   for (const [name, target] of Object.entries(targets)) await verify(name, target);
+  await verifyNetworkDidChangeRecovery();
   console.log("RELAY_REGRESSION_COMPLETE");
 }
 

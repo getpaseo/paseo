@@ -31,7 +31,13 @@ const RELEASE_HELP_MENU: MenuItemSpec = {
       label: "Developer",
       items: [
         { type: "item", id: "dev:reload", label: "Reload" },
+        { type: "separator" },
         { type: "item", id: "dev:perfMonitor", label: "Toggle Perf Monitor" },
+        { type: "item", id: "dev:captureTrace", label: "Capture 5s Performance Trace" },
+        { type: "item", id: "dev:openTracesFolder", label: "Open Traces Folder" },
+        { type: "separator" },
+        { type: "item", id: "dev:toggleInspector", label: "Start JS Inspector (CDP)" },
+        { type: "item", id: "dev:copyInspectorUrl", label: "Copy Inspector URL", enabled: false },
       ],
     },
   ],

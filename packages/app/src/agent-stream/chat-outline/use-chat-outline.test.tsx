@@ -7,6 +7,8 @@ import type { StreamViewportHandle } from "../strategy";
 import { useChatOutline } from "./use-chat-outline";
 
 const runtime = vi.hoisted(() => ({
+  isConnected: true,
+  connectionListeners: new Set<() => void>(),
   listAgentTimelinePrompts: vi.fn(),
   fetchAgentTimeline: vi.fn(),
   subscribeAgentTimeline: vi.fn(() => {
@@ -14,13 +16,27 @@ const runtime = vi.hoisted(() => ({
   }),
 }));
 
-vi.mock("@/constants/platform", () => ({ isWeb: true }));
-vi.mock("@/runtime/host-runtime", () => ({
-  getHostRuntimeStore: () => ({
-    getClient: () => runtime,
-    fetchAgentTimeline: runtime.fetchAgentTimeline,
-  }),
-}));
+vi.mock("@/runtime/host-runtime", async () => {
+  const { useSyncExternalStore } = await import("react");
+  const subscribe = (listener: () => void) => {
+    runtime.connectionListeners.add(listener);
+    return () => runtime.connectionListeners.delete(listener);
+  };
+  const isConnected = () => runtime.isConnected;
+  return {
+    getHostRuntimeStore: () => ({
+      getClient: () => runtime,
+      fetchAgentTimeline: runtime.fetchAgentTimeline,
+    }),
+    useHostRuntimeClient: () => runtime,
+    useHostRuntimeIsConnected: () => useSyncExternalStore(subscribe, isConnected),
+  };
+});
+
+function setConnected(isConnected: boolean) {
+  runtime.isConnected = isConnected;
+  for (const listener of runtime.connectionListeners) listener();
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -32,6 +48,7 @@ function deferred<T>() {
 
 describe("useChatOutline", () => {
   beforeEach(() => {
+    runtime.isConnected = true;
     runtime.listAgentTimelinePrompts.mockReset();
     runtime.fetchAgentTimeline.mockReset();
     runtime.subscribeAgentTimeline.mockClear();
@@ -229,6 +246,72 @@ describe("useChatOutline", () => {
     expect(runtime.subscribeAgentTimeline).not.toHaveBeenCalled();
   });
 
+  it("loads prompts for a cached thread once the host connection comes up", async () => {
+    runtime.isConnected = false;
+    runtime.listAgentTimelinePrompts.mockImplementation(async () => {
+      if (!runtime.isConnected) throw new Error("Transport not connected");
+      return {
+        epoch: "epoch-1",
+        prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "cached prompt" }],
+      };
+    });
+    const cachedTail = [
+      {
+        id: "cached-prompt",
+        kind: "user_message" as const,
+        text: "cached prompt",
+        timestamp: new Date(1),
+        timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+      },
+    ];
+    const viewportRef = createRef<StreamViewportHandle>();
+    const { result } = renderHook(() =>
+      useChatOutline({
+        agentId: "agent-1",
+        serverId: "server-1",
+        timelineEpoch: "epoch-1",
+        tail: cachedTail,
+        head: [],
+        enabled: true,
+        viewportRef,
+        onJumpError: vi.fn(),
+      }),
+    );
+    await act(async () => undefined);
+    expect(result.current.prompts).toEqual([]);
+
+    act(() => setConnected(true));
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+  });
+
+  it("keeps a loaded index across a reconnect without requesting it again", async () => {
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "loaded prompt" }],
+    });
+    const viewportRef = createRef<StreamViewportHandle>();
+    const { result } = renderHook(() =>
+      useChatOutline({
+        agentId: "agent-1",
+        serverId: "server-1",
+        timelineEpoch: "epoch-1",
+        tail: [],
+        head: [],
+        enabled: true,
+        viewportRef,
+        onJumpError: vi.fn(),
+      }),
+    );
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+
+    act(() => setConnected(false));
+    act(() => setConnected(true));
+
+    expect(result.current.prompts).toHaveLength(1);
+    expect(runtime.listAgentTimelinePrompts).toHaveBeenCalledTimes(1);
+  });
+
   it("reports a failed unloaded prompt jump", async () => {
     runtime.listAgentTimelinePrompts.mockResolvedValue({
       epoch: "epoch-1",
@@ -266,6 +349,7 @@ describe("useChatOutline", () => {
       scrollToBottom: vi.fn(),
       prepareForViewportChange: vi.fn(),
       holdRow: vi.fn(),
+      collapseRow: vi.fn(),
       scrollToMessage,
     };
     const viewportRef = { current: viewport };
@@ -318,6 +402,7 @@ describe("useChatOutline", () => {
         scrollToBottom: vi.fn(),
         prepareForViewportChange: vi.fn(),
         holdRow: vi.fn(),
+        collapseRow: vi.fn(),
         scrollToMessage,
       },
     };
@@ -374,6 +459,7 @@ describe("useChatOutline", () => {
       scrollToBottom: vi.fn(),
       prepareForViewportChange: vi.fn(),
       holdRow: vi.fn(),
+      collapseRow: vi.fn(),
       scrollToMessage,
     };
     const livePrompt = {

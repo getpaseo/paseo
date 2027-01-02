@@ -22,6 +22,8 @@ const GIT_CONFIG_ARGS = ["-c", "core.fsmonitor=false", "-c", "safe.bareRepositor
 async function git(cwd: string, args: string[], input?: string): Promise<string> {
   const child = exec("git", [...GIT_CONFIG_ARGS, ...args], { cwd, maxBuffer: 64 * 1024 * 1024 });
   if (input !== undefined) {
+    // Git can exit before it reads all of its input. Its exit code reports the failure.
+    child.child.stdin?.on("error", () => {});
     child.child.stdin?.end(input);
   }
   const { stdout } = await child;

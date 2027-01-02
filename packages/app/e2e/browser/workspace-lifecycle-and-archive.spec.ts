@@ -83,7 +83,11 @@ import {
   submitAgentChatAndExpectCwd,
 } from "../support/helpers/workspace-lifecycle";
 import { openArchivedWorkspaceFromSidebar } from "../support/helpers/workspace-recovery";
-import { getWorkspaceTabTestIds, openFilesPanel } from "../support/helpers/workspace-tabs";
+import {
+  getWorkspaceTabTestIds,
+  openFilesPanel,
+  waitForWorkspaceTabsVisible,
+} from "../support/helpers/workspace-tabs";
 import {
   waitForSidebarHydration,
   waitForWorkspaceInSidebar,
@@ -750,6 +754,7 @@ test.describe("Workspace archived agents", () => {
     });
     const gate = await installDaemonWebSocketGate(page);
     await page.goto(buildHostWorkspaceRoute(getServerId(), workspaceId));
+    await waitForWorkspaceTabsVisible(page);
     await openArchivedAgentsMenu(page);
     await expectArchivedAgentsMenu(page, [otter.title, heron.title]);
 
@@ -790,6 +795,7 @@ test.describe("Workspace archived agents", () => {
     const roots = [parent, ...standalone.toReversed()].map((agent) => agent.title);
 
     await page.goto(buildHostWorkspaceRoute(getServerId(), workspaceId));
+    await waitForWorkspaceTabsVisible(page);
 
     await test.step("the menu fills its rows with agents that have no parent", async () => {
       await openArchivedAgentsMenu(page);

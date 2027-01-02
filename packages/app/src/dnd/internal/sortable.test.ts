@@ -866,4 +866,88 @@ describe("sortable-controller: async preview anchoring & scroll-shifted listRect
     expect(bottomWindowBoundary.indicatorSnapshot).toEqual({ index: 80, offset: 80 * rowHeight });
     expect(bottomWindowBoundary.emittedOrder).toEqual(moveItem(allKeys, 81, 80));
   });
+
+  it("applies current displacement immediately to a sibling registered after a pointer or keyboard move and clears on cancel", () => {
+    const keys = ["a", "b", "c", "d"];
+    const rowHeight = 40;
+    const session = createDragSession();
+    const writes: Array<{ key: string; value: number; animate: boolean }> = [];
+    const offsets = new Map<string, DisplacementCell>();
+    const ctrl = createSortableController({
+      listId: "late-register",
+      session,
+      axis: "vertical",
+      feedback: "displace",
+      keys,
+      disabled: false,
+      writeDisplacement: (cell, value, animate) => {
+        cell.value = value;
+        for (const [k, c] of offsets) {
+          if (c === cell) writes.push({ key: k, value, animate });
+        }
+      },
+      onCommitReorder: () => {},
+    });
+
+    for (let i = 0; i < keys.length; i += 1) {
+      ctrl.reportRowLayout(keys[i]!, { x: 0, y: i * rowHeight, width: 200, height: rowHeight });
+    }
+
+    // Pointer drag: register only a and b upfront; c is measured (placeholder slot) but mounts mid-drag.
+    const aCell: DisplacementCell = { value: 0 };
+    const bCell: DisplacementCell = { value: 0 };
+    offsets.set("a", aCell);
+    offsets.set("b", bCell);
+    ctrl.registerRowOffset("a", aCell);
+    ctrl.registerRowOffset("b", bCell);
+
+    const payload: DragPayload = {
+      kind: "sortable-item",
+      groupId: "late-register",
+      itemId: "a",
+      index: 0,
+    };
+    const listRect: WindowRect = { x: 0, y: 0, width: 200, height: keys.length * rowHeight };
+    const dragId = session.activate({
+      sourceId: sortableSourceId("late-register", "a"),
+      payload,
+      axis: "vertical",
+      pointer: { x: 50, y: 20 },
+    });
+    ctrl.beginDrag("a", 0);
+    ctrl.updateFromDropContext(mkCtx(payload, 50, 2 * rowHeight + 25, listRect));
+    expect(bCell.value).toBe(-rowHeight);
+
+    // Register c AFTER the move with no subsequent pointermove: it must immediately receive -40 (unanimated).
+    const cCell: DisplacementCell = { value: 0 };
+    offsets.set("c", cCell);
+    writes.length = 0;
+    ctrl.registerRowOffset("c", cCell);
+    expect(cCell.value).toBe(-rowHeight);
+    expect(writes).toEqual([{ key: "c", value: -rowHeight, animate: false }]);
+
+    // Cancelling the pointer drag clears c's displacement too.
+    ctrl.cancelActiveDrag();
+    session.cancel(dragId);
+    expect(cCell.value).toBe(0);
+    ctrl.unregisterRowOffset("c", cCell);
+
+    // Keyboard lift: move "a" down two slots while "c" is unmounted, then mount "c".
+    const prevent = () => {};
+    expect(ctrl.handleKeyDown("a", { key: " ", preventDefault: prevent })).toBe(true);
+    expect(ctrl.handleKeyDown("a", { key: "ArrowDown", preventDefault: prevent })).toBe(true);
+    expect(ctrl.handleKeyDown("a", { key: "ArrowDown", preventDefault: prevent })).toBe(true);
+    expect(bCell.value).toBe(-rowHeight);
+
+    const cKbCell: DisplacementCell = { value: 0 };
+    offsets.set("c", cKbCell);
+    writes.length = 0;
+    ctrl.registerRowOffset("c", cKbCell);
+    expect(cKbCell.value).toBe(-rowHeight);
+    expect(writes).toEqual([{ key: "c", value: -rowHeight, animate: false }]);
+
+    // Cancelling the keyboard lift clears c's displacement.
+    expect(ctrl.handleKeyDown("a", { key: "Escape", preventDefault: prevent })).toBe(true);
+    expect(cKbCell.value).toBe(0);
+  });
 });

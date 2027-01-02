@@ -47,11 +47,16 @@ import {
   closePluginLogs,
   expectGalleryMenuWithoutSourceInstall,
   expectNoPluginRequiredBadge,
-  expectPluginActionPending,
+  chooseMenuItem,
+  expectMenuItems,
+  expectMenuItemsDisabled,
   expectPluginFailed,
   expectPluginHealthy,
   expectPluginOff,
   expectPluginOn,
+  expectPluginPageActionPending,
+  expectPluginPageOff,
+  expectPluginPageOn,
   expectPluginRemoved,
   expectPluginRequiredBadge,
   expectPluginsOff,
@@ -67,14 +72,18 @@ import {
   openPluginLogs,
   openPluginPage,
   openPluginPageActions,
+  openPluginRowMenu,
   openPlugins,
   openSourceInstall,
   pluginRow,
+  pluginRowLook,
+  pluginRowMenu,
   reloadPluginFromPage,
   removePluginFromPage,
   searchInstalled,
   selectInstalledTab,
   selectPluginPageAction,
+  selectPluginRowAction,
   submitSourceInstall,
   changePluginRequiredFromPage,
   pluginSwitch,
@@ -83,6 +92,8 @@ import {
   turnOnPluginsFromMenu,
   turnPluginOff,
   turnPluginOn,
+  turnPluginPageOff,
+  turnPluginPageOn,
   updatePlugin,
 } from "../support/helpers/plugin-gallery";
 import { answerDialog } from "../support/helpers/dialog";
@@ -200,32 +211,40 @@ const managementTest = test.extend<
 // Management helpers
 // ---------------------------------------------------------------------------
 
-async function advertisePluginCapabilities(
-  page: Page,
-  features: Record<string, boolean | undefined>,
-): Promise<void> {
+interface ServerInfo {
+  status?: unknown;
+  features?: Record<string, unknown>;
+  permissions?: string[];
+}
+
+/** Changes what the host says about itself on its way to the app. */
+async function rewriteServerInfo(page: Page, rewrite: (info: ServerInfo) => void): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((message) => server.send(message));
     server.onMessage((message) => {
       const envelope = parseWsJsonFrame<{
-        message?: {
-          type?: unknown;
-          payload?: { status?: unknown; features?: Record<string, unknown> };
-        };
+        message?: { type?: unknown; payload?: ServerInfo };
       }>(message);
       if (
         envelope?.message?.type === "status" &&
         envelope.message.payload?.status === "server_info" &&
         envelope.message.payload.features
       ) {
-        Object.assign(envelope.message.payload.features, features);
+        rewrite(envelope.message.payload);
         browser.send(JSON.stringify(envelope));
         return;
       }
       browser.send(message);
     });
   });
+}
+
+async function advertisePluginCapabilities(
+  page: Page,
+  features: Record<string, boolean | undefined>,
+): Promise<void> {
+  await rewriteServerInfo(page, (info) => Object.assign(info.features!, features));
 }
 
 function observePluginCatalog(page: Page) {
@@ -453,7 +472,7 @@ async function installFailedPlugin(
   await client.reloadPlugin("failed-preview-plugin");
 }
 
-async function openNpmPluginSettings(page: Page, width: number) {
+async function openPluginsAtWidth(page: Page, width: number) {
   if (width < 600) await openCompactPlugins(page);
   else await openPlugins(page);
 }
@@ -957,7 +976,7 @@ for (const viewport of [
       await advertisePluginCapabilities(page, { pluginGitManagement: false });
       await client.patchDaemonConfig({ pluginsEnabled: true });
       await gotoAppShell(page);
-      await openNpmPluginSettings(page, viewport.width);
+      await openPluginsAtWidth(page, viewport.width);
       await selectInstalledTab(page);
 
       await openSourceInstall(page);
@@ -1032,7 +1051,7 @@ managementTest(
       await selectPluginPageAction(page, "e2e-plugin", "Reload");
       await reload.waitForRequest();
       // Pending: the plugin's controls stay disabled with no premature error toast.
-      await expectPluginActionPending(page, "e2e-plugin");
+      await expectPluginPageActionPending(page, "e2e-plugin");
       await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
 
       await queue.release();
@@ -1041,7 +1060,7 @@ managementTest(
       await reload.waitForResponse();
       expect(reload.requestCount()).toBe(1);
       await expectToast(page, "Reloaded e2e-plugin");
-      await expectPluginOn(page, "e2e-plugin");
+      await expectPluginPageOn(page, "e2e-plugin");
     } finally {
       await queue.settle();
     }
@@ -1109,7 +1128,8 @@ managementTest(
       `Disable ${id}?\n\n${id} is marked as required. Disabling it removes that mark, ` +
       "so new and reopened agents can run without it.";
     const stored = async () => (await client.listPlugins()).find((plugin) => plugin.id === id);
-    const disable = () => pluginSwitch(page, id, "Disable").click();
+    const disableFromRow = () => selectPluginRowAction(page, id, "Disable");
+    const disableFromPage = () => pluginSwitch(page, id, "Disable").click();
 
     await gotoAppShell(page);
     await client.patchDaemonConfig({ pluginsEnabled: true });
@@ -1120,14 +1140,14 @@ managementTest(
     await expectPluginRequiredBadge(page, id);
 
     await test.step("cancelling on the list leaves it enabled and required", async () => {
-      expect(await answerDialog(page, "dismiss", disable)).toBe(question);
+      expect(await answerDialog(page, "dismiss", disableFromRow)).toBe(question);
       await expectPluginOn(page, id);
       await expectPluginRequiredBadge(page, id);
       expect(await stored()).toMatchObject({ enabled: true, required: true });
     });
 
     await test.step("confirming on the list disables it", async () => {
-      await answerDialog(page, "accept", disable);
+      await answerDialog(page, "accept", disableFromRow);
       await expectPluginOff(page, id);
       await expectNoPluginRequiredBadge(page, id);
       expect(await stored()).toMatchObject({ enabled: false });
@@ -1138,16 +1158,16 @@ managementTest(
       await client.setPluginRequired(id, true);
       await expectPluginRequiredBadge(page, id);
       await openPluginPage(page, id);
-      expect(await answerDialog(page, "dismiss", disable)).toBe(question);
-      await expectPluginOn(page, id);
+      expect(await answerDialog(page, "dismiss", disableFromPage)).toBe(question);
+      await expectPluginPageOn(page, id);
       expect(await stored()).toMatchObject({ enabled: true, required: true });
-      await answerDialog(page, "accept", disable);
-      await expectPluginOff(page, id);
+      await answerDialog(page, "accept", disableFromPage);
+      await expectPluginPageOff(page, id);
       expect(await stored()).toMatchObject({ enabled: false });
     });
 
     await test.step("a plugin that is not required disables at once", async () => {
-      await turnPluginOn(page, id);
+      await turnPluginPageOn(page, id);
       const unprompted: string[] = [];
       const record = (dialog: Dialog) => {
         unprompted.push(dialog.message());
@@ -1155,7 +1175,7 @@ managementTest(
       };
       page.on("dialog", record);
       try {
-        await turnPluginOff(page, id);
+        await turnPluginPageOff(page, id);
         expect(unprompted).toEqual([]);
       } finally {
         page.off("dialog", record);
@@ -1163,7 +1183,7 @@ managementTest(
     });
 
     await test.step("uninstalling says that it is required", async () => {
-      await turnPluginOn(page, id);
+      await turnPluginPageOn(page, id);
       await client.setPluginRequired(id, true);
       await expect(
         page.getByText("required", { exact: true }).filter({ visible: true }),
@@ -1175,6 +1195,165 @@ managementTest(
       );
       expect(await stored()).toMatchObject({ enabled: true, required: true });
     });
+  },
+);
+
+// ---------------------------------------------------------------------------
+// The installed row with one host
+// ---------------------------------------------------------------------------
+
+const ROW_MENU = ["Logs", "Reload", /^Mark required/, "Block on this device", "Uninstall"] as const;
+
+// The ⋯ is a pointer-sized target in a wide window and a finger-sized one on a phone.
+for (const viewport of [
+  { width: 1280, height: 900, minTarget: 20 },
+  { width: 390, height: 844, minTarget: 44 },
+]) {
+  managementTest(
+    `turns a plugin off and on from its row's menu at ${viewport.width}px`,
+    async ({ page, pluginEnvironment }) => {
+      const { client, directory } = pluginEnvironment;
+      const id = "row-menu-plugin";
+      const pluginDirectory = await createDirectoryPlugin(
+        directory,
+        id,
+        "Row menu test plugin",
+        "Row menu",
+      );
+      await page.setViewportSize(viewport);
+      await client.patchDaemonConfig({ pluginsEnabled: true });
+      await client.installPluginSource({ source: pluginDirectory });
+      await gotoAppShell(page);
+      await approveClientPluginsInUi(page, [id]);
+      await openPluginsAtWidth(page, viewport.width);
+
+      const row = pluginRow(page, id);
+      const look = () => pluginRowLook(page, id, { name: id, description: "Row menu test plugin" });
+
+      await expectPluginOn(page, id);
+      await expect(row.getByRole("switch")).toHaveCount(0);
+      const enabled = await look();
+      const trigger = (await pluginRowMenu(page, id).boundingBox())!;
+      expect(trigger.width).toBeGreaterThanOrEqual(viewport.minTarget);
+      expect(trigger.height).toBeGreaterThanOrEqual(viewport.minTarget);
+
+      await openPluginRowMenu(page, id);
+      await expectMenuItems(page, ["Disable", ...ROW_MENU]);
+      await chooseMenuItem(page, "Disable");
+      await expectPluginOff(page, id);
+      await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
+      const disabled = await look();
+      expect(disabled.name).not.toBe(enabled.name);
+      expect(disabled.description).toBe(enabled.description);
+      expect(disabled.height).toBe(enabled.height);
+
+      await openPluginRowMenu(page, id);
+      await expectMenuItems(page, ["Enable", ...ROW_MENU]);
+      await expectMenuItemsDisabled(page, ["Reload", /^Mark required/]);
+      await chooseMenuItem(page, "Enable");
+      await expectPluginOn(page, id);
+      expect(await look()).toEqual(enabled);
+
+      // Using the menu and what it opens never opens the row underneath.
+      await selectPluginRowAction(page, id, "Logs");
+      const logsTitle = page.getByText(`Logs: ${id}`, { exact: true });
+      await expect(logsTitle).toBeVisible();
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      await page.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(logsTitle).toBeHidden();
+      await expectPluginsRoute(page);
+
+      await row.getByText(id, { exact: true }).click();
+      await expect(page.getByTestId("plugin-page-name")).toHaveText(id);
+      await expectPluginPageOn(page, id);
+    },
+  );
+}
+
+managementTest(
+  "offers an account that cannot manage the host only this device's choices",
+  async ({ page, pluginEnvironment }) => {
+    const { client, directory } = pluginEnvironment;
+    const running = await createDirectoryPlugin(directory, "running-plugin", undefined, "Running");
+    const disabled = await createDirectoryPlugin(directory, "off-plugin", undefined, "Off");
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installPluginSource({ source: running });
+    await client.installPluginSource({ source: disabled });
+    await client.disablePlugin("off-plugin");
+    await rewriteServerInfo(page, (info) => {
+      info.permissions = ["daemon.read", "workspace.read"];
+    });
+    await gotoAppShell(page);
+    await approveClientPluginsInUi(page, ["running-plugin"]);
+    await openPlugins(page);
+
+    await expectPluginOff(page, "off-plugin");
+    await expect(pluginRowMenu(page, "off-plugin")).toHaveCount(0);
+    await openPluginRowMenu(page, "running-plugin");
+    await expectMenuItems(page, ["Block on this device"]);
+  },
+);
+
+managementTest(
+  "shows a row's change while the host is busy",
+  async ({ page, pluginEnvironment }) => {
+    managementTest.setTimeout(120_000);
+    const { client, directory } = pluginEnvironment;
+    const id = "e2e-plugin";
+    const pluginDirectory = await createDirectoryPlugin(directory, id, undefined, "Plugin v1");
+    await gotoAppShell(page);
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installPluginSource({ source: pluginDirectory });
+    await approveClientPluginsInUi(page, [id]);
+    await openPlugins(page);
+    await expectPluginOn(page, id);
+
+    const queue = await holdPluginLifecycleQueue(client, directory);
+    try {
+      await selectPluginRowAction(page, id, "Disable");
+      const row = pluginRow(page, id);
+      await expect(pluginRowMenu(page, id).getByRole("progressbar")).toBeVisible();
+      await expect(row).toContainText("Disabling…");
+      await queue.release();
+      await approveClientPluginsInUi(page, ["gated-build-plugin"]);
+      await expectPluginOff(page, id);
+      await expect(row.getByRole("progressbar")).toHaveCount(0);
+      await expect(row).not.toContainText("Disabling…");
+    } finally {
+      await queue.settle();
+    }
+  },
+);
+
+managementTest(
+  "shows a failed plugin's change on its row instead of the old error",
+  async ({ page, pluginEnvironment }) => {
+    managementTest.setTimeout(120_000);
+    const { client, directory } = pluginEnvironment;
+    const id = "failed-preview-plugin";
+    const pluginDirectory = await createDirectoryPlugin(directory, id, undefined, "Plugin v1");
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await installFailedPlugin(client, pluginDirectory);
+    await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [id]);
+    await openPlugins(page);
+    await expectPluginFailed(page, id);
+    const row = pluginRow(page, id);
+    const error = row.getByText("broken", { exact: false });
+    await expect(error).toBeVisible();
+
+    const queue = await holdPluginLifecycleQueue(client, directory);
+    try {
+      await selectPluginRowAction(page, id, "Reload");
+      await expect(row).toContainText("Reloading…");
+      await expect(error).toHaveCount(0);
+      await queue.release();
+      await approveClientPluginsInUi(page, ["gated-build-plugin"]);
+      await expect(row).not.toContainText("Reloading…");
+      await expect(error).toBeVisible();
+    } finally {
+      await queue.settle();
+    }
   },
 );
 

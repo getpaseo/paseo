@@ -16,8 +16,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   applyMacosInfoPlist,
+  renderLinuxDesktopEntry,
   renderLinuxLauncher,
   resolveConfiguredAppIcon,
+  resolveGpuiAppVersion,
   stageLinuxDesktopAssets,
   verifyAsciiBundle,
   verifyLinuxDesktopAssets,
@@ -27,7 +29,11 @@ import {
   DEFAULT_CLI_ICON_PNG_PATH,
   readBundleInfoPlist,
   verifyMacosAppIcon,
+  verifyMacosAppVersion,
+  verifyMacosDebuggingEntitlements,
   verifyMacosMicrophoneAccess,
+  verifyMacosUnstrippedSymbols,
+  verifyMacosUrlSchemes,
 } from "./verify-macos-package.mjs";
 
 const gpuiDir = fileURLToPath(new URL(".", import.meta.url));
@@ -205,6 +211,164 @@ test("verifyMacosMicrophoneAccess requires the usage description and the audio-i
   );
 });
 
+test("entitlement plists keep get-task-allow exclusively on the dogfood ad-hoc plist", () => {
+  const publicEntitlements = parseBooleanEntitlements(
+    readFileSync(path.join(gpuiDir, "desktop/entitlements.mac.plist"), "utf8"),
+  );
+  assert.equal(Object.hasOwn(publicEntitlements, "com.apple.security.get-task-allow"), false);
+
+  const adhocEntitlements = parseBooleanEntitlements(
+    readFileSync(path.join(gpuiDir, "desktop/entitlements.mac.adhoc.plist"), "utf8"),
+  );
+  assert.equal(Object.hasOwn(adhocEntitlements, "com.apple.security.get-task-allow"), false);
+
+  const dogfoodEntitlements = parseBooleanEntitlements(
+    readFileSync(path.join(gpuiDir, "desktop/entitlements.mac.dogfood.plist"), "utf8"),
+  );
+  assert.deepEqual(dogfoodEntitlements, {
+    "com.apple.security.cs.allow-jit": true,
+    "com.apple.security.cs.disable-library-validation": true,
+    "com.apple.security.device.audio-input": true,
+    "com.apple.security.get-task-allow": true,
+  });
+});
+
+test("verifyMacosDebuggingEntitlements rejects get-task-allow on Developer ID builds and requires it in dogfood mode", () => {
+  const developerIdSignature = [
+    "Authority=Developer ID Application: Paseo (TEAMID1234)",
+    "TeamIdentifier=TEAMID1234",
+  ].join("\n");
+  const adhocSignature = "Signature=adhoc\nCodeDirectory v=20500 flags=0x10002(adhoc,runtime)";
+
+  // Public / Developer ID without get-task-allow passes.
+  verifyMacosDebuggingEntitlements({
+    signatureStderr: developerIdSignature,
+    entitlements: {
+      "com.apple.security.cs.allow-jit": true,
+      "com.apple.security.device.audio-input": true,
+    },
+    dogfood: false,
+    binaryName: "Paseo GPUI",
+  });
+
+  // Public / Developer ID with get-task-allow=true or false fails.
+  assert.throws(
+    () =>
+      verifyMacosDebuggingEntitlements({
+        signatureStderr: developerIdSignature,
+        entitlements: { "com.apple.security.get-task-allow": true },
+        dogfood: false,
+        binaryName: "Paseo GPUI",
+      }),
+    /get-task-allow/,
+  );
+  assert.throws(
+    () =>
+      verifyMacosDebuggingEntitlements({
+        signatureStderr: developerIdSignature,
+        entitlements: { "com.apple.security.get-task-allow": false },
+        dogfood: false,
+        binaryName: "libv8.dylib",
+      }),
+    /libv8\.dylib.*get-task-allow/,
+  );
+
+  // Ad-hoc without --dogfood is allowed to omit or include get-task-allow.
+  verifyMacosDebuggingEntitlements({
+    signatureStderr: adhocSignature,
+    entitlements: {},
+    dogfood: false,
+    binaryName: "Paseo GPUI",
+  });
+  verifyMacosDebuggingEntitlements({
+    signatureStderr: adhocSignature,
+    entitlements: { "com.apple.security.get-task-allow": true },
+    dogfood: false,
+    binaryName: "Paseo GPUI",
+  });
+
+  // --dogfood also rejects Developer ID signatures carrying get-task-allow.
+  assert.throws(
+    () =>
+      verifyMacosDebuggingEntitlements({
+        signatureStderr: developerIdSignature,
+        entitlements: { "com.apple.security.get-task-allow": true },
+        dogfood: true,
+        binaryName: "Paseo GPUI",
+      }),
+    /Developer ID.*get-task-allow/,
+  );
+
+  // --dogfood requires get-task-allow === true.
+  verifyMacosDebuggingEntitlements({
+    signatureStderr: adhocSignature,
+    entitlements: { "com.apple.security.get-task-allow": true },
+    dogfood: true,
+    binaryName: "Paseo GPUI",
+  });
+  assert.throws(
+    () =>
+      verifyMacosDebuggingEntitlements({
+        signatureStderr: adhocSignature,
+        entitlements: {},
+        dogfood: true,
+        binaryName: "Paseo GPUI",
+      }),
+    /get-task-allow/,
+  );
+  assert.throws(
+    () =>
+      verifyMacosDebuggingEntitlements({
+        signatureStderr: adhocSignature,
+        entitlements: { "com.apple.security.get-task-allow": false },
+        dogfood: true,
+        binaryName: "Paseo GPUI",
+      }),
+    /get-task-allow/,
+  );
+});
+
+test("verifyMacosUnstrippedSymbols accepts defined Rust symbols and rejects stripped binaries", () => {
+  verifyMacosUnstrippedSymbols("/fake/react-native-gpui-paseo-gpui", {
+    readSymbols: () =>
+      [
+        "0000000100001000 T _main",
+        "0000000100123456 t __ZN17react_native_gpui7desktop4main17h0123456789abcdefE",
+      ].join("\n"),
+  });
+
+  // Rust v0 mangling also keeps crate name react_native_gpui.
+  verifyMacosUnstrippedSymbols("/fake/react-native-gpui-paseo-gpui", {
+    readSymbols: () => "0000000100123456 t _RNvCs12345_17react_native_gpui3run\n",
+  });
+
+  assert.throws(
+    () =>
+      verifyMacosUnstrippedSymbols("/fake/react-native-gpui-paseo-gpui", {
+        readSymbols: () => ["0000000100001000 T _main", "                 U _malloc"].join("\n"),
+      }),
+    /stripped|react_native_gpui/i,
+  );
+
+  // External-only (`T`) symbols survive `strip -x`, so they must not satisfy the local check.
+  assert.throws(
+    () =>
+      verifyMacosUnstrippedSymbols("/fake/react-native-gpui-paseo-gpui", {
+        readSymbols: () => "0000000100123456 T _react_native_gpui_init\n",
+      }),
+    /stripped|react_native_gpui/i,
+  );
+
+  // Undefined imports must not satisfy the unstripped check.
+  assert.throws(
+    () =>
+      verifyMacosUnstrippedSymbols("/fake/react-native-gpui-paseo-gpui", {
+        readSymbols: () => "                 U _react_native_gpui_init\n",
+      }),
+    /stripped|react_native_gpui/i,
+  );
+});
+
 test(
   "applyMacosInfoPlist merges the desktop.json Info.plist keys into the bundle",
   { skip: process.platform !== "darwin" },
@@ -214,11 +378,14 @@ test(
       const app = createFakeMacosApp(tempDir);
       assert.equal(readBundleInfoPlist(app.appPath).NSMicrophoneUsageDescription, undefined);
 
-      await applyMacosInfoPlist(app.appPath);
+      await applyMacosInfoPlist(app.appPath, {
+        env: { PASEO_GPUI_VERSION: "0.23.2-nightly.20261229.2" },
+      });
 
       const info = readBundleInfoPlist(app.appPath);
       const configured = (await loadGpuiDesktopConfig("darwin")).bundle.macos.infoPlist;
       assert.equal(info.NSMicrophoneUsageDescription, configured.NSMicrophoneUsageDescription);
+      assert.equal(info.CFBundleShortVersionString, "0.23.2-nightly.20261229.2");
       assert.equal(info.CFBundleIdentifier, "sh.paseo.gpui");
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
@@ -399,6 +566,71 @@ test("stageLinuxDesktopAssets, verifyLinuxDesktopAssets, and symlinked Linux lau
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("GPUI desktop config registers paseo URL scheme and enables single-instance", async () => {
+  const macConfig = await loadGpuiDesktopConfig("darwin");
+  const linuxConfig = await loadGpuiDesktopConfig("linux");
+  assert.deepEqual(macConfig.urlSchemes, ["paseo"]);
+  assert.deepEqual(linuxConfig.urlSchemes, ["paseo"]);
+  assert.equal(macConfig.singleInstance, true);
+  assert.equal(linuxConfig.singleInstance, true);
+});
+
+test("Linux desktop entry registers paseo URL handler and passes %u", () => {
+  const entry = renderLinuxDesktopEntry();
+  const lines = entry.split("\n");
+  assert.ok(lines.includes("Exec=paseo-gpui %u"), `Expected Exec=paseo-gpui %u in:\n${entry}`);
+  assert.ok(
+    lines.includes("MimeType=x-scheme-handler/paseo;"),
+    `Expected MimeType=x-scheme-handler/paseo; in:\n${entry}`,
+  );
+});
+
+test("resolveGpuiAppVersion reads real Paseo version and overrides for nightly/release builds", () => {
+  const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+  assert.equal(resolveGpuiAppVersion({ env: {}, repoRoot }), rootPkg.version);
+  assert.equal(
+    resolveGpuiAppVersion({
+      env: { PASEO_GPUI_VERSION: "0.23.2-nightly.20261229.2" },
+      repoRoot,
+    }),
+    "0.23.2-nightly.20261229.2",
+  );
+  assert.throws(
+    () => resolveGpuiAppVersion({ env: { PASEO_GPUI_VERSION: "0.0.0" }, repoRoot }),
+    /0\.0\.0/,
+  );
+  assert.throws(
+    () => resolveGpuiAppVersion({ env: { PASEO_GPUI_VERSION: "not-a-version" }, repoRoot }),
+    /Invalid GPUI app version/,
+  );
+});
+
+test("verifyMacosUrlSchemes and verifyMacosAppVersion validate CFBundleURLTypes and version", () => {
+  verifyMacosUrlSchemes({
+    CFBundleURLTypes: [
+      {
+        CFBundleURLName: "sh.paseo.gpui paseo",
+        CFBundleTypeRole: "Editor",
+        CFBundleURLSchemes: ["paseo"],
+      },
+    ],
+  });
+  assert.throws(() => verifyMacosUrlSchemes({}), /CFBundleURLTypes/);
+  assert.throws(
+    () => verifyMacosUrlSchemes({ CFBundleURLTypes: [{ CFBundleURLSchemes: ["other"] }] }),
+    /paseo/,
+  );
+
+  verifyMacosAppVersion({ CFBundleShortVersionString: "0.23.1" });
+  verifyMacosAppVersion({ CFBundleShortVersionString: "0.23.2-nightly.20261229.2" });
+  assert.throws(() => verifyMacosAppVersion({}), /CFBundleShortVersionString/);
+  assert.throws(() => verifyMacosAppVersion({ CFBundleShortVersionString: "0.0.0" }), /0\.0\.0/);
+  assert.throws(
+    () => verifyMacosAppVersion({ CFBundleShortVersionString: "dev" }),
+    /CFBundleShortVersionString/,
+  );
 });
 
 test("verifyAsciiBundle accepts pure-ASCII bundles and rejects non-ASCII bytes with offset and snippet", () => {

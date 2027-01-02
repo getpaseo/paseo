@@ -932,3 +932,50 @@ test(
   },
   PI_TEST_TIMEOUT_MS,
 );
+
+function remainingMs(deadline: number): number {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error("Pi queue test deadline expired");
+  return remaining;
+}
+
+test(
+  "queued Pi messages continue after an unsupported session mode",
+  async () => {
+    const deadline = Date.now() + PI_TEST_TIMEOUT_MS;
+    const cwd = tmpCwd();
+    try {
+      await withConnectedPiDaemon(async ({ client }) => {
+        const agent = await client.createAgent({ cwd, provider: "pi", model: PI_REAL_TEST_MODEL });
+        async function sendAndWait(word: string) {
+          await client.sendAgentMessage(agent.id, `Reply with only: ${word}`, {
+            activeTurnBehavior: "queue",
+          });
+          await waitForTimelineItem(
+            client,
+            agent.id,
+            (item) => item.type === "assistant_message" && item.text.includes(word),
+            remainingMs(deadline),
+          );
+          const finish = await client.waitForFinish(agent.id, remainingMs(deadline));
+          expect(finish.status).toBe("idle");
+        }
+
+        await sendAndWait("ZERO");
+        await sendAndWait("ONE");
+        await client.sendAgentMessage(agent.id, "Reply with only: TWO", {
+          activeTurnBehavior: "queue",
+          sessionMode: "default",
+        });
+        await sendAndWait("THREE");
+        const timeline = await fetchCanonicalTimeline(client, agent.id);
+        expect(
+          timeline.filter((item) => item.type === "user_message").map((item) => item.text),
+        ).toEqual(["Reply with only: ZERO", "Reply with only: ONE", "Reply with only: THREE"]);
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+  PI_TEST_TIMEOUT_MS + 15_000, // Allow the client and daemon to close after the shared deadline.
+);

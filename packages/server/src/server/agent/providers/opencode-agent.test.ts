@@ -1889,10 +1889,18 @@ describe("OpenCode adapter startTurn error handling", () => {
       expect(events).toContainEqual({
         type: "timeline",
         provider: "opencode",
-        item: {
-          type: "error",
-          message: "Provider retry (attempt 1): model does not exist",
-        },
+        item: expect.objectContaining({
+          type: "tool_call",
+          name: "opencode_retry",
+          status: "running",
+          error: null,
+          detail: {
+            type: "plain_text",
+            label: "Provider retry (attempt 1): model does not exist",
+            icon: "sparkles",
+          },
+          metadata: { synthetic: true, source: "opencode_stream_retry" },
+        }),
         turnId: turnIdAt(events, 0),
       });
       expect(events.some((event) => event.type === "turn_failed")).toBe(false);
@@ -7730,5 +7738,122 @@ test("OpenCode v1 runtime safety retains terminals and busy sessions on its shar
     await expect(parent.canStopRuntime!()).rejects.toThrow("Unable to inspect OpenCode terminals");
   } finally {
     await parent.close();
+  }
+});
+
+test("OpenCode v1 gap replay of a stored completed tool does not settle an active retry", async () => {
+  const { parent: session, openCode } = await createParentSession("ses_retry_gap_replay");
+  const collected: AgentStreamEvent[] = [];
+  const unsubscribe = session.subscribe((event) => {
+    collected.push(event);
+  });
+  try {
+    openCode.sessionPromptAsyncEvents = [];
+    await session.startTurn("run tool then retry");
+    const dispatchMessageId = openCode.calls.sessionPromptAsync[0]!.messageID!;
+    openCode.sessionMessagesResponse = {
+      data: [
+        {
+          info: { id: dispatchMessageId, sessionID: session.id, role: "user" },
+          parts: [
+            {
+              id: "part_user",
+              sessionID: session.id,
+              messageID: dispatchMessageId,
+              type: "text",
+              text: "run tool then retry",
+            },
+          ],
+        },
+        {
+          info: { id: "msg_asst_1", sessionID: session.id, role: "assistant" },
+          parts: [
+            {
+              id: "part_tool_1",
+              sessionID: session.id,
+              messageID: "msg_asst_1",
+              type: "tool",
+              callID: "call_tool_before_retry",
+              tool: "bash",
+              state: {
+                status: "completed",
+                input: { command: "echo hi" },
+                output: "hi",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    openCode.emitEvent({
+      type: "session.status",
+      properties: {
+        sessionID: session.id,
+        status: { type: "retry", attempt: 1, message: "Upstream 503", next: Date.now() + 1000 },
+      },
+    });
+    const collectRetryItems = () =>
+      collected
+        .filter(
+          (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
+            event.type === "timeline",
+        )
+        .map((event) => event.item)
+        .filter(
+          (item): item is ToolCallTimelineItem =>
+            item.type === "tool_call" && item.name === "opencode_retry",
+        );
+    await vi.waitFor(() => expect(collectRetryItems()).toHaveLength(1));
+    const originalCallId = collectRetryItems()[0]!.callId;
+
+    // Reconnect while OpenCode still reports retry; gap replay re-emits the earlier tool result.
+    openCode.sessionStatusResponse = {
+      data: {
+        [session.id ?? ""]: {
+          type: "retry",
+          attempt: 1,
+          message: "Upstream 503",
+          next: Date.now() + 1000,
+        },
+      },
+    };
+    openCode.emitEvent({ type: "server.connected", properties: {} });
+    await vi.waitFor(() =>
+      expect(
+        collected.some(
+          (event) =>
+            event.type === "timeline" &&
+            event.item.type === "tool_call" &&
+            event.item.callId === "call_tool_before_retry",
+        ),
+      ).toBe(true),
+    );
+
+    // Next retry attempt after gap replay must retain the original retry callId without a
+    // premature Reconnected settlement in between.
+    openCode.emitEvent({
+      type: "session.status",
+      properties: {
+        sessionID: session.id,
+        status: { type: "retry", attempt: 2, message: "Still 503", next: Date.now() + 2000 },
+      },
+    });
+    await vi.waitFor(() => expect(collectRetryItems()).toHaveLength(2));
+    expect(collectRetryItems()).toMatchObject([
+      {
+        callId: originalCallId,
+        status: "running",
+        detail: { label: "Provider retry (attempt 1): Upstream 503" },
+      },
+      {
+        callId: originalCallId,
+        status: "running",
+        detail: { label: "Provider retry (attempt 2): Still 503" },
+      },
+    ]);
+  } finally {
+    unsubscribe();
+    await session.close();
   }
 });

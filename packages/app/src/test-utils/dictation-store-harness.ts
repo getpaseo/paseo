@@ -11,6 +11,7 @@ import {
   type DictationTarget,
   type StartDictationInput,
 } from "@/dictation";
+import type { AcquireRecordingWake } from "@/dictation/recording-wake";
 import {
   createFakeDictationAudioSource,
   type FakeDictationAudioSource,
@@ -69,10 +70,27 @@ export function openComposer(store: DictationStore, target: DictationTarget) {
   };
 }
 
+function createFakeRecordingWake() {
+  let active = 0;
+  const acquire: AcquireRecordingWake = () => {
+    active += 1;
+    return async () => {
+      active -= 1;
+    };
+  };
+  return {
+    acquire,
+    get active() {
+      return active;
+    },
+  };
+}
+
 export interface DictationStoreHarness {
   store: DictationStore;
   microphone: FakeDictationAudioSource;
   outputMute: FakeOutputMute;
+  recordingWake: ReturnType<typeof createFakeRecordingWake>;
   notices: DictationNotice[];
   savedFiles: LocalFilePayload[];
   drafts: Map<string, string>;
@@ -88,12 +106,14 @@ export function createDictationStoreHarness(
 ): DictationStoreHarness {
   const microphone = createFakeDictationAudioSource();
   const outputMute = createFakeOutputMute();
+  const recordingWake = createFakeRecordingWake();
   const savedFiles: LocalFilePayload[] = [];
   const drafts = new Map<string, string>();
   const notices: DictationNotice[] = [];
   const store = createDictationStore({
     createAudioSource: microphone.factory,
     outputMute,
+    acquireRecordingWake: recordingWake.acquire,
     saveLocalFile: async (file) => {
       savedFiles.push(file);
     },
@@ -125,6 +145,7 @@ export function createDictationStoreHarness(
     store,
     microphone,
     outputMute,
+    recordingWake,
     notices,
     savedFiles,
     drafts,
