@@ -237,6 +237,27 @@ describe.each(modesToTest)("ProcessLauncher parity (%s mode)", (mode) => {
     expect(typeof child.pid).toBe("number");
   });
 
+  test("does not emit read ECONNRESET on stdin when a child exits with unread stdin bytes", async () => {
+    const launcher = await makeLauncher();
+    const child = launcher.spawn(
+      process.execPath,
+      [
+        "-e",
+        'process.stderr.write("Error: Unknown option: --invalid-option\\n"); process.exit(1);',
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const stdinErrors: NodeJS.ErrnoException[] = [];
+    child.stdin?.on("error", (error: NodeJS.ErrnoException) => stdinErrors.push(error));
+    child.stdin?.write('{"type":"get_state"}\n');
+
+    const result = await collectOutput(child);
+    expect(stdinErrors).toEqual([]);
+    expect(result.code).toBe(1);
+    expect(result.signal).toBeNull();
+    expect(result.stderr.toString("utf8")).toContain("Error: Unknown option: --invalid-option");
+  });
+
   test("preserves cwd and explicit env without leaking unrelated variables", async () => {
     const launcher = await makeLauncher();
     const cwd = fs.realpathSync(makeTempDir("pl-cwd-"));
