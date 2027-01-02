@@ -5609,15 +5609,11 @@ export class AgentManager {
     ) {
       return;
     }
-    if (labels) {
-      await this.persistAndEmitState(agent, {
-        title,
-        pendingFields: { labels: applyRecordPatch(agent.labels, labels) },
-      });
-      return;
-    }
-    this.touchUpdatedAt(agent);
-    await this.persistAndEmitState(agent, { title });
+    await this.persistAndEmitState(agent, {
+      title,
+      touchUpdatedAt: true,
+      ...(labels ? { pendingFields: { labels: applyRecordPatch(agent.labels, labels) } } : {}),
+    });
   }
 
   async setLabels(agentId: string, labels: Record<string, string>): Promise<void> {
@@ -5637,6 +5633,7 @@ export class AgentManager {
       if (liveAgent) {
         await this.persistAndEmitState(liveAgent, {
           pendingFields: { metadata: applyRecordPatch<JsonValue>(liveAgent.metadata, patch) },
+          touchUpdatedAt: true,
         });
         return liveAgent.metadata;
       }
@@ -5651,6 +5648,7 @@ export class AgentManager {
     if (liveAgent) {
       await this.persistAndEmitState(liveAgent, {
         pendingFields: { labels: applyRecordPatch(liveAgent.labels, patch) },
+        touchUpdatedAt: true,
       });
       const record = this.registry ? await this.registry.get(agentId) : null;
       return { record, live: true };
@@ -9149,6 +9147,8 @@ export class AgentManager {
     if (!this.registry || agent.internal) {
       if (options?.pendingFields) {
         Object.assign(agent, options.pendingFields);
+      }
+      if (options?.touchUpdatedAt) {
         this.touchUpdatedAt(agent);
       }
       return;

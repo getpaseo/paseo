@@ -669,6 +669,8 @@ export class AgentStorage {
       internal?: boolean;
       previousSessions?: StoredPersistenceHandle[];
       pendingFields?: Pick<ManagedAgent, "metadata"> | Pick<ManagedAgent, "labels">;
+      /** Advance `updatedAt` inside the write queue when this write counts as activity. */
+      touchUpdatedAt?: true;
     },
   ): Promise<void> {
     await this.load();
@@ -679,14 +681,16 @@ export class AgentStorage {
     const hasPreviousSessionsOverride =
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "previousSessions");
     const fields = options?.pendingFields;
-    let updatedAt: Date;
+    const touchUpdatedAt = options?.touchUpdatedAt === true;
+    const hasPendingUpdate = fields !== undefined || touchUpdatedAt;
+    let updatedAt: Date | undefined;
     const result = await this.queueRecordMutation(
       agent.id,
       (existing) => {
         let snapshot = agent;
-        if (fields) {
-          updatedAt = nextAgentUpdatedAt(agent.updatedAt.getTime());
-          snapshot = { ...agent, ...fields, updatedAt };
+        if (hasPendingUpdate) {
+          updatedAt = touchUpdatedAt ? nextAgentUpdatedAt(agent.updatedAt.getTime()) : undefined;
+          snapshot = { ...agent, ...fields, ...(updatedAt ? { updatedAt } : {}) };
         }
         return mergeStoredAgentSnapshot(snapshot, existing, {
           hasTitleOverride,
@@ -696,9 +700,14 @@ export class AgentStorage {
         });
       },
       // Publish inside the write queue, before listeners or another snapshot can read the agent.
-      fields ? () => Object.assign(agent, fields, { updatedAt }) : undefined,
+      hasPendingUpdate
+        ? () => {
+            if (fields) Object.assign(agent, fields);
+            if (updatedAt) agent.updatedAt = updatedAt;
+          }
+        : undefined,
     );
-    if (fields && result === "skipped") {
+    if (hasPendingUpdate && result === "skipped") {
       throw new Error(`Agent ${agent.id} is being deleted`);
     }
   }
