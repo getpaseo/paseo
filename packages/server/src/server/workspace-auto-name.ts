@@ -35,6 +35,7 @@ interface WorkspaceAutoNameOptions {
   emitWorkspaceUpdateForWorkspaceId: (workspaceId: string) => Promise<void>;
   logger: pino.Logger;
   generateWorkspaceName?: WorkspaceNameGenerator;
+  attemptBranchAutoName?: typeof attemptFirstAgentBranchAutoName;
 }
 
 interface ScheduleContext {
@@ -53,6 +54,7 @@ export class WorkspaceAutoName {
   private readonly emitWorkspaceUpdateForWorkspaceId: (workspaceId: string) => Promise<void>;
   private readonly logger: pino.Logger;
   private readonly generateWorkspaceName: WorkspaceNameGenerator;
+  private readonly attemptBranchAutoName: typeof attemptFirstAgentBranchAutoName;
 
   constructor(options: WorkspaceAutoNameOptions) {
     this.agentManager = options.agentManager;
@@ -67,6 +69,7 @@ export class WorkspaceAutoName {
     this.logger = options.logger;
     this.generateWorkspaceName =
       options.generateWorkspaceName ?? generateBranchNameFromFirstAgentContext;
+    this.attemptBranchAutoName = options.attemptBranchAutoName ?? attemptFirstAgentBranchAutoName;
   }
 
   scheduleForWorktree(
@@ -113,29 +116,27 @@ export class WorkspaceAutoName {
     currentSelection: CurrentSelection;
   }): Promise<void> {
     const worktreeRoot = input.workspace.worktreeRoot ?? input.workspace.cwd;
-    let generated: GeneratedWorkspaceName | null = null;
-    const result: AttemptFirstAgentBranchAutoNameResult = await attemptFirstAgentBranchAutoName({
+    let generationPromise: Promise<GeneratedWorkspaceName | null> | null = null;
+    const generateOnce = () => {
+      if (!generationPromise) {
+        generationPromise = this.generateFromContext({
+          cwd: input.workspace.cwd,
+          firstAgentContext: input.firstAgentContext,
+          currentSelection: input.currentSelection,
+        });
+      }
+      return generationPromise;
+    };
+    const result: AttemptFirstAgentBranchAutoNameResult = await this.attemptBranchAutoName({
       cwd: worktreeRoot,
       firstAgentContext: input.firstAgentContext,
-      generateBranchNameFromContext: ({ firstAgentContext }) => {
-        return this.generateFromContext({
-          cwd: input.workspace.cwd,
-          firstAgentContext,
-          currentSelection: input.currentSelection,
-        }).then((nextGenerated) => {
-          generated = nextGenerated;
-          return nextGenerated?.branch ?? null;
-        });
+      generateBranchNameFromContext: async () => {
+        const nextGenerated = await generateOnce();
+        return nextGenerated?.branch ?? null;
       },
     });
 
-    if (!generated) {
-      generated = await this.generateFromContext({
-        cwd: input.workspace.cwd,
-        firstAgentContext: input.firstAgentContext,
-        currentSelection: input.currentSelection,
-      });
-    }
+    const generated = await generateOnce();
     const generatedTitle = generated?.title ?? null;
     if (!generatedTitle) {
       return;

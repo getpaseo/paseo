@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { AppStateStatus } from "react-native";
 import {
   bindHostRuntimeAppState,
+  bindHostRuntimeNetworkRecovery,
   startHostRuntimeBootstrap,
 } from "@/navigation/host-runtime-bootstrap";
 import type {
@@ -3992,6 +3993,185 @@ describe("HostRuntimeStore", () => {
     },
   );
 
+  it("recovers disconnected, connected, and unconnected hosts on network recovery without clearing refusals", async () => {
+    const disconnectedHost = makeHost({
+      serverId: "srv_disconnected",
+      connections: [{ id: "direct:disconnected:6767", type: "directTcp", endpoint: "d:6767" }],
+    });
+    const connectedHost = makeHost({
+      serverId: "srv_connected",
+      connections: [{ id: "direct:connected:6767", type: "directTcp", endpoint: "c:6767" }],
+    });
+    const offlineHost = makeHost({
+      serverId: "srv_offline",
+      connections: [{ id: "direct:offline:6767", type: "directTcp", endpoint: "o:6767" }],
+    });
+    const refusedHost = makeHost({
+      serverId: "srv_refused",
+      connections: [{ id: "direct:refused:6767", type: "directTcp", endpoint: "r:6767" }],
+    });
+
+    const disconnectedClient = new FakeDaemonClient();
+    const connectedClient = new FakeDaemonClient();
+    disconnectedClient.setConnectionState({ status: "connected" });
+    connectedClient.setConnectionState({ status: "connected" });
+
+    let offlineProbeAttempts = 0;
+    let refusedProbeAttempts = 0;
+    let offlineShouldSucceed = false;
+
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host, connection }) => {
+          if (host.serverId === offlineHost.serverId) {
+            offlineProbeAttempts += 1;
+            if (!offlineShouldSucceed) {
+              throw new Error("Network unreachable");
+            }
+            const client = makeConnectedProbeClient(4);
+            return {
+              client: client as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: host.label ?? null,
+            };
+          }
+          if (host.serverId === refusedHost.serverId) {
+            refusedProbeAttempts += 1;
+            throw new DaemonAuthenticationError("password_required");
+          }
+          throw new Error(`Unexpected probe for ${host.serverId}:${connection.id}`);
+        },
+        getClientId: async () => "cid_network_recovery",
+      },
+    });
+
+    let emitRecovery: (() => void) | undefined;
+    const unbind = bindHostRuntimeNetworkRecovery(store, (onRecovery) => {
+      emitRecovery = onRecovery;
+      return () => {};
+    });
+
+    try {
+      store.syncHosts([disconnectedHost, connectedHost, offlineHost, refusedHost], {
+        initialConnectionByServerId: new Map([
+          [
+            disconnectedHost.serverId,
+            {
+              connectionId: disconnectedHost.connections[0]!.id,
+              existingClient: disconnectedClient as unknown as DaemonClient,
+            },
+          ],
+          [
+            connectedHost.serverId,
+            {
+              connectionId: connectedHost.connections[0]!.id,
+              existingClient: connectedClient as unknown as DaemonClient,
+            },
+          ],
+        ]),
+      });
+
+      await waitForHostOnline(store, disconnectedHost.serverId);
+      await waitForHostOnline(store, connectedHost.serverId);
+      await vi.waitFor(() => {
+        expect(offlineProbeAttempts).toBe(1);
+        expect(store.getSnapshot(refusedHost.serverId)?.helloRejection?.reason).toBe(
+          "password_required",
+        );
+      });
+      expect(refusedProbeAttempts).toBe(1);
+      const rejectionEpisodeBefore = store.getSnapshot(refusedHost.serverId)?.helloRejectionEpisode;
+
+      // Put disconnectedHost into backed-off disconnected state; keep connectedHost online.
+      disconnectedClient.setConnectionState({
+        status: "disconnected",
+        reason: "vpn switch",
+        nextRetryAt: new Date(Date.now() + 30_000).toISOString(),
+      });
+      offlineShouldSucceed = true;
+
+      emitRecovery?.();
+
+      // Disconnected host wakes immediately with verify: true.
+      expect(disconnectedClient.ensureConnectedCalls).toBe(1);
+      expect(disconnectedClient.connectionVerifications).toBe(1);
+      // Connected host runs safe verify: true without dropping its healthy connection.
+      expect(connectedClient.ensureConnectedCalls).toBe(1);
+      expect(connectedClient.connectionVerifications).toBe(1);
+      expect(store.getSnapshot(connectedHost.serverId)?.connectionStatus).toBe("online");
+
+      // Unconnected non-refused host re-probes immediately (bypassing backoff interval).
+      await vi.waitFor(() => {
+        expect(offlineProbeAttempts).toBe(2);
+        expect(store.getSnapshot(offlineHost.serverId)?.connectionStatus).toBe("online");
+      });
+
+      // Refused host keeps its refusal state and helloRejection untouched without re-probing.
+      expect(refusedProbeAttempts).toBe(1);
+      expect(store.getSnapshot(refusedHost.serverId)?.helloRejection?.reason).toBe(
+        "password_required",
+      );
+      expect(store.getSnapshot(refusedHost.serverId)?.helloRejectionEpisode).toBe(
+        rejectionEpisodeBefore,
+      );
+    } finally {
+      unbind();
+      store.syncHosts([]);
+    }
+  });
+
+  it("re-probes only non-refused connections on a mixed host and preserves helloRejection until connected", async () => {
+    const refusedConn: HostConnection = {
+      id: "direct:refused:6767",
+      type: "directTcp",
+      endpoint: "refused:6767",
+    };
+    const fallbackConn: HostConnection = {
+      id: "direct:fallback:6767",
+      type: "directTcp",
+      endpoint: "fallback:6767",
+    };
+    const host = makeHost({
+      serverId: "srv_mixed_recovery",
+      connections: [refusedConn, fallbackConn],
+    });
+    const probeCounts = new Map<string, number>();
+
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ connection }) => {
+          probeCounts.set(connection.id, (probeCounts.get(connection.id) ?? 0) + 1);
+          if (connection.id === refusedConn.id) {
+            throw new DaemonAuthenticationError("password_required");
+          }
+          throw new Error("Fallback temporarily unreachable");
+        },
+        getClientId: async () => "cid_mixed_recovery",
+      },
+    });
+
+    try {
+      store.syncHosts([host]);
+      await vi.waitFor(() => {
+        expect(probeCounts.get(refusedConn.id)).toBe(1);
+        expect(probeCounts.get(fallbackConn.id)).toBe(1);
+        expect(store.getSnapshot(host.serverId)?.helloRejection?.reason).toBe("password_required");
+      });
+
+      await store.recoverFromNetworkChange();
+
+      expect(probeCounts.get(refusedConn.id)).toBe(1);
+      expect(probeCounts.get(fallbackConn.id)).toBe(2);
+      expect(store.getSnapshot(host.serverId)?.helloRejection?.reason).toBe("password_required");
+    } finally {
+      store.syncHosts([]);
+    }
+  });
+
   it("revokes push notifications before removing a host", async () => {
     const host = makeHost({ connections: [makeHost().connections[0]!] });
     const revocation = createDeferred<void>();
@@ -6769,6 +6949,178 @@ describe("HostRuntimeStore reloading a chat", () => {
     reads[1].resolve(page("repaired"));
     await reload;
     expect(shownText()).toEqual(["repaired"]);
+  });
+
+  it("prefetches a timeline page without mutating the session store and reports apply outcomes", async () => {
+    const host = makeHost();
+    const agentId = "agent-prefetch";
+    const client = new FakeDaemonClient();
+    const reads: ReturnType<typeof createDeferred<TimelineResponsePayload>>[] = [];
+    client.fetchAgentTimeline = () => {
+      const read = createDeferred<TimelineResponsePayload>();
+      reads.push(read);
+      return read.promise;
+    };
+    const buildHistory = () => {
+      const history = createTestTimelineProjection("claude");
+      history.append({
+        seq: 1,
+        item: { type: "user_message" as const, text: "prefetched" },
+        turnId: "turn-1",
+        timestamp: "2026-12-27T10:00:00.000Z",
+      });
+      history.append({
+        seq: 5,
+        item: { type: "user_message" as const, text: "latest" },
+        turnId: "turn-5",
+        timestamp: "2026-12-27T10:00:05.000Z",
+      });
+      return history;
+    };
+    const history = buildHistory();
+    const tailPage = answerTimelineRead({
+      history,
+      head: 5,
+      request: planTimelineTailFetch(),
+      limit: 1,
+      epoch: "epoch-1",
+      agentId,
+      agent: null,
+    });
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => client as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          client.setConnectionState({ status: "connected" });
+          return {
+            client: client as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: null,
+          };
+        },
+        getClientId: async () => "cid_test_runtime",
+      },
+    });
+    onTestFinished(() => {
+      store.syncHosts([]);
+      useSessionStore.getState().clearSession(host.serverId);
+    });
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    const owner = store.createViewedTimelineOwner(host.serverId, {
+      afterPaint: createManualAfterPaintScheduler(),
+      canCheckFreshness: () => false,
+      observe: () => ({ ready: new Promise(() => undefined), release: async () => undefined }),
+      fetchPage: () => new Promise(() => undefined),
+      fetchLatestTail: async () => undefined,
+      reportError: () => undefined,
+    });
+    onTestFinished(() => owner.dispose());
+    useSessionStore.getState().setViewedTimelineSync(host.serverId, owner);
+    owner.replaceVisibleAgentIds("test", [agentId]);
+
+    // Seed the loaded tail so a merged prompt-jump window applies on top of it.
+    expect(owner.applyTimelineResponse(tailPage)).toBe("applied");
+    const shownTexts = () =>
+      useSessionStore
+        .getState()
+        .sessions[host.serverId]?.agentStreamTail.get(agentId)
+        ?.map((item) => "text" in item && item.text);
+    expect(shownTexts()).toEqual(["latest"]);
+
+    const request = {
+      direction: "before" as const,
+      cursor: { epoch: "epoch-1", seq: 2 },
+      limit: 12,
+      projection: "projected" as const,
+      wholeTurns: true,
+      mergeWindow: true,
+    };
+    const { startSeq, endSeq, ...beforeSelected } = history.selectPage({
+      direction: "before",
+      cursorSeq: 2,
+      limit: 12,
+      wholeTurns: true,
+      bounds: { minSeq: 1, maxSeq: 5 },
+    });
+    const prefetchedAgentSnapshot = {
+      ...makeFetchAgentsEntry({
+        id: agentId,
+        cwd: "/repo",
+        updatedAt: "2026-12-27T10:00:05.000Z",
+        title: "prefetched title",
+      }).agent,
+      status: "running" as const,
+      pendingPermissions: [agentPermission("prefetched-permission")],
+    };
+    const prefetchedPage: TimelineResponsePayload = {
+      ...beforeSelected,
+      requestId: "read",
+      agentId,
+      agent: prefetchedAgentSnapshot,
+      direction: "before",
+      projection: "projected",
+      epoch: "epoch-1",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 5, nextSeq: 6 },
+      startCursor: startSeq === null ? null : { epoch: "epoch-1", seq: startSeq },
+      endCursor: endSeq === null ? null : { epoch: "epoch-1", seq: endSeq },
+      mergeWindow: true,
+      error: null,
+    };
+    const permissionIds = () =>
+      Array.from(
+        useSessionStore.getState().sessions[host.serverId]?.pendingPermissions.keys() ?? [],
+      );
+    // Concurrent prefetch calls share the single in-flight fetchAgentTimelineOnce RPC.
+    const first = store.prefetchAgentTimelinePage(host.serverId, agentId, request);
+    const second = store.prefetchAgentTimelinePage(host.serverId, agentId, request);
+    expect(reads).toHaveLength(1);
+    reads[0].resolve(prefetchedPage);
+    const [entryA, entryB] = await Promise.all([first, second]);
+    expect(entryA.page).toBe(prefetchedPage);
+    expect(entryB.page).toBe(prefetchedPage);
+
+    // Must not have mutated useSessionStore timeline OR agent/permission state during prefetch.
+    expect(shownTexts()).toEqual(["latest"]);
+    expect(permissionIds()).toEqual([]);
+
+    // Applying a mismatched agentId is discarded and does not commit the agent snapshot.
+    expect(store.applyAgentTimelinePage(host.serverId, "other-agent", entryA)).toBe("discarded");
+    expect(permissionIds()).toEqual([]);
+
+    // Applying for the matching agent applies the timeline page without overwriting live
+    // agent/permission state from the speculative snapshot.
+    expect(store.applyAgentTimelinePage(host.serverId, agentId, entryA)).toBe("applied");
+    expect(shownTexts()).toContain("prefetched");
+    expect(permissionIds()).toEqual([]);
+
+    // After a rewind retires seq 1, applying a page served before that rewind reports "stale".
+    owner.applyStreamEvent(agentId, {
+      event: { type: "rewind", retireFromSeq: 1 },
+      seq: 6,
+      epoch: "epoch-1",
+      timestamp: new Date("2026-12-27T10:00:06.000Z"),
+    });
+    expect(store.applyAgentTimelinePage(host.serverId, agentId, entryA)).toBe("stale");
+
+    // A page captured under a previous timeline owner is discarded after owner replacement,
+    // even when serverId, agentId, and epoch match.
+    const replacementOwner = store.createViewedTimelineOwner(host.serverId, {
+      afterPaint: createManualAfterPaintScheduler(),
+      canCheckFreshness: () => false,
+      observe: () => ({ ready: new Promise(() => undefined), release: async () => undefined }),
+      fetchPage: () => new Promise(() => undefined),
+      fetchLatestTail: async () => undefined,
+      reportError: () => undefined,
+    });
+    onTestFinished(() => replacementOwner.dispose());
+    useSessionStore.getState().setViewedTimelineSync(host.serverId, replacementOwner);
+    replacementOwner.replaceVisibleAgentIds("test", [agentId]);
+    expect(store.applyAgentTimelinePage(host.serverId, agentId, entryA)).toBe("discarded");
   });
 });
 

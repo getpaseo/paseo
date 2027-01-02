@@ -46,9 +46,8 @@ import type { Logger } from "pino";
 
 import {
   createDaemonListeners,
-  parseListenString,
+  parseMainListenTarget,
   formatListenTarget,
-  splitListen,
   type ListenTarget,
   type TailscaleNetwork,
 } from "./listeners.js";
@@ -748,6 +747,7 @@ async function assemblePaseoDaemon({
     authenticationOptions: dependencies.authenticationOptions,
     usageAgents: {
       hasAgent: (id) => agentManager.getAgent(id) !== null,
+      hasStoredAgent: async (id) => (await agentStorage.get(id)) !== null,
       usageSession: (id) => agentManager.usageSession(id),
       usageProviders: () => providerSnapshotManager.listUsageProviders(),
       resolveLaunch: (provider) => providerSnapshotManager.resolveUsageLaunch(provider),
@@ -836,7 +836,7 @@ async function assemblePaseoDaemon({
   // memory and revoked on close, archive, delete, or daemon shutdown.
   const agentMcpTokens = new AgentMcpTokenRegistry();
 
-  const listenTarget = parseListenString(splitListen(config.listen)[0]);
+  const listenTarget = parseMainListenTarget(config.listen);
 
   const app = express();
   app.set("trust proxy", resolveExpressTrustProxySetting(config));

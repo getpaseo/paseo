@@ -2,9 +2,11 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentType,
   type ReactElement,
   type ReactNode,
@@ -15,6 +17,7 @@ import {
   Text,
   View,
   type LayoutChangeEvent,
+  type PointerEvent,
   type PressableStateCallbackType,
 } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -30,9 +33,19 @@ import {
 import { getCommandCenterIcon } from "@/command-center/icon";
 import { useProviderIcon } from "@/components/provider-icons";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
+import { isHoverPointerEvent, readPointerPoint } from "@/components/ui/list-navigation";
+import {
+  registerActiveOptionNode,
+  scrollActiveOptionIntoView,
+} from "@/components/ui/scroll-active-option";
 import { Shortcut } from "@/components/ui/shortcut";
-import { isWeb } from "@/constants/platform";
-import { useShortcutKeys } from "@/keyboard";
+import {
+  hasFocusedTextInput,
+  hasFocusManagingOverlay,
+  useHardwareKeyboardPresent,
+  useOverlayKeyHandler,
+  useShortcutKeys,
+} from "@/keyboard";
 import { useActionHandler, useActionScope } from "@/actions";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import { definePanel, type PanelIconProps } from "@/panels/panel-registry";
@@ -42,6 +55,11 @@ import {
   useWorkspaceTabLaunchCatalog,
   type WorkspaceTabLaunchItem,
 } from "@/workspace-tabs/launcher";
+import {
+  createNewTabNavigationController,
+  type NewTabNavigableRow,
+  type NewTabNavigationController,
+} from "./new-tab-navigation";
 
 const ThemedPlus = withUnistyles(Plus);
 const ThemedPencil = withUnistyles(Pencil);
@@ -56,7 +74,96 @@ const LAUNCHER_MAX_WIDTH = 380;
 const MAX_TOP_SPACER_HEIGHT = SPACING[16];
 const EDIT_PROFILES_HIT_SIZE = ICON_SIZE.xs + SPACING[2];
 const ROW_DATA_SET = { newTabLauncherRow: "true" };
-const ROW_SELECTOR = '[data-new-tab-launcher-row="true"]';
+const NEW_TAB_ACTIVE_KEYS = ["ArrowDown", "ArrowUp", "Home", "End", "Enter"] as const;
+const NEW_TAB_IDLE_KEYS = [] as const;
+
+interface NewTabRowBinding {
+  activeRowId: string | null;
+  selectionOwned: boolean;
+  suppressHover: boolean;
+  optionIdFor: (rowId: string) => string;
+  registerRowNode: (rowId: string, node: View | null) => void;
+  controller: NewTabNavigationController;
+}
+
+interface LauncherGroupView {
+  id: string;
+  label?: string | null;
+  accessory?: { label: string; run: () => void };
+  entries: Array<{ rowId: string; item: WorkspaceTabLaunchItem; activate: () => void }>;
+}
+
+interface ArchivedAgentEntry {
+  rowId: string;
+  agent: ArchivedAgent;
+  activate: () => void;
+}
+
+function launcherRowId(itemId: string): string {
+  return `launcher:${itemId}`;
+}
+
+function archivedRowId(agentId: string): string {
+  return `archived:${agentId}`;
+}
+
+function buildNewTabRowModels({
+  groups,
+  archivedAgents,
+  showArchivedGroup,
+  tabId,
+}: {
+  groups: ReadonlyArray<{
+    id: string;
+    label?: string | null;
+    accessory?: { label: string; run: () => void };
+    items: readonly WorkspaceTabLaunchItem[];
+  }>;
+  archivedAgents: readonly ArchivedAgent[];
+  showArchivedGroup: boolean;
+  tabId: string;
+}): {
+  launcherGroups: LauncherGroupView[];
+  archivedEntries: ArchivedAgentEntry[];
+  navigableRows: NewTabNavigableRow[];
+} {
+  const navigableRows: NewTabNavigableRow[] = [];
+  const launcherGroups: LauncherGroupView[] = [];
+
+  for (const group of groups) {
+    const entries: LauncherGroupView["entries"] = [];
+    for (const item of group.items) {
+      const rowId = launcherRowId(item.id);
+      const activate = () => item.launch({ kind: "replace", tabId });
+      entries.push({ rowId, item, activate });
+      navigableRows.push({ id: rowId, disabled: Boolean(item.disabled), activate });
+    }
+    launcherGroups.push({
+      id: group.id,
+      label: group.label,
+      accessory: group.accessory,
+      entries,
+    });
+  }
+
+  const archivedEntries: ArchivedAgentEntry[] = [];
+  if (showArchivedGroup) {
+    for (const agent of archivedAgents) {
+      const rowId = archivedRowId(agent.id);
+      const activate = () =>
+        openArchivedAgentInTab({
+          serverId: agent.serverId,
+          workspaceId: agent.workspaceId,
+          agentId: agent.id,
+          replaceTabId: tabId,
+        });
+      archivedEntries.push({ rowId, agent, activate });
+      navigableRows.push({ id: rowId, disabled: false, activate });
+    }
+  }
+
+  return { launcherGroups, archivedEntries, navigableRows };
+}
 
 function LauncherIcon({
   Icon,
@@ -103,19 +210,6 @@ function launcherForAction(
   }
 }
 
-function rowStyle({
-  pressed,
-  hovered = false,
-  focused = false,
-}: PressableStateCallbackType & { hovered?: boolean; focused?: boolean }) {
-  return [
-    styles.row,
-    (hovered || focused) && styles.rowHovered,
-    focused && styles.rowFocused,
-    pressed && styles.rowPressed,
-  ];
-}
-
 function editProfilesStyle({ pressed, hovered }: PressableStateCallbackType) {
   return [styles.editProfiles, (hovered || pressed) && styles.editProfilesHovered];
 }
@@ -124,11 +218,20 @@ function showAllStyle({ pressed, hovered }: PressableStateCallbackType) {
   return [styles.showAll, (hovered || pressed) && styles.showAllHovered];
 }
 
-function EditProfilesButton({ label, onPress }: { label: string; onPress: () => void }) {
+function EditProfilesButton({
+  label,
+  onPress,
+  onPointerDown,
+}: {
+  label: string;
+  onPress: () => void;
+  onPointerDown: () => void;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      onPointerDown={onPointerDown}
       onPress={onPress}
       style={editProfilesStyle}
       testID="workspace-new-tab-edit-terminal-profiles"
@@ -140,11 +243,20 @@ function EditProfilesButton({ label, onPress }: { label: string; onPress: () => 
   );
 }
 
-function ShowAllArchivedButton({ label, onPress }: { label: string; onPress: () => void }) {
+function ShowAllArchivedButton({
+  label,
+  onPress,
+  onPointerDown,
+}: {
+  label: string;
+  onPress: () => void;
+  onPointerDown: () => void;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      onPointerDown={onPointerDown}
       onPress={onPress}
       style={showAllStyle}
       testID="workspace-new-tab-archived-show-all"
@@ -159,28 +271,79 @@ function ShowAllArchivedButton({ label, onPress }: { label: string; onPress: () 
 }
 
 function NewTabRow({
+  rowId,
   label,
   leading,
   trailing,
   disabled = false,
   onPress,
+  binding,
   testID,
 }: {
+  rowId: string;
   label: string;
   leading: ReactNode;
   trailing?: ReactNode;
   disabled?: boolean;
   onPress: () => void;
+  binding: NewTabRowBinding;
   testID: string;
 }) {
+  const { controller, registerRowNode, optionIdFor, activeRowId, selectionOwned, suppressHover } =
+    binding;
+  const isActive = selectionOwned && activeRowId === rowId;
+  const setRef = useCallback(
+    (node: View | null) => {
+      registerRowNode(rowId, node);
+    },
+    [registerRowNode, rowId],
+  );
+  const handleFocus = useCallback(() => {
+    controller.onRowFocus(rowId);
+  }, [controller, rowId]);
+  const handleBlur = useCallback(() => {
+    controller.onRowBlur(rowId);
+  }, [controller, rowId]);
+  const handlePointerMove = useCallback(
+    (event: PointerEvent) => {
+      if (!isHoverPointerEvent(event)) return;
+      controller.onRowPointerMove(rowId, disabled, readPointerPoint(event));
+    },
+    [controller, disabled, rowId],
+  );
+  const style = useCallback(
+    ({
+      pressed,
+      hovered = false,
+      focused = false,
+    }: PressableStateCallbackType & { hovered?: boolean; focused?: boolean }) => {
+      const showFocused = !disabled && (focused || isActive);
+      const showHovered = !disabled && !suppressHover && hovered;
+      return [
+        styles.row,
+        (showHovered || showFocused) && styles.rowHovered,
+        showFocused && styles.rowFocused,
+        pressed && !disabled && styles.rowPressed,
+        disabled && styles.rowDisabled,
+      ];
+    },
+    [disabled, isActive, suppressHover],
+  );
+
   return (
     <Pressable
+      ref={setRef}
+      nativeID={optionIdFor(rowId)}
       accessibilityRole="button"
       accessibilityLabel={label}
       dataSet={ROW_DATA_SET}
       disabled={disabled}
+      onFocus={handleFocus}
+      onBlur={handleBlur}
+      onPointerDown={controller.onControlPointerDown}
+      onPointerMove={handlePointerMove}
       onPress={onPress}
-      style={rowStyle}
+      style={style}
       tabIndex={-1}
       testID={testID}
     >
@@ -193,12 +356,17 @@ function NewTabRow({
   );
 }
 
-function LauncherRow({ item }: { item: WorkspaceTabLaunchItem }) {
-  const { tabId } = usePaneContext();
-  const handlePress = useCallback(() => {
-    item.launch({ kind: "replace", tabId });
-  }, [item, tabId]);
-
+function LauncherRow({
+  rowId,
+  item,
+  onPress,
+  binding,
+}: {
+  rowId: string;
+  item: WorkspaceTabLaunchItem;
+  onPress: () => void;
+  binding: NewTabRowBinding;
+}) {
   const leading = (
     <>
       {item.Icon ? <ThemedLauncherIcon Icon={item.Icon} uniProps={mutedColorMapping} /> : null}
@@ -215,28 +383,32 @@ function LauncherRow({ item }: { item: WorkspaceTabLaunchItem }) {
 
   return (
     <NewTabRow
+      rowId={rowId}
       label={item.label}
       leading={leading}
       trailing={trailing}
       disabled={item.disabled}
-      onPress={handlePress}
+      onPress={onPress}
+      binding={binding}
       testID={`workspace-new-tab-${item.id}`}
     />
   );
 }
 
-function ArchivedAgentRow({ agent, replaceTabId }: { agent: ArchivedAgent; replaceTabId: string }) {
+function ArchivedAgentRow({
+  rowId,
+  agent,
+  onPress,
+  binding,
+}: {
+  rowId: string;
+  agent: ArchivedAgent;
+  onPress: () => void;
+  binding: NewTabRowBinding;
+}) {
   const { t } = useTranslation();
   const title = agent.title || t("agentList.fallbackTitle");
   const Icon = getCommandCenterIcon(useProviderIcon(agent.provider, agent.serverId));
-  const handlePress = useCallback(() => {
-    openArchivedAgentInTab({
-      serverId: agent.serverId,
-      workspaceId: agent.workspaceId,
-      agentId: agent.id,
-      replaceTabId,
-    });
-  }, [agent.id, agent.serverId, agent.workspaceId, replaceTabId]);
   const leading = useMemo(() => <Icon size={LAUNCHER_ICON_SIZE} />, [Icon]);
   const trailing = useMemo(
     () => (
@@ -249,10 +421,12 @@ function ArchivedAgentRow({ agent, replaceTabId }: { agent: ArchivedAgent; repla
 
   return (
     <NewTabRow
+      rowId={rowId}
       label={title}
       leading={leading}
       trailing={trailing}
-      onPress={handlePress}
+      onPress={onPress}
+      binding={binding}
       testID={`workspace-new-tab-archived-${agent.id}`}
     />
   );
@@ -276,7 +450,11 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
   const { host, workspace, tabId } = usePaneContext();
   const { serverId } = workspace;
   const { isInteractive, focusPane } = usePaneFocus();
-  const containerRef = useRef<View | null>(null);
+  const hasHardwareKeyboard = useHardwareKeyboardPresent();
+  const panelInstanceId = useId();
+  const scrollViewRef = useRef<ScrollView | null>(null);
+  const focusPaneRef = useRef(focusPane);
+  focusPaneRef.current = focusPane;
   const [scrollViewportHeight, setScrollViewportHeight] = useState<number | null>(null);
   const [launchersHeight, setLaunchersHeight] = useState<number | null>(null);
   const groups = useWorkspaceTabLaunchCatalog({
@@ -292,7 +470,85 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
     () => new Map(groups.flatMap((group) => group.items).map((item) => [item.id, item])),
     [groups],
   );
+  const { launcherGroups, archivedEntries, navigableRows } = useMemo(
+    () =>
+      buildNewTabRowModels({
+        groups,
+        archivedAgents: archived.agents,
+        showArchivedGroup,
+        tabId,
+      }),
+    [archived.agents, groups, showArchivedGroup, tabId],
+  );
   const handlesWorkspaceShortcuts = isInteractive && host === "main";
+
+  const optionIdFor = useCallback(
+    (rowId: string) => `new-tab-${panelInstanceId}-${rowId}`,
+    [panelInstanceId],
+  );
+
+  const controller = useMemo(
+    () =>
+      createNewTabNavigationController({
+        hasFocusedTextInput,
+        hasActiveOverlay: hasFocusManagingOverlay,
+        onFocusPane: () => focusPaneRef.current(),
+        onScrollRowIntoView: (rowId) => {
+          scrollActiveOptionIntoView(scrollViewRef, optionIdFor(rowId));
+        },
+      }),
+    [optionIdFor],
+  );
+
+  const navState = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+    controller.getSnapshot,
+  );
+
+  useEffect(() => {
+    controller.setRows(navigableRows);
+  }, [controller, navigableRows]);
+
+  useEffect(() => {
+    controller.setEnvironment({ isInteractive, hasHardwareKeyboard });
+  }, [controller, hasHardwareKeyboard, isInteractive]);
+
+  useEffect(() => () => controller.dispose(), [controller]);
+
+  const registerRowNode = useCallback(
+    (rowId: string, node: View | null) => {
+      registerActiveOptionNode(optionIdFor(rowId), node);
+      controller.registerNode(rowId, node);
+    },
+    [controller, optionIdFor],
+  );
+
+  useOverlayKeyHandler({
+    active: isInteractive,
+    layer: 0,
+    keys: navState.selectionOwned ? NEW_TAB_ACTIVE_KEYS : NEW_TAB_IDLE_KEYS,
+    onKeyDown: controller.handleKeyDown,
+  });
+
+  const rowBinding = useMemo<NewTabRowBinding>(
+    () => ({
+      activeRowId: navState.activeRowId,
+      selectionOwned: navState.selectionOwned,
+      suppressHover: navState.suppressHover,
+      optionIdFor,
+      registerRowNode,
+      controller,
+    }),
+    [
+      navState.activeRowId,
+      navState.selectionOwned,
+      navState.suppressHover,
+      optionIdFor,
+      registerRowNode,
+      controller,
+    ],
+  );
 
   const handleScrollLayout = useCallback((event: LayoutChangeEvent) => {
     const nextHeight = event.nativeEvent.layout.height;
@@ -314,57 +570,6 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
         )
       : null;
 
-  useEffect(() => {
-    if (!isWeb || !isInteractive) return;
-    const container: unknown = containerRef.current;
-    if (!(container instanceof HTMLElement)) return;
-    const webContainer = container as HTMLElement;
-
-    function rows() {
-      return Array.from(webContainer.querySelectorAll(ROW_SELECTOR)) as HTMLElement[];
-    }
-    function focusFirstRow() {
-      rows()[0]?.focus({ preventScroll: true });
-    }
-    function handlePointerDown(event: PointerEvent) {
-      focusPane();
-      if (!(event.target instanceof Element) || !event.target.closest(ROW_SELECTOR)) {
-        requestAnimationFrame(focusFirstRow);
-      }
-    }
-    function handleKeyDown(event: KeyboardEvent) {
-      const availableRows = rows();
-      const currentIndex = availableRows.findIndex((row) => row === document.activeElement);
-      let direction = 0;
-      if (event.key === "ArrowDown") {
-        direction = 1;
-      } else if (event.key === "ArrowUp") {
-        direction = -1;
-      }
-      if (direction !== 0 && availableRows.length > 0) {
-        event.preventDefault();
-        let start = currentIndex;
-        if (currentIndex < 0) {
-          start = direction > 0 ? -1 : 0;
-        }
-        const nextIndex = (start + direction + availableRows.length) % availableRows.length;
-        availableRows[nextIndex]?.focus();
-      }
-      if (event.key === "Enter" && currentIndex >= 0) {
-        event.preventDefault();
-        availableRows[currentIndex]?.click();
-      }
-    }
-
-    webContainer.addEventListener("pointerdown", handlePointerDown, true);
-    webContainer.addEventListener("keydown", handleKeyDown);
-    focusFirstRow();
-    return () => {
-      webContainer.removeEventListener("pointerdown", handlePointerDown, true);
-      webContainer.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [focusPane, isInteractive]);
-
   // The panel stands in for the tab it will replace, so its launchers take the
   // new-tab keys ahead of the workspace while it holds the pane's focus.
   const actionScope = useActionScope("paseo.new-tab", { active: handlesWorkspaceShortcuts });
@@ -379,8 +584,13 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
   );
 
   return (
-    <View ref={containerRef} style={styles.container} testID="workspace-new-tab-panel">
+    <View
+      onPointerDown={controller.onContainerPointerDown}
+      style={styles.container}
+      testID="workspace-new-tab-panel"
+    >
       <ScrollView
+        ref={scrollViewRef}
         style={styles.container}
         contentContainerStyle={styles.scrollContent}
         onLayout={handleScrollLayout}
@@ -398,7 +608,7 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
           onLayout={handleLaunchersLayout}
           testID="workspace-new-tab-launchers"
         >
-          {groups.map((group) => (
+          {launcherGroups.map((group) => (
             <View key={group.id} style={styles.group}>
               {group.label ? (
                 <View style={styles.groupHeader}>
@@ -407,12 +617,19 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
                     <EditProfilesButton
                       label={group.accessory.label}
                       onPress={group.accessory.run}
+                      onPointerDown={controller.onControlPointerDown}
                     />
                   ) : null}
                 </View>
               ) : null}
-              {group.items.map((item) => (
-                <LauncherRow key={item.id} item={item} />
+              {group.entries.map((entry) => (
+                <LauncherRow
+                  key={entry.item.id}
+                  rowId={entry.rowId}
+                  item={entry.item}
+                  onPress={entry.activate}
+                  binding={rowBinding}
+                />
               ))}
             </View>
           ))}
@@ -437,11 +654,18 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
                   <ShowAllArchivedButton
                     label={t("archivedAgents.showAll")}
                     onPress={showAllArchivedAgents}
+                    onPointerDown={controller.onControlPointerDown}
                   />
                 ) : null}
               </View>
-              {archived.agents.map((agent) => (
-                <ArchivedAgentRow key={agent.id} agent={agent} replaceTabId={tabId} />
+              {archivedEntries.map((entry) => (
+                <ArchivedAgentRow
+                  key={entry.agent.id}
+                  rowId={entry.rowId}
+                  agent={entry.agent}
+                  onPress={entry.activate}
+                  binding={rowBinding}
+                />
               ))}
             </View>
           ) : null}
@@ -504,6 +728,7 @@ const styles = StyleSheet.create((theme) => ({
   rowHovered: { backgroundColor: theme.colors.surface2 },
   rowFocused: { borderColor: theme.colors.borderAccent },
   rowPressed: { opacity: 0.85 },
+  rowDisabled: { opacity: 0.5 },
   rowLabel: { flex: 1, color: theme.colors.foreground },
   archivedTime: {
     fontSize: theme.fontSize.sm,

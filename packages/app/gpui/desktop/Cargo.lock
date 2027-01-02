@@ -699,7 +699,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 [[package]]
 name = "bench_metrics"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "anyhow",
  "criterion",
@@ -1215,7 +1215,7 @@ dependencies = [
 [[package]]
 name = "collections"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "gpui_util",
  "indexmap",
@@ -1770,7 +1770,7 @@ dependencies = [
 [[package]]
 name = "derive_refineable"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2845,7 +2845,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.2.2"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2865,6 +2865,7 @@ dependencies = [
  "gpui_macros",
  "gpui_shared_string",
  "gpui_util",
+ "hdrhistogram",
  "heapless",
  "http_client",
  "icu_segmenter",
@@ -2880,6 +2881,7 @@ dependencies = [
  "parking",
  "parking_lot",
  "pin-project",
+ "png 0.18.1",
  "pollster 0.4.0",
  "postage",
  "profiling",
@@ -2915,8 +2917,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f4e5aff50636223b268a687ad5788ec54fa77c8e57ca9e53d158f19e0425d95"
+source = "git+https://github.com/getpaseo/gpui-kit?rev=9a5bd9f57a7a78efe0969646c64d0672c2bcdaf9#9a5bd9f57a7a78efe0969646c64d0672c2bcdaf9"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3066,7 +3067,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.12"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "gpui",
 ]
@@ -3074,7 +3075,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-macros"
 version = "0.3.12"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "gpui_macros",
 ]
@@ -3132,7 +3133,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-sum-tree"
 version = "0.3.12"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "sum_tree",
 ]
@@ -3140,7 +3141,7 @@ dependencies = [
 [[package]]
 name = "gpui_apple"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "anyhow",
  "async-task",
@@ -3179,7 +3180,7 @@ dependencies = [
 [[package]]
 name = "gpui_cpu_renderer"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "anyhow",
  "gpui",
@@ -3192,7 +3193,7 @@ dependencies = [
 [[package]]
 name = "gpui_ios"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -3213,7 +3214,7 @@ dependencies = [
 [[package]]
 name = "gpui_linux"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -3258,7 +3259,7 @@ dependencies = [
 [[package]]
 name = "gpui_macos"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -3297,7 +3298,7 @@ dependencies = [
 [[package]]
 name = "gpui_macros"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "heck 0.5.0",
  "proc-macro-crate 3.5.0",
@@ -3309,7 +3310,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -3328,7 +3329,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "schemars",
  "serde",
@@ -3338,7 +3339,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "anyhow",
  "log",
@@ -3348,7 +3349,7 @@ dependencies = [
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3377,7 +3378,7 @@ dependencies = [
 [[package]]
 name = "gpui_wgpu"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "anyhow",
  "ash",
@@ -3405,7 +3406,7 @@ dependencies = [
 [[package]]
 name = "gpui_windows"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -3593,6 +3594,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hdrhistogram"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f49d1053f4708f0af3cf9fc5bffc7e68a914a3c45becb231c80068c9c3f78bea"
+dependencies = [
+ "byteorder",
+ "num-traits",
+]
+
+[[package]]
 name = "heapless"
 version = "0.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3694,7 +3705,7 @@ dependencies = [
 [[package]]
 name = "http_client"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "anyhow",
  "bytes",
@@ -5863,6 +5874,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "paseo-vim"
+version = "0.1.3"
+dependencies = [
+ "regex",
+]
+
+[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6725,7 +6743,9 @@ dependencies = [
  "rn-gpui-module",
  "rn-gpui-module-build",
  "rn-gpui-sys",
+ "rustc-hash 2.1.3",
  "serde_json",
+ "smallvec",
  "sys-locale",
  "tray-icon",
  "tungstenite",
@@ -6740,6 +6760,8 @@ dependencies = [
 name = "react-native-gpui-paseo-gpui"
 version = "0.1.0"
 dependencies = [
+ "flate2",
+ "gethostname",
  "gpui",
  "gpui_platform",
  "image",
@@ -6834,7 +6856,7 @@ dependencies = [
 [[package]]
 name = "refineable"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "derive_refineable",
 ]
@@ -6980,7 +7002,9 @@ dependencies = [
  "rn-gpui-enriched-markdown",
  "rn-gpui-fs",
  "rn-gpui-ghostty-terminal",
+ "rn-gpui-lucide-icon",
  "rn-gpui-notifications",
+ "rn-gpui-rich-prompt",
  "rn-gpui-screens",
  "rn-gpui-svg",
  "rn-gpui-system",
@@ -6993,12 +7017,24 @@ dependencies = [
  "gpui",
  "gpui-base",
  "gpui-component",
+ "paseo-vim",
  "react-native-gpui",
  "rn-gpui-module",
  "rn-gpui-module-build",
  "serde",
  "serde_json",
  "tree-sitter",
+ "tree-sitter-containerfile",
+ "tree-sitter-dart",
+ "tree-sitter-groovy",
+ "tree-sitter-hcl",
+ "tree-sitter-ini",
+ "tree-sitter-nix",
+ "tree-sitter-powershell",
+ "tree-sitter-r",
+ "tree-sitter-scss-modern",
+ "tree-sitter-vue-next",
+ "tree-sitter-xml",
 ]
 
 [[package]]
@@ -7009,6 +7045,7 @@ dependencies = [
  "gpui",
  "log",
  "react-native-gpui",
+ "regex",
  "serde",
  "serde_json",
  "url",
@@ -7045,6 +7082,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rn-gpui-lucide-icon"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "gpui",
+ "react-native-gpui",
+ "rn-gpui-module",
+ "rn-gpui-module-build",
+]
+
+[[package]]
 name = "rn-gpui-module"
 version = "0.1.0"
 dependencies = [
@@ -7077,6 +7125,19 @@ name = "rn-gpui-output-mute"
 version = "0.1.0"
 dependencies = [
  "windows 0.62.2",
+]
+
+[[package]]
+name = "rn-gpui-rich-prompt"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui-base",
+ "react-native-gpui",
+ "rn-gpui-module",
+ "rn-gpui-module-build",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -7452,7 +7513,7 @@ dependencies = [
 [[package]]
 name = "scheduler"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "async-task",
  "backtrace",
@@ -8049,7 +8110,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "sum_tree"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "heapless",
  "rayon",
@@ -8728,6 +8789,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-containerfile"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4811d55a5a2c32bb024b441c32b7417c3ec1af1a080a25fa20d321627b65a2b"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-cpp"
 version = "0.23.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8742,6 +8813,16 @@ name = "tree-sitter-css"
 version = "0.23.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ad6489794d41350d12a7fbe520e5199f688618f43aace5443980d1ddcf1b29e"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-dart"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "973ff905142c61200ef0bf5e226f03a5f20a9a7d3a0ae2c4c86cdb42f98b63eb"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -8798,10 +8879,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-groovy"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a20016017f0865ba902ca50354f92429de5de8df994e64ab7fae087a13c40ed"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-hcl"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a7b2cc3d7121553b84309fab9d11b3ff3d420403eef9ae50f9fd1cd9d9cf012"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-html"
 version = "0.23.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "261b708e5d92061ede329babaaa427b819329a9d427a1d710abb0f67bbef63ee"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-ini"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "387f79682cd53b7c0a5777c96e601a02b9965a787984ef86dbb8952bdab2d62f"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -8894,10 +9005,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-nix"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4952a9733f3a98f6683a0ccd1035d84ab7a52f7e84eeed58548d86765ad92de3"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-php"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d8c17c3ab69052c5eeaa7ff5cd972dd1bc25d1b97ee779fec391ad3b5df5592"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-powershell"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa49d15e5b291030a548447445e0547992eff1438e7cd9133bfec99a9ba962a9"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -8918,6 +9049,16 @@ name = "tree-sitter-python"
 version = "0.23.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d065aaa27f3aaceaf60c1f0e0ac09e1cb9eb8ed28e7bcdaa52129cffc7f4b04"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-r"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffc9954ec870dcad6cffdd302b405306c68cf031ed79a78cd9746f6740d9fe20"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -8948,6 +9089,16 @@ name = "tree-sitter-scala"
 version = "0.23.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "efde5e68b4736e9eac17bfa296c6f104a26bffab363b365eb898c40a63c15d2f"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-scss-modern"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89bb3fbebb0fa29c2c5fd09ec5f2ff5f80f2a4d2edef4c5cfb8bb9bb06348984"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -8998,6 +9149,26 @@ name = "tree-sitter-typescript"
 version = "0.23.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c5f76ed8d947a75cc446d5fccd8b602ebf0cde64ccf2ffa434d873d7a575eff"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-vue-next"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9ac89acaa8165aaabfa8ae9683aa423b0d2bf42c815dae5ca031a36a75525f1"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-xml"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e670041f591d994f54d597ddcd8f4ebc930e282c4c76a42268743b71f0c8b6b3"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -11046,7 +11217,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "ztracing"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 dependencies = [
  "tracing",
  "ztracing_macro",
@@ -11055,7 +11226,7 @@ dependencies = [
 [[package]]
 name = "ztracing_macro"
 version = "0.1.0"
-source = "git+https://github.com/getpaseo/gpui-fast?rev=923e5be1bb5d15d23c7e731697a3f5a68fa82005#923e5be1bb5d15d23c7e731697a3f5a68fa82005"
+source = "git+https://github.com/getpaseo/gpui-fast?rev=92363ca80d398cbd1a6abf4507bc0842d8b0770f#92363ca80d398cbd1a6abf4507bc0842d8b0770f"
 
 [[package]]
 name = "zune-core"

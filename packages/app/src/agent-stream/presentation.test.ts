@@ -14,8 +14,10 @@ import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import { buildAgentStreamRenderModel } from "./model";
+import { layoutStream } from "./layout";
 import { createStreamPresentation } from "./presentation";
 import { createReadingAnchor } from "./reading-anchor";
+import { resolveStreamRenderStrategy } from "./strategy-resolver";
 import { continuesTurn } from "./turn-membership";
 
 const runtime = {
@@ -1211,4 +1213,141 @@ it("folds a completed turn whose plugin replaces every tool and reasoning row", 
     "plugin",
     "assistant_message",
   ]);
+});
+
+it("keeps one visual-turn footer and copies all kept visible replies in collapsed turns", () => {
+  const present = createStreamPresentation();
+  const strategy = resolveStreamRenderStrategy({ platform: "web", isMobileBreakpoint: false });
+  const t0 = new Date("2026-01-01T00:00:00.000Z");
+  const atSec = (s: number) => new Date(t0.getTime() + s * 1000);
+
+  const report =
+    "## Workflow Audit\n\n" +
+    "Verified every workflow template and runtime blocker across the hub. ".repeat(10);
+  const addendum =
+    "*(Settlement notification arrived — matches the summary reported above; waiting on your call.)*";
+
+  const heartbeat = toolCall("hb-1", "heartbeat");
+  heartbeat.timestamp = atSec(0);
+  const workTool = toolCall("work-1", "Bash");
+  workTool.timestamp = atSec(5);
+  const agentFinished = toolCall("af-1", "agent_finished");
+  agentFinished.timestamp = atSec(10);
+  const tail: StreamItem[] = [
+    heartbeat,
+    workTool,
+    {
+      kind: "assistant_message",
+      id: "narration",
+      messageId: "narration",
+      text: "Checking the child status now.",
+      timestamp: atSec(8),
+    },
+    toolCall("work-2", "Bash"),
+    agentFinished,
+    {
+      kind: "assistant_message",
+      id: "step-64",
+      messageId: "step-64",
+      text: report,
+      timestamp: atSec(45),
+    },
+    {
+      kind: "assistant_message",
+      id: "step-66",
+      messageId: "step-66",
+      text: addendum,
+      timestamp: atSec(52),
+    },
+  ];
+  for (const item of tail) item.turnId = "acp:run-1";
+
+  const presented = present({
+    ...presentationOptions,
+    transform: undefined,
+    tail,
+    head: [],
+    display: "collapseTurns",
+    isTurnActive: false,
+  });
+
+  expect(presented.tail.map((item) => item.id)).toEqual([
+    "tool-hb-1",
+    "turn-summary:turn:acp:run-1",
+    "tool-af-1",
+    "step-64",
+    "step-66",
+  ]);
+
+  const model = buildAgentStreamRenderModel({
+    isTurnActive: false,
+    activeTurnStartedAt: null,
+    tail: presented.tail,
+    head: presented.head,
+    platform: "web",
+    isMobileBreakpoint: false,
+    historyStart: 0,
+  });
+  const layout = layoutStream({
+    strategy,
+    isTurnActive: false,
+    history: model.history,
+    liveHead: model.segments.liveHead,
+    timingByItemId: model.turnTiming.byItemId,
+  });
+
+  // One visual turn -> one footer on the latest reply, zero intermediate footers.
+  expect(layout.history.filter((entry) => entry.completedFooter !== null)).toEqual([]);
+  expect(layout.auxiliaryTurnFooter?.itemId).toBe("step-66");
+
+  // Copy walks the mounted visual turn and includes both kept replies without folded narration.
+  const copied = strategy.collectAssistantResponseContent(
+    layout.auxiliaryTurnFooter!.items,
+    layout.auxiliaryTurnFooter!.startIndex,
+  );
+  expect(copied).toBe(`${report}\n\n${addendum}`);
+
+  // When an interleaved agent_finished splits one assistant messageId, both fragments stay
+  // visible and Copy preserves the full message instead of starting at the trailing fragment.
+  const splitTail: StreamItem[] = [
+    { kind: "user_message", id: "u-split", text: "Run audit", timestamp: atSec(0) },
+    toolCall("split-shell", "Bash"),
+    {
+      kind: "assistant_message",
+      id: "m1",
+      messageId: "m1",
+      text: "The audit chec",
+      timestamp: atSec(2),
+    },
+    toolCall("split-af", "agent_finished"),
+    {
+      kind: "assistant_message",
+      id: "m1:segment:2",
+      messageId: "m1",
+      text: "ks passed.",
+      timestamp: atSec(3),
+    },
+  ];
+  for (const item of splitTail) item.turnId = "acp:split-1";
+
+  const presentedSplit = present({
+    ...presentationOptions,
+    transform: undefined,
+    tail: splitTail,
+    head: [],
+    display: "collapseTurns",
+    isTurnActive: false,
+  });
+  expect(presentedSplit.tail.map((item) => item.id)).toEqual([
+    "u-split",
+    "turn-summary:turn:acp:split-1",
+    "m1",
+    "tool-split-af",
+    "m1:segment:2",
+  ]);
+  const splitCopied = strategy.collectAssistantResponseContent(
+    presentedSplit.tail,
+    presentedSplit.tail.length - 1,
+  );
+  expect(splitCopied).toBe("The audit chec\n\nks passed.");
 });

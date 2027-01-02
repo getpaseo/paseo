@@ -30,6 +30,10 @@ export function getInitialEndPinMode(): InitialEndPinMode {
   return "synchronous";
 }
 
+// GPUI's native `pinToEnd` re-pins `scroll_y = max_scroll_y` synchronously across viewport resizes
+// as well as content growth, so JS does not need to restick while already near the bottom.
+export const END_PIN_FOLLOWS_VIEWPORT_RESIZE: boolean = true;
+
 export function createGpuiEndPinnedScrollView(ScrollComponent: GpuiScrollViewComponent) {
   return forwardRef<ScrollView, EndPinnedScrollViewProps>(function EndPinnedScrollView(
     { endPinMode, children, maintainVisibleContentPosition, ...rest },

@@ -1,0 +1,19 @@
+[package]
+name = "rn-gpui-lucide-icon"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# `@react-native-gpui/cli` autolink patches `gpui`, `gpui-pre`, `gpui-pre-macros`,
+# and `gpui-pre-sum-tree` to the installed core's pinned engine revision.
+[dependencies]
+flate2 = "1"
+gpui = "0.2"
+react-native-gpui = "0.1"
+rn-gpui-module = "0.1"
+
+[build-dependencies]
+rn-gpui-module-build = "0.1"
+
+[dev-dependencies]
+gpui = { version = "0.2", features = ["test-support"] }

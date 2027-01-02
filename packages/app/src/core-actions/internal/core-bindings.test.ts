@@ -55,8 +55,9 @@ function effectiveBindings(overrides: ShortcutOverrides = {}): readonly Effectiv
 }
 
 /** A keyboard on the core registries; each press reports the action it ran. */
-function createKeys(overrides: ShortcutOverrides = {}) {
+function createKeys(overrides: ShortcutOverrides = {}, scopes: readonly string[] = []) {
   const core = createRecordingCoreRegistries(overrides);
+  const activations = scopes.map((name) => core.scopes.activate(name));
   return {
     press(event: Partial<KeyboardShortcutInput>, context: Partial<KeyboardShortcutContext> = {}) {
       const ranBefore = core.ran.length;
@@ -71,33 +72,35 @@ function createKeys(overrides: ShortcutOverrides = {}) {
         match: first ? { action: first.actionId, index: first.index } : null,
       };
     },
-    dispose: () => core.keybindings.dispose(),
+    dispose: () => {
+      for (const activation of activations) activation.release();
+      core.keybindings.dispose();
+    },
   };
 }
 
-function resolveShortcut(input: {
+interface ShortcutResolutionInput {
   event: Partial<KeyboardShortcutInput>;
   context?: Partial<KeyboardShortcutContext>;
-  overrides?: ShortcutOverrides;
-}) {
-  const keys = createKeys(input.overrides);
+  scopes?: readonly string[];
+}
+
+function resolveShortcut(input: ShortcutResolutionInput & { overrides?: ShortcutOverrides }) {
+  const keys = createKeys(input.overrides, input.scopes);
   const result = keys.press(input.event, input.context);
   keys.dispose();
   return result;
 }
 
-function expectShortcutResolution(input: {
-  event: Partial<KeyboardShortcutInput>;
-  context?: Partial<KeyboardShortcutContext>;
-  action: string;
-  index?: number;
-  preventDefault?: boolean;
-  stopPropagation?: boolean;
-}) {
-  const result = resolveShortcut({
-    event: input.event,
-    context: input.context,
-  });
+function expectShortcutResolution(
+  input: ShortcutResolutionInput & {
+    action: string;
+    index?: number;
+    preventDefault?: boolean;
+    stopPropagation?: boolean;
+  },
+) {
+  const result = resolveShortcut(input);
 
   expect(result.match?.action).toBe(input.action);
   if ("index" in input) {
@@ -108,14 +111,8 @@ function expectShortcutResolution(input: {
   expect(result.chordPending).toBe(false);
 }
 
-function expectNoShortcutResolution(input: {
-  event: Partial<KeyboardShortcutInput>;
-  context?: Partial<KeyboardShortcutContext>;
-}) {
-  const result = resolveShortcut({
-    event: input.event,
-    context: input.context,
-  });
+function expectNoShortcutResolution(input: ShortcutResolutionInput) {
+  const result = resolveShortcut(input);
 
   expect(result.match).toBeNull();
   expect(result.preventDefault).toBe(false);
@@ -144,20 +141,16 @@ function displayKeys(actionId: string, overrides: ShortcutOverrides, platform: D
   return displayKeysFor(effectiveBindings(overrides), actionId, platform);
 }
 
-interface MatchingShortcutCase {
+interface MatchingShortcutCase extends ShortcutResolutionInput {
   name: string;
-  event: Partial<KeyboardShortcutInput>;
-  context?: Partial<KeyboardShortcutContext>;
   action: string;
   index?: number;
   preventDefault?: boolean;
   stopPropagation?: boolean;
 }
 
-interface NonMatchingShortcutCase {
+interface NonMatchingShortcutCase extends ShortcutResolutionInput {
   name: string;
-  event: Partial<KeyboardShortcutInput>;
-  context?: Partial<KeyboardShortcutContext>;
 }
 
 interface HelpSectionCase {
@@ -437,6 +430,34 @@ describe("keyboard-shortcuts", () => {
       preventDefault: false,
       stopPropagation: false,
     },
+    {
+      name: "routes Enter to confirm dictation in the composer while dictation is active",
+      event: { key: "Enter", code: "Enter" },
+      context: { focusScope: "message-input" },
+      scopes: ["paseo.dictation"],
+      action: "paseo.message-input.dictation-confirm",
+    },
+    {
+      name: "routes NumpadEnter to confirm dictation in the composer while dictation is active",
+      event: { key: "Enter", code: "NumpadEnter" },
+      context: { focusScope: "message-input" },
+      scopes: ["paseo.dictation"],
+      action: "paseo.message-input.dictation-confirm",
+    },
+    {
+      name: "routes Enter to confirm dictation from other focus while dictation is active",
+      event: { key: "Enter", code: "Enter" },
+      context: { focusScope: "other" },
+      scopes: ["paseo.dictation"],
+      action: "paseo.message-input.dictation-confirm",
+    },
+    {
+      name: "routes NumpadEnter to confirm dictation from other focus while dictation is active",
+      event: { key: "Enter", code: "NumpadEnter" },
+      context: { focusScope: "other" },
+      scopes: ["paseo.dictation"],
+      action: "paseo.message-input.dictation-confirm",
+    },
     // macOS rewrites event.key when Option is held (Option+T -> "†",
     // Option+[ -> "“", Option+Shift+W -> "„", etc.). Every Alt-bound
     // letter / bracket shortcut must still resolve.
@@ -482,19 +503,9 @@ describe("keyboard-shortcuts", () => {
     },
   ];
 
-  it.each(matchingCases)(
-    "$name",
-    ({ event, context, action, index, preventDefault, stopPropagation }) => {
-      expectShortcutResolution({
-        event,
-        context,
-        action,
-        ...(index !== undefined ? { index } : {}),
-        ...(preventDefault !== undefined ? { preventDefault } : {}),
-        ...(stopPropagation !== undefined ? { stopPropagation } : {}),
-      });
-    },
-  );
+  it.each(matchingCases)("$name", (testCase) => {
+    expectShortcutResolution(testCase);
+  });
 
   describe("undo archive workspace", () => {
     it.each([
@@ -648,6 +659,17 @@ describe("keyboard-shortcuts", () => {
       context: { commandCenterOpen: true },
     },
     {
+      name: "does not claim Enter for dictation confirmation when dictation is inactive",
+      event: { key: "Enter", code: "Enter" },
+      context: { isMac: true, focusScope: "message-input" },
+    },
+    {
+      name: "does not claim Enter in editable surfaces even while dictation is active",
+      event: { key: "Enter", code: "Enter" },
+      context: { isMac: true, focusScope: "editable" },
+      scopes: ["paseo.dictation"],
+    },
+    {
       name: "leaves Ctrl+Shift+Enter to a focused terminal",
       event: { key: "Enter", code: "Enter", ctrlKey: true, shiftKey: true },
       context: { isMac: false, focusScope: "terminal" },
@@ -687,8 +709,8 @@ describe("keyboard-shortcuts", () => {
     },
   ];
 
-  it.each(nonMatchingCases)("$name", ({ event, context }) => {
-    expectNoShortcutResolution({ event, context });
+  it.each(nonMatchingCases)("$name", (testCase) => {
+    expectNoShortcutResolution(testCase);
   });
 
   // A rebound pane-focus shortcut has to fire wherever the user is typing.
@@ -921,13 +943,13 @@ describe("shortcut sections", () => {
       name: "uses web defaults for workspace and tab jump",
       context: { isMac: true, usesDesktopBindings: false },
       expectedKeys: {
-        "paseo.project.open": ["mod", "O"],
-        "paseo.workspace.tab.menu.open": ["mod", "T"],
+        "paseo.project.open": ["meta", "O"],
+        "paseo.workspace.tab.menu.open": ["meta", "T"],
         "paseo.workspace.navigate.index": ["alt", "1-9"],
         "paseo.workspace.tab.navigate.index": ["alt", "shift", "1-9"],
         "paseo.workspace.tab.close-current": ["alt", "shift", "W"],
-        "paseo.workspace.pane.split.right": ["mod", "\\"],
-        "paseo.workspace.pane.close": ["mod", "shift", "W"],
+        "paseo.workspace.pane.split.right": ["meta", "\\"],
+        "paseo.workspace.pane.close": ["meta", "shift", "W"],
         "paseo.message-input.mode-cycle": ["shift", "Tab"],
         "paseo.message-input.model-toggle": ["mod", "/"],
         "paseo.message-input.effort-cycle": ["mod", "shift", "/"],
@@ -937,16 +959,16 @@ describe("shortcut sections", () => {
       name: "uses desktop defaults for workspace and tab jump",
       context: { isMac: true, usesDesktopBindings: true },
       expectedKeys: {
-        "paseo.project.open": ["mod", "O"],
-        "paseo.workspace.new": ["mod", "N"],
-        "paseo.workspace.tab.menu.open": ["mod", "T"],
-        "paseo.workspace.navigate.index": ["mod", "1-9"],
-        "paseo.workspace.tab.navigate.index": ["mod", "alt", "1-9"],
-        // Derived from `combo: "Cmd+W"`, so the token is `mod`. This binding is
+        "paseo.project.open": ["meta", "O"],
+        "paseo.workspace.new": ["meta", "N"],
+        "paseo.workspace.tab.menu.open": ["meta", "T"],
+        "paseo.workspace.navigate.index": ["meta", "1-9"],
+        "paseo.workspace.tab.navigate.index": ["meta", "alt", "1-9"],
+        // Derived from `combo: "Cmd+W"`, so the token is `meta`. This binding is
         // mac-only and `formatShortcut` renders `mod` and `meta` both as ⌘.
-        "paseo.workspace.tab.close-current": ["mod", "W"],
-        "paseo.workspace.pane.split.right": ["mod", "\\"],
-        "paseo.workspace.pane.close": ["mod", "shift", "W"],
+        "paseo.workspace.tab.close-current": ["meta", "W"],
+        "paseo.workspace.pane.split.right": ["meta", "\\"],
+        "paseo.workspace.pane.close": ["meta", "shift", "W"],
       },
     },
     {
@@ -993,16 +1015,16 @@ describe("shortcut sections", () => {
     // The reported bug: the cheat sheet advertised the shipped default no matter
     // what the user had rebound the shortcut to.
     it("shows the override, not the shipped default", () => {
-      expect(rowChord({}, "paseo.workspace.new")).toEqual([["mod", "N"]]);
+      expect(rowChord({}, "paseo.workspace.new")).toEqual([["meta", "N"]]);
       expect(rowChord({ [NEW_WORKSPACE_BINDING]: "Cmd+Shift+K" }, "paseo.workspace.new")).toEqual([
-        ["mod", "shift", "K"],
+        ["meta", "shift", "K"],
       ]);
     });
 
     it("shows every step of a multi-step chord override", () => {
       expect(rowChord({ [NEW_WORKSPACE_BINDING]: "Cmd+K Cmd+N" }, "paseo.workspace.new")).toEqual([
-        ["mod", "K"],
-        ["mod", "N"],
+        ["meta", "K"],
+        ["meta", "N"],
       ]);
     });
 
@@ -1014,16 +1036,16 @@ describe("shortcut sections", () => {
 
     it("returns to the shipped default once the override is cleared", () => {
       expect(rowChord({ [NEW_WORKSPACE_BINDING]: "Cmd+Shift+K" }, "paseo.workspace.new")).toEqual([
-        ["mod", "shift", "K"],
+        ["meta", "shift", "K"],
       ]);
-      expect(rowChord({}, "paseo.workspace.new")).toEqual([["mod", "N"]]);
+      expect(rowChord({}, "paseo.workspace.new")).toEqual([["meta", "N"]]);
     });
 
     it("lists a rebindable pane-maximize row on macOS and elsewhere", () => {
       const maximize = "paseo.workspace.pane.maximize.toggle";
       const nonMac = { isMac: false, usesDesktopBindings: false };
 
-      expect(rowChord({}, maximize)).toEqual([["mod", "shift", "Enter"]]);
+      expect(rowChord({}, maximize)).toEqual([["meta", "shift", "Enter"]]);
       expect(findRow(sectionsFor(nonMac), maximize)?.chord).toEqual([["ctrl", "shift", "Enter"]]);
     });
 
@@ -1034,12 +1056,12 @@ describe("shortcut sections", () => {
         { [PANE_FOCUS_LEFT_BINDING]: "Cmd+Alt+ArrowLeft" },
         "paseo.workspace.pane.focus.left",
       );
-      expect(chord).toEqual([["mod", "alt", "Left"]]);
+      expect(chord).toEqual([["meta", "alt", "Left"]]);
       expect(formatShortcut(chord?.[0] ?? [], "mac")).toBe("⌥⌘←");
     });
 
     it("keeps the wildcard token on the index-jump row", () => {
-      expect(rowChord({}, "paseo.workspace.navigate.index")).toEqual([["mod", "1-9"]]);
+      expect(rowChord({}, "paseo.workspace.navigate.index")).toEqual([["meta", "1-9"]]);
     });
 
     it("keeps the bare ? on the show-shortcuts row rather than deriving Shift+?", () => {
@@ -1055,7 +1077,7 @@ describe("shortcut sections", () => {
     it("replaces the default-only ? when show shortcuts is rebound", () => {
       expect(
         rowChord({ [SHOW_SHORTCUTS_BINDING]: "Cmd+K" }, "paseo.shortcuts-dialog.toggle"),
-      ).toEqual([["mod", "K"]]);
+      ).toEqual([["meta", "K"]]);
     });
 
     it("still renders close-tab as ⌘W", () => {
@@ -1565,10 +1587,10 @@ describe("unassigned shortcuts", () => {
       const desktopMac = { isMac: true, usesDesktopBindings: true };
 
       expect(displayKeys("paseo.workspace.tab.previous", {}, desktopMac)).toEqual([
-        ["mod", "shift", "["],
+        ["meta", "shift", "["],
       ]);
       expect(displayKeys("paseo.workspace.tab.next", {}, desktopMac)).toEqual([
-        ["mod", "shift", "]"],
+        ["meta", "shift", "]"],
       ]);
     });
 
@@ -1899,11 +1921,11 @@ describe("tab recovery and terminal shortcuts", () => {
 
     const macDesktop = { isMac: true, usesDesktopBindings: true };
     const nonMacDesktop = { isMac: false, usesDesktopBindings: true };
-    expect(displayKeys("paseo.workspace.terminal.new", {}, macDesktop)).toEqual([["mod", "J"]]);
+    expect(displayKeys("paseo.workspace.terminal.new", {}, macDesktop)).toEqual([["meta", "J"]]);
     expect(displayKeys("paseo.workspace.terminal.new", {}, nonMacDesktop)).toEqual([["ctrl", "J"]]);
 
     for (const [platform, expectedChord] of [
-      [macDesktop, [["mod", "J"]]],
+      [macDesktop, [["meta", "J"]]],
       [nonMacDesktop, [["ctrl", "J"]]],
     ] as const) {
       const terminalRows = sectionsFor(platform)
@@ -2074,7 +2096,7 @@ describe("tab recovery and terminal shortcuts", () => {
     expect(reopenIndex).toBe(closeIndex + 1);
     const reopenRow = findRow(sections, "paseo.workspace.tab.reopen-closed");
     expect(reopenRow?.label).toBe("t:settings.shortcuts.help.reopenClosedTab");
-    expect(reopenRow?.chord).toEqual([["mod", "shift", "T"]]);
+    expect(reopenRow?.chord).toEqual([["meta", "shift", "T"]]);
   });
 });
 

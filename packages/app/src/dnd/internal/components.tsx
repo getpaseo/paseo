@@ -24,6 +24,8 @@ import Animated, {
   useSharedValue,
   type SharedValue,
 } from "react-native-reanimated";
+import { TouchHoldContext, useTouchHolds } from "@/components/ui/touch-hold";
+import { isWeb } from "@/constants/platform";
 import type {
   DragHandleProps,
   DragPayload,
@@ -133,7 +135,29 @@ export function DragProvider({ children }: { children: ReactNode }): ReactElemen
   );
 }
 
-export function measureViewNode(node: unknown, cb: (r: WindowRect | null) => void): void {
+function readDomRect(cur: object): WindowRect | null {
+  if (!("getBoundingClientRect" in cur) || typeof cur.getBoundingClientRect !== "function") {
+    return null;
+  }
+  const r = cur.getBoundingClientRect();
+  if (!r || typeof r.left !== "number" || typeof r.top !== "number") return null;
+  return { x: r.left, y: r.top, width: r.width, height: r.height };
+}
+
+function measureInWindowNode(cur: object, cb: (r: WindowRect | null) => void): boolean {
+  if (!("measureInWindow" in cur) || typeof cur.measureInWindow !== "function") return false;
+  cur.measureInWindow((x: number, y: number, width: number, height: number) =>
+    cb({ x, y, width, height }),
+  );
+  return true;
+}
+
+export function measureViewNode(
+  node: unknown,
+  cb: (r: WindowRect | null) => void,
+  options?: { preferDomRect?: boolean },
+): void {
+  const preferDomRect = options?.preferDomRect ?? isWeb;
   const list: unknown[] = [node];
   if (typeof node === "object" && node !== null) {
     for (const k of ["getScrollableNode", "getNativeScrollRef"] as const) {
@@ -143,17 +167,16 @@ export function measureViewNode(node: unknown, cb: (r: WindowRect | null) => voi
   }
   for (const cur of list) {
     if (typeof cur !== "object" || cur === null) continue;
-    if ("getBoundingClientRect" in cur && typeof cur.getBoundingClientRect === "function") {
-      const r = cur.getBoundingClientRect();
-      if (r && typeof r.left === "number" && typeof r.top === "number")
-        return cb({ x: r.left, y: r.top, width: r.width, height: r.height });
+    // On DOM (web/Electron), getBoundingClientRect is synchronous and reflects live scroll while
+    // RNW's measureInWindow defers behind setTimeout(0). On native Fabric hosts, measureInWindow
+    // includes live native scroll offsets that Fabric's getBoundingClientRect can lag behind.
+    if (preferDomRect) {
+      const rect = readDomRect(cur);
+      if (rect) return cb(rect);
     }
-    if ("measureInWindow" in cur && typeof cur.measureInWindow === "function") {
-      cur.measureInWindow((x: number, y: number, width: number, height: number) =>
-        cb({ x, y, width, height }),
-      );
-      return;
-    }
+    if (measureInWindowNode(cur, cb)) return;
+    const fallbackRect = readDomRect(cur);
+    if (fallbackRect) return cb(fallbackRect);
   }
   cb(null);
 }
@@ -212,6 +235,10 @@ export function DraggableHost<P extends DragPayload>({
 }: DraggableProps<P> & { preserveActiveOnUnmount?: boolean }): ReactElement {
   const { session, overlayX, overlayY } = useDragRuntime();
   const keyboard = useContext(DragHandleKeyboardContext);
+  const outerTouchHolds = useContext(TouchHoldContext);
+  const ownTouchHolds = useTouchHolds();
+  // An item with a handle never holds its body, so menus and draggables inside it stay independent.
+  const touchHolds = handleOnly ? outerTouchHolds : ownTouchHolds;
   const getDragging = useCallback(() => session.isDraggingSource(id), [id, session]);
   const isDragging = useSyncExternalStore(session.subscribeState, getDragging, getDragging);
   const source = useMemo<DragSourceConfig>(
@@ -220,12 +247,13 @@ export function DraggableHost<P extends DragPayload>({
       payload,
       disabled,
       handleOnly,
+      touchHolds,
       axis,
       renderPreview: renderPreview ? () => renderPreview(payload) : undefined,
       onDragStart: onDragStart ? () => onDragStart(payload) : undefined,
       onDragEnd: onDragEnd ? (r) => onDragEnd({ payload, dropped: r.dropped }) : undefined,
     }),
-    [axis, disabled, handleOnly, id, onDragEnd, onDragStart, payload, renderPreview],
+    [axis, disabled, handleOnly, id, onDragEnd, onDragStart, payload, renderPreview, touchHolds],
   );
   return (
     <PointerDriverHost
@@ -240,7 +268,9 @@ export function DraggableHost<P extends DragPayload>({
       overlayX={overlayX}
       overlayY={overlayY}
     >
-      {typeof children === "function" ? children({ isDragging }) : children}
+      <TouchHoldContext.Provider value={touchHolds}>
+        {typeof children === "function" ? children({ isDragging }) : children}
+      </TouchHoldContext.Provider>
     </PointerDriverHost>
   );
 }

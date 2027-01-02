@@ -11,6 +11,7 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useSessionStore } from "@/stores/session-store";
 import { createAudioEngine } from "@/audio";
 import type { AudioEngine } from "@/audio";
+import { dictationStore, subscribeDictationStart } from "@/dictation";
 import { pluginAudioOutput } from "@/plugins/audio-output";
 import {
   createVoiceRuntime,
@@ -158,6 +159,8 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
   const runtime = runtimeRef.current!;
 
   useEffect(() => pluginAudioOutput.attach(engine), [engine]);
+
+  useEffect(() => subscribeDictationStart(dictationStore, runtime.stopSpokenReply), [runtime]);
 
   useEffect(() => {
     return () => {

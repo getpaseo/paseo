@@ -5,11 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 
-async function runWorker(
-  worker: string,
-  publicationDelay = 0,
-  options: { useSpawnSpec?: boolean } = {},
-) {
+async function runWorker(worker: string, publicationDelay = 0) {
   const home = await mkdtemp(path.join(tmpdir(), "paseo-readiness-"));
   const workerPath = path.join(home, "worker.mjs");
   const runnerPath = path.join(home, "runner.mjs");
@@ -21,7 +17,7 @@ async function runWorker(
   await writeFile(
     runnerPath,
     `
-    import { fork as realFork, spawn as realSpawn } from "node:child_process";
+    import { fork as realFork } from "node:child_process";
     import { appendFileSync } from "node:fs";
     import { appendFile } from "node:fs/promises";
     import { runSupervisor } from ${JSON.stringify(supervisor)};
@@ -34,18 +30,6 @@ async function runWorker(
     runSupervisor({
       name: "ReadinessTest", startupMessage: "starting", restartOnCrash: true,
       resolveWorkerEntry: () => ${JSON.stringify(workerPath)}, workerArgs: [], workerExecArgv: [],
-      ...( ${JSON.stringify(options.useSpawnSpec ?? false)}
-        ? {
-            resolveWorkerSpawnSpec: (entry) => ({
-              command: process.execPath,
-              args: [entry],
-            }),
-          }
-        : {}),
-      spawn: (command, args, spawnOptions) => {
-        recordSpawn("spawn", spawnOptions);
-        return realSpawn(command, args, spawnOptions);
-      },
       fork: (modulePath, args, forkOptions) => {
         recordSpawn("fork", forkOptions);
         return realFork(modulePath, args, forkOptions);
@@ -185,33 +169,23 @@ test("fatal worker intent after readiness exits supervisor non-zero without resp
   expect(result.events).toEqual(["test-endpoint", null]);
 });
 
-test.each([
-  { label: "fork", useSpawnSpec: false },
-  { label: "spawn", useSpawnSpec: true },
-])(
-  "launches the worker with ignored stdin and windowsHide on the $label path",
-  async ({ useSpawnSpec }) => {
-    const result = await runWorker(
-      `
+test("launches the worker with ignored stdin and windowsHide", async () => {
+  const result = await runWorker(`
     process.on("message", message => {
       if (message.type === "paseo:graceful-shutdown") process.exit(0);
     });
     process.send({ type: "paseo:ready", listen: "test-endpoint", serverId: "srv_test" });
     process.send({ type: "paseo:shutdown", reason: "windows_hide_probe" });
-  `,
-      0,
-      { useSpawnSpec },
-    );
-    expect(result.code).toBe(0);
-    expect(result.spawnOptions).toEqual([
-      {
-        kind: useSpawnSpec ? "spawn" : "fork",
-        stdio: ["ignore", "pipe", "pipe", "ipc"],
-        windowsHide: true,
-      },
-    ]);
-  },
-);
+  `);
+  expect(result.code).toBe(0);
+  expect(result.spawnOptions).toEqual([
+    {
+      kind: "fork",
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+      windowsHide: true,
+    },
+  ]);
+});
 
 test("forwards worker-reported ownerEndpoint in paseo:ready without fabricating one when absent", async () => {
   const withOwner = await runWorker(`

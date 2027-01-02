@@ -3994,14 +3994,6 @@ describe("Codex app-server provider", () => {
       kind: "tool",
       title: "MCP approval: browser",
       description: "Allow the browser to open this page?",
-      input: {
-        mode: "openai/form",
-        requestedSchema: {
-          type: "object",
-          properties: {},
-        },
-        url: null,
-      },
       metadata: {
         threadId: "thread-1",
         turnId: "turn-1",
@@ -4009,6 +4001,7 @@ describe("Codex app-server provider", () => {
         elicitationId: null,
       },
     });
+    expect(permission.request.input).toBeUndefined();
     await session.respondToPermission(permission.request.id, { behavior: "allow" });
 
     await expect(appServer.waitForMcpElicitationDecision()).resolves.toEqual({
@@ -4060,6 +4053,7 @@ describe("Codex app-server provider", () => {
       });
       const { request } = await permissionRequested;
       expect(request).toMatchObject({ name: "test_mcp.echo_ping", kind: "tool", mcp });
+      expect(request.input).toBeUndefined();
 
       await session.respondToPermission(request.id, { behavior: "deny" });
 
@@ -4072,6 +4066,107 @@ describe("Codex app-server provider", () => {
       await session.close();
     }
   });
+
+  async function requestTaggedCodexMcpApproval(
+    params: Pick<
+      Parameters<FakeCodexAppServer["requestMcpElicitation"]>[0],
+      "mode" | "requestedSchema" | "url"
+    > & { message?: string },
+  ): Promise<AgentPermissionRequest> {
+    const appServer = createFakeCodexAppServer();
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    await session.connect();
+
+    try {
+      const permissionRequested = waitForNextPermission(session);
+      appServer.requestMcpElicitation({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        serverName: "paseo",
+        message: params.message ?? "Allow Paseo to list agents?",
+        ...(params.mode !== undefined ? { mode: params.mode } : {}),
+        ...(params.requestedSchema !== undefined
+          ? { requestedSchema: params.requestedSchema }
+          : {}),
+        ...(params.url !== undefined ? { url: params.url } : {}),
+        _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "list_agents" },
+      });
+      return (await permissionRequested).request;
+    } finally {
+      await session.close();
+    }
+  }
+
+  test.each([
+    {
+      label: "object schema without properties",
+      mode: "form" as const,
+      requestedSchema: { type: "object" },
+    },
+    {
+      label: "object schema with empty properties and empty required",
+      mode: "openai/form" as const,
+      requestedSchema: { type: "object", properties: {}, required: [] },
+    },
+    {
+      label: "omitted schema",
+      mode: "form" as const,
+      requestedSchema: undefined,
+    },
+  ])(
+    "omits request.input for an empty Codex MCP approval form ($label)",
+    async ({ mode, requestedSchema }) => {
+      const request = await requestTaggedCodexMcpApproval({ mode, requestedSchema });
+      expect(request).toMatchObject({
+        name: "paseo.list_agents",
+        mcp: { server: "paseo", tool: "list_agents" },
+        description: "Allow Paseo to list agents?",
+      });
+      expect(request.input).toBeUndefined();
+    },
+  );
+
+  test.each([
+    {
+      label: "optional schema properties",
+      params: {
+        mode: "form" as const,
+        requestedSchema: { type: "object", properties: { name: { type: "string" } } },
+      },
+      expectedInput: {
+        mode: "form",
+        requestedSchema: { type: "object", properties: { name: { type: "string" } } },
+        url: null,
+      },
+    },
+    {
+      label: "approval url",
+      params: {
+        mode: "form" as const,
+        requestedSchema: { type: "object" },
+        url: "https://example.org/approve",
+      },
+      expectedInput: {
+        mode: "form",
+        requestedSchema: { type: "object" },
+        url: "https://example.org/approve",
+      },
+    },
+  ])(
+    "preserves request.input when Codex MCP elicitation carries $label",
+    async ({ params, expectedInput }) => {
+      const request = await requestTaggedCodexMcpApproval({
+        message: "Approve request?",
+        ...params,
+      });
+      expect(request.input).toEqual(expectedInput);
+    },
+  );
 
   test("offers the persistence choices from a Codex MCP elicitation and returns the selected one", async () => {
     const appServer = createFakeCodexAppServer();
@@ -4309,6 +4404,140 @@ describe("Codex app-server provider", () => {
       }
 
       expect(threadRequests).toEqual(["thread/resume", "turn/start", "turn/start"]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each(["completion", "delta"])(
+    "preserves a %s received during active thread read",
+    async (notification) => {
+      const threadId = "thread-active";
+      const itemId = "message";
+      const appServer = createFakeCodexAppServer({
+        "thread/loaded/list": () => ({ data: [threadId] }),
+        "thread/resume": () => ({ thread: { id: threadId, status: { type: "active" } } }),
+        "thread/read": () => {
+          if (notification === "completion") appServer.completeTurn({ threadId });
+          else appServer.streamsText({ threadId, itemId, delta: "Hello" });
+          return { thread: { id: threadId, turns: [{ id: "turn", status: "inProgress" }] } };
+        },
+      });
+      const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+        ...archivedThreadHandle(),
+        sessionId: threadId,
+      });
+      try {
+        const events: AgentStreamEvent[] = [];
+        session.subscribe((event) => events.push(event));
+        if (notification === "completion") {
+          expect(events.map((event) => event.type)).not.toContain("turn_started");
+        } else {
+          const done = waitForNextEvent(session, "turn_completed");
+          appServer.says({ threadId, itemId, text: "Hello world", chunks: [] });
+          appServer.completeTurn({ threadId });
+          await done;
+          expect(
+            events
+              .flatMap((event) =>
+                event.type === "timeline" && event.item.type === "assistant_message"
+                  ? [event.item.text]
+                  : [],
+              )
+              .join(""),
+          ).toBe("Hello world");
+        }
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("restores an in-progress turn when resuming an active thread and allows interrupting it", async () => {
+    const readParams: unknown[] = [];
+    const interruptParams: unknown[] = [];
+    const events: string[] = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: ["thread-active"] }),
+      "thread/resume": () => ({
+        thread: {
+          id: "thread-active",
+          status: { type: "active", activeFlags: [] },
+          turns: [],
+        },
+      }),
+      "thread/read": (params) => {
+        readParams.push(params);
+        return {
+          thread: {
+            id: "thread-active",
+            status: { type: "active", activeFlags: [] },
+            turns: [{ id: "turn-active-1", status: "inProgress" }],
+          },
+        };
+      },
+      "turn/interrupt": (params) => {
+        interruptParams.push(params);
+        setTimeout(() => {
+          appServer.completeTurn({ threadId: "thread-active", status: "interrupted" });
+        }, 0);
+        return {};
+      },
+    });
+    const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+      ...archivedThreadHandle(),
+      sessionId: "thread-active",
+    });
+
+    try {
+      const unsubscribe = session.subscribe((event) => {
+        events.push(event.type);
+      });
+      expect(events).toContain("turn_started");
+      expect(readParams).toEqual([{ threadId: "thread-active", includeTurns: true }]);
+
+      const canceled = waitForNextEvent(session, "turn_canceled");
+      await session.interrupt();
+      await canceled;
+      unsubscribe();
+      expect(interruptParams).toEqual([{ threadId: "thread-active", turnId: "turn-active-1" }]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("does not call thread/read when resuming an idle thread", async () => {
+    const readParams: unknown[] = [];
+    const events: string[] = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: ["thread-idle"] }),
+      "thread/resume": () => ({
+        thread: {
+          id: "thread-idle",
+          status: { type: "idle" },
+          turns: [],
+        },
+      }),
+      "thread/read": (params) => {
+        readParams.push(params);
+        return { thread: { id: "thread-idle", turns: [] } };
+      },
+    });
+    const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+      ...archivedThreadHandle(),
+      sessionId: "thread-idle",
+    });
+
+    try {
+      const unsubscribe = session.subscribe((event) => {
+        events.push(event.type);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      unsubscribe();
+      expect(readParams).toEqual([]);
+      expect(events).not.toContain("turn_started");
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -4567,6 +4796,44 @@ describe("Codex app-server provider", () => {
     try {
       const resume = appServer.requests().find((request) => request.method === "thread/resume");
       expect(resume?.params).toMatchObject({ threadId: "saved-thread", cwd });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("reopening a custom-provider agent resumes its thread on the selected model", async () => {
+    const appServer = createFakeCodexAppServer({
+      "thread/read": () => ({ thread: { id: "saved-thread", modelProvider: "local" } }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project", model: "qwen4" }),
+      { provider: "codex", sessionId: "saved-thread" },
+      createTestLogger(),
+      async () => appServer.child,
+      {
+        customCodexConfig: {
+          model_provider: "local",
+          model_providers: {
+            local: {
+              name: "Local",
+              base_url: "http://127.0.0.1:8080/v1",
+              requires_openai_auth: false,
+              wire_api: "responses",
+            },
+          },
+        },
+      },
+    );
+
+    try {
+      await session.connect();
+      const resume = appServer.requests().find((request) => request.method === "thread/resume");
+      expect(resume?.params).toMatchObject({
+        threadId: "saved-thread",
+        modelProvider: "local",
+        model: "qwen4",
+      });
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -5142,68 +5409,94 @@ describe("Codex app-server provider", () => {
     appServer.assertNoErrors();
   });
 
-  test("treats a readable Codex thread as already unarchived", async () => {
-    const threadRequests: Array<{ method: string; params: unknown }> = [];
-    const appServer = createFakeCodexAppServer({
-      "thread/unarchive": (params) => {
-        threadRequests.push({ method: "thread/unarchive", params });
-        return Promise.reject(
-          new Error(
-            "failed to unarchive thread: no archived rollout found for thread id active-thread-id",
-          ),
-        );
-      },
-      "thread/read": (params) => {
-        threadRequests.push({ method: "thread/read", params });
-        return { thread: { id: "active-thread-id", turns: [] } };
-      },
+  const missingRollout = "no archived rollout found for thread id target";
+
+  test("rejects stale archived metadata and lets a later unarchive retry succeed", async () => {
+    const handle = { provider: "codex", sessionId: "target" } as const;
+    const error = { code: -32600, message: missingRollout };
+    const missing = createFakeCodexAppServer({
+      "thread/unarchive": () => ({ __jsonRpcError: error }),
+      "thread/read": () => ({ thread: { id: "target", path: "/archived_sessions/lost.jsonl" } }),
+      "thread/list": () => ({ data: [] }),
     });
+    const restored = createFakeCodexAppServer({
+      "thread/unarchive": () => ({ thread: { id: "target" } }),
+    });
+    const spawn = vi.fn().mockReturnValueOnce(missing.child).mockReturnValueOnce(restored.child);
     const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
-      appServerProcess: createFakeCodexAppServerProcess(() => appServer.child),
+      appServerProcess: createFakeCodexAppServerProcess(spawn),
     });
 
-    await provider.unarchiveNativeSession({
-      provider: "codex",
-      sessionId: "active-thread-id",
-    });
-
-    expect(threadRequests).toEqual([
-      { method: "thread/unarchive", params: { threadId: "active-thread-id" } },
-      { method: "thread/read", params: { threadId: "active-thread-id" } },
-    ]);
-    appServer.assertNoErrors();
+    await expect(provider.unarchiveNativeSession(handle)).rejects.toMatchObject(error);
+    await provider.unarchiveNativeSession(handle);
+    const methods = (server: FakeCodexAppServer) =>
+      server
+        .requests()
+        .map(({ method }) => method)
+        .filter((name) => String(name).startsWith("thread/"));
+    expect(methods(missing)).toEqual(["thread/unarchive", "thread/list"]);
+    expect(methods(restored)).toEqual(["thread/unarchive"]);
+    missing.assertNoErrors();
+    restored.assertNoErrors();
   });
 
-  test("propagates Codex unarchive failure when the thread cannot be read", async () => {
-    const threadRequests: Array<{ method: string; params: unknown }> = [];
+  const page = (id: string, nextCursor?: string) => ({ data: [{ id }], nextCursor });
+  test.each([
+    { reason: "another thread", message: missingRollout + "-other", pages: [] },
+    { reason: "another error", message: "permission denied", pages: [] },
+    { reason: "unexpected prefix", message: `unrelated: ${missingRollout}`, pages: [] },
+    { reason: "list error", pages: [{ __jsonRpcError: { code: -32000, message: "cannot list" } }] },
+    { reason: "malformed result", pages: [{ data: { id: "target" } }] },
+    { reason: "wrong id", pages: [page("target-other")] },
+    { reason: "invalid id", pages: [{ data: [{ id: ["target"] }], nextCursor: "more" }] },
+    { reason: "empty page", pages: [{ data: [], nextCursor: "more" }] },
+    { reason: "repeated cursor", pages: [page("a", "1"), page("b", "1")] },
+    { reason: "repeated rows", pages: [page("a", "1"), page("a", "2")] },
+    { reason: "scan limit", pages: ["1", "2", "3", "4", "5"].map((id) => page(id, id)) },
+  ])(
+    "preserves the original unarchive error on $reason",
+    async ({ message = missingRollout, pages }) => {
+      let requests = 0;
+      const appServer = createFakeCodexAppServer({
+        "thread/unarchive": () => ({ __jsonRpcError: { code: -32600, message } }),
+        "thread/list": () => pages[requests++] ?? page("target"),
+      });
+      await expect(
+        createProviderWithFakeAppServer(appServer).unarchiveNativeSession({
+          provider: "codex",
+          sessionId: "target",
+        }),
+      ).rejects.toMatchObject({ code: -32600, message });
+      expect(requests).toBe(pages.length);
+      appServer.assertNoErrors();
+    },
+  );
+
+  test("finds an active native thread even when Codex ignores includedThreadIds", async () => {
+    const filter = {
+      limit: 100,
+      archived: false,
+      includedThreadIds: ["target"],
+      modelProviders: [],
+    };
     const appServer = createFakeCodexAppServer({
-      "thread/unarchive": (params) => {
-        threadRequests.push({ method: "thread/unarchive", params });
-        return Promise.reject(
-          new Error(
-            "failed to unarchive thread: no archived rollout found for thread id missing-thread-id",
-          ),
-        );
+      "thread/unarchive": () => {
+        throw new Error(`failed to unarchive thread: ${missingRollout}`);
       },
-      "thread/read": (params) => {
-        threadRequests.push({ method: "thread/read", params });
-        return Promise.reject(new Error("thread not found"));
-      },
+      "thread/list": (params) =>
+        (params as { cursor?: string }).cursor === "older"
+          ? { data: [{ id: "target" }], nextCursor: "unused" }
+          : { data: [{ id: "target-other" }], nextCursor: "older" },
     });
-    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
-      appServerProcess: createFakeCodexAppServerProcess(() => appServer.child),
+    await createProviderWithFakeAppServer(appServer).unarchiveNativeSession({
+      provider: "codex",
+      sessionId: "persisted-id",
+      nativeHandle: "target",
     });
-
-    await expect(
-      provider.unarchiveNativeSession({
-        provider: "codex",
-        sessionId: "missing-thread-id",
-      }),
-    ).rejects.toThrow("no archived rollout found for thread id missing-thread-id");
-
-    expect(threadRequests).toEqual([
-      { method: "thread/unarchive", params: { threadId: "missing-thread-id" } },
-      { method: "thread/read", params: { threadId: "missing-thread-id" } },
+    const requests = appServer.requests().filter(({ method }) => method === "thread/list");
+    expect(requests.map(({ params }) => params)).toMatchObject([
+      filter,
+      { ...filter, cursor: "older" },
     ]);
     appServer.assertNoErrors();
   });

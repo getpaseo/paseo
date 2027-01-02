@@ -14,6 +14,8 @@ const ACTIVATES_ON_ENTER =
  * meant for it. A focused control takes Enter once the user has tabbed on this screen.
  * `:focus-visible` cannot tell these apart: the key press itself turns it on.
  */
+export const showsEnterToUnarchiveHint = true;
+
 export function useEnterToUnarchive(input: { active: boolean; onUnarchive: () => void }): void {
   const tabbed = useRef(false);
   useEffect(() => {

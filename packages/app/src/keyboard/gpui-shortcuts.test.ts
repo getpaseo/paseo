@@ -224,10 +224,43 @@ describe("GPUI keyboard shortcuts", () => {
   });
 
   it("excludes editable-guarded shortcuts while an editable surface holds focus", () => {
+    const commonEditingKeys = [
+      "Enter",
+      "Shift+Enter",
+      "Tab",
+      "Shift+Tab",
+      "Backspace",
+      "Delete",
+      "Escape",
+      "Space",
+      "ArrowLeft",
+      "ArrowRight",
+      "ArrowUp",
+      "ArrowDown",
+      "Shift+ArrowLeft",
+      "Shift+ArrowRight",
+      "Shift+ArrowUp",
+      "Shift+ArrowDown",
+    ];
+
     const mac = editableViewClaims(true);
     expect(mac.names).toEqual(expect.arrayContaining(["Meta+KeyK", "Meta+KeyW", "Meta+Digit1"]));
     for (const editingKey of [
+      ...commonEditingKeys,
+      "Meta+ArrowLeft",
+      "Meta+ArrowRight",
+      "Meta+ArrowUp",
+      "Meta+ArrowDown",
+      "Alt+ArrowLeft",
+      "Alt+ArrowRight",
+      "Alt+Backspace",
+      "Meta+Backspace",
+      "Meta+KeyA",
+      "Meta+KeyC",
+      "Meta+KeyX",
+      "Meta+KeyV",
       "Meta+KeyZ",
+      "Meta+Shift+KeyZ",
       "Meta+Shift+ArrowLeft",
       "Meta+Shift+ArrowRight",
       "Meta+Shift+ArrowUp",
@@ -239,8 +272,49 @@ describe("GPUI keyboard shortcuts", () => {
 
     const nonMac = editableViewClaims(false);
     expect(nonMac.names).toContain("Ctrl+KeyK");
-    expect(nonMac.names).not.toContain("Ctrl+KeyZ");
+    for (const editingKey of [
+      ...commonEditingKeys,
+      "Ctrl+ArrowLeft",
+      "Ctrl+ArrowRight",
+      "Ctrl+Backspace",
+      "Ctrl+KeyA",
+      "Ctrl+KeyC",
+      "Ctrl+KeyX",
+      "Ctrl+KeyV",
+      "Ctrl+KeyZ",
+      "Ctrl+Shift+KeyZ",
+    ]) {
+      expect(nonMac.names).not.toContain(editingKey);
+    }
     expect(nonMac.afterRelease).toContain("Ctrl+KeyZ");
+  });
+
+  it("claims plain Enter for dictation confirmation only while dictation is active outside editable surfaces", () => {
+    const shortcuts = attachGpuiShortcuts(true);
+    onTestFinished(shortcuts.dispose);
+    const view = watchClaims();
+    onTestFinished(view.unsubscribe);
+
+    expect(view.names()).not.toContain("Enter");
+
+    const releaseComposer = focusSurfaces.declare("message-input");
+    onTestFinished(releaseComposer);
+    expect(view.names()).not.toContain("Enter");
+
+    const dictation = shortcuts.scopes.activate("paseo.dictation");
+    onTestFinished(dictation.release);
+    expect(view.names()).toContain("Enter");
+
+    releaseComposer();
+    expect(view.names()).toContain("Enter");
+
+    const releaseEditable = focusSurfaces.declare("editable");
+    onTestFinished(releaseEditable);
+    expect(view.names()).not.toContain("Enter");
+
+    releaseEditable();
+    dictation.release();
+    expect(view.names()).not.toContain("Enter");
   });
 
   it("leaves a focused terminal view its Ctrl keys on Linux and Windows", () => {
@@ -448,5 +522,39 @@ describe("GPUI keyboard shortcuts", () => {
 
     releaseComposer();
     expect(states.at(-1)).toEqual({ tab: false, shiftTab: false });
+  });
+
+  it("derives Enter and Space key-activation suppression from overlay keys only", () => {
+    const states: Array<{ enter: boolean; space: boolean }> = [];
+    const unsubscribe = gpuiHardware.subscribeHardwareKeyboardKeyActivationSuppression((next) => {
+      states.push(next);
+    });
+    onTestFinished(unsubscribe);
+    onTestFinished(() => {
+      gpuiHardware.setHardwareKeyboardOverlayKeys([]);
+    });
+
+    expect(states).toEqual([{ enter: false, space: false }]);
+
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Escape", "Enter", "ArrowDown"]);
+    expect(states.at(-1)).toEqual({ enter: true, space: false });
+
+    const countAfterEnter = states.length;
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Enter"]);
+    expect(states).toHaveLength(countAfterEnter);
+
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Enter", "Space"]);
+    expect(states.at(-1)).toEqual({ enter: true, space: true });
+
+    gpuiHardware.setHardwareKeyboardOverlayKeys([" "]);
+    expect(states.at(-1)).toEqual({ enter: false, space: true });
+
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Escape"]);
+    expect(states.at(-1)).toEqual({ enter: false, space: false });
+
+    const countBeforeUnsub = states.length;
+    unsubscribe();
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Enter", "Space"]);
+    expect(states).toHaveLength(countBeforeUnsub);
   });
 });

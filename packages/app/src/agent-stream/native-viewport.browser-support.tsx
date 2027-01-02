@@ -29,14 +29,24 @@ async function loadNoHistory() {
   return true;
 }
 
-/** A timeline whose rows are all mounted history, with the boundary flags that say so. */
-export function mountedHistory(
-  rows: StreamItem[],
-): Pick<StreamRenderInput, "segments" | "boundary"> {
-  return {
-    segments: { historyVirtualized: [], historyMounted: rows, liveHead: [] },
-    boundary: { hasVirtualizedHistory: false, hasMountedHistory: true, hasLiveHead: false },
-  };
+type MountedHistory = Pick<StreamRenderInput, "segments" | "boundary">;
+
+const historyByRows = new WeakMap<StreamItem[], MountedHistory>();
+
+/**
+ * A timeline whose rows are all mounted history, with the boundary flags that say so. The same
+ * rows give the same segments, as in the app, so a re-render alone does not look like new history.
+ */
+export function mountedHistory(rows: StreamItem[]): MountedHistory {
+  let history = historyByRows.get(rows);
+  if (!history) {
+    history = {
+      segments: { historyVirtualized: [], historyMounted: rows, liveHead: [] },
+      boundary: { hasVirtualizedHistory: false, hasMountedHistory: true, hasLiveHead: false },
+    };
+    historyByRows.set(rows, history);
+  }
+  return history;
 }
 
 export function NativeViewportShell({ children }: { children: ReactNode }) {
@@ -63,7 +73,9 @@ export function renderNativeViewport(options: {
   suppressInitialHide?: boolean;
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   onNearBottomChange?: (nearBottom: boolean) => void;
+  onReadingPositionChange?: (rowId: string | null) => void;
   onRenderRow?: (item: StreamItem) => void;
+  hasPendingJumpTarget?: boolean;
 }) {
   const rowTestIdPrefix = options.rowTestIdPrefix ?? "native-row-";
   return options.strategy.render({
@@ -89,6 +101,7 @@ export function renderNativeViewport(options: {
     suppressInitialHide: options.suppressInitialHide,
     onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
     onNearBottomChange: options.onNearBottomChange ?? (() => {}),
+    onReadingPositionChange: options.onReadingPositionChange,
     onNearHistoryStart: loadNoHistory,
     isLoadingOlderHistory: false,
     hasOlderHistory: false,
@@ -98,5 +111,6 @@ export function renderNativeViewport(options: {
     baseListContentContainerStyle: undefined,
     forwardListContentContainerStyle: undefined,
     contentMaxWidth: undefined,
+    hasPendingJumpTarget: options.hasPendingJumpTarget,
   });
 }

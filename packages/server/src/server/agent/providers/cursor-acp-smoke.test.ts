@@ -1,9 +1,10 @@
-import { ClientSideConnection } from "@agentclientprotocol/sdk";
+import { ClientContext, methods } from "@agentclientprotocol/sdk";
 import type { Logger } from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import type { AgentCapabilityFlags, AgentStreamEvent } from "../agent-sdk-types.js";
 import { ACPAgentSession } from "./acp-agent.js";
+import { interceptACPRequests } from "./test-utils/intercept-acp-requests.js";
 
 const runCursorACPSmoke = process.env.CURSOR_ACP_SMOKE === "1" ? describe : describe.skip;
 const cursorClaudeModel = "claude-opus-4-7[thinking=true,thinking_budget=20000]";
@@ -98,8 +99,7 @@ afterEach(() => {
 
 runCursorACPSmoke("real cursor-acp@0.1.0 smoke", () => {
   test("reconnect skips invalid persisted values again on a fresh session", async () => {
-    const setModeSpy = vi.spyOn(ClientSideConnection.prototype, "setSessionMode");
-    const setModelSpy = vi.spyOn(ClientSideConnection.prototype, "unstable_setSessionModel");
+    const requestSpy = vi.spyOn(ClientContext.prototype, "request");
     const requestPermissionSpy = vi.spyOn(ACPAgentSession.prototype, "requestPermission");
     const logger = createSmokeLogger();
     const reconnectLogger = createSmokeLogger();
@@ -124,8 +124,10 @@ runCursorACPSmoke("real cursor-acp@0.1.0 smoke", () => {
       evidence.availableModes = await session.getAvailableModes();
       evidence.warnings = logger.warn.mock.calls;
       evidence.initialCurrentMode = await session.getCurrentMode();
-      evidence.acceptEditsRpcSent = setModeSpy.mock.calls.some(
-        ([params]) => params.modeId === "acceptEdits",
+      evidence.acceptEditsRpcSent = requestSpy.mock.calls.some(
+        ([method, params]) =>
+          method === methods.agent.session.setMode &&
+          (params as { modeId?: string } | undefined)?.modeId === "acceptEdits",
       );
 
       await session.close();
@@ -156,7 +158,8 @@ runCursorACPSmoke("real cursor-acp@0.1.0 smoke", () => {
       );
       expect(evidence.reconnectCurrentMode).toBe("default");
       expect(evidence.requestPermissionCalls).toBe(0);
-      expect(setModelSpy).not.toHaveBeenCalledWith(
+      expect(requestSpy).not.toHaveBeenCalledWith(
+        "session/set_model",
         expect.objectContaining({ modelId: cursorClaudeModel }),
       );
     } catch (error) {
@@ -188,66 +191,65 @@ runCursorACPSmoke("real cursor-acp@0.1.0 smoke", () => {
     };
     let session: ACPAgentSession | null = null;
 
-    const originalSetMode = ClientSideConnection.prototype.setSessionMode;
-    vi.spyOn(ClientSideConnection.prototype, "setSessionMode").mockImplementation(
-      async function (params) {
-        evidence.setModeRpc.push({ modeId: params.modeId, direction: "out", payload: params });
+    interceptACPRequests(async ({ method, params, forward }) => {
+      if (method === methods.agent.session.setMode) {
+        const modeParams = params as { modeId: string };
+        evidence.setModeRpc.push({ modeId: modeParams.modeId, direction: "out", payload: params });
         try {
-          const response = await originalSetMode.call(this, params);
-          evidence.setModeRpc.push({ modeId: params.modeId, direction: "in", payload: response });
+          const response = await forward();
+          evidence.setModeRpc.push({
+            modeId: modeParams.modeId,
+            direction: "in",
+            payload: response,
+          });
           return response;
         } catch (error) {
           evidence.setModeRpc.push({
-            modeId: params.modeId,
+            modeId: modeParams.modeId,
             direction: "error",
             payload: formatError(error),
           });
           throw error;
         }
-      },
-    );
-
-    const originalSetConfig = ClientSideConnection.prototype.setSessionConfigOption;
-    vi.spyOn(ClientSideConnection.prototype, "setSessionConfigOption").mockImplementation(
-      async function (params) {
+      }
+      if (method === methods.agent.session.setConfigOption) {
+        const configParams = params as { configId: string; value: string };
         evidence.setConfigRpc.push({
-          configId: params.configId,
-          value: params.value,
+          configId: configParams.configId,
+          value: configParams.value,
           direction: "out",
         });
         try {
-          const response = await originalSetConfig.call(this, params);
+          const response = await forward();
           evidence.setConfigRpc.push({
-            configId: params.configId,
-            value: params.value,
+            configId: configParams.configId,
+            value: configParams.value,
             direction: "in",
           });
           return response;
         } catch (error) {
           evidence.setConfigRpc.push({
-            configId: params.configId,
-            value: params.value,
+            configId: configParams.configId,
+            value: configParams.value,
             direction: "error",
           });
           throw error;
         }
-      },
-    );
-
-    const originalSetModel = ClientSideConnection.prototype.unstable_setSessionModel;
-    vi.spyOn(ClientSideConnection.prototype, "unstable_setSessionModel").mockImplementation(
-      async function (params) {
-        evidence.setModelRpc.push({ modelId: params.modelId, direction: "out" });
+      }
+      if (method === "session/set_model") {
+        const modelParams = params as { modelId: string };
+        evidence.setModelRpc.push({ modelId: modelParams.modelId, direction: "out" });
         try {
-          const response = await originalSetModel.call(this, params);
-          evidence.setModelRpc.push({ modelId: params.modelId, direction: "in" });
+          const response = await forward();
+          evidence.setModelRpc.push({ modelId: modelParams.modelId, direction: "in" });
           return response;
         } catch (error) {
-          evidence.setModelRpc.push({ modelId: params.modelId, direction: "error" });
+          evidence.setModelRpc.push({ modelId: modelParams.modelId, direction: "error" });
           throw error;
         }
-      },
-    );
+      }
+      return forward();
+    });
 
     try {
       session = createCursorSessionWithPersistedClaudeValues({

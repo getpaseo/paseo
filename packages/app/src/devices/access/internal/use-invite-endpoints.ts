@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
+import { extractDaemonDirectEndpoints } from "@getpaseo/protocol/invite-links";
 import { inviteEndpointsStatusQueryKey } from "@/data/host-connectivity";
 import { useHostQuery } from "@/data/host-query";
 import { useAccessStatus } from "@/devices/access/use-access-status";
@@ -7,34 +7,6 @@ import { useRelayPairing, type RelayEnabling } from "@/devices/use-relay-pairing
 import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { toErrorMessage } from "@/utils/error-messages";
 import type { InviteEndpoints } from "./invite-form-model";
-
-/** A TCP listener is `host:port`; anything else (a socket path) has no address to share. */
-const TCP_ADDRESS = /^[^\s/]+:\d+$/;
-
-interface ListenerStatus {
-  listen: string | null;
-  extraListeners?: { address: string; state: string }[];
-}
-
-/**
- * Every TCP address the host serves: its main listeners (`listen` is comma separated) and the
- * extra ones that are up. The Tailscale listener is its own connection, so it is left out here.
- */
-function directEndpointsOf(
-  status: ListenerStatus | undefined,
-  tailscaleAddress: string | null,
-): DirectEndpoint[] {
-  if (!status) return [];
-  const addresses = [
-    ...(status.listen?.split(",") ?? []),
-    ...(status.extraListeners ?? [])
-      .filter((listener) => listener.state === "listening")
-      .map((listener) => listener.address),
-  ]
-    .map((address) => address.trim())
-    .filter((address) => TCP_ADDRESS.test(address) && address !== tailscaleAddress);
-  return [...new Set(addresses)].map((hostPort) => ({ hostPort, useTls: false }));
-}
 
 /**
  * How an invitee can reach this host: its relay offer, its TCP listeners and its tailnet address.
@@ -82,14 +54,13 @@ export function useInviteEndpoints(serverId: string): {
   const canExplainRelayOff = canConfigureRelay || enableRelay.lock !== null;
   const endpoints = useMemo<InviteEndpoints | null>(() => {
     if (waitingOnRelay || waitingOnStatus) return null;
-    const tailscale = status?.tailscale;
-    const tailscaleAddress = tailscale?.state === "on" ? (tailscale.address ?? null) : null;
+    const { directEndpoints, tailscaleEndpoint } = extractDaemonDirectEndpoints(status);
     return {
       current,
       relayPairingUrl: relayOffer?.relayEnabled && relayOffer.url ? relayOffer.url : null,
       showsRelayOff: relayOffer?.relayEnabled === false && canExplainRelayOff,
-      directEndpoints: directEndpointsOf(status, tailscaleAddress),
-      tailscaleEndpoint: tailscaleAddress ? { hostPort: tailscaleAddress, useTls: false } : null,
+      directEndpoints,
+      tailscaleEndpoint,
     };
   }, [canExplainRelayOff, current, relayOffer, status, waitingOnRelay, waitingOnStatus]);
 

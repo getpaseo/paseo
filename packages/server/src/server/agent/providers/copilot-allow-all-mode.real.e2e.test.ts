@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
-import { ClientSideConnection, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
+import { client, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
 
 import { isCommandAvailable } from "../../../executable-resolution/executable-resolution.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -32,18 +32,23 @@ describe("Copilot ACP provider (real) Allow All mode", () => {
     }
     const cwd = await mkdtemp(join(tmpdir(), "copilot-allow-all-real-"));
     const child = spawn("copilot", ["--acp"], { cwd, stdio: ["pipe", "pipe", "ignore"] });
-    const connection = new ClientSideConnection(
-      () => ({
-        sessionUpdate: async () => {},
-        requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
-      }),
-      ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)),
-    );
+    const connection = client()
+      .onNotification(methods.client.session.update, async () => {})
+      .onRequest(methods.client.session.requestPermission, async () => ({
+        outcome: { outcome: "cancelled" },
+      }))
+      .connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
 
     try {
-      await connection.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
-      const session = await connection.newSession({ cwd, mcpServers: [] });
-      const plan = await connection.setSessionConfigOption({
+      await connection.agent.request(methods.agent.initialize, {
+        protocolVersion: PROTOCOL_VERSION,
+        clientCapabilities: {},
+      });
+      const session = await connection.agent.request(methods.agent.session.new, {
+        cwd,
+        mcpServers: [],
+      });
+      const plan = await connection.agent.request(methods.agent.session.setConfigOption, {
         sessionId: session.sessionId,
         configId: "mode",
         value: PLAN_MODE_ID,

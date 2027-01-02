@@ -223,13 +223,10 @@ test("published runtime dependencies use exact versions", () => {
 // Two versions of one library then meet at runtime, as two copies of zod did in #12393.
 // Peers count: npm installs them for a global package too.
 test("published workspaces agree on each shared dependency version", () => {
-  // The plugin SDK speaks ACP 1.x and the daemon's own ACP client is still on 0.x.
-  const separateVersions = new Set(["@agentclientprotocol/sdk"]);
   const declarations = new Map();
   for (const { workspace, manifest } of publishedManifests) {
     for (const section of ["dependencies", "optionalDependencies", "peerDependencies"]) {
       for (const [name, version] of Object.entries(manifest[section] ?? {})) {
-        if (separateVersions.has(name)) continue;
         declarations.set(name, [...(declarations.get(name) ?? []), { workspace, version }]);
       }
     }

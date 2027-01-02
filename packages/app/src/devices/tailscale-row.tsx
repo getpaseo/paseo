@@ -23,7 +23,7 @@ import { useChangeHostStatus, useLiveHostStatus, type HostStatus } from "./use-h
 
 const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
 // A product name, the same in every language.
-const LABEL = "Tailscale";
+export const TAILSCALE_NAME = "Tailscale";
 
 function selectTailscale({ tailscale }: HostStatus) {
   if (!tailscale) throw new Error("Host did not report Tailscale status");
@@ -47,7 +47,7 @@ export function TailscaleRow({ serverId }: { serverId: string }) {
   if (serverInfo && serverInfo.features?.tailscale !== true) {
     return (
       <SettingsSwitch
-        label={LABEL}
+        label={TAILSCALE_NAME}
         hint={t("devices.tailscale.update")}
         links={updateLinks}
         value={false}
@@ -64,7 +64,7 @@ export function TailscaleRow({ serverId }: { serverId: string }) {
   const lost = connection === "offline" || connection === "error";
   return (
     <SettingsSwitch
-      label={LABEL}
+      label={TAILSCALE_NAME}
       hint={t(lost ? "workspace.terminal.hostDisconnected" : "devices.tailscale.hint")}
       value={null}
     />
@@ -92,14 +92,14 @@ function TailscaleControl({ serverId, isOnline }: { serverId: string; isOnline: 
       value={tailscale.value}
       onValueChange={tailscale.setEnabled}
       disabled={tailscale.switchDisabled}
-      accessibilityLabel={LABEL}
+      accessibilityLabel={TAILSCALE_NAME}
     />
   ) : null;
 
   return (
     <>
       <SettingsRow
-        label={LABEL}
+        label={TAILSCALE_NAME}
         hint={status ? describeTailscale(status, t) : t("devices.tailscale.hint")}
         links={tailscale.showInstallLink ? installLinks : undefined}
         error={tailscale.error}

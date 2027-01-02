@@ -1,5 +1,5 @@
 import { createFixedRelayControl } from "./test-utils/relay-control.js";
-import { createTerminalManager } from "../terminal/terminal-manager.js";
+import { createNodePtyTerminalManager as createTerminalManager } from "../terminal/test-utils/node-pty-terminal.js";
 import {
   createWorkspaceRuntimeStore,
   type WorkspaceRuntimeStore,
@@ -73,6 +73,7 @@ import {
   asSessionInternals as asSessionInternalsHelper,
   asAgentManager,
   asAgentStorage,
+  type AgentStorageStub,
   asDownloadTokenStore,
   asPushNotifications,
   asLiveHeartbeats,
@@ -85,6 +86,7 @@ import {
   createProviderSnapshot,
   createProviderSnapshotManagerStub,
 } from "./test-utils/session-stubs.js";
+import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
 import { isPlatform } from "../test-utils/platform.js";
 import {
   GitHubAuthenticationError,
@@ -335,7 +337,7 @@ type SessionAgentManagerOption =
 
 type SessionAgentStorageOption =
   | {
-      agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
+      agentStorage?: AgentStorageStub;
       realAgentStorage?: never;
     }
   | {
@@ -393,6 +395,7 @@ interface SessionForTestBaseOptions {
   agentMessages?: SessionOptions["agentMessages"];
   agentQueue?: AgentQueueBackend;
   messageReceipts?: SessionOptions["messageReceipts"];
+  logger?: pino.Logger;
 }
 
 type SessionForTestOptions = SessionForTestBaseOptions &
@@ -429,7 +432,7 @@ function resolveSessionAgentDeps(options: SessionForTestOptions): {
 }
 
 function createSessionForTest(options: SessionForTestOptions = {}): Session {
-  const logger = pino({ level: "silent" });
+  const logger = options.logger ?? pino({ level: "silent" });
   const github = options.github ?? {
     invalidate: vi.fn(),
     searchIssuesAndPrs: vi.fn(),
@@ -500,10 +503,41 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       existsOnDisk: vi.fn(),
       ...options.projectRegistry,
     },
-    workspaceRegistry: options.workspaceRegistry ?? {
+    workspaceRegistry: {
       listActive: async () => [],
       get: vi.fn(),
       list: vi.fn().mockResolvedValue([]),
+      listMetadataByIds: async function (ids: readonly string[]) {
+        const out = new Map();
+        const getWorkspace = this.get as
+          | ((id: string) => Promise<{
+              workspaceId: string;
+              projectId?: string | null;
+              background?: boolean;
+              archivedAt?: string | null;
+            } | null>)
+          | undefined;
+        for (const id of ids) {
+          const ws = await getWorkspace?.(id);
+          if (ws) {
+            out.set(id, {
+              workspaceId: ws.workspaceId,
+              projectId: ws.projectId ?? null,
+              background: ws.background === true,
+              archivedAt: ws.archivedAt ?? null,
+            });
+          }
+        }
+        return out;
+      },
+      listWorkspaceIdsByFilter: async function (filter) {
+        const listAll =
+          (this.listAll as (() => Promise<PersistedWorkspaceRecord[]>) | undefined) ??
+          (this.listActive as (() => Promise<PersistedWorkspaceRecord[]>) | undefined) ??
+          (async () => []);
+        return workspaceReadsFromListAll.listWorkspaceIdsByFilter.call({ listAll }, filter);
+      },
+      ...options.workspaceRegistry,
     },
     workspaceLabelService: options.workspaceLabelService,
     filesystem: options.filesystem,
@@ -849,6 +883,38 @@ test("losing daemon.manage during a plugin RPC returns access_denied and emits a
       }),
     }),
   ]);
+});
+
+test("Error handling message logs requestType without plugin fields for non-RPC failures", async () => {
+  const entries: Array<Record<string, unknown>> = [];
+  const logger = pino(
+    { level: "error" },
+    {
+      write(line: string) {
+        const entry = JSON.parse(line) as Record<string, unknown>;
+        if (entry.msg === "Error handling message") entries.push(entry);
+      },
+    },
+  );
+  const session = createSessionForTest({ logger });
+  try {
+    await session.handleMessage({
+      type: "plugin.registry.list.request",
+      requestId: "r-reg",
+    });
+
+    expect(entries).toEqual([
+      expect.objectContaining({
+        requestType: "plugin.registry.list.request",
+        err: expect.objectContaining({ message: "Plugin service is unavailable" }),
+      }),
+    ]);
+    expect(entries[0]).not.toHaveProperty("pluginId");
+    expect(entries[0]).not.toHaveProperty("method");
+    expect(entries[0]).not.toHaveProperty("input");
+  } finally {
+    await session.cleanup();
+  }
 });
 
 test("leaves out the client bundles a catalog request already holds", async () => {
@@ -6843,7 +6909,7 @@ function createStoredAgentSessionFixture(options: {
     },
     agentStorage: {
       get: async (agentId: string) => storedById.get(agentId) ?? null,
-      listAll: async () => [...storedById.values()],
+      records: () => [...storedById.values()],
       // Tests here ask for agents by their full ID.
       listIdsByPrefix: async (agentId: string) => (storedById.has(agentId) ? [agentId] : []),
     },
@@ -7746,8 +7812,33 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
           id === "agent-1"
             ? ({
                 id: "agent-1",
+                provider: "claude",
+                cwd: receiptDir,
+                lifecycle: running ? "running" : "idle",
                 status: running ? "running" : "idle",
-                config: { title: null },
+                activeTurnId: running ? "turn-1" : null,
+                activeForegroundTurnId: running ? "turn-1" : null,
+                activeTurnStartedAt: running ? new Date("2026-12-02T12:00:00.000Z") : null,
+                createdAt: new Date("2026-12-02T12:00:00.000Z"),
+                updatedAt: new Date("2026-12-02T12:00:05.000Z"),
+                lastUserMessageAt: new Date("2026-12-02T12:00:00.000Z"),
+                config: { provider: "claude", cwd: receiptDir, title: null },
+                capabilities: {
+                  supportsStreaming: true,
+                  supportsSessionPersistence: true,
+                  supportsDynamicModes: true,
+                  supportsMcpServers: true,
+                  supportsReasoningStream: true,
+                  supportsToolInvocations: true,
+                },
+                currentModeId: null,
+                availableModes: [],
+                pendingPermissions: new Map(),
+                persistence: null,
+                labels: {},
+                attention: { requiresAttention: false },
+                internal: false,
+                background: false,
               } as never)
             : undefined,
         updateAgentMetadata: async (id: string, { title }: { title: string }) => {
@@ -7797,6 +7888,14 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
         prompt: [
           { type: "text", text: "Approve decision D4" },
           { type: "image", data: "aW1n", mimeType: "image/png" },
+          {
+            type: "text",
+            mimeType: "text/plain",
+            contextKind: "image_paths",
+            text: expect.stringMatching(
+              /^<paseo-image-paths>\nOriginal image paths \(in order\):\n1\. .+uploads.+\n<\/paseo-image-paths>$/,
+            ),
+          },
         ],
         sessionMode: "plan",
         clearPendingPermissions: false,
@@ -7821,6 +7920,179 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
           agentId: "agent-1",
           accepted: true,
           error: null,
+        },
+      });
+      expect(dispatched).toHaveLength(1);
+    } finally {
+      await agentMessages.close();
+      rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+
+  test("retries of compound provider switches carrying inline images share the same fingerprint", async () => {
+    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-session-switch-img-"));
+    let running = true;
+    const listeners = new Set<(id: string) => void>();
+    const dispatched: Array<{ prompt: unknown; providerSwitch?: unknown }> = [];
+    const messageReceipts = createTestMessageReceipts(receiptDir);
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: receiptDir,
+      isRunning: () => running,
+      canSteer: () => true,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      dispatch: async (request) => {
+        request.admit();
+        dispatched.push({
+          prompt: request.prompt,
+          providerSwitch: request.providerSwitch,
+        });
+        return { disposition: "turn_started", started: Promise.resolve() };
+      },
+      onDelivered: async ({ recipientId, id, fingerprint }) => {
+        if (fingerprint) {
+          await messageReceipts.complete({ agentId: recipientId, messageId: id, fingerprint });
+        }
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentMessages,
+      messageReceipts,
+      paseoHome: receiptDir,
+      agentManager: {
+        waitForAgentClose: async () => undefined,
+        getAgent: (id: string) =>
+          id === "agent-1"
+            ? ({
+                id: "agent-1",
+                provider: "claude",
+                cwd: receiptDir,
+                lifecycle: running ? "running" : "idle",
+                status: running ? "running" : "idle",
+                activeTurnId: running ? "turn-1" : null,
+                activeForegroundTurnId: running ? "turn-1" : null,
+                activeTurnStartedAt: running ? new Date("2026-12-02T12:00:00.000Z") : null,
+                createdAt: new Date("2026-12-02T12:00:00.000Z"),
+                updatedAt: new Date("2026-12-02T12:00:05.000Z"),
+                lastUserMessageAt: new Date("2026-12-02T12:00:00.000Z"),
+                config: { provider: "claude", cwd: receiptDir, title: null },
+                capabilities: {
+                  supportsStreaming: true,
+                  supportsSessionPersistence: true,
+                  supportsDynamicModes: true,
+                  supportsMcpServers: true,
+                  supportsReasoningStream: true,
+                  supportsToolInvocations: true,
+                },
+                currentModeId: null,
+                availableModes: [],
+                pendingPermissions: new Map(),
+                persistence: null,
+                labels: {},
+                attention: { requiresAttention: false },
+                internal: false,
+                background: false,
+              } as never)
+            : undefined,
+        updateAgentMetadata: async () => undefined,
+      },
+      agentStorage: {
+        get: async (id: string) =>
+          id === "agent-1"
+            ? ({ id: "agent-1", title: null, lastUserMessageAt: null } as never)
+            : null,
+      },
+    });
+
+    try {
+      await session.handleMessage({
+        type: "agent.provider.switch.request",
+        requestId: "req-switch-1",
+        agentId: "agent-1",
+        provider: "codex",
+        text: "Switch with screenshot",
+        messageId: "msg-switch-img",
+        activeTurnBehavior: "queue",
+        images: [{ data: "aW1n", mimeType: "image/png" }],
+      });
+      expect(findByType(messages, "agent.provider.switch.response")).toMatchObject({
+        payload: {
+          requestId: "req-switch-1",
+          agentId: "agent-1",
+          accepted: true,
+          deliveryStatus: "queued",
+          messageId: "msg-switch-img",
+          error: null,
+        },
+      });
+
+      // Retrying with identical inline bytes and messageId deduplicates despite a fresh upload path.
+      messages.length = 0;
+      await session.handleMessage({
+        type: "agent.provider.switch.request",
+        requestId: "req-switch-2",
+        agentId: "agent-1",
+        provider: "codex",
+        text: "Switch with screenshot",
+        messageId: "msg-switch-img",
+        activeTurnBehavior: "queue",
+        images: [{ data: "aW1n", mimeType: "image/png" }],
+      });
+      expect(findByType(messages, "agent.provider.switch.response")).toMatchObject({
+        payload: {
+          requestId: "req-switch-2",
+          agentId: "agent-1",
+          accepted: true,
+          deliveryStatus: "queued",
+          messageId: "msg-switch-img",
+          error: null,
+        },
+      });
+
+      running = false;
+      for (const listener of listeners) listener("agent-1");
+      await expect.poll(() => dispatched.length).toBe(1);
+      expect(dispatched[0]).toMatchObject({
+        providerSwitch: { provider: "codex" },
+        prompt: [
+          { type: "text", text: "Switch with screenshot" },
+          { type: "image", data: "aW1n", mimeType: "image/png" },
+          {
+            type: "text",
+            mimeType: "text/plain",
+            contextKind: "image_paths",
+            text: expect.stringMatching(
+              /^<paseo-image-paths>\nOriginal image paths \(in order\):\n1\. .+uploads.+\n<\/paseo-image-paths>$/,
+            ),
+          },
+        ],
+      });
+
+      // Reusing the same messageId with different inline image bytes still conflicts.
+      messages.length = 0;
+      await session.handleMessage({
+        type: "agent.provider.switch.request",
+        requestId: "req-switch-conflict",
+        agentId: "agent-1",
+        provider: "codex",
+        text: "Switch with screenshot",
+        messageId: "msg-switch-img",
+        activeTurnBehavior: "queue",
+        images: [{ data: "ZGlmZg==", mimeType: "image/png" }],
+      });
+      expect(findByType(messages, "agent.provider.switch.response")).toMatchObject({
+        payload: {
+          requestId: "req-switch-conflict",
+          agentId: "agent-1",
+          accepted: false,
         },
       });
       expect(dispatched).toHaveLength(1);
@@ -8535,7 +8807,6 @@ describe("session agent_update and agent_stream ordering", () => {
           new Promise<StoredAgentRecord | null>((resolve) => {
             storageReads.push({ resolve });
           }),
-        listAll: async () => [],
       },
       workspaceRegistry: { get: vi.fn(async () => workspace) },
       projectRegistry: { get: async () => project },
@@ -8941,7 +9212,7 @@ describe("session agent_update and agent_stream ordering", () => {
         upsert: async (record: StoredAgentRecord) => {
           storedRecord = record;
         },
-        listAll: async () => [storedRecord],
+        records: () => [storedRecord],
       },
       workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
       projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
@@ -9132,7 +9403,7 @@ describe("session agent_update and agent_stream ordering", () => {
         upsert: async (record: StoredAgentRecord) => {
           storedRecord = record;
         },
-        listAll: async () => [storedRecord],
+        records: () => [storedRecord],
       },
       workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
       projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
@@ -9276,7 +9547,7 @@ describe("session agent_update and agent_stream ordering", () => {
         upsert: async (record: StoredAgentRecord) => {
           storedRecord = record;
         },
-        listAll: async () => [storedRecord],
+        records: () => [storedRecord],
       },
       workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
       projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
@@ -9424,7 +9695,7 @@ describe("session agent_update and agent_stream ordering", () => {
         upsert: async (record: StoredAgentRecord) => {
           storedRecord = record;
         },
-        listAll: async () => [storedRecord],
+        records: () => [storedRecord],
       },
       workspaceRegistry: {
         get: async (id: string) => {
@@ -9597,7 +9868,7 @@ describe("session agent_update and agent_stream ordering", () => {
       },
       agentStorage: {
         get: async (id: string) => (id === storedRecord.id ? storedRecord : null),
-        listAll: async () => [storedRecord],
+        records: () => [storedRecord],
       },
       workspaceRegistry: {
         get: async (id: string) => (id === workspaceId ? workspace : null),
@@ -9842,4 +10113,149 @@ test("replays armed voice agents to a new voice_mode_state subscriber", async ()
   expect(legacyMessages.filter((message) => message.type === "voice_mode_state")).toEqual([]);
   await legacySession.cleanup();
   await session.cleanup();
+});
+
+describe("handleWaitForFinish long timeouts", () => {
+  test("chains timeouts past the 32-bit timer limit and cancels chained timers on early finish", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const record = createStoredAgentRecord({
+      id: "agent-long-server-wait",
+      cwd: "/tmp/wait-repo",
+      workspaceId: "ws-wait",
+      provider: "codex",
+      title: "Long Wait Agent",
+    });
+
+    let resolveEvent:
+      | ((result: { status: "idle"; permission: false; lastMessage: string | null }) => void)
+      | null = null;
+    const { messages, session } = createStoredAgentSessionFixture({
+      records: [record],
+      workspaceId: "ws-wait",
+      projectId: "proj-wait",
+      agentManager: {
+        getAgent: (agentId: string) =>
+          agentId === record.id
+            ? {
+                id: record.id,
+                provider: "codex" as const,
+                cwd: record.cwd,
+                workspaceId: record.workspaceId,
+                session: null,
+                capabilities: {
+                  supportsStreaming: true,
+                  supportsSessionPersistence: true,
+                  supportsDynamicModes: false,
+                  supportsMcpServers: false,
+                  supportsReasoningStream: false,
+                  supportsToolInvocations: false,
+                },
+                config: {
+                  provider: "codex" as const,
+                  cwd: record.cwd,
+                  title: record.title ?? undefined,
+                },
+                lifecycle: "running" as const,
+                createdAt: new Date(record.createdAt),
+                updatedAt: new Date(record.updatedAt),
+                availableModes: [],
+                currentModeId: null,
+                pendingPermissions: new Map(),
+                persistence: record.persistence,
+                lastUserMessageAt: null,
+                labels: {},
+                attention: { requiresAttention: false },
+                internal: false,
+              }
+            : undefined,
+        waitForProviderSwitchUnlessAborted: async () => {},
+        waitForAgentEvent: (_agentId: string, opts?: { signal?: AbortSignal }) =>
+          new Promise((resolve, reject) => {
+            resolveEvent = resolve;
+            const onAbort = () => {
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            };
+            if (opts?.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            opts?.signal?.addEventListener("abort", onAbort, { once: true });
+          }),
+      },
+    });
+
+    try {
+      session.updateClientCapabilities({ all_providers: true });
+      const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+      const maxTimerDelayMs = 2_147_483_647;
+
+      // 1. Waits the full 30 days across multiple timer hops before timing out.
+      const timeoutRequest = session.handleMessage({
+        type: "wait_for_finish_request",
+        requestId: "req-timeout-30d",
+        agentId: record.id,
+        timeoutMs: thirtyDaysMs,
+      });
+
+      await vi.advanceTimersByTimeAsync(maxTimerDelayMs);
+      expect(messages.filter((m) => m.type === "wait_for_finish_response")).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(thirtyDaysMs - maxTimerDelayMs - 1);
+      expect(messages.filter((m) => m.type === "wait_for_finish_response")).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await timeoutRequest;
+      const timeoutResponse = findByType(messages, "wait_for_finish_response");
+      expect(timeoutResponse.payload).toMatchObject({
+        requestId: "req-timeout-30d",
+        status: "timeout",
+      });
+      expect(vi.getTimerCount()).toBe(0);
+
+      // 2. Completing mid-chain cancels the pending next hop cleanly.
+      messages.length = 0;
+      resolveEvent = null;
+      const finishRequest = session.handleMessage({
+        type: "wait_for_finish_request",
+        requestId: "req-finish-mid-chain",
+        agentId: record.id,
+        timeoutMs: thirtyDaysMs,
+      });
+
+      await vi.advanceTimersByTimeAsync(maxTimerDelayMs);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(resolveEvent).not.toBeNull();
+      resolveEvent!({ status: "idle", permission: false, lastMessage: "done" });
+      await finishRequest;
+
+      const finishResponse = findByType(messages, "wait_for_finish_response");
+      expect(finishResponse.payload).toMatchObject({
+        requestId: "req-finish-mid-chain",
+        status: "idle",
+        lastMessage: "done",
+      });
+      expect(vi.getTimerCount()).toBe(0);
+
+      // 3. Session cleanup (client disconnect) mid-chain cancels the pending chained timer.
+      messages.length = 0;
+      const abortedRequest = session.handleMessage({
+        type: "wait_for_finish_request",
+        requestId: "req-abort-mid-chain",
+        agentId: record.id,
+        timeoutMs: thirtyDaysMs,
+      });
+
+      await vi.advanceTimersByTimeAsync(maxTimerDelayMs);
+      expect(vi.getTimerCount()).toBe(1);
+      await session.cleanup();
+      await abortedRequest;
+      expect(messages.filter((m) => m.type === "wait_for_finish_response")).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await session.cleanup();
+    }
+  });
 });

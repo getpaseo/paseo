@@ -77,7 +77,10 @@ export const EnrichedMarkdownText = ({
   onLinkPress,
   onLinkLongPress,
   onLinkContextMenu,
+  onLinkHover,
+  onFindResult,
   onImagePress,
+  onImageContextMenu,
   onTaskListItemPress,
   enableTaskListItemToggle = true,
   onCopyPress,
@@ -238,6 +241,44 @@ export const EnrichedMarkdownText = ({
       pageY
     });
   }, [onLinkContextMenu]);
+  const handleLinkHover = useCallback(e => {
+    const {
+      hovered,
+      url,
+      sourceType,
+      title,
+      text,
+      x,
+      y,
+      width,
+      height
+    } = e.nativeEvent;
+    onLinkHover?.({
+      hovered,
+      url,
+      sourceType: sourceType,
+      title,
+      text,
+      x,
+      y,
+      width,
+      height
+    });
+  }, [onLinkHover]);
+  const handleFindResult = useCallback(e => {
+    const {
+      count,
+      query,
+      activeIndex,
+      activeRect
+    } = e.nativeEvent;
+    onFindResult?.({
+      count,
+      query,
+      activeIndex,
+      activeRect
+    });
+  }, [onFindResult]);
   const handleImagePress = useCallback(e => {
     const {
       url,
@@ -248,6 +289,20 @@ export const EnrichedMarkdownText = ({
       altText
     });
   }, [onImagePress]);
+  const handleImageContextMenu = useCallback(e => {
+    const {
+      url,
+      altText,
+      pageX,
+      pageY
+    } = e.nativeEvent;
+    onImageContextMenu?.({
+      url,
+      altText,
+      pageX,
+      pageY
+    });
+  }, [onImageContextMenu]);
   const handleTaskListItemPress = useCallback(e => {
     const {
       index,
@@ -324,8 +379,12 @@ export const EnrichedMarkdownText = ({
     onLinkPress: handleLinkPress,
     onLinkLongPress: handleLinkLongPress,
     onLinkContextMenu: handleLinkContextMenu,
+    onLinkHover: handleLinkHover,
+    onFindResult: handleFindResult,
     onImagePress: handleImagePress,
     enableImagePress: onImagePress != null,
+    onImageContextMenu: handleImageContextMenu,
+    enableImageContextMenu: onImageContextMenu != null,
     onTaskListItemPress: handleTaskListItemPress,
     enableTaskListItemToggle,
     onCopyPress: handleCopyPress,

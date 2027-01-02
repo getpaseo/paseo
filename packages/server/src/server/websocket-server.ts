@@ -106,6 +106,7 @@ import {
   type WSOutboundMessage,
   type WSTunnelHelloMessage,
   wrapSessionMessage,
+  getPluginRpcLogFields,
 } from "./messages.js";
 import { NetworkTunnelService, type TunnelAdmission } from "./network-tunnel/index.js";
 import {
@@ -604,6 +605,8 @@ function createNoopWorkspaceRegistry(): WorkspaceRegistry {
     listActive: async () => [],
     countAll: async () => 0,
     listArchived: async () => [],
+    listMetadataByIds: async () => new Map(),
+    listWorkspaceIdsByFilter: async () => [],
     listUntrusted: async () => [],
     listByDirectories: async () => [],
     listNearDirectories: async () => [],
@@ -1751,8 +1754,8 @@ export class VoiceAssistantWebSocketServer {
     caller: PluginScopedSessionIdentity,
     ws: WebSocketLike,
   ): Promise<{ closed: Promise<void> }> {
+    const liveScope = this.resolveScopedScope(pluginId, caller);
     const livePermissions = this.resolveScopedPermissions(caller);
-    const liveScope = this.resolveScopedScope(caller);
     return this.attachRegisteredPluginSocket(
       ws,
       {
@@ -5234,15 +5237,18 @@ export class VoiceAssistantWebSocketServer {
     }).permissions;
   }
 
-  private resolveScopedScope(caller: PluginScopedSessionIdentity): SessionScope | undefined {
-    if (caller.parentSessionId) {
-      for (const connection of this.snapshotSessionConnections()) {
-        if (connection.session.getSessionId() === caller.parentSessionId) {
-          return connection.session.getScope();
-        }
-      }
-    }
-    return caller.scope;
+  private resolveScopedScope(
+    pluginId: string,
+    caller: PluginScopedSessionIdentity,
+  ): SessionScope | undefined {
+    if (caller.parentSessionId === undefined) return caller.scope;
+
+    // The caller may have been evicted before the handler first used context.paseo.
+    const parent = this.snapshotSessionConnections().find(
+      ({ session }) => session.getSessionId() === caller.parentSessionId,
+    );
+    if (!parent) throw new Error(`The session that called plugin ${pluginId} has ended`);
+    return parent.session.getScope();
   }
 
   private isAnyPluginSocket(ws: WebSocketLike): boolean {
@@ -6199,19 +6205,6 @@ function stringifyCloseReason(reason: unknown): string | null {
   }
   const text = String(reason);
   return text.length > 0 ? text : null;
-}
-
-/** Every plugin RPC shares one request type; name the plugin and method so a slow one can be found. */
-function getPluginRpcLogFields(
-  message: Extract<WSInboundMessage, { type: "session" }>["message"],
-): { pluginId: string; method: string } | null {
-  if (
-    message.type === "plugin.rpc.invoke.request" ||
-    message.type === "plugin.rpc.subscribe.request"
-  ) {
-    return { pluginId: message.pluginId, method: message.method };
-  }
-  return null;
 }
 
 function getControlRpcLogInfo(

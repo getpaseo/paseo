@@ -5,7 +5,7 @@ import {
   defineWorkflow,
   ref,
   step,
-  terminal,
+  finish,
   type StepBlueprint,
 } from "../src/dsl.js";
 import {
@@ -14,6 +14,7 @@ import {
   WorkflowValidationError,
   type AgentStepStartResult,
   type IntegrationStepExecuteResult,
+  type StepAttemptRecord,
   type WorkflowIntegration,
   type WorkflowIR,
   type WorkflowRunSnapshot,
@@ -94,7 +95,7 @@ function createHost(workflows: readonly WorkflowIR[], options: HostOptions = {})
 
   const start = (workflow: WorkflowIR) => engine.start({ workflowId: workflow.id });
   const load = async (run: WorkflowRunSnapshot) => (await engine.getRun(run.id))!;
-  const finish = async (run: WorkflowRunSnapshot, error?: string) => {
+  const finishAgent = async (run: WorkflowRunSnapshot, error?: string) => {
     const attempt = lastAttempt(await load(run));
     return engine.completeAgentStep({
       runId: run.id,
@@ -117,7 +118,7 @@ function createHost(workflows: readonly WorkflowIR[], options: HostOptions = {})
     engine,
     start,
     load,
-    finish,
+    finish: finishAgent,
     started,
     after,
   };
@@ -130,14 +131,14 @@ function lastAttempt(run: WorkflowRunSnapshot) {
 function limitedAgent(id: string, limits: { concurrency?: number; pace?: string }): WorkflowIR {
   return defineWorkflow({
     id,
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
+
     steps: {
       work: step.agent({
         prompt: "work",
         auth: { vault: {} },
         ...limits,
-        on: { ok: terminal.done() },
+        on: { ok: finish.success() },
       }),
     },
   });
@@ -162,49 +163,49 @@ function issuesOf(compile: () => unknown): string {
 function yamlAgent(...lines: string[]): string {
   return [
     "id: limited",
-    "on: { manual.run: {} }",
-    "initial: work",
+    "on: [{ event: manual.run, next: work }]",
     "states:",
     "  work:",
     "    kind: agent",
     "    prompt: work",
     ...lines.map((line) => `    ${line}`),
-    "    on: { ok: { terminal: done } }",
+    "    on: { ok: { finish: success } }",
   ].join("\n");
 }
 
 /** The three step kinds that do no external work, as a workflow file and as TypeScript. */
 const UNLIMITABLE = {
   sleep: {
-    yaml: ["kind: sleep", "duration: 1m", "on: { done: { terminal: done } }"],
-    dsl: (extra: object) => step.sleep({ duration: "1m", on: { done: terminal.done() }, ...extra }),
+    yaml: ["kind: sleep", "duration: 1m", "on: { done: { finish: success } }"],
+    dsl: (extra: object) =>
+      step.sleep({ duration: "1m", on: { done: finish.success() }, ...extra }),
   },
   gate: {
     yaml: [
       "kind: gate",
       "title: Go?",
       "choices: [{ id: go, label: Go }]",
-      "on: { go: { terminal: done } }",
+      "on: { go: { finish: success } }",
     ],
     dsl: (extra: object) =>
       step.gate({
         title: "Go?",
         choices: [{ id: "go", label: "Go" }],
-        on: { go: terminal.done() },
+        on: { go: finish.success() },
         ...extra,
       }),
   },
-  wait_workflow: {
-    yaml: ["kind: wait_workflow", "workflow: other", "output_key: key"],
-    dsl: (extra: object) => step.waitWorkflow({ workflow: "other", outputKey: "key", ...extra }),
+  workflow: {
+    yaml: ["kind: workflow", "workflow: other"],
+    dsl: (extra: object) => step.workflow({ workflow: "other", ...extra }),
   },
 };
 
 function defineUnlimitable(work: StepBlueprint): WorkflowIR {
   return defineWorkflow({
     id: "limited",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
+
     steps: { work },
   });
 }
@@ -231,14 +232,14 @@ describe("declaring step limits", () => {
     const fromYaml = compileWorkflowYaml(yamlAgent("concurrency: 2", 'pace: "3/1h"'));
     const fromDsl = defineWorkflow({
       id: "limited",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
           concurrency: 2,
           pace: { max: 3, per: "1h" },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -264,31 +265,30 @@ describe("declaring step limits", () => {
     const fromYaml = compileWorkflowYaml(
       [
         "id: limited",
-        "on: { manual.run: {} }",
-        "initial: work",
+        "on: [{ event: manual.run, next: work }]",
         "states:",
-        "  work: { kind: acme.hold, concurrency: 1, pace: 1 / 5m, on: { ok: { terminal: done } } }",
+        "  work: { kind: acme.hold, concurrency: 1, pace: 1 / 5m, on: { ok: { finish: success } } }",
       ].join("\n"),
     );
     const fromDsl = defineWorkflow({
       id: "limited",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.integration("acme.hold", {
           concurrency: 1,
           pace: "1 / 5m",
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
     const trigger = defineTrigger({
       name: "trigger",
-      on: { "manual.run": {} },
+      on: [{ event: "manual.run" }],
       run: { prompt: "work", concurrency: 4 },
     });
     const shorthand = compileWorkflowYaml(
-      "name: short\non: { manual.run: {} }\nrun: { prompt: work, concurrency: 4 }",
+      "name: short\non: [{ event: manual.run }]\nrun: { prompt: work, concurrency: 4 }",
     );
 
     expect(fromYaml.states["work"]).toMatchObject({
@@ -337,9 +337,9 @@ describe("declaring step limits", () => {
     expect(() =>
       defineWorkflow({
         id: "limited",
-        on: { "manual.run": {} },
-        initial: "work",
-        steps: { work: step.agent({ prompt: "work", ...limits, on: { ok: terminal.done() } }) },
+        on: [{ event: "manual.run", next: "work" }],
+
+        steps: { work: step.agent({ prompt: "work", ...limits, on: { ok: finish.success() } }) },
       }),
     ).toThrow(/concurrency|pace/u);
   });
@@ -366,7 +366,7 @@ describe("declaring step limits", () => {
 
   it.each(refused)("refuses $line on a step without outside work", ({ source, field, line }) => {
     const body = [...source.yaml, line].join("\n    ");
-    const yaml = `id: limited\non: { manual.run: {} }\ninitial: work\nstates:\n  work:\n    ${body}`;
+    const yaml = `id: limited\non: [{ event: manual.run, next: work }]\nstates:\n  work:\n    ${body}`;
 
     const refusal = issuesOf(() => compileWorkflowYaml(yaml));
 
@@ -470,11 +470,11 @@ describe("step concurrency", () => {
   it("keeps each step of a workflow to its own cap", async () => {
     const chain = defineWorkflow({
       id: "chain",
-      on: { "manual.run": {} },
-      initial: "first",
+      on: [{ event: "manual.run", next: "first" }],
+
       steps: {
         first: step.agent({ prompt: "first", concurrency: 1, on: { ok: "second" } }),
-        second: step.agent({ prompt: "second", concurrency: 1, on: { ok: terminal.done() } }),
+        second: step.agent({ prompt: "second", concurrency: 1, on: { ok: finish.success() } }),
       },
     });
     const host = createHost([chain]);
@@ -526,16 +526,21 @@ describe("step concurrency", () => {
   it("hands the slot on when a new run supersedes the running one", async () => {
     const replacing = defineWorkflow({
       id: "replacing",
-      on: { "manual.run": {} },
-      subject: { key: "one", onConflict: "cancel_previous" },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+      inputs: { name: { type: "string", default: "one" } },
+      key: ref("inputs.name"),
+      onConflict: "replace",
+
       steps: {
-        work: step.agent({ prompt: "work", concurrency: 1, on: { ok: terminal.done() } }),
+        work: step.agent({ prompt: "work", concurrency: 1, on: { ok: finish.success() } }),
       },
     });
     const host = createHost([replacing]);
     const first = await host.start(replacing);
-    const waiting = await host.engine.start({ workflowId: "replacing", subjectKey: "two" });
+    const waiting = await host.engine.start({
+      workflowId: "replacing",
+      inputs: { name: "two" },
+    });
 
     const next = await host.start(replacing);
 
@@ -607,13 +612,13 @@ describe("step concurrency", () => {
   it("holds the slot while an integration call is in flight", async () => {
     const calling = defineWorkflow({
       id: "calling",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.integration("acme.hold", {
           concurrency: 1,
           auth: { vault: {} },
-          on: { ok: terminal.done() },
+          on: { ok: finish.success() },
         }),
       },
     });
@@ -633,17 +638,17 @@ describe("step concurrency", () => {
     await secondCall;
     host.deferred.executing[1]!({ status: "completed", outcome: "ok" });
 
-    expect((await first).status).toBe("done");
-    expect((await host.load(second)).status).toBe("done");
+    expect((await first).status).toBe("succeeded");
+    expect((await host.load(second)).status).toBe("succeeded");
   });
 
   it("hands the slot on when an integration step suspends to wait", async () => {
     const calling = defineWorkflow({
       id: "calling",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
-        work: step.integration("acme.hold", { concurrency: 1, on: { ok: terminal.done() } }),
+        work: step.integration("acme.hold", { concurrency: 1, on: { ok: finish.success() } }),
       },
     });
     const host = createHost([calling]);
@@ -664,11 +669,11 @@ describe("step concurrency", () => {
   it("still advances a suspended run whose event lands while the next run starts", async () => {
     const calling = defineWorkflow({
       id: "calling",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.integration("acme.hold", { concurrency: 1, on: { ok: "after" } }),
-        after: step.agent({ prompt: "after", on: { ok: terminal.done() } }),
+        after: step.agent({ prompt: "after", on: { ok: finish.success() } }),
       },
     });
     const host = createHost([calling]);
@@ -711,28 +716,6 @@ describe("step concurrency", () => {
     expect(host.leases.issued).toHaveLength(2);
   });
 
-  it("publishes a finished run's result before the next run publishes its own", async () => {
-    const publishing = defineWorkflow({
-      id: "publishing",
-      on: { "manual.run": {} },
-      inputs: { name: { type: "string" } },
-      initial: "work",
-      steps: {
-        work: step.agent({ prompt: "work", concurrency: 1, on: { ok: terminal.done() } }),
-      },
-      publish: { key: "latest", payload: { name: ref("inputs.name") } },
-    });
-    const host = createHost([publishing]);
-    const older = await host.engine.start({ workflowId: "publishing", inputs: { name: "older" } });
-    await host.engine.start({ workflowId: "publishing", inputs: { name: "newer" } });
-    host.runner.setHandler(() => ({ status: "completed", outcome: "ok", output: {} }));
-
-    await host.finish(older);
-
-    const latest = await host.store.findWorkflowOutput("publishing", "latest");
-    expect(latest?.payload).toEqual({ name: "newer" });
-  });
-
   it("asks the host to wake the next run when the host schedules runs itself", async () => {
     const wakeups: { runId: string; at: Date }[] = [];
     const host = createHost([serial], {
@@ -764,7 +747,7 @@ describe("step concurrency", () => {
     const first = await host.start(serial);
     const second = await host.start(serial);
 
-    expect((await host.finish(first)).status).toBe("done");
+    expect((await host.finish(first)).status).toBe("succeeded");
 
     host.clock.advance(MINUTE);
     await host.engine.tick();
@@ -878,28 +861,20 @@ describe("step pace", () => {
     expect(runs.map((run) => run.status)).toEqual(["running", "running"]);
   });
 
-  it("does not count a skipped step", async () => {
-    const conditional = defineWorkflow({
-      id: "conditional",
-      on: { "manual.run": {} },
-      inputs: { go: { type: "boolean" } },
-      initial: "work",
-      steps: {
-        work: step.agent({
-          prompt: "work",
-          when: "inputs.go",
-          pace: "1 / 1h",
-          on: { ok: terminal.done() },
-          onSkipped: terminal.done("skipped"),
-        }),
-      },
+  it("frees the place of a run cancelled directly in the store", async () => {
+    const host = createHost([serial]);
+    const first = await host.start(serial);
+    const held = await host.start(serial);
+    // A host cancelled the run in the store before calling engine.cancel to wake waiters.
+    await host.store.cancelRun({
+      runId: first.id,
+      reason: "host_stop",
+      now: host.clock.now(),
     });
-    const host = createHost([conditional]);
-    await host.engine.start({ workflowId: "conditional", inputs: { go: false } });
 
-    const run = await host.engine.start({ workflowId: "conditional", inputs: { go: true } });
+    await host.engine.cancel(first.id);
 
-    expect(run.status).toBe("running");
+    expect(host.started()).toEqual([first.id, held.id]);
   });
 
   it("applies the pace and the cap together", async () => {
@@ -931,8 +906,8 @@ async function acceptRun(store: WorkflowStore, now: Date): Promise<string> {
   const accepted = await store.acceptRun({
     workflowId: "wf",
     initialState: "work",
-    subjectData: {},
     inputs: {},
+    onConflict: { active: "keep", success: "replace" },
     now,
   });
   if (accepted.action !== "started") {
@@ -951,7 +926,6 @@ describe("memory store step admission", () => {
       store.beginStepAttempt({
         runId: await acceptRun(store, clock.now()),
         stepId: "work",
-        incrementLoop: true,
         limits,
         now: clock.now(),
       });
@@ -977,10 +951,11 @@ describe("memory store step admission", () => {
 
   it("admits one of two callers racing for a free slot", async () => {
     const { clock, store, running, parked } = await createParked();
-    await store.completeStepAttempt({
+    await store.settleStepAttempt({
       runId: running.runId,
       attemptId: running.id,
-      status: "cancelled",
+      attempt: { status: "cancelled" },
+      next: { kind: "none" },
       now: clock.now(),
     });
     const otherRunId = await acceptRun(store, clock.now());
@@ -990,7 +965,6 @@ describe("memory store step admission", () => {
       store.beginStepAttempt({
         runId: otherRunId,
         stepId: "work",
-        incrementLoop: true,
         limits,
         now: clock.now(),
       }),
@@ -999,23 +973,29 @@ describe("memory store step admission", () => {
     expect(claims.map((claim) => claim?.status).sort()).toEqual(["running", "waiting"]);
   });
 
-  it.each(["full", "free"])("admits nothing for a cancelled run, slot %s", async (slot) => {
+  it.each([
+    ["full", async () => {}],
+    [
+      "free",
+      async (store: WorkflowStore, running: StepAttemptRecord, now: Date) => {
+        await store.settleStepAttempt({
+          runId: running.runId,
+          attemptId: running.id,
+          attempt: { status: "cancelled" },
+          next: { kind: "none" },
+          now,
+        });
+      },
+    ],
+  ] as const)("admits nothing for a cancelled run, slot %s", async (_slot, prepare) => {
     const { clock, store, running } = await createParked();
-    if (slot === "free") {
-      await store.completeStepAttempt({
-        runId: running.runId,
-        attemptId: running.id,
-        status: "cancelled",
-        now: clock.now(),
-      });
-    }
+    await prepare(store, running, clock.now());
     const runId = await acceptRun(store, clock.now());
-    await store.transitionRun({ runId, status: "cancelled", now: clock.now() });
+    await store.cancelRun({ runId, reason: "cancelled", now: clock.now() });
 
     const attempt = await store.beginStepAttempt({
       runId,
       stepId: "work",
-      incrementLoop: true,
       limits,
       now: clock.now(),
     });
@@ -1023,4 +1003,79 @@ describe("memory store step admission", () => {
     expect(attempt.status).toBe("cancelled");
     expect((await store.loadRun(runId))?.status).toBe("cancelled");
   });
+
+  const leavingStates = [
+    {
+      status: "paused",
+      leave: (store: WorkflowStore, runId: string, now: Date) => store.pauseRun(runId, now),
+    },
+    {
+      status: "cancelled",
+      leave: (store: WorkflowStore, runId: string, now: Date) =>
+        store.cancelRun({ runId, reason: "cancelled", now }),
+    },
+    {
+      status: "succeeded",
+      leave: (store: WorkflowStore, runId: string, now: Date) =>
+        store.transitionState({
+          runId,
+          expectedStatus: ["running"],
+          next: { kind: "end", end: { status: "succeeded", finishOutcome: "success" } },
+          now,
+        }),
+    },
+    {
+      status: "skipped",
+      leave: (store: WorkflowStore, runId: string, now: Date) =>
+        store.transitionState({
+          runId,
+          expectedStatus: ["running"],
+          next: { kind: "end", end: { status: "skipped", finishOutcome: "skipped" } },
+          now,
+        }),
+    },
+    {
+      status: "failed",
+      leave: (store: WorkflowStore, runId: string, now: Date) =>
+        store.transitionState({
+          runId,
+          expectedStatus: ["running"],
+          next: { kind: "end", end: { status: "failed" } },
+          now,
+        }),
+    },
+  ] as const;
+
+  it.each(leavingStates)(
+    "refuses an unlimited attempt on a $status run without consuming pace",
+    async ({ status, leave }) => {
+      const clock = createFakeClock();
+      const store = createMemoryWorkflowStore();
+      const nonLiveRunId = await acceptRun(store, clock.now());
+      await leave(store, nonLiveRunId, clock.now());
+
+      const refused = await store.beginStepAttempt({
+        runId: nonLiveRunId,
+        stepId: "work",
+        now: clock.now(),
+      });
+
+      expect(refused.status).toBe("cancelled");
+      expect(refused.error).toBe(status);
+      expect(refused.finishedAt).toEqual(clock.now());
+      const nonLiveRun = await store.loadRun(nonLiveRunId);
+      expect(nonLiveRun?.status).toBe(status);
+      expect(nonLiveRun?.attempts.some((attempt) => attempt.status === "running")).toBe(false);
+
+      const liveRunId = await acceptRun(store, clock.now());
+      const admitted = await store.beginStepAttempt({
+        runId: liveRunId,
+        stepId: "work",
+        limits: { pace: { max: 1, windowMs: HOUR } },
+        now: clock.now(),
+      });
+
+      expect(admitted.status).toBe("running");
+    },
+  );
 });

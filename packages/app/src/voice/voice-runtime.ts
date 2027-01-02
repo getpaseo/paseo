@@ -82,6 +82,11 @@ interface RuntimeState {
   snapshot: VoiceRuntimeSnapshot;
   telemetry: VoiceRuntimeTelemetrySnapshot;
   turnInProgress: boolean;
+  /**
+   * The reply being spoken, from its first sentence until its turn is over and its audio has ended.
+   * Once aborted, the rest of the reply is confirmed to the daemon without being played.
+   */
+  spokenReply: AbortController | null;
   serverSpeechDetected: boolean;
   transportReady: boolean;
   generation: number;
@@ -101,7 +106,7 @@ interface StreamingPlaybackChunk {
 interface StreamingPlaybackGroup {
   groupId: string;
   isVoiceMode: boolean;
-  shouldPlay: boolean;
+  signal: AbortSignal;
   chunks: Map<number, StreamingPlaybackChunk>;
   nextChunkToPlay: number;
   finalChunkIndex: number | null;
@@ -176,6 +181,8 @@ export interface VoiceRuntime {
   handleAudioOutput(serverId: string, payload: AudioOutputPayload): void;
   startVoice(serverId: string, agentId: string): Promise<void>;
   stopVoice(): Promise<void>;
+  /** Silences the rest of the reply being spoken. The next turn is spoken as usual. */
+  stopSpokenReply(): void;
   destroy(): Promise<void>;
   toggleMute(): void;
   /** Voice mode is on for the agent on any device, including this one. */
@@ -202,6 +209,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     snapshot: INITIAL_SNAPSHOT,
     telemetry: INITIAL_TELEMETRY,
     turnInProgress: false,
+    spokenReply: null,
     serverSpeechDetected: false,
     transportReady: false,
     generation: 0,
@@ -377,20 +385,22 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
         group.chunks.delete(group.nextChunkToPlay);
 
-        if (group.shouldPlay && !group.started && group.isVoiceMode) {
+        if (!group.signal.aborted && !group.started && group.isVoiceMode) {
           group.started = true;
           api.onAssistantAudioStarted(serverId);
         }
 
         try {
-          if (group.shouldPlay) {
-            await deps.engine.play(nextChunk.source);
+          if (!group.signal.aborted) {
+            await deps.engine.play(nextChunk.source, group.signal);
           }
         } catch (error) {
           if (generation !== playback.generation) {
             return;
           }
-          console.error(`[VoiceRuntime] play error chunk=${group.nextChunkToPlay}:`, error);
+          if (!group.signal.aborted) {
+            console.error(`[VoiceRuntime] play error chunk=${group.nextChunkToPlay}:`, error);
+          }
         }
 
         if (generation !== playback.generation) {
@@ -408,6 +418,28 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       if (generation === playback.generation) {
         playback.processing = false;
       }
+    }
+  }
+
+  function isReplyStopped(): boolean {
+    return state.spokenReply?.signal.aborted ?? false;
+  }
+
+  function beginTurn(): void {
+    state.turnInProgress = true;
+    if (isReplyStopped()) {
+      state.spokenReply = null;
+    }
+  }
+
+  function endTurn(): void {
+    state.turnInProgress = false;
+    endReplyIfOver();
+  }
+
+  function endReplyIfOver(): void {
+    if (!state.turnInProgress && playback.groups.size === 0) {
+      state.spokenReply = null;
     }
   }
 
@@ -442,7 +474,8 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     return (
       state.snapshot.isVoiceMode &&
       state.snapshot.phase === "waiting" &&
-      !state.telemetry.isSpeaking
+      !state.telemetry.isSpeaking &&
+      !isReplyStopped()
     );
   }
 
@@ -523,6 +556,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
   function resetToDisabledState(): void {
     state.transportReady = false;
     state.turnInProgress = false;
+    state.spokenReply = null;
     state.serverSpeechDetected = false;
     state.lastDisplayVolumePublishMs = 0;
     uploader.reset();
@@ -712,10 +746,11 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
       let group = playback.groups.get(groupId);
       if (!group) {
+        state.spokenReply ??= new AbortController();
         group = {
           groupId,
           isVoiceMode: payload.isVoiceMode,
-          shouldPlay: api.shouldPlayVoiceAudio(serverId),
+          signal: state.spokenReply.signal,
           chunks: new Map(),
           nextChunkToPlay: 0,
           finalChunkIndex: null,
@@ -800,6 +835,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
         state.transportReady = true;
         state.turnInProgress = false;
+        state.spokenReply = null;
         uploader.reset();
         resetCaptureTelemetry();
         patchSnapshot((prev) => ({
@@ -852,6 +888,11 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           resetToDisabledState();
         }
       }
+    },
+
+    stopSpokenReply() {
+      state.spokenReply?.abort();
+      reconcileCue();
     },
 
     async destroy() {
@@ -941,6 +982,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         return;
       }
 
+      endReplyIfOver();
       patchSnapshot((prev) => ({ ...prev, phase: "listening" }));
       reconcileCue();
     },
@@ -951,13 +993,13 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       }
 
       if (text.trim()) {
-        state.turnInProgress = true;
+        beginTurn();
         patchSnapshot((prev) => ({ ...prev, phase: "waiting" }));
         reconcileCue();
         return;
       }
 
-      state.turnInProgress = false;
+      endTurn();
       patchSnapshot((prev) => ({ ...prev, phase: "listening" }));
       stopCue();
     },
@@ -994,7 +1036,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       }
 
       if (eventType === "turn_started") {
-        state.turnInProgress = true;
+        beginTurn();
         if (state.snapshot.phase !== "playing") {
           patchSnapshot((prev) => ({ ...prev, phase: "waiting" }));
           reconcileCue();
@@ -1002,7 +1044,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         return;
       }
 
-      state.turnInProgress = false;
+      endTurn();
       if (state.snapshot.phase !== "playing") {
         patchSnapshot((prev) => ({ ...prev, phase: "listening" }));
       }

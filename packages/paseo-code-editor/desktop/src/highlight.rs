@@ -1,11 +1,12 @@
 //! Tree-sitter highlighting adapter backed by GPUI Kit 0.10.0's
-//! `SyntaxHighlighter` and all 35 bundled grammars.
+//! `SyntaxHighlighter`, its 35 bundled grammars, and extra permissive-licensed
+//! grammars registered once into `LanguageRegistry`.
 
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use gpui::{Context, HighlightStyle, SharedString, Task, Window};
@@ -13,12 +14,121 @@ use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit as BaseInputEdit, InputHighlighter,
     InputHighlighterFactory, Rope,
 };
-use gpui_component::highlighter::{LanguageRegistry, SyntaxHighlighter};
+use gpui_component::highlighter::{LanguageConfig, LanguageRegistry, SyntaxHighlighter};
 use tree_sitter::{InputEdit, Point};
 
 const SYNC_PARSE_TIMEOUT: Duration = Duration::from_millis(2);
 const SYNC_PARSE_MAX_BYTES: usize = 256 * 1024;
 const PARSE_DEBOUNCE: Duration = Duration::from_millis(150);
+
+const VUE_HIGHLIGHTS_QUERY: &str = include_str!("../queries/vue/highlights.scm");
+const VUE_INJECTIONS_QUERY: &str = include_str!("../queries/vue/injections.scm");
+const HCL_HIGHLIGHTS_QUERY: &str = include_str!("../queries/hcl/highlights.scm");
+const GROOVY_HIGHLIGHTS_QUERY: &str = include_str!("../queries/groovy/highlights.scm");
+
+static EXTRA_GRAMMARS_REGISTERED: Once = Once::new();
+
+/// Registers Paseo's extra permissive-licensed Tree-sitter grammars into Kit's
+/// global `LanguageRegistry` once per process.
+fn ensure_extra_grammars_registered() {
+    EXTRA_GRAMMARS_REGISTERED.call_once(|| {
+        let registry = LanguageRegistry::singleton();
+        let extras: &[(&str, tree_sitter::Language, &[&str], &str, &str)] = &[
+            (
+                "vue",
+                tree_sitter_vue_next::LANGUAGE.into(),
+                &["javascript", "typescript", "tsx", "css", "scss"],
+                VUE_HIGHLIGHTS_QUERY,
+                VUE_INJECTIONS_QUERY,
+            ),
+            (
+                "nix",
+                tree_sitter_nix::LANGUAGE.into(),
+                &["bash"],
+                tree_sitter_nix::HIGHLIGHTS_QUERY,
+                tree_sitter_nix::INJECTIONS_QUERY,
+            ),
+            (
+                "hcl",
+                tree_sitter_hcl::LANGUAGE.into(),
+                &[],
+                HCL_HIGHLIGHTS_QUERY,
+                "",
+            ),
+            (
+                "dockerfile",
+                tree_sitter_containerfile::LANGUAGE.into(),
+                &["bash"],
+                tree_sitter_containerfile::HIGHLIGHTS_QUERY,
+                tree_sitter_containerfile::INJECTIONS_QUERY,
+            ),
+            (
+                "dart",
+                tree_sitter_dart::LANGUAGE.into(),
+                &[],
+                tree_sitter_dart::HIGHLIGHTS_QUERY,
+                "",
+            ),
+            (
+                "powershell",
+                tree_sitter_powershell::LANGUAGE.into(),
+                &[],
+                tree_sitter_powershell::HIGHLIGHTS_QUERY,
+                "",
+            ),
+            (
+                "groovy",
+                tree_sitter_groovy::LANGUAGE.into(),
+                &[],
+                GROOVY_HIGHLIGHTS_QUERY,
+                "",
+            ),
+            (
+                "ini",
+                tree_sitter_ini::LANGUAGE.into(),
+                &[],
+                tree_sitter_ini::HIGHLIGHTS_QUERY,
+                "",
+            ),
+            (
+                "r",
+                tree_sitter_r::LANGUAGE.into(),
+                &[],
+                tree_sitter_r::HIGHLIGHTS_QUERY,
+                "",
+            ),
+            (
+                "xml",
+                tree_sitter_xml::LANGUAGE_XML.into(),
+                &[],
+                tree_sitter_xml::XML_HIGHLIGHT_QUERY,
+                "",
+            ),
+            (
+                "scss",
+                tree_sitter_scss_modern::LANGUAGE.into(),
+                &[],
+                tree_sitter_scss_modern::HIGHLIGHTS_QUERY,
+                "",
+            ),
+        ];
+
+        for &(name, ref language, injections, highlights_query, injections_query) in extras {
+            let injection_languages = injections.iter().map(|&s| s.into()).collect();
+            registry.register(
+                name,
+                &LanguageConfig::new(
+                    name,
+                    language.clone(),
+                    injection_languages,
+                    highlights_query,
+                    injections_query,
+                    "",
+                ),
+            );
+        }
+    });
+}
 
 /// Maps Paseo's canonical language identifiers (and common aliases) to GPUI
 /// Kit's Tree-sitter grammar names. Returns `""` for plain text.
@@ -31,14 +141,19 @@ pub fn canonical_language_name(name: &str) -> &'static str {
         "cmake" => "cmake",
         "cpp" | "c++" | "cc" | "cxx" => "cpp",
         "csharp" | "c-sharp" | "cs" => "csharp",
-        "css" | "scss" | "sass" | "less" => "css",
+        "css" | "sass" | "less" => "css",
+        "dart" => "dart",
         "diff" | "patch" => "diff",
+        "dockerfile" | "containerfile" => "dockerfile",
         "ejs" => "ejs",
         "elixir" | "ex" | "exs" => "elixir",
         "erb" => "erb",
         "go" | "golang" => "go",
         "graphql" | "gql" => "graphql",
+        "groovy" | "gradle" => "groovy",
+        "hcl" | "tf" | "tfvars" | "terraform" => "hcl",
         "html" | "htm" => "html",
+        "ini" | "conf" | "properties" => "ini",
         "java" => "java",
         "javascript" | "js" | "jsx" | "mjs" | "cjs" => "javascript",
         "jsdoc" => "jsdoc",
@@ -48,18 +163,24 @@ pub fn canonical_language_name(name: &str) -> &'static str {
         "make" | "makefile" => "make",
         "markdown" | "md" | "mdx" => "markdown",
         "markdown_inline" | "markdown-inline" => "markdown_inline",
+        "nix" => "nix",
         "php" | "php3" | "php4" | "php5" | "phtml" => "php",
+        "powershell" | "ps1" | "psm1" | "psd1" | "pwsh" => "powershell",
         "proto" | "protobuf" => "proto",
         "python" | "py" | "pyi" => "python",
+        "r" => "r",
         "ruby" | "rb" => "ruby",
         "rust" | "rs" => "rust",
         "scala" => "scala",
+        "scss" => "scss",
         "sql" => "sql",
         "svelte" => "svelte",
         "swift" => "swift",
         "toml" => "toml",
         "tsx" => "tsx",
         "typescript" | "ts" | "mts" | "cts" => "typescript",
+        "vue" => "vue",
+        "xml" => "xml",
         "yaml" | "yml" => "yaml",
         "zig" => "zig",
         _ => "",
@@ -67,6 +188,7 @@ pub fn canonical_language_name(name: &str) -> &'static str {
 }
 
 pub fn highlighter_factory() -> InputHighlighterFactory {
+    ensure_extra_grammars_registered();
     Rc::new(|language| {
         let canonical = canonical_language_name(language);
         if canonical.is_empty() {

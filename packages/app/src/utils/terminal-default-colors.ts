@@ -19,7 +19,7 @@ export function terminalDefaultColorsFromTheme(
 
 /**
  * Read the active terminal palette at the creation action boundary so a newly
- * created PTY gets matching OSC 10/11/12, DSR 996/997, and COLORFGBG values
+ * created PTY gets matching OSC 10/11/12 and DSR 996/997 values
  * from its first byte on desktop, web, and mobile.
  */
 export function getActiveTerminalDefaultColors(): TerminalDefaultColors {

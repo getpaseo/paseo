@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonServerInfo } from "@/stores/session-store";
 import type { AudioEngine } from "@/audio";
+import { createPlaybackQueue } from "@/audio/playback";
 import { createVoiceRuntime, type VoiceSessionAdapter } from "@/voice/voice-runtime";
 import { loadThinkingCue } from "@/voice/thinking-cue";
 import { REALTIME_VOICE_VAD_CONFIG } from "@/voice/realtime-voice-config";
@@ -86,6 +87,82 @@ function createRuntime(options?: {
   });
 
   return { runtime, engine, deactivateKeepAwake };
+}
+
+const PLUGIN_SOUND = { type: "audio/wav", size: 0, arrayBuffer: async () => new ArrayBuffer(0) };
+
+/** Voice Mode on a speaker that keeps playing a sound until the test ends it. */
+async function startSpokenReply() {
+  const log: string[] = [];
+  let endSound = () => {};
+  const output = createPlaybackQueue<Parameters<AudioEngine["play"]>[0]>(async (source, signal) => {
+    let name = "sentence";
+    if (source.type === CUE_MIME_TYPE) name = "thinking tone";
+    if (source === PLUGIN_SOUND) name = "plugin sound";
+    log.push(`play ${name}`);
+    await new Promise<void>((resolve, reject) => {
+      endSound = resolve;
+      signal.addEventListener("abort", () => {
+        log.push(`cut ${name}`);
+        reject(new Error("Playback stopped"));
+      });
+    });
+    return 0.1;
+  });
+  const runtime = createVoiceRuntime({
+    engine: {
+      initialize: async () => {},
+      destroy: async () => output.destroy(),
+      startCapture: async () => {},
+      stopCapture: async () => {},
+      toggleMute: () => false,
+      isMuted: () => false,
+      play: output.play,
+      stop: output.stop,
+      clearQueue: output.clearQueue,
+      isPlaying: output.isPlaying,
+    },
+    getServerInfo: () => createServerInfo(),
+    activateKeepAwake: async () => {},
+    deactivateKeepAwake: async () => {},
+    loadThinkingCue: loadPreloadedCue,
+  });
+  runtime.registerSession({
+    serverId: "server-1",
+    setVoiceMode: async () => {},
+    sendVoiceAudioChunk: async () => {},
+    audioPlayed: async (chunkId) => {
+      log.push(`confirm ${chunkId}`);
+    },
+    abortRequest: async () => {
+      log.push("abort agent");
+    },
+    setAssistantAudioPlaying: () => {},
+  });
+  await runtime.startVoice("server-1", "agent-1");
+  runtime.onTurnEvent("server-1", "agent-1", "turn_started");
+
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  return {
+    runtime,
+    log,
+    playPluginSound: () => output.play(PLUGIN_SOUND),
+    async speak(sentence: string) {
+      runtime.handleAudioOutput(
+        "server-1",
+        createAudioPayload({ id: sentence, groupId: sentence, chunkIndex: 0, isLastChunk: true }),
+      );
+      await settle();
+    },
+    async endSound() {
+      endSound();
+      await settle();
+    },
+    async stopReply() {
+      runtime.stopSpokenReply();
+      await settle();
+    },
+  };
 }
 
 describe("voice runtime", () => {
@@ -368,6 +445,18 @@ describe("voice runtime", () => {
     expect(played.slice(replyStart).filter((type) => type === CUE_MIME_TYPE)).toEqual([]);
   });
 
+  it("ends a queued thinking tone without cutting a plugin's own sound", async () => {
+    const voice = await startSpokenReply();
+    const pluginSound = voice.playPluginSound();
+    await vi.advanceTimersByTimeAsync(THINKING_TONE_MIN_SILENCE_MS);
+
+    await voice.speak("one");
+    await voice.endSound();
+
+    await expect(pluginSound).resolves.toBe(0.1);
+    expect(voice.log).toEqual(["play plugin sound", "play sentence"]);
+  });
+
   it("returns to listening after assistant playback once the turn is complete", async () => {
     const adapter = createSessionAdapter();
     const { runtime, engine } = createRuntime();
@@ -637,6 +726,70 @@ describe("voice runtime", () => {
     await Promise.resolve();
 
     expect(adapter.setVoiceMode).toHaveBeenCalledWith(true, "agent-1");
+  });
+
+  describe("stopping a spoken reply", () => {
+    it("cuts the spoken reply and confirms the rest of it unplayed, so the agent is not left waiting", async () => {
+      const voice = await startSpokenReply();
+      await voice.speak("one");
+      await voice.speak("two");
+
+      await voice.stopReply();
+      await voice.speak("three");
+
+      expect(voice.log).toEqual([
+        "play sentence",
+        "cut sentence",
+        "confirm one",
+        "confirm two",
+        "confirm three",
+      ]);
+      expect(voice.runtime.getSnapshot()).toMatchObject({ isVoiceMode: true, phase: "waiting" });
+    });
+
+    it("stops a reply that is between two sentences, without a thinking tone in its place", async () => {
+      const voice = await startSpokenReply();
+      await voice.speak("one");
+      await voice.endSound();
+
+      await voice.stopReply();
+      await vi.advanceTimersByTimeAsync(THINKING_TONE_MIN_SILENCE_MS * 2);
+      await voice.speak("two");
+
+      expect(voice.log).toEqual(["play sentence", "confirm one", "confirm two"]);
+    });
+
+    it("speaks the next turn's reply", async () => {
+      const voice = await startSpokenReply();
+      await voice.speak("one");
+      await voice.stopReply();
+      voice.runtime.onTurnEvent("server-1", "agent-1", "turn_completed");
+      expect(voice.runtime.getSnapshot().phase).toBe("listening");
+
+      voice.runtime.onTurnEvent("server-1", "agent-1", "turn_started");
+      await voice.speak("two");
+      await voice.endSound();
+
+      expect(voice.log).toEqual([
+        "play sentence",
+        "cut sentence",
+        "confirm one",
+        "play sentence",
+        "confirm two",
+      ]);
+    });
+
+    it("keeps a reply that has not begun, and a plugin's own sound", async () => {
+      const voice = await startSpokenReply();
+      const pluginSound = voice.playPluginSound();
+
+      await voice.stopReply();
+      await voice.endSound();
+      await expect(pluginSound).resolves.toBe(0.1);
+      await voice.speak("one");
+
+      expect(voice.log).toEqual(["play plugin sound", "play sentence"]);
+    });
   });
 
   it("does not emit when the snapshot is unchanged", async () => {

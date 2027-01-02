@@ -68,7 +68,8 @@ export type AccessAuthMethod =
 export interface ProvenDeviceIdentity {
   alg: "ed25519";
   publicKeyB64: string;
-  label: string;
+  /** Sanitized explicit `hello.device.label`, or `null` when omitted or blank. */
+  label: string | null;
   clientType: string;
 }
 
@@ -785,8 +786,15 @@ export class AccessService {
   }
 
   private findSignIn(provenDevice: ProvenDeviceIdentity): SignInAdmission | null {
-    const signIn = this.store.resolveCredentialByPublicKey(provenDevice.publicKeyB64);
-    return signIn ? this.buildDeviceAdmission(signIn, provenDevice) : null;
+    const signIn = this.store.resolveCredentialByPublicKey(provenDevice.publicKeyB64, {
+      label: provenDevice.label,
+      clientType: provenDevice.clientType,
+    });
+    if (!signIn) return null;
+    if (signIn.metadataChanged) {
+      this.emit({ kind: "accounts_changed" });
+    }
+    return this.buildDeviceAdmission(signIn, provenDevice);
   }
 
   private challengeDevice(
@@ -814,7 +822,7 @@ export class AccessService {
         device: {
           alg: "ed25519",
           publicKeyB64: device.publicKeyB64,
-          label: sanitizeClientDisplayText(device.label, 128) ?? hello.clientType,
+          label: sanitizeClientDisplayText(device.label, 128),
           clientType: hello.clientType,
         },
       },
@@ -852,7 +860,7 @@ export class AccessService {
       token,
       alg: provenDevice.alg,
       publicKeyB64: provenDevice.publicKeyB64,
-      label: provenDevice.label,
+      label: provenDevice.label ?? hello.clientType,
       clientType: hello.clientType,
     });
     if (redemption.kind === "rejected") {
@@ -911,7 +919,7 @@ export class AccessService {
     const enrolled = this.store.enrollPasswordDevice({
       alg: device.alg,
       publicKeyB64: device.publicKeyB64,
-      label: device.label,
+      label: device.label ?? device.clientType,
       clientType: device.clientType,
     });
     this.emitReplacedSignIn(enrolled.replaced);

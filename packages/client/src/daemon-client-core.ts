@@ -12,6 +12,7 @@ import {
   type FrameCodec,
 } from "@getpaseo/protocol/frame-transport";
 import { WS_CLOSE_DAEMON_AUTH_FAILED } from "@getpaseo/protocol/websocket-close-codes";
+import { MAX_TIMER_DELAY_MS, scheduleLongTimeout } from "@getpaseo/protocol/long-timeout";
 import {
   HOST_ROUTE_OPCODE,
   encodeHostRouteFrame,
@@ -1536,7 +1537,7 @@ interface Waiter<T> {
   predicate: (msg: SessionOutboundMessage) => T | null;
   resolve(value: T): void;
   reject(error: Error): void;
-  timeoutHandle: ReturnType<typeof setTimeout> | null;
+  cancelTimeout: (() => void) | null;
   requestId?: string;
   submitted: boolean;
 }
@@ -1786,6 +1787,8 @@ const DEFAULT_DICTATION_START_TIMEOUT_MS = 30_000;
 const DEFAULT_DICTATION_FINISH_ACCEPT_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
 const DEFAULT_DICTATION_FINISH_FALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_DICTATION_FINISH_TIMEOUT_GRACE_MS = 5000;
+/** How long the client outwaits the daemon, so the daemon's own timeout reply arrives first. */
+const WAIT_FOR_FINISH_GRACE_MS = 5000;
 const DEFAULT_DICTATION_FINISH_MAX_TIMEOUT_MS = 30 * 60 * 1000;
 
 export interface DictationStreamErrorOptions {
@@ -9242,7 +9245,7 @@ export class DaemonClientCore {
       let settled = false;
       let pollInFlight = false;
       let pollTimer: ReturnType<typeof setInterval> | null = null;
-      let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+      let cancelTimeout: (() => void) | null = null;
       let unsubscribe: (() => void) | null = null;
 
       const finish = (
@@ -9252,9 +9255,9 @@ export class DaemonClientCore {
           return;
         }
         settled = true;
-        if (timeoutTimer) {
-          clearTimeout(timeoutTimer);
-          timeoutTimer = null;
+        if (cancelTimeout) {
+          cancelTimeout();
+          cancelTimeout = null;
         }
         if (pollTimer) {
           clearInterval(pollTimer);
@@ -9310,7 +9313,7 @@ export class DaemonClientCore {
       });
 
       const remaining = Math.max(1, deadline - Date.now());
-      timeoutTimer = setTimeout(() => {
+      cancelTimeout = scheduleLongTimeout(() => {
         finish({
           kind: "error",
           error: timeoutError(),
@@ -9325,27 +9328,42 @@ export class DaemonClientCore {
   }
 
   async waitForFinish(agentId: string, timeout = 60000): Promise<WaitForFinishResult> {
-    const requestId = this.createRequestId();
     const hasTimeout = Number.isFinite(timeout) && timeout > 0;
-    const message = this.codec.parseInbound({
-      type: "wait_for_finish_request",
-      requestId,
-      agentId,
-      ...(hasTimeout ? { timeoutMs: timeout } : {}),
-    });
-    const payload = await this.sendCorrelatedRequest({
-      requestId,
-      message,
-      responseType: "wait_for_finish_response",
-      timeout: hasTimeout ? timeout + 5000 : 0,
-      options: { skipQueue: true },
-    });
-    return {
-      status: payload.status,
-      final: payload.final,
-      error: payload.error,
-      lastMessage: payload.lastMessage,
-    };
+    let remainingMs = hasTimeout ? timeout : 0;
+    let targetAgentId = agentId;
+
+    while (true) {
+      const requestId = this.createRequestId();
+      const stepMs = hasTimeout ? Math.min(remainingMs, MAX_TIMER_DELAY_MS) : 0;
+      const message = this.codec.parseInbound({
+        type: "wait_for_finish_request",
+        requestId,
+        agentId: targetAgentId,
+        ...(hasTimeout ? { timeoutMs: stepMs } : {}),
+      });
+      const payload = await this.sendCorrelatedRequest({
+        requestId,
+        message,
+        responseType: "wait_for_finish_response",
+        timeout: hasTimeout ? stepMs + WAIT_FOR_FINISH_GRACE_MS : 0,
+        options: { skipQueue: true },
+      });
+      if (hasTimeout && payload.status === "timeout") {
+        remainingMs -= stepMs;
+        if (remainingMs > 0) {
+          if (payload.final?.id) {
+            targetAgentId = payload.final.id;
+          }
+          continue;
+        }
+      }
+      return {
+        status: payload.status,
+        final: payload.final,
+        error: payload.error,
+        lastMessage: payload.lastMessage,
+      };
+    }
   }
 
   // ============================================================================
@@ -9718,7 +9736,7 @@ export class DaemonClientCore {
     timeout = 5000,
   ): Promise<TerminalStreamEvent> {
     return new Promise<TerminalStreamEvent>((resolve, reject) => {
-      const timeoutHandle = setTimeout(() => {
+      const cancelTimeout = scheduleLongTimeout(() => {
         unsubscribe();
         reject(new Error(`Timeout waiting for terminal stream event (${timeout}ms)`));
       }, timeout);
@@ -9727,7 +9745,7 @@ export class DaemonClientCore {
         if (!predicate(event)) {
           return;
         }
-        clearTimeout(timeoutHandle);
+        cancelTimeout();
         unsubscribe();
         resolve(event);
       });
@@ -10965,11 +10983,11 @@ export class DaemonClientCore {
         const result = waiter.predicate(msg);
         if (result === null) continue;
         this.waiters.delete(waiter);
-        if (waiter.timeoutHandle) clearTimeout(waiter.timeoutHandle);
+        waiter.cancelTimeout?.();
         waiter.resolve(result);
       } catch (error) {
         this.waiters.delete(waiter);
-        if (waiter.timeoutHandle) clearTimeout(waiter.timeoutHandle);
+        waiter.cancelTimeout?.();
         waiter.reject(error instanceof Error ? error : new Error(String(error)));
       }
     }
@@ -10981,18 +10999,14 @@ export class DaemonClientCore {
         continue;
       }
       this.waiters.delete(waiter);
-      if (waiter.timeoutHandle) {
-        clearTimeout(waiter.timeoutHandle);
-      }
+      waiter.cancelTimeout?.();
       waiter.reject(error);
     }
   }
 
   private clearWaiters(error: Error, connectionLost = false): void {
     for (const waiter of Array.from(this.waiters)) {
-      if (waiter.timeoutHandle) {
-        clearTimeout(waiter.timeoutHandle);
-      }
+      waiter.cancelTimeout?.();
       waiter.reject(
         connectionLost && waiter.submitted && error instanceof DaemonConnectionError
           ? new DaemonConnectionError(error.message, error.code, {
@@ -11094,9 +11108,9 @@ export class DaemonClientCore {
       };
       rejectFn = wrappedReject;
 
-      const timeoutHandle =
-        timeout > 0
-          ? setTimeout(() => {
+      const cancelTimeout =
+        Number.isFinite(timeout) && timeout > 0
+          ? scheduleLongTimeout(() => {
               if (waiter) {
                 this.waiters.delete(waiter);
               }
@@ -11108,7 +11122,7 @@ export class DaemonClientCore {
         predicate,
         resolve: wrappedResolve,
         reject: wrappedReject,
-        timeoutHandle,
+        cancelTimeout,
         requestId: options?.requestId,
         submitted: false,
       };
@@ -11122,9 +11136,7 @@ export class DaemonClientCore {
 
       if (waiter) {
         this.waiters.delete(waiter);
-        if (waiter.timeoutHandle) {
-          clearTimeout(waiter.timeoutHandle);
-        }
+        waiter.cancelTimeout?.();
       }
 
       if (rejectFn) {

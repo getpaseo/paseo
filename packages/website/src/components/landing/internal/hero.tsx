@@ -3,11 +3,13 @@ import { Trans } from "react-i18next";
 import { DownloadActions } from "./downloads";
 
 export function Hero({
+  eyebrow,
   title,
   subtitle,
   note,
   headlineRef,
 }: {
+  eyebrow?: ReactNode;
   title: ReactNode;
   subtitle: ReactNode;
   note?: ReactNode;
@@ -15,6 +17,7 @@ export function Hero({
 }) {
   return (
     <div className="pt-14 md:pt-36">
+      {eyebrow ? <div className="mb-5 md:mb-6">{eyebrow}</div> : null}
       <h1
         ref={headlineRef}
         className="font-display text-4xl leading-[1.05] font-semibold tracking-[-0.025em] text-balance text-foreground md:text-6xl md:leading-[1.02]"

@@ -1,5 +1,13 @@
 import type { EventSubscription } from "expo-modules-core";
 import ExpoTwoWayAudioModule from "./ExpoTwoWayAudioModule";
+import {
+  type AudioInputDevicesChangeEvent,
+  type AudioInputRouteState,
+  addExpoTwoWayAudioEventListenerOn,
+} from "./input-devices";
+
+export type { AudioInputDevicesChangeEvent };
+export type AudioInputRouteChangeEvent = AudioInputRouteState;
 
 export interface MicrophoneDataEvent {
   data: Uint8Array;
@@ -23,6 +31,8 @@ export interface ExpoTwoWayAudioEventMap {
   onOutputVolumeLevelData: VolumeLevelEvent;
   onRecordingChange: RecordingChangeEvent;
   onAudioInterruption: AudioInterruptionEvent;
+  onAudioInputDevicesChange: AudioInputDevicesChangeEvent;
+  onAudioInputRouteChange: AudioInputRouteChangeEvent;
 }
 
 // These are useful for defining `useCallback` types inline
@@ -35,5 +45,8 @@ export function addExpoTwoWayAudioEventListener<K extends keyof ExpoTwoWayAudioE
   eventName: K,
   handler: (ev: ExpoTwoWayAudioEventMap[K]) => void,
 ): EventSubscription {
-  return ExpoTwoWayAudioModule.addListener(eventName, handler);
+  return addExpoTwoWayAudioEventListenerOn<ExpoTwoWayAudioEventMap, K>(ExpoTwoWayAudioModule, {
+    eventName,
+    handler,
+  });
 }

@@ -14,7 +14,7 @@ nav: 插件快速上手
 paseo plugin add owner/slug
 ```
 
-或者把 `owner/slug` 粘贴到 **设置 → 插件 → 插件来源**，然后选择 **安装插件**。Paseo 会安装注册表中经过审查的制品。想直接从 Git 仓库安装时，请使用 `git:owner/repository` 或完整的 Git URL。
+或者打开 **插件**（从侧边栏或 **设置 → 插件**），打开 **⋯** 菜单，选择 **从来源安装**，把 `owner/slug` 粘贴到 **插件来源**；如果配置了多台主机，在 **安装到** 下确认选中的主机（默认预选所有符合条件的主机），然后选择 **安装**。Paseo 会安装注册表中经过审查的制品。想直接从 Git 仓库安装时，请使用 `git:owner/repository` 或完整的 Git URL。
 
 ## 创建插件 {#create-a-plugin}
 
@@ -84,13 +84,13 @@ export default function contribute(server: PluginServerContext) {
 
 目录就是边界。`client/` 下的代码只编译进应用的包，`server/` 下的代码只编译进 daemon 的包，`shared/` 则编译进两者。跨越这条边界导入、在根目录添加代码文件，或在客户端代码中导入 `node:` 模块，都会导致编译错误。没有 daemon 端工作的插件可以省略 `index.server.ts`；没有 UI 的插件可以省略 `index.client.tsx`。
 
-客户端代码既在浏览器中运行，也在手机上运行。项目在不包含 DOM 库的情况下进行类型检查，因此在 `client/web.ts` 之外使用 `document` 和 `window` 都会报错；`client/web.ts` 演示了如何用 `Platform.OS` 把浏览器 API 隔离开，并提供原生端的后备实现。编写 UI 之前，请先阅读[跨平台规则](/docs/reference/plugins#cross-platform-rules)。
+客户端代码运行在手机、浏览器和 Electron，以及原生 GPUI 桌面客户端上。项目在不包含 DOM 库的情况下进行类型检查，因此在 `client/web.ts` 之外使用 `document` 和 `window` 都会报错；`client/web.ts` 演示了如何用 `Platform.OS` 把仅限浏览器的 API 隔离开，并提供原生端的后备实现。编写 UI 之前，请先阅读[跨平台规则](/docs/reference/plugins#cross-platform-rules)。
 
 ## 安装并试用 {#install-and-try-it}
 
 插件是受信任的、没有沙盒的代码：服务端代码和准备命令以 daemon 用户在 daemon 所在机器上的权限运行，客户端代码在 Paseo 应用内部运行。安装插件意味着你信任该代码库、它的依赖以及它将来的更新。
 
-在你要安装到的 daemon 上，打开 **设置 → 插件** 下的 **启用插件**。它是该 daemon 上所有插件的全局开关，也对应 daemon 的 `config.json` 中根级的 `pluginsEnabled` 字段；编辑该文件后，用 `paseo reload --json` 应用更改。自动化工具必须先读取当前值，并在获得你的明确许可后才能打开它。
+打开 **插件**（从侧边栏或 **设置 → 插件**），打开 **⋯** 菜单，在你要安装到的 daemon 上打开 **启用插件**（多主机时显示为 **启用 `<host>` 上的插件**）。它是该 daemon 上所有插件的全局开关，也对应 daemon 的 `config.json` 中根级的 `pluginsEnabled` 字段；编辑该文件后，用 `paseo reload --json` 应用更改。自动化工具必须先读取当前值，并在获得你的明确许可后才能打开它。
 
 然后进行类型检查并安装：
 
@@ -102,9 +102,11 @@ paseo plugin ls
 
 或者从应用中安装该目录：
 
-1. 在目标主机上打开 **设置 → 插件**。
-2. 把 `/absolute/path/to/workspace-plugin` 粘贴到 **插件来源**。
-3. 选择 **安装插件**。应用会使用 `paseo-plugin.json` 中的插件 ID。
+1. 从侧边栏或 **设置 → 插件** 打开 **插件**。
+2. 打开 **⋯** 菜单并选择 **从来源安装**。
+3. 把 `/absolute/path/to/workspace-plugin` 粘贴到 **插件来源**。
+4. 如果配置了多台主机，在 **安装到** 下仅保留目标主机处于选中状态（默认预选所有符合条件的主机）。
+5. 选择 **安装**（或多主机时的对应按钮）。应用会使用 `paseo-plugin.json` 中的插件 ID。
 
 来源字段也接受 Git 仓库、npm 包和插件子目录。可接受的语法和解析规则见[插件来源](/docs/reference/plugins#plugin-sources)。如果表单要求你更新主机，请先更新该主机再安装；已有的管理操作仍然可用。
 
@@ -203,7 +205,7 @@ paseo plugin reload workspace-plugin
 paseo plugin install npm:@acme/paseo-review@1.2.0
 ```
 
-或者把同样的标识符粘贴到 **设置 → 插件 → 插件来源**，然后选择 **安装插件**。安装后的行使用 manifest 中的 ID，并提供与目录插件相同的启用开关以及 Logs、Reload 和 Remove 操作。获取插件时需要 npm；之后的加载和重新加载都使用已安装的文件。
+或者打开 **插件**（从侧边栏或 **设置 → 插件**），打开 **⋯** 菜单，选择 **从来源安装**，把同样的标识符粘贴到 **插件来源**；如果配置了多台主机，在 **安装到** 下确认选中的主机（默认预选所有符合条件的主机），然后选择 **安装**。安装后的行使用 manifest 中的 ID，并提供与目录插件相同的启用开关以及 Logs、Reload 和 Remove 操作。获取插件时需要 npm；之后的加载和重新加载都使用已安装的文件。
 
 标识符语法见[插件来源](/docs/reference/plugins#plugin-sources)。要分享你自己的插件，请按照[发布插件](/docs/plugins/publishing)操作。
 
@@ -235,7 +237,7 @@ console.log("Refreshing issues");
 console.error("Issue refresh failed", error);
 ```
 
-在 **设置 → 插件** 下打开插件的三点菜单并选择 **Logs**，即可读取最近的输出；也可以使用 CLI：
+在 **插件**（从侧边栏或 **设置 → 插件**）中打开该插件，打开它的 **⋯** 菜单（多主机时打开 **主机** 下目标主机行的 **⋯** 菜单）并选择 **日志**，即可读取最近的输出；也可以使用 CLI：
 
 ```bash
 paseo plugin logs workspace-plugin

@@ -22,6 +22,23 @@ If `claude` is outside your daemon PATH, use a [command override](/docs/provider
 
 If your Claude login expires, sign in again in the Claude Code CLI and start a new session in Paseo. Running sessions keep the authentication they started with, so signing in again does not update an active session.
 
+## Multiple Claude accounts
+
+Run separate Claude accounts (such as work and personal subscriptions, or a separate API key) side by side from **Settings → your host → Providers**.
+
+1. Select **Add provider**, choose **Duplicate one of your providers**, pick **Claude**, enter a **Name**, and select **Create**. You can also open the action menu on **Claude** and select **Duplicate**.
+2. On the new provider's page, set **Config folder** to **Managed** or a separate **Custom** folder so this account keeps its own login:
+   - **Managed** creates an isolated folder at `$PASEO_HOME/providers/<id>/` with its own login and configuration. Paseo deletes this folder and its macOS Keychain login item if you remove the provider.
+   - **Custom** points at an existing folder path you manage yourself. Paseo keeps custom folders when you remove the provider.
+   - **Default** shares your main `~/.claude` folder and CLI login. Signing in with **Default** replaces the login used by your main **Claude** provider and terminal.
+3. With **Config folder** set to **Managed**, turn on **Share instructions and skills** if you want the account to reuse `CLAUDE.md`, `skills`, `commands`, `agents`, and `rules` from your main `~/.claude` setup without sharing logins or session state.
+4. Choose a **Credential source** (**CLI login**, **API key**, or **OAuth token**), set a **Base URL** if you use an Anthropic-compatible endpoint, and select **Save**.
+5. If you chose **CLI login**, copy and run the command under **Sign in from a terminal** on the daemon host. When **Config folder** is **Managed** or **Custom**, Paseo pre-fills `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` for `claude auth login` so the login applies only to that account. When **Config folder** is **Default**, the command runs plain `claude auth login` against your main `~/.claude` login.
+
+API keys and OAuth tokens entered in Settings are saved in `$PASEO_HOME/paseo.db`, not in `config.json`. Accounts signed into different CLI logins track usage separately in Paseo.
+
+For environment variables, renaming, removal, or `config.json` profiles, see [Multiple profiles](/docs/providers/custom#multiple-profiles).
+
 ## Does Claude Code cost extra in Paseo?
 
 No. Claude Code usage in Paseo counts against your normal Claude plan limits. It does not require a separate pool of Agent SDK credits.

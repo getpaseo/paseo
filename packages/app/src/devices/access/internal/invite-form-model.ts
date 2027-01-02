@@ -246,18 +246,22 @@ type Links = Record<InviteConnection, ShareableLink | undefined>;
  * makes an address shareable (a loopback or unspecified host is not) is decided in one place.
  */
 function linksFor(token: string, endpoints: InviteEndpoints): Links {
-  const compose = (relayPairingUrl: string | null, directEndpoint: DirectEndpoint | null) =>
-    composeInviteLinks({ token, relayPairingUrl, directEndpoint });
-  const relay = compose(endpoints.relayPairingUrl, null);
-  const firstDirect = endpoints.directEndpoints
-    .map((endpoint) => compose(null, endpoint).direct)
-    .find((link) => link !== undefined);
+  const { app, direct } = composeInviteLinks({
+    token,
+    relayPairingUrl: endpoints.relayPairingUrl,
+    directEndpoints: endpoints.directEndpoints,
+  });
+  const tailscale = composeInviteLinks({
+    token,
+    relayPairingUrl: null,
+    directEndpoints: endpoints.tailscaleEndpoint ? [endpoints.tailscaleEndpoint] : [],
+  });
   const paste = (url: string | undefined): ShareableLink | undefined =>
     url === undefined ? undefined : { url, kind: "paste" };
   return {
-    relay: relay.app === undefined ? undefined : { url: relay.app, kind: "open" },
-    direct: paste(firstDirect),
-    tailscale: paste(compose(null, endpoints.tailscaleEndpoint).direct),
+    relay: app === undefined ? undefined : { url: app, kind: "open" },
+    direct: paste(direct),
+    tailscale: paste(tailscale.direct),
   };
 }
 

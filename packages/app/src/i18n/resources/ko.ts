@@ -512,6 +512,19 @@ export const ko: TranslationResources = {
         noTranscript: "감지된 음성 없음",
         noAudio: "녹음된 오디오 없음",
       },
+      input: {
+        title: "마이크",
+        selectMicrophone: "마이크 선택 ({{device}})",
+        systemDefault: "시스템 기본값",
+        phoneMicrophone: "휴대전화 마이크",
+        wiredHeadset: "유선 헤드셋",
+        usbMicrophone: "USB 마이크",
+        bluetoothHeadset: "Bluetooth 헤드셋",
+        inUse: "사용 중",
+        disconnected: "연결 끊김",
+        switchedToPhoneMic: "휴대전화 마이크로 전환됨",
+        couldNotConnect: "{{device}}에 연결할 수 없습니다",
+      },
     },
     question: {
       responseFailed: "응답을 보내지 못했습니다. 다시 시도해 주세요.",
@@ -650,6 +663,13 @@ export const ko: TranslationResources = {
       linkCopiedLabel: "링크",
       openFailed: "링크를 열 수 없습니다",
     },
+    imageActions: {
+      copyImage: "이미지 복사",
+      saveImageAs: "이미지를 다른 이름으로 저장…",
+      imageCopiedLabel: "이미지",
+      copyFailed: "이미지를 복사할 수 없습니다",
+      saveFailed: "이미지를 저장할 수 없습니다",
+    },
     fileActions: {
       revealInFiles: "파일에서 보기",
       openInDefaultApp: "기본 앱으로 열기",
@@ -787,6 +807,7 @@ export const ko: TranslationResources = {
         reservedName: "예약된 이름입니다. 다른 이름을 선택하세요.",
         invalidName: "80자 이하의 이름을 입력하세요.",
         notFound: "이 프로필은 더 이상 존재하지 않습니다.",
+        loadFailed: "브라우저 프로필을 불러오지 못했습니다.",
         saveFailed: "프로필을 저장하지 못했습니다. 다시 시도하세요.",
         attachFailed: "이 탭을 해당 브라우저 프로필로 열지 못했습니다.",
       },
@@ -2247,6 +2268,7 @@ export const ko: TranslationResources = {
   devices: {
     title: "기기",
     waysToConnect: "연결 방법",
+    waysToConnectOff: "꺼짐",
     docs: "문서",
     docsAccessibility: "연결 문서 열기",
     refresh: "새로 고침",
@@ -3188,12 +3210,9 @@ export const ko: TranslationResources = {
     loading: "설정 불러오는 중...",
     loadFailed: "설정을 불러올 수 없습니다",
     groups: {
-      app: "이 기기",
-      host: "호스트",
-    },
-    hostPicker: {
-      switchHost: "호스트 전환",
-      local: "로컬",
+      app: "이 앱",
+      onThisDevice: "이 기기에서",
+      onThisHost: "이 호스트에서",
     },
     backToWorkspace: "뒤로",
     addHost: "호스트 추가",
@@ -3224,9 +3243,6 @@ export const ko: TranslationResources = {
       about: "정보",
     },
     clientHosts: {
-      title: "저장된 호스트",
-      info: "이 기기가 연결하는 호스트입니다. 이름, 아이콘, 배지 및 경로는 이 기기에만 적용됩니다.",
-      backToHosts: "호스트로 돌아가기",
       routesTitle: "이 기기의 연결 방식",
       routesInfo:
         "이 기기가 이 호스트에 연결할 때 사용하는 저장된 경로입니다. Paseo가 가장 빠른 경로를 선택합니다.",
@@ -3349,7 +3365,7 @@ export const ko: TranslationResources = {
     },
     hostSections: {
       projects: "프로젝트",
-      connections: "연결",
+      connection: "연결",
       agents: "에이전트",
       tools: "도구 및 프롬프트",
       agentProfiles: "에이전트 프로필",
@@ -3776,6 +3792,8 @@ export const ko: TranslationResources = {
     shortcuts: {
       dialogTitle: "단축키",
       searchPlaceholder: "검색 단축키",
+      clearSearch: "검색 지우기",
+      noSearchMatches: '"{{query}}"와 일치하는 단축키가 없습니다',
       unavailableOnMobile: "키보드 단축키는 데스크톱에서만 사용할 수 있습니다",
       capturePrompt: "단축키를 누르세요...",
       captureIndexPrompt: "마지막에 1부터 9까지의 숫자를 입력하세요.",
@@ -3884,7 +3902,7 @@ export const ko: TranslationResources = {
         guidance: "이 호스트를 제거한 뒤 비밀번호를 입력해 다시 추가하세요.",
       },
       appearance: {
-        title: "모양",
+        title: "이름 및 아이콘",
         name: {
           label: "이름",
         },

@@ -22,9 +22,6 @@ import { AppSurfaceStack } from "@/components/app-surface-stack";
 import { DictationFloatingPill } from "@/components/dictation-floating-pill";
 import { DictationToasts } from "@/components/dictation-toasts";
 import "@/styles/unistyles";
-import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
-import { PortalHost, PortalProvider } from "@gorhom/portal";
-import { DragProvider } from "@/dnd";
 import { LucideProvider } from "lucide-react-native/context";
 import { useNavigationContainerRef, useRouter } from "expo-router";
 import {
@@ -42,11 +39,11 @@ import { GestureDetector, GestureHandlerRootView } from "react-native-gesture-ha
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { AppearanceProvider, useContributedThemes } from "@/appearance/provider";
-import { resolveWindowChromeAppearance } from "@/appearance/theme-catalog";
+import { resolveWindowChrome } from "@/appearance/theme-catalog";
 import { CommandCenter } from "@/command-center/command-center";
 import { WorkspaceSwitcherHud } from "@/workspace-switcher";
 import { CommandCenterRootActions } from "@/command-center/root-registration";
-import { CommandCenterProvider } from "@/command-center/provider";
+import { RootOverlayProviders } from "@/components/root-overlay-providers";
 import { CommandCenterWorkspaceActions } from "@/command-center/workspace-registration";
 import { PluginCommandCenterActions } from "@/plugins/command-center/registration";
 import { PluginShortcuts, pluginActionOwnerOrder } from "@/plugins/shortcuts";
@@ -91,13 +88,13 @@ import { isWeb } from "@/constants/platform";
 import { HorizontalScrollProvider } from "@/contexts/horizontal-scroll-context";
 import { SessionProvider } from "@/contexts/session-context";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
-import { ToastProvider } from "@/contexts/toast-context";
 import { WorkspaceTabCloseErrorToasts } from "@/workspace-tabs/close";
 import { VoiceProvider } from "@/contexts/voice-context";
 import {
   resolveStartupBlocker,
   resolveStartupNavigationReady,
   bindHostRuntimeAppState,
+  bindHostRuntimeNetworkRecovery,
   type StartupBlocker,
 } from "@/navigation/host-runtime-bootstrap";
 import {
@@ -295,7 +292,12 @@ const STARTUP_SETUP_WAIT_TIMEOUT_MS = 3_000;
 function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const store = getHostRuntimeStore();
-    return bindHostRuntimeAppState(store, AppState);
+    const unbindAppState = bindHostRuntimeAppState(store, AppState);
+    const unbindNetworkRecovery = bindHostRuntimeNetworkRecovery(store);
+    return () => {
+      unbindAppState();
+      unbindNetworkRecovery();
+    };
   }, []);
 
   const isWaitingForHost = useSyncExternalStore(
@@ -603,11 +605,7 @@ function AppContainerLifetime({
 }) {
   return (
     <ComposerEditingSessionsProvider>
-      <CommandCenterProvider>
-        <MobileGestureWrapper chromeEnabled={sidebarGesturesEnabled}>
-          {children}
-        </MobileGestureWrapper>
-      </CommandCenterProvider>
+      <MobileGestureWrapper chromeEnabled={sidebarGesturesEnabled}>{children}</MobileGestureWrapper>
     </ComposerEditingSessionsProvider>
   );
 }
@@ -678,11 +676,16 @@ function DesktopWindowControlsSync() {
   const { selected: selectedPluginTheme } = useContributedThemes();
   const { theme } = useUnistyles();
   const surface0 = theme.colors.surface0;
-  const appearance = resolveWindowChromeAppearance({
+  const chrome = resolveWindowChrome({
     theme: settings.theme,
     hasContributedTheme: selectedPluginTheme !== null,
     colorScheme: theme.colorScheme,
   });
+  const appearance = chrome.appearance;
+  const darkBackgroundColor =
+    chrome.appearance === "system" ? chrome.darkBackgroundColor : undefined;
+  const lightBackgroundColor =
+    chrome.appearance === "system" ? chrome.lightBackgroundColor : undefined;
 
   useEffect(() => {
     if (isLoading) return;
@@ -690,12 +693,14 @@ function DesktopWindowControlsSync() {
       .updateChrome({
         backgroundColor: surface0,
         appearance,
+        ...(darkBackgroundColor !== undefined ? { darkBackgroundColor } : {}),
+        ...(lightBackgroundColor !== undefined ? { lightBackgroundColor } : {}),
         trafficLightOffsetY: -4,
       })
       .catch((error) => {
         console.warn("[DesktopWindow] Failed to update window controls overlay", error);
       });
-  }, [appearance, isLoading, surface0]);
+  }, [appearance, darkBackgroundColor, isLoading, lightBackgroundColor, surface0]);
 
   return null;
 }
@@ -888,29 +893,6 @@ function RuntimeProviders({ children }: { children: ReactNode }) {
   );
 }
 
-// PortalProvider must stay inside normal app-wide context providers.
-// `@gorhom/portal` renders portaled children at the host's location in the
-// tree, so any context a portaled sheet might consume (QueryClient, theme,
-// auth, settings, ...) must wrap PortalProvider, not be wrapped by it.
-// BottomSheetModalProvider is the exception: Gorhom modals consume portal
-// context and need one shared provider for sibling sheets to stack.
-function RootOverlayProviders({ children }: { children: ReactNode }) {
-  return (
-    <ToastProvider>
-      <PortalProvider shouldAddRootHost={false}>
-        <DragProvider>
-          <BottomSheetModalProvider>
-            {children}
-            <WorkspaceTabCloseErrorToasts />
-            <DictationToasts />
-          </BottomSheetModalProvider>
-          <PortalHost name="root" />
-        </DragProvider>
-      </PortalProvider>
-    </ToastProvider>
-  );
-}
-
 function RootProviders({ children }: { children: ReactNode }) {
   return (
     <CoreActionsProvider orderOwners={pluginActionOwnerOrder}>
@@ -918,7 +900,11 @@ function RootProviders({ children }: { children: ReactNode }) {
         <WindowChromeProvider>
           <KeyboardProvider>
             <KeyboardShiftProvider>
-              <RootOverlayProviders>{children}</RootOverlayProviders>
+              <RootOverlayProviders>
+                {children}
+                <WorkspaceTabCloseErrorToasts />
+                <DictationToasts />
+              </RootOverlayProviders>
             </KeyboardShiftProvider>
           </KeyboardProvider>
         </WindowChromeProvider>
@@ -944,7 +930,7 @@ function RootAppTree() {
       onTouchStart={reportNativeUserActivity}
       onTouchEnd={reportNativeUserActivity}
     >
-      <View style={layoutStyles.surfaceFill}>
+      <View style={flexStyle}>
         <IconStrokeProvider>
           <AddHostProvider>
             <RootProviders>

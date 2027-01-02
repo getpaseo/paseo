@@ -13,7 +13,7 @@ import { ScheduleService } from "../../../schedule/service.js";
 import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
 import { createWorkspaceScriptsService } from "../../../session/workspace-scripts/workspace-scripts-service.js";
 import { WorkspaceScriptRuntimeStore } from "../../../workspace-script-runtime-store.js";
-import { createTerminalManager } from "../../../../terminal/terminal-manager.js";
+import { createNodePtyTerminalManager as createTerminalManager } from "../../../../terminal/test-utils/node-pty-terminal.js";
 import { createTestAgentMessages } from "../../../test-utils/agent-messages.js";
 import { createTestWorkspaceRegistry } from "../../../test-utils/workspace-registry.js";
 

@@ -23,8 +23,9 @@ import {
   pluginPageName,
   pluginPageRoute,
   pluginRow,
-  turnPluginOff,
-  turnPluginOn,
+  turnPluginPageOff,
+  turnPluginPageOn,
+  pluginRowMenu,
 } from "./plugin-gallery";
 
 const TABBED_PLUGIN_ID = "settings-tabs";
@@ -127,21 +128,21 @@ export async function expectActionsMenuWithoutSettings(page: Page) {
 /** Turning a plugin off unloads its settings screens, so its page no longer shows them. */
 export async function expectSettingsFollowPluginSwitch(page: Page) {
   await openPluginPage(page, "settings-example");
-  await turnPluginOff(page, "settings-example");
+  await turnPluginPageOff(page, "settings-example");
   await expectSettingsHidden(page);
-  await turnPluginOn(page, "settings-example");
+  await turnPluginPageOn(page, "settings-example");
   await expect(page.getByRole("switch", { name: "Show metadata" })).toBeVisible();
 }
 export async function expectSettingsHidden(page: Page) {
   await expect(page.getByRole("switch", { name: "Show metadata" })).toHaveCount(0);
 }
-/** A manifest `name` titles the row and its switch, and opens the plugin's page. */
+/** A manifest `name` titles the row and its menu, and opens the plugin's page. */
 export async function expectNamedPluginRow(page: Page) {
   const row = pluginRow(page, TABBED_PLUGIN_ID);
   await expect(row.getByText(TABBED_PLUGIN_NAME, { exact: true })).toBeVisible();
-  await expect(
-    page.getByRole("switch", { name: `${TABBED_PLUGIN_NAME}: Disable`, exact: true }),
-  ).toBeVisible();
+  await expect(pluginRowMenu(page, TABBED_PLUGIN_ID)).toHaveAccessibleName(
+    `Actions for ${TABBED_PLUGIN_NAME}`,
+  );
   await expect(row).toHaveAccessibleName(TABBED_PLUGIN_NAME);
 }
 /** The page names the plugin by its manifest name, with the ID beneath it. */

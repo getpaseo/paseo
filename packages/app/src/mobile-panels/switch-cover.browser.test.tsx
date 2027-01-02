@@ -13,7 +13,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCompactSidebarBackHandler } from "@/components/left-sidebar";
-import type { BackPressSource } from "@/components/ui/isolated-bottom-sheet-modal";
+import type { BackPressSource } from "@/components/ui/system-back-press";
 import {
   createNativePointerCapabilitiesSource,
   PointerCapabilitiesProvider,

@@ -13,6 +13,7 @@ import { isDrawnWithin } from "@/components/ui/pointer-target";
 import { PressRow } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { useRowCornerStyle } from "./row-corners";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
 import { useRowHeaderMenu, type SettingsRowHeaderMenu } from "./row-header-menu";
 import { SettingsRowTitle } from "./row-label";
@@ -130,6 +131,8 @@ export function SettingsRowHeader({
     () => [styles.chevron, expanded && styles.chevronExpanded],
     [expanded],
   );
+  const cornerStyle = useRowCornerStyle({ rowsBelow: expanded });
+  const pressTargetStyle = useMemo(() => [styles.pressTarget, cornerStyle], [cornerStyle]);
   const labelTakesRoom = labelNeedsRoom({ hint, hintStatus, oneLine, summary, trailing });
   const showsChevron = !external && !disabled;
   const contentStyle = labelTakesRoom ? styles.contentRow : styles.labelContent;
@@ -158,7 +161,7 @@ export function SettingsRowHeader({
       accessibilityState={selection.accessibilityState}
       disabled={disabled}
       onPress={onPress}
-      pressTargetStyle={styles.pressTarget}
+      pressTargetStyle={pressTargetStyle}
       highlightStyle={styles.pressed}
       contentStyle={contentStyle}
       actions={
@@ -401,7 +404,9 @@ function HintPlaceholder() {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // At least the add row's slot, so a smaller icon centers above its plus and labels share an edge.
   leading: {
+    minWidth: ICON_SIZE.lg,
     flexShrink: 0,
     marginRight: theme.spacing[3],
     alignItems: "center",

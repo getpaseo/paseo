@@ -18,6 +18,7 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   FlatList,
+  type FlatListProps,
   Keyboard,
   type LayoutChangeEvent,
   ListRenderItemInfo,
@@ -48,6 +49,7 @@ import {
   WORKSPACE_TREE_ICON_SIZE,
   WORKSPACE_TREE_LOADING_ICON_SIZE,
 } from "@/components/tree-primitives";
+import { withContentDrag } from "@/components/ui/content-drag";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   PANE_TOOLBAR_LEADING_PADDING,
@@ -115,6 +117,10 @@ const SORT_OPTIONS: { value: SortOption }[] = [
   { value: "modified" },
   { value: "size" },
 ];
+
+const TreeFlatList = withContentDrag<FlatListProps<ExplorerListRow>, FlatList<ExplorerListRow>>(
+  FlatList,
+);
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedFolder = withUnistyles(Folder);
@@ -1445,7 +1451,7 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
                 <Text style={styles.emptyText}>{emptyLabel}</Text>
               </View>
             ) : (
-              <FlatList
+              <TreeFlatList
                 ref={treeListRef}
                 style={styles.treeList}
                 data={listRows}

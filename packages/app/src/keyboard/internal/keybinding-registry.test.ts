@@ -512,11 +512,11 @@ describe("KeybindingRegistry display keys", () => {
     const mac = { isMac: true, usesDesktopBindings: true };
     const other = { isMac: false, usesDesktopBindings: true };
 
-    expect(registry.getDisplayKeys("paseo.sidebar.toggle", mac)).toEqual([["mod", "B"]]);
+    expect(registry.getDisplayKeys("paseo.sidebar.toggle", mac)).toEqual([["meta", "B"]]);
     expect(registry.getDisplayKeys("paseo.sidebar.toggle", other)).toEqual([["ctrl", "B"]]);
 
     registry.setOverrides({ "toggle-mac": "Cmd+Shift+B" });
-    expect(registry.getDisplayKeys("paseo.sidebar.toggle", mac)).toEqual([["mod", "shift", "B"]]);
+    expect(registry.getDisplayKeys("paseo.sidebar.toggle", mac)).toEqual([["meta", "shift", "B"]]);
 
     registry.setOverrides({ "toggle-mac": UNASSIGNED_COMBO });
     expect(registry.getDisplayKeys("paseo.sidebar.toggle", mac)).toEqual([["ctrl", "alt", "B"]]);
@@ -775,7 +775,7 @@ describe("KeybindingRegistry silent aliases", () => {
         isMac: true,
         usesDesktopBindings: true,
       }),
-    ).toEqual([["mod", "J"]]);
+    ).toEqual([["meta", "J"]]);
     expect(registry.getConflicts({ mac: true })).toEqual([]);
     expect(registry.findConflictsForBinding("terminal-alias", { mac: true })).toEqual([]);
     expect(registry.checkCapture("other-binding", "Ctrl+`", { mac: true })).toEqual({

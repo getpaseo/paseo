@@ -92,6 +92,15 @@ describe("pluginExceptions", () => {
     expect(pluginExceptions(plugin("acme/notes")).disabledEverywhere).toBe(false);
   });
 
+  it("is disabled everywhere when every host has it off, even one where it also failed", () => {
+    const off = () => listedPlugin("acme/notes", { enabled: false });
+    const entry = plugin("acme/notes", [
+      pluginHost("quiet", [copyOf(off())]),
+      pluginHost("broken", [copyOf(off(), { error: "Boom" })]),
+    ]);
+    expect(pluginExceptions(entry).disabledEverywhere).toBe(true);
+  });
+
   it("counts a plugin that failed while disabled as failed only", () => {
     const broken = pluginHost("broken", [
       copyOf(listedPlugin("acme/notes", { enabled: false }), { error: "Boom" }),
@@ -321,8 +330,8 @@ describe("a host whose plugins this account cannot change", () => {
     });
   });
 
-  it("reads the directory through a host this account can manage, or through none", () => {
-    expect(directoryHosts([theirs, mine])).toEqual([mine]);
-    expect(directoryHosts([theirs])).toEqual([]);
+  it("reads the directory through any host with registry support, including read-only ones", () => {
+    expect(directoryHosts([theirs, mine])).toEqual([theirs, mine]);
+    expect(directoryHosts([theirs])).toEqual([theirs]);
   });
 });

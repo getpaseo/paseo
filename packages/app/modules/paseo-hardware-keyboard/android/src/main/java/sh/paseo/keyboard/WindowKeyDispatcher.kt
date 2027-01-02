@@ -9,3 +9,16 @@ internal class WindowKeyDispatcher<Event : Any> {
     return try { observe() || deliver() } finally { delivering.remove(event) }
   }
 }
+
+// Keeps key repeats and key-up claimed through release when an initial press
+// closes the overlay (such as holding Enter or Tab to accept a suggestion).
+internal class ConsumedKeyPresses {
+  private val active = mutableSetOf<Int>()
+  fun onDown(keyCode: Int, isRepeat: Boolean, claim: Boolean): Boolean {
+    if (isRepeat && keyCode in active) return true
+    if (claim) active.add(keyCode) else active.remove(keyCode)
+    return claim
+  }
+  fun onUp(keyCode: Int): Boolean = active.remove(keyCode)
+  fun clear() = active.clear()
+}

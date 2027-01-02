@@ -1,10 +1,27 @@
 import type { ManagedAgent } from "./agent/agent-manager.js";
 import { toAgentPayload } from "./agent/agent-projections.js";
 import type { AgentStreamEvent } from "./agent/agent-sdk-types.js";
-import type { AgentSnapshotPayload, AgentStreamEventPayload } from "@getpaseo/protocol/messages";
+import type {
+  AgentSnapshotPayload,
+  AgentStreamEventPayload,
+  SessionInboundMessage,
+} from "@getpaseo/protocol/messages";
 import { AgentStreamEventPayloadSchema as AgentStreamEventPayloadRuntimeSchema } from "@getpaseo/protocol/messages";
 
 export * from "@getpaseo/protocol/messages";
+
+/** Name the plugin and method for RPC diagnostics without logging the input. */
+export function getPluginRpcLogFields(
+  message: SessionInboundMessage,
+): { pluginId: string; method: string } | null {
+  if (
+    message.type === "plugin.rpc.invoke.request" ||
+    message.type === "plugin.rpc.subscribe.request"
+  ) {
+    return { pluginId: message.pluginId, method: message.method };
+  }
+  return null;
+}
 
 function validateStreamEventPayload(payload: unknown): AgentStreamEventPayload | null {
   const parsed = AgentStreamEventPayloadRuntimeSchema.safeParse(payload);

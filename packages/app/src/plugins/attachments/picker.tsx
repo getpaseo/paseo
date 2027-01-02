@@ -155,10 +155,12 @@ export function usePluginAttachmentPicker(
       sources.map(({ key, source, plugin }) => ({
         id: `plugin:${key}`,
         label: attachmentSourceMenuLabel(t, plugin.i18n.resolve(source.title, plugin.locale)),
+        description: !connected ? t("common.errors.daemonClientDisconnected") : undefined,
+        disabled: !connected,
         icon: <ThemedSourceIcon icon={source.icon} uniProps={iconColorMapping} />,
         onSelect: () => setActiveKey(key),
       })),
-    [setActiveKey, sources, t],
+    [connected, setActiveKey, sources, t],
   );
   if (!active) return { menuItems, picker: null };
   return {

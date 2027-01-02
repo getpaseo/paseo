@@ -1,4 +1,11 @@
-import React, { act, createRef, Profiler, useLayoutEffect, type ReactNode } from "react";
+import React, {
+  act,
+  createRef,
+  Profiler,
+  useLayoutEffect,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Platform, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,10 +21,17 @@ import {
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import type { StreamItem } from "@/types/stream";
+import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
 import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
 import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
-import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
+import { ChatFindPendingJumpProvider, ChatFindSelectionProvider } from "@/agent-stream/chat-find";
+import { StreamTopCoverProvider, StreamTopOverlayProvider } from "./top-overlay";
+import {
+  computeEstimatedNativeListSize,
+  createNativeStreamStrategy,
+  shouldEnableMvcp,
+} from "./strategy-native";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -29,13 +43,17 @@ const VIEWPORT_HEIGHT = 400;
 const FILL = { flex: 1 };
 const ROW_STYLE = { height: ROW_HEIGHT };
 const LIVE_FOOTER_STYLE = { height: 24 };
+// Rows drawn at exactly the list's first guess. LegendList corrects a wrong guess through the native
+// scroll view's visible-content keeping, which a browser lacks, so rows would drift after a jump.
+const ESTIMATED_ROW_HEIGHT = estimateInitialStreamItemHeight(makeRows(1)[0]!, VIEWPORT_WIDTH)!;
+const ESTIMATED_ROW_STYLE = { height: ESTIMATED_ROW_HEIGHT };
 
 const INTENT = NATIVE_VIEWPORT_SHELL_INTENT;
 
-function makeRows(count: number): StreamItem[] {
+function makeRows(count: number, idPrefix = "msg-"): StreamItem[] {
   return Array.from({ length: count }, (_, index) => ({
     kind: "user_message" as const,
-    id: `msg-${index}`,
+    id: `${idPrefix}${index}`,
     text: `Message ${index}`,
     timestamp: new Date(`2026-04-20T00:00:${String(index % 60).padStart(2, "0")}.000Z`),
   }));
@@ -70,7 +88,11 @@ const Shell = NativeViewportShell;
 
 function triggerScrollDragEvent(
   scroller: HTMLElement,
-  eventName: "onScrollBeginDrag" | "onScrollEndDrag",
+  eventName:
+    | "onScrollBeginDrag"
+    | "onScrollEndDrag"
+    | "onMomentumScrollBegin"
+    | "onMomentumScrollEnd",
 ) {
   const fiberKey = Object.keys(scroller).find((key) => key.startsWith("__reactFiber$"));
   if (!fiberKey) throw new Error("Expected React fiber on scroller element");
@@ -202,25 +224,42 @@ describe("NativeStreamViewport", () => {
     rowStyle?: { height: number };
     onInitialHistoryVisibilityChange?: (visible: boolean) => void;
     onNearBottomChange?: (nearBottom: boolean) => void;
+    onReadingPositionChange?: (rowId: string | null) => void;
     onRenderRow?: (item: StreamItem) => void;
+    viewportRef?: RefObject<StreamViewportHandle | null>;
+    topOverlayInset?: number;
+    topCoverHeight?: number;
+    findSelectedMessageId?: string | null;
+    findPendingJumpTarget?: boolean;
+    hasPendingJumpTarget?: boolean;
   }) {
-    const viewportRef = createRef<StreamViewportHandle | null>();
+    const viewportRef = options.viewportRef ?? createRef<StreamViewportHandle | null>();
     const rowStyle = options.rowStyle ?? ROW_STYLE;
     return act(async () => {
       root.render(
         <Shell>
           <Profiler id="timeline" onRender={countCommit}>
             <View style={FILL}>
-              {renderNativeViewport({
-                strategy: options.strategy,
-                viewportRef,
-                agentId: options.agentId,
-                rows: options.rows,
-                rowStyle,
-                onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
-                onNearBottomChange: options.onNearBottomChange,
-                onRenderRow: options.onRenderRow,
-              })}
+              <StreamTopOverlayProvider value={options.topOverlayInset ?? 0}>
+                <StreamTopCoverProvider value={options.topCoverHeight ?? 0}>
+                  <ChatFindSelectionProvider value={options.findSelectedMessageId ?? null}>
+                    <ChatFindPendingJumpProvider value={options.findPendingJumpTarget ?? false}>
+                      {renderNativeViewport({
+                        strategy: options.strategy,
+                        viewportRef,
+                        agentId: options.agentId,
+                        rows: options.rows,
+                        rowStyle,
+                        hasPendingJumpTarget: options.hasPendingJumpTarget,
+                        onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
+                        onNearBottomChange: options.onNearBottomChange,
+                        onReadingPositionChange: options.onReadingPositionChange,
+                        onRenderRow: options.onRenderRow,
+                      })}
+                    </ChatFindPendingJumpProvider>
+                  </ChatFindSelectionProvider>
+                </StreamTopCoverProvider>
+              </StreamTopOverlayProvider>
             </View>
           </Profiler>
         </Shell>,
@@ -387,6 +426,357 @@ describe("NativeStreamViewport", () => {
     await visit("warm-shell");
     const first = await visit("revisited");
     expect(await visit("revisited")).toBeLessThan(first);
+  });
+
+  async function renderTimeline(options: {
+    agentId: string;
+    topOverlayInset?: number;
+    topCoverHeight?: number;
+  }) {
+    const strategy = createNativeStreamStrategy();
+    const viewportRef = createRef<StreamViewportHandle | null>();
+    const readingRowIds: (string | null)[] = [];
+    let isNearBottom = true;
+    let rows = makeRows(ROW_COUNT);
+    let findSelectedMessageId: string | null = null;
+    let findPendingJumpTarget = false;
+    let hasPendingJumpTarget = false;
+    let topCoverHeight = options.topCoverHeight;
+    const render = (nextRows: StreamItem[] = rows) => {
+      rows = nextRows;
+      return renderMountedHistory({
+        findSelectedMessageId,
+        findPendingJumpTarget,
+        hasPendingJumpTarget,
+        strategy,
+        viewportRef,
+        agentId: options.agentId,
+        rows,
+        rowStyle: ESTIMATED_ROW_STYLE,
+        topOverlayInset: options.topOverlayInset,
+        topCoverHeight,
+        onNearBottomChange: (value) => {
+          isNearBottom = value;
+        },
+        onReadingPositionChange: (rowId) => readingRowIds.push(rowId),
+      });
+    };
+    await render();
+    await waitForCommitsToStop();
+    const scroller = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
+    if (!scroller) throw new Error("Expected agent chat scroll container");
+    const handle = () => {
+      if (!viewportRef.current) throw new Error("Expected a viewport handle");
+      return viewportRef.current;
+    };
+    const selectInFind = (messageId: string | null) => {
+      findSelectedMessageId = messageId;
+      return render();
+    };
+    const setJumpPending = (next: { outline?: boolean; find?: boolean; rows?: StreamItem[] }) => {
+      if (next.outline !== undefined) hasPendingJumpTarget = next.outline;
+      if (next.find !== undefined) findPendingJumpTarget = next.find;
+      return render(next.rows ?? rows);
+    };
+    const coverTop = (height: number) => {
+      topCoverHeight = height;
+      return render();
+    };
+    return {
+      render,
+      coverTop,
+      selectInFind,
+      setJumpPending,
+      scroller,
+      handle,
+      isNearBottom: () => isNearBottom,
+      readingRowId: () => readingRowIds.at(-1),
+    };
+  }
+
+  function findRow(id: string) {
+    return host.querySelector(`[data-testid="native-row-${id}"]`);
+  }
+
+  /** How far a row's top is below the top of the viewport. */
+  function rowTop(id: string) {
+    const row = findRow(id);
+    const scroller = host.querySelector('[data-testid="agent-chat-scroll"]');
+    if (!row || !scroller) return null;
+    return Math.round(row.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+  }
+
+  async function passFrames(count: number) {
+    await act(async () => {
+      for (let frame = 0; frame < count; frame += 1) await nextFrame();
+    });
+  }
+
+  function distanceToEnd(scroller: HTMLElement) {
+    return Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop);
+  }
+
+  it("jumps to an unmounted message and lands it 8 px below the top", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-jump" });
+    expect(findRow("msg-5")).toBeNull();
+
+    await act(async () => timeline.handle().scrollToMessage("msg-5"));
+
+    await expect.poll(() => rowTop("msg-5")).toBe(8);
+    await expect.poll(timeline.isNearBottom).toBe(false);
+  });
+
+  it("lands below whatever covers the top of the timeline", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-jump-overlay", topOverlayInset: 60 });
+
+    await act(async () => timeline.handle().scrollToMessage("msg-5"));
+
+    await expect.poll(() => rowTop("msg-5")).toBe(68);
+    await passFrames(30);
+    expect(rowTop("msg-5")).toBe(68);
+    await expect.poll(timeline.readingRowId).toBe("msg-5");
+  });
+
+  it("lands below a bar floating over the content without moving the content", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-jump-cover", topCoverHeight: 60 });
+    // The history header and the rows are all the content: nothing is padded for the bar.
+    expect(timeline.scroller.scrollHeight).toBe(32 + ROW_COUNT * ESTIMATED_ROW_HEIGHT);
+
+    await act(async () => timeline.handle().scrollToMessage("msg-5"));
+
+    await expect.poll(() => rowTop("msg-5")).toBe(68);
+    await expect.poll(timeline.readingRowId).toBe("msg-5");
+  });
+
+  it("brings a spot inside a message into view from either side", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-jump-region", topOverlayInset: 60 });
+    const spot = (rowId: string) => () => ({ rowId, top: 40, height: 20 });
+
+    // From below, the spot stops under the overlay.
+    await act(async () => timeline.handle().scrollToMessage("msg-5", { region: spot("msg-5") }));
+    await expect.poll(() => rowTop("msg-5")).toBe(68 - 40);
+    await passFrames(30);
+    expect(rowTop("msg-5")).toBe(68 - 40);
+
+    // From above, it stops 24 px short of the bottom.
+    await act(async () => timeline.handle().scrollToMessage("msg-20", { region: spot("msg-20") }));
+    await expect.poll(() => rowTop("msg-20")).toBe(VIEWPORT_HEIGHT - 24 - 20 - 40);
+    await passFrames(30);
+    expect(rowTop("msg-20")).toBe(VIEWPORT_HEIGHT - 24 - 20 - 40);
+  });
+
+  it("lands on the same message when older history arrives mid-jump", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-jump-prepend" });
+    const older = makeRows(10, "older-");
+
+    await act(async () => timeline.handle().scrollToMessage("msg-5"));
+    await timeline.render([...older, ...makeRows(ROW_COUNT)]);
+
+    await expect.poll(() => rowTop("msg-5")).toBe(8);
+    await passFrames(30);
+    expect(rowTop("msg-5")).toBe(8);
+  });
+
+  it("keeps detached reading position anchored on prepend unless an outline or find jump target is pending", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-mvcp-gate" });
+    const baseRows = makeRows(ROW_COUNT);
+    await act(async () => timeline.handle().scrollToMessage("msg-5"));
+    await expect.poll(() => rowTop("msg-5")).toBe(8);
+    await waitForCommitsToStop();
+    expect(timeline.readingRowId()).toBe("msg-5");
+
+    // Detached with no pending jump target (manual scroll-up / network wait) -> MVCP keeps the
+    // list's reading position anchored on the same row. (react-native-web ignores native scroll
+    // adjustments on the DOM element, so readingRowId observes LegendList's own offset.)
+    const batch1 = [...makeRows(5, "page1-"), ...baseRows];
+    await timeline.setJumpPending({ outline: false, find: false, rows: batch1 });
+    await waitForCommitsToStop();
+    expect(timeline.readingRowId()).toBe("msg-5");
+
+    // Outline jump target arrives -> MVCP is skipped, so the reading row shifts to the prepended rows.
+    const batch2 = [...makeRows(5, "page2-"), ...batch1];
+    await timeline.setJumpPending({ outline: true, find: false, rows: batch2 });
+    await waitForCommitsToStop();
+    expect(timeline.readingRowId()).toBe("msg-0");
+
+    // Chat find jump target arrives -> MVCP is skipped, so the reading row shifts again.
+    const batch3 = [...makeRows(5, "page3-"), ...batch2];
+    await timeline.setJumpPending({ outline: false, find: true, rows: batch3 });
+    await waitForCommitsToStop();
+    expect(timeline.readingRowId()).toBe("page1-0");
+
+    // Cleared -> detached MVCP keeps the reading row anchored across another prepend.
+    await timeline.setJumpPending({ outline: false, find: false, rows: batch3 });
+    await waitForCommitsToStop();
+    const anchoredRow = timeline.readingRowId();
+    const batch4 = [...makeRows(5, "page4-"), ...batch3];
+    await timeline.setJumpPending({ outline: false, find: false, rows: batch4 });
+    await waitForCommitsToStop();
+    expect(timeline.readingRowId()).toBe(anchoredRow);
+  });
+
+  it("stops following the end after a jump until the reader jumps to the bottom", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-jump-detach" });
+    const atEnd = timeline.scroller.scrollTop;
+    // The second to last message cannot reach the top, so the jump itself scrolls nowhere.
+    await act(async () => timeline.handle().scrollToMessage("msg-28"));
+    await passFrames(30);
+
+    // A viewport resize is what a following list scrolls to the end for.
+    host.style.height = "300px";
+    await expect.poll(() => timeline.scroller.clientHeight).toBe(300);
+    await passFrames(30);
+    expect(timeline.scroller.scrollTop).toBe(atEnd);
+
+    await act(async () => timeline.handle().scrollToBottom());
+    await expect.poll(() => distanceToEnd(timeline.scroller)).toBe(0);
+    host.style.height = "250px";
+    await expect.poll(() => timeline.scroller.clientHeight).toBe(250);
+    await expect.poll(() => distanceToEnd(timeline.scroller)).toBe(0);
+    expect(timeline.isNearBottom()).toBe(true);
+  });
+
+  it("gives up a jump the moment the reader takes over the scroll", async () => {
+    const originalOS = Platform.OS;
+    // LegendList reports drags only off web.
+    (Platform as { OS: string }).OS = "ios";
+    try {
+      const timeline = await renderTimeline({ agentId: "agent-jump-drag" });
+      const before = timeline.scroller.scrollTop;
+
+      await act(async () => {
+        timeline.handle().scrollToMessage("msg-5");
+        triggerScrollDragEvent(timeline.scroller, "onScrollBeginDrag");
+        timeline.scroller.scrollTop = before;
+      });
+      await passFrames(30);
+
+      expect(timeline.scroller.scrollTop).toBe(before);
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+
+  it("keeps a jump made while the last gesture is still coasting to the end", async () => {
+    const originalOS = Platform.OS;
+    // LegendList reports drags only off web.
+    (Platform as { OS: string }).OS = "ios";
+    try {
+      const timeline = await renderTimeline({ agentId: "agent-jump-momentum" });
+      // The finger lifts at the end and the list is still bouncing.
+      await act(async () => {
+        triggerScrollDragEvent(timeline.scroller, "onScrollBeginDrag");
+        triggerScrollDragEvent(timeline.scroller, "onScrollEndDrag");
+        triggerScrollDragEvent(timeline.scroller, "onMomentumScrollBegin");
+      });
+
+      await act(async () => timeline.handle().scrollToMessage("msg-5"));
+      await act(async () => triggerScrollDragEvent(timeline.scroller, "onMomentumScrollEnd"));
+      await passFrames(30);
+
+      expect(rowTop("msg-5")).toBe(8);
+      expect(timeline.isNearBottom()).toBe(false);
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+
+  it("gives up a jump when momentum starts carrying the scroll", async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = "ios";
+    try {
+      const timeline = await renderTimeline({ agentId: "agent-jump-coast" });
+      const before = timeline.scroller.scrollTop;
+
+      await act(async () => {
+        timeline.handle().scrollToMessage("msg-5");
+        triggerScrollDragEvent(timeline.scroller, "onMomentumScrollBegin");
+        timeline.scroller.scrollTop = before;
+      });
+      await passFrames(30);
+
+      expect(timeline.scroller.scrollTop).toBe(before);
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+
+  it("keeps the message selected by find mounted while it is off screen", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-keep-mounted" });
+    expect(findRow("msg-2")).toBeNull();
+
+    await timeline.selectInFind("msg-2");
+    await expect.poll(() => findRow("msg-2")).not.toBeNull();
+
+    // Opening the sidebar makes the list drop the rows it holds off screen.
+    await openMobileSidebar();
+    await waitForCommitsToStop();
+    expect(findRow("msg-2")).not.toBeNull();
+
+    await closeMobileSidebar();
+    await waitForCommitsToStop();
+    await timeline.selectInFind(null);
+    await openMobileSidebar();
+    await expect.poll(() => findRow("msg-2")).toBeNull();
+  });
+
+  it("leaves a reader inside a collapsing row at its start, and one past it alone", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-collapse" });
+    await act(async () => timeline.handle().scrollToMessage("msg-5"));
+    await expect.poll(() => rowTop("msg-5")).toBe(8);
+    await passFrames(30);
+    const collapse = async (scrollBy: number) => {
+      await act(async () => {
+        timeline.scroller.scrollTop += scrollBy;
+      });
+      await passFrames(5);
+      let applied = false;
+      const apply = () => {
+        applied = true;
+      };
+      await act(async () => timeline.handle().collapseRow("msg-5", apply));
+      await passFrames(30);
+      expect(applied).toBe(true);
+    };
+
+    // 30 px into the row.
+    await collapse(38);
+    expect(rowTop("msg-5")).toBe(8);
+
+    // The whole row is above the viewport.
+    await collapse(ESTIMATED_ROW_HEIGHT + 20);
+    expect(rowTop("msg-5")).toBe(8 - ESTIMATED_ROW_HEIGHT - 20);
+  });
+
+  it("reports the first row whose bottom is more than 8 px below the top", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-reading" });
+    // The 32 px history header sits above the first row.
+    const rowBottom = (index: number) => 32 + (index + 1) * ESTIMATED_ROW_HEIGHT;
+    const atEnd = rowBottom(ROW_COUNT - 1) - VIEWPORT_HEIGHT;
+    const readAtEnd = makeRows(ROW_COUNT).findIndex((_, index) => rowBottom(index) > atEnd + 8);
+    await expect.poll(timeline.readingRowId).toBe(`msg-${readAtEnd}`);
+
+    await act(async () => {
+      timeline.scroller.scrollTop = rowBottom(5) - 9;
+    });
+    await expect.poll(timeline.readingRowId).toBe("msg-5");
+
+    await act(async () => {
+      timeline.scroller.scrollTop = rowBottom(5) - 8;
+    });
+    await expect.poll(timeline.readingRowId).toBe("msg-6");
+  });
+
+  it("moves the reading row when a bar opens or closes over a list at rest", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-reading-cover" });
+    const uncovered = timeline.readingRowId();
+
+    await timeline.coverTop(2 * ESTIMATED_ROW_HEIGHT);
+    const index = Number(uncovered?.replace("msg-", ""));
+    await expect.poll(timeline.readingRowId).toBe(`msg-${index + 2}`);
+
+    await timeline.coverTop(0);
+    await expect.poll(timeline.readingRowId).toBe(uncovered);
   });
 
   async function placeListWithHeldFrame() {
@@ -795,6 +1185,39 @@ describe("NativeStreamViewport", () => {
       pinObserver.disconnect();
       (Platform as { OS: string }).OS = originalOS;
     }
+  });
+});
+
+describe("shouldEnableMvcp", () => {
+  it("enables MVCP only when detached with no pending jump target and no active jump settle", () => {
+    expect(
+      shouldEnableMvcp({
+        isEndPinned: false,
+        hasPendingJumpTarget: false,
+        isJumpSettling: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldEnableMvcp({
+        isEndPinned: true,
+        hasPendingJumpTarget: false,
+        isJumpSettling: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldEnableMvcp({
+        isEndPinned: false,
+        hasPendingJumpTarget: true,
+        isJumpSettling: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldEnableMvcp({
+        isEndPinned: false,
+        hasPendingJumpTarget: false,
+        isJumpSettling: true,
+      }),
+    ).toBe(false);
   });
 });
 

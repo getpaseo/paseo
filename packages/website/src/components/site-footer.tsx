@@ -77,6 +77,7 @@ export function SiteFooter({
           {page("/opencode", "OpenCode")}
           {page("/antigravity", "Antigravity")}
           {page("/mistral-vibe", "Mistral Vibe")}
+          {page("/grok", "Grok Build")}
           {page("/muse-code", "Muse Code")}
           {page("/agents", t("footer.allProviders"))}
         </div>
