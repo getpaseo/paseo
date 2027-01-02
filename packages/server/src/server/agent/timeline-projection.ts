@@ -273,66 +273,118 @@ function mergeReasoningChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
   return output;
 }
 
+/** A source-sequence range paired with the active projected row covering it, if any. */
+export interface TimelineSourceRangeRow extends TimelineSeqRange {
+  row: WorkingEntry | undefined;
+}
+
+function isAllowedReplyInterruptionRow(
+  row: WorkingEntry | undefined,
+  previous: WorkingEntry,
+): boolean {
+  if (!row) return false;
+  if (row.seqStart > previous.seqStart) {
+    return isAssistantStreamInterruption(row.item);
+  }
+  return (
+    row.seqStart < previous.seqStart &&
+    row.item.type === "tool_call" &&
+    row.item.detail.type === "sub_agent"
+  );
+}
+
+function* sourceRangesInSpan(
+  rows: readonly WorkingEntry[],
+  sourceRanges: readonly { startSeq: number; endSeq: number; rowIndex: number }[] | undefined,
+  startSeq: number,
+  endSeq: number,
+): Iterable<TimelineSourceRangeRow> {
+  if (sourceRanges?.length) {
+    const start = lowerBound(sourceRanges, (range) => range.endSeq, startSeq);
+    for (let index = start; index < sourceRanges.length; index += 1) {
+      const range = sourceRanges[index];
+      if (range.startSeq > endSeq) break;
+      yield {
+        startSeq: range.startSeq,
+        endSeq: range.endSeq,
+        row: range.rowIndex >= 0 ? rows[range.rowIndex] : undefined,
+      };
+    }
+    return;
+  }
+  // Batch projection and initial projection construction have no source-range index yet.
+  const overlapping: TimelineSourceRangeRow[] = [];
+  for (const row of rows) {
+    if (row.seqEnd < startSeq || row.seqStart > endSeq) continue;
+    for (const range of row.sourceSeqRanges) {
+      if (range.endSeq < startSeq || range.startSeq > endSeq) continue;
+      overlapping.push({ startSeq: range.startSeq, endSeq: range.endSeq, row });
+    }
+  }
+  overlapping.sort((left, right) => left.startSeq - right.startSeq);
+  yield* overlapping;
+}
+
 /**
  * The index of the row in `rows` that `entry` continues, or null when `entry` starts a new
  * row. A chunk continues the assistant message right before it. A chunk that carries a
- * provider message id can also continue across notices and completions of earlier subagents.
- * A new tool row or user message still starts a boundary.
+ * provider message id can also continue across notices, plugins, and folded updates to earlier
+ * subagents. A new tool row, regular tool update, user message, or rewind still starts a boundary.
  */
 function assistantContinuationIndex(
   rows: readonly WorkingEntry[],
   entry: WorkingEntry,
-  sourceRanges?: readonly { endSeq: number; rowIndex: number }[],
+  sourceRanges?: readonly { startSeq: number; endSeq: number; rowIndex: number }[],
 ): number | null {
   if (entry.item.type !== "assistant_message") return null;
   let index = rows.length - 1;
-  let coveredThrough = rows[index]?.seqEnd ?? Number.NEGATIVE_INFINITY;
   while (index >= 0 && isAssistantStreamInterruption(rows[index].item)) {
     index -= 1;
-    coveredThrough = Math.max(coveredThrough, rows[index]?.seqEnd ?? coveredThrough);
   }
   const previous = rows[index];
   if (!previous) return null;
-  if (index === rows.length - 1 && coveredThrough + 1 === entry.seqStart) {
+  if (index === rows.length - 1 && previous.seqEnd + 1 === entry.seqStart) {
     return continuesAssistantMessage(previous, entry) ? index : null;
   }
-  const canContinue = continuesInterruptedReply(previous, entry, coveredThrough, (seq) => {
-    // Batch projection and initial history replay have no source index yet.
-    if (!sourceRanges?.length) return rows.findLast((row) => row.seqEnd === seq);
-    const range = sourceRanges[lowerBound(sourceRanges, (source) => source.endSeq, seq)];
-    return range && rows[range.rowIndex];
-  });
+  const canContinue = continuesInterruptedReply(previous, entry, () =>
+    sourceRangesInSpan(rows, sourceRanges, previous.seqEnd + 1, entry.seqStart - 1),
+  );
   return canContinue ? index : null;
 }
 
-/** Only an identified reply can continue across a notice or a folded subagent completion. */
+/**
+ * Whether `entry` continues `previous` across notices, plugins, or folded updates to earlier
+ * subagent rows. `interveningRanges` must yield every source range covering
+ * `[previous.seqEnd + 1, entry.seqStart - 1]` in ascending `startSeq` order.
+ */
 export function continuesInterruptedReply(
   previous: WorkingEntry,
   entry: WorkingEntry,
-  coveredThrough: number,
-  rowAt: (seq: number) => WorkingEntry | undefined,
+  interveningRanges: () => Iterable<TimelineSourceRangeRow>,
 ): boolean {
-  if (entry.item.type !== "assistant_message" || entry.item.messageId === undefined) return false;
-  if (!continuesAssistantMessage(previous, entry) || coveredThrough >= entry.seqStart) return false;
-  if (coveredThrough + 1 === entry.seqStart) return true;
-  if (!entry.item.messageId.trim()) return false;
-  // Completions land on older rows. Account for every missing sequence so a regular tool
-  // update or a rewind in the same gap still splits the reply.
-  for (let seq = coveredThrough + 1; seq < entry.seqStart; seq++) {
-    const row = rowAt(seq);
-    if (
-      !row ||
-      row.seqEnd < seq ||
-      row.seqStart >= previous.seqStart ||
-      row.turnId !== entry.turnId ||
-      row.item.type !== "tool_call" ||
-      row.item.detail.type !== "sub_agent" ||
-      row.item.status !== "completed"
-    ) {
-      return false;
-    }
+  if (
+    previous.item.type !== "assistant_message" ||
+    entry.item.type !== "assistant_message" ||
+    !continuesAssistantMessage(previous, entry) ||
+    !entry.item.messageId?.trim() ||
+    previous.item.messageId !== entry.item.messageId ||
+    previous.seqEnd >= entry.seqStart
+  ) {
+    return false;
   }
-  return true;
+  const gapStart = previous.seqEnd + 1;
+  const gapEnd = entry.seqStart - 1;
+  if (gapStart > gapEnd) return true;
+  // Account for every sequence in the gap so a regular tool update or rewind still splits the reply.
+  let expected = gapStart;
+  for (const range of interveningRanges()) {
+    if (range.endSeq < expected) continue;
+    if (range.startSeq > expected) return false;
+    if (!isAllowedReplyInterruptionRow(range.row, previous)) return false;
+    expected = range.endSeq + 1;
+    if (expected > gapEnd) return true;
+  }
+  return expected > gapEnd;
 }
 
 export function isAssistantStreamInterruption(item: AgentTimelineItem): boolean {

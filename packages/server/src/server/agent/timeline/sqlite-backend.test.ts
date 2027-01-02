@@ -214,13 +214,24 @@ describe("SQLite timeline backend against the memory backend", () => {
           continue;
         }
         if (random(8) === 0) turn += 1;
+        const subagentStatuses = ["running", "completed", "failed", "canceled"] as const;
+        const subagentStatus = subagentStatuses[random(subagentStatuses.length)]!;
         const items: AgentTimelineItem[] = [
           { type: "user_message", text, messageId: `m-${step}`, clientMessageId: `client-${step}` },
           { type: "user_message", text, messageId: `m-${step}` },
           { type: "assistant_message", text },
           { type: "assistant_message", text, messageId: identity },
           { type: "reasoning", text },
+          { type: "notification", level: "info", message: text },
           tool(identity, random(2) === 0 ? "running" : "completed", text),
+          {
+            type: "tool_call",
+            callId: `sub-${identity}`,
+            name: "Sub-agent",
+            status: subagentStatus,
+            error: subagentStatus === "failed" ? { message: text } : null,
+            detail: { type: "sub_agent", subAgentType: "Sub-agent", log: text, actions: [] },
+          },
           {
             type: "plugin",
             id: identity,

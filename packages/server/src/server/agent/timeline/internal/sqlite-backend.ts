@@ -25,6 +25,7 @@ import {
   type ProjectedTimelineRow,
   type TimelineRetirement,
   type TimelineSeqRange,
+  type TimelineSourceRangeRow,
 } from "../../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 import type { DaemonDatabase, ReadSql, SchemaModule, WriteSql } from "../../../database/index.js";
@@ -918,7 +919,7 @@ function foldSourceRow(
     return fold.row.seqStart;
   }
   const continuingAssistant =
-    fold.row.item.type === "assistant_message" && fold.row.item.messageId !== undefined
+    fold.row.item.type === "assistant_message" && Boolean(fold.row.item.messageId?.trim())
       ? findContinuingAssistantRow(sql, record.id, fold.row)
       : undefined;
   if (continuingAssistant) {
@@ -1246,9 +1247,38 @@ function lastActiveTextRow(sql: ReadSql, scopeId: number): ProjectedTimelineRow 
   return last?.row ? parseRow({ row: last.row }) : undefined;
 }
 
+const INTERVENING_SOURCE_RANGES_SQL =
+  "SELECT s.start_seq, s.end_seq, r.row " +
+  "FROM timeline_source_ranges s " +
+  "LEFT JOIN timeline_rows r " +
+  "  ON r.scope_id = s.scope_id AND r.seq_start = s.row_seq_start AND r.retired_by IS NULL " +
+  "WHERE s.scope_id = ? AND s.start_seq >= ? AND s.start_seq <= ? " +
+  "ORDER BY s.start_seq";
+
+function* interveningSourceRanges(
+  sql: ReadSql,
+  scopeId: number,
+  startSeq: number,
+  endSeq: number,
+): Iterable<TimelineSourceRangeRow> {
+  const records = sql.iterate<{ start_seq: number; end_seq: number; row: string | null }>(
+    INTERVENING_SOURCE_RANGES_SQL,
+    scopeId,
+    startSeq,
+    endSeq,
+  );
+  for (const record of records) {
+    yield {
+      startSeq: record.start_seq,
+      endSeq: record.end_seq,
+      row: record.row === null ? undefined : parseRow({ row: record.row }),
+    };
+  }
+}
+
 /**
- * Finds a reply interrupted by notices or completions of earlier subagents, mirroring
- * `assistantContinuationIndex` in `TimelineProjection`.
+ * Finds a reply interrupted by notices, plugins, or folded updates to earlier subagents,
+ * mirroring `assistantContinuationIndex` in `TimelineProjection`.
  */
 function findContinuingAssistantRow(
   sql: ReadSql,
@@ -1262,25 +1292,10 @@ function findContinuingAssistantRow(
     scopeId,
   );
   if (!candidate || candidate.item_type !== "assistant_message") return undefined;
-  const coverage = sql.get<{ max_end: number }>(
-    `SELECT MAX(seq_end) AS max_end FROM timeline_rows WHERE ${ACTIVE} AND seq_start >= ?`,
-    scopeId,
-    candidate.seq_start,
-  );
-  if (!coverage) return undefined;
   const previous = parseRow(candidate);
-  const canContinue = continuesInterruptedReply(previous, entry, coverage.max_end, (seq) => {
-    const record = sql.get<{ row: string }>(
-      "SELECT r.row FROM timeline_source_ranges s JOIN timeline_rows r " +
-        "ON r.scope_id = s.scope_id AND r.seq_start = s.row_seq_start " +
-        "WHERE s.scope_id = ? AND s.start_seq <= ? AND s.end_seq >= ? " +
-        "ORDER BY s.start_seq DESC LIMIT 1",
-      scopeId,
-      seq,
-      seq,
-    );
-    return record && parseRow(record);
-  });
+  const canContinue = continuesInterruptedReply(previous, entry, () =>
+    interveningSourceRanges(sql, scopeId, previous.seqEnd + 1, entry.seqStart - 1),
+  );
   return canContinue ? previous : undefined;
 }
 

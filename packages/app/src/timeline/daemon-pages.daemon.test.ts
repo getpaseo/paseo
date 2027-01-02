@@ -216,16 +216,19 @@ it(
       error: null,
       detail: { type: "sub_agent", subAgentType: "Sub-agent", log: "", actions: [] },
     };
-    const open = await openChat(prompt("Go"), child, reply("Hel"));
-    expect(open.shown()).toEqual(["Go", "child running", "Hel"]);
+    const open = await openChat(prompt("Go"), child, reply("```ts\nconst x = "));
+    expect(open.shown()).toEqual(["Go", "child running", "```ts\nconst x = "]);
 
-    await host.appendTimelineItems(open.agentId, [{ ...child, status: "completed" }, reply("lo")]);
+    await host.appendTimelineItems(open.agentId, [
+      { ...child, status: "completed" },
+      reply("1;\n```"),
+    ]);
     await expect.poll(() => open.range?.endSeq).toBe(5);
-    expect(open.shown()).toEqual(["Go", "child completed", "Hello"]);
+    expect(open.shown()).toEqual(["Go", "child completed", "```ts\nconst x = 1;\n```"]);
 
     await open.disconnect();
     await open.connect();
-    expect(open.shown()).toEqual(["Go", "child completed", "Hello"]);
+    expect(open.shown()).toEqual(["Go", "child completed", "```ts\nconst x = 1;\n```"]);
   },
   TIMEOUT_MS,
 );

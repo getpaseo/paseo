@@ -504,7 +504,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("history paging over a $name backend",
     expect(replay.rows.map((row) => row.item)).toEqual(tail.rows.map((row) => row.item));
   });
 
-  it("keeps one streamed reply across repeated completion updates", async () => {
+  it("keeps one streamed reply across repeated completion updates on live append and replay", async () => {
     const timeline = new AgentTimeline(create());
     const scope = root("parent");
     await timeline.create(scope);
@@ -512,10 +512,10 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("history paging over a $name backend",
     const turn = { provider: "codex", turnId: "t" } as const;
     const entries: TimelineEntry[] = [
       { ...turn, item: child },
-      { ...turn, item: { ...reply, text: "Hel" } },
+      { ...turn, item: { ...reply, text: "```ts\nconst x = " } },
       { ...turn, item: { ...child, status: "completed" } },
       { ...turn, item: { ...child, status: "completed" } },
-      { ...turn, item: { ...reply, text: "lo" } },
+      { ...turn, item: { ...reply, text: "1;\n```" } },
     ];
     const { commits } = await timeline.append(scope, entries);
 
@@ -523,8 +523,137 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("history paging over a $name backend",
     const tail = await timeline.fetch(scope, { direction: "tail" });
     expect(tail.rows.map((row) => row.item)).toEqual([
       { ...child, status: "completed" },
-      { ...reply, text: "Hello" },
+      { ...reply, text: "```ts\nconst x = 1;\n```" },
     ]);
+
+    await timeline.create(root("replay-repeated"), { entries });
+    const replay = await timeline.fetch(root("replay-repeated"));
+    expect(replay.rows.map((row) => row.item)).toEqual(tail.rows.map((row) => row.item));
+  });
+
+  it.each(["completed", "failed", "canceled", "running"] as const)(
+    "keeps one streamed reply when an earlier subagent emits a %s update mid-stream",
+    async (status) => {
+      const timeline = new AgentTimeline(create());
+      const scope = root(`parent-${status}`);
+      await timeline.create(scope, { epoch: "e" });
+      const reply = { type: "assistant_message", messageId: "m" } as const;
+      const turn = { provider: "codex", turnId: "t" } as const;
+      let updatedChild: AgentTimelineItem = { ...child, status };
+      if (status === "failed") {
+        updatedChild = { ...child, status, error: { message: "boom" } };
+      } else if (status === "running") {
+        updatedChild = {
+          ...child,
+          status,
+          detail: { ...child.detail, type: "sub_agent", subAgentType: "Explorer" },
+        };
+      }
+      const entries: TimelineEntry[] = [
+        { ...turn, item: child },
+        { ...turn, item: { ...reply, text: "Hel" } },
+        { ...turn, item: updatedChild },
+        { ...turn, item: { ...reply, text: "lo" } },
+      ];
+      const { commits } = await timeline.append(scope, entries);
+
+      expect(commits.map((commit) => commit.seqStart)).toEqual([1, 2, 1, 2]);
+      const tail = await timeline.fetch(scope, { direction: "tail" });
+      expect(tail.rows.map((row) => row.item)).toEqual([updatedChild, { ...reply, text: "Hello" }]);
+
+      await timeline.create(root(`replay-${status}`), { entries });
+      const replay = await timeline.fetch(root(`replay-${status}`));
+      expect(replay.rows.map((row) => row.item)).toEqual(tail.rows.map((row) => row.item));
+    },
+  );
+
+  it("keeps one streamed reply across a subagent completion followed by a notice", async () => {
+    const timeline = new AgentTimeline(create());
+    const scope = root("subagent-plus-notice");
+    await timeline.create(scope);
+    const reply = { type: "assistant_message", messageId: "m" } as const;
+    const turn = { provider: "codex", turnId: "t" } as const;
+    const entries: TimelineEntry[] = [
+      { ...turn, item: child },
+      { ...turn, item: { ...reply, text: "Hel" } },
+      { ...turn, item: { ...child, status: "completed" } },
+      { ...turn, item: { type: "notification", level: "info", message: "Note" } },
+      { ...turn, item: { ...reply, text: "lo" } },
+    ];
+    const { commits } = await timeline.append(scope, entries);
+    expect(commits.map((commit) => commit.seqStart)).toEqual([1, 2, 1, 4, 2]);
+
+    await timeline.create(root("replay-subagent-plus-notice"), { entries });
+    const replay = await timeline.fetch(root("replay-subagent-plus-notice"));
+    expect(replay.rows.map((row) => row.item)).toEqual([
+      { ...child, status: "completed" },
+      { ...reply, text: "Hello" },
+      { type: "notification", level: "info", message: "Note" },
+    ]);
+  });
+
+  it("keeps replies separate across a regular tool completion even when followed by a notice", async () => {
+    const timeline = new AgentTimeline(create());
+    const scope = root("regular-tool-notice");
+    await timeline.create(scope);
+    const readTool: AgentTimelineItem = {
+      type: "tool_call",
+      callId: "read-1",
+      name: "Read",
+      status: "running",
+      error: null,
+      detail: { type: "read", filePath: "/tmp/file.ts" },
+    };
+    const reply = { type: "assistant_message", messageId: "m" } as const;
+    const turn = { provider: "codex", turnId: "t" } as const;
+    const entries: TimelineEntry[] = [
+      { ...turn, item: readTool },
+      { ...turn, item: { ...reply, text: "First" } },
+      { ...turn, item: { ...readTool, status: "completed" } },
+      { ...turn, item: { type: "notification", level: "info", message: "Note" } },
+      { ...turn, item: { ...reply, text: "Second" } },
+    ];
+    const { commits } = await timeline.append(scope, entries);
+    expect(commits.map((commit) => commit.seqStart)).toEqual([1, 2, 1, 4, 5]);
+
+    await timeline.create(root("replay-regular-tool-notice"), { entries });
+    const replay = await timeline.fetch(root("replay-regular-tool-notice"));
+    expect(replay.rows.map((row) => row.seqStart)).toEqual([1, 2, 4, 5]);
+  });
+
+  it("keeps replies separate across a newly started subagent, a user message, or a rewind", async () => {
+    const timeline = new AgentTimeline(create());
+    const reply = { type: "assistant_message", messageId: "m" } as const;
+    const turn = { provider: "codex", turnId: "t" } as const;
+
+    const newSubagentScope = root("new-subagent");
+    await timeline.create(newSubagentScope);
+    const newSubagent: AgentTimelineItem = { ...child, callId: "child-2" };
+    const { commits: newSubagentCommits } = await timeline.append(newSubagentScope, [
+      { ...turn, item: { ...reply, text: "First" } },
+      { ...turn, item: newSubagent },
+      { ...turn, item: { ...reply, text: "Second" } },
+    ]);
+    expect(newSubagentCommits.map((commit) => commit.seqStart)).toEqual([1, 2, 3]);
+
+    const rewindScope = root("rewind-gap");
+    await timeline.create(rewindScope);
+    await timeline.append(rewindScope, [
+      { ...turn, item: child },
+      { ...turn, item: { ...reply, text: "First" } },
+      { ...turn, item: { ...child, status: "completed" } },
+      {
+        turnId: "t2",
+        item: { type: "user_message", text: "undo me", messageId: "undo-me" },
+      },
+    ]);
+    const intent = await timeline.beginRewind(rewindScope, "undo-me");
+    await timeline.recordRewindCut(rewindScope, intent.id, { kind: "at_target" });
+    await timeline.completeRewind(rewindScope, intent.id, { publish: () => {} });
+    const { commits: afterRewind } = await timeline.append(rewindScope, [
+      { ...turn, item: { ...reply, text: "Second" } },
+    ]);
+    expect(afterRewind.map((commit) => commit.seqStart)).toEqual([6]);
   });
 
   it.each([

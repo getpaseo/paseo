@@ -124,6 +124,41 @@ describe("projectTimelineRows", () => {
     ]);
   });
 
+  test("keeps a streamed reply whole in batch projection across earlier subagent updates even when the subagent updates again later", () => {
+    const child = (status: "running" | "completed"): AgentTimelineRow["item"] => ({
+      type: "tool_call",
+      callId: "sub-1",
+      name: "Sub-agent",
+      status,
+      error: null,
+      detail: { type: "sub_agent", subAgentType: "Sub-agent", log: "", actions: [] },
+    });
+    const rows: AgentTimelineRow[] = [
+      { seq: 1, turnId: "t", timestamp: "2026-02-13T00:00:00.000Z", item: child("running") },
+      {
+        seq: 2,
+        turnId: "t",
+        timestamp: "2026-02-13T00:00:00.100Z",
+        item: { type: "assistant_message", text: "```ts\nconst x = ", messageId: "msg-1" },
+      },
+      { seq: 3, turnId: "t", timestamp: "2026-02-13T00:00:00.200Z", item: child("completed") },
+      {
+        seq: 4,
+        turnId: "t",
+        timestamp: "2026-02-13T00:00:00.300Z",
+        item: { type: "assistant_message", text: "1;\n```", messageId: "msg-1" },
+      },
+      { seq: 5, turnId: "t", timestamp: "2026-02-13T00:00:00.400Z", item: child("running") },
+    ];
+
+    const projected = projectTimelineRows({ rows, mode: "projected" });
+
+    expect(projected.map((entry) => entry.item)).toMatchObject([
+      child("running"),
+      { type: "assistant_message", text: "```ts\nconst x = 1;\n```", messageId: "msg-1" },
+    ]);
+  });
+
   test("keeps adjacent assistant chunks with different message ids separate in projected mode", () => {
     const rows: AgentTimelineRow[] = [
       {
