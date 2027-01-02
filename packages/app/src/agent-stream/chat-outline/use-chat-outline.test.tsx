@@ -1082,16 +1082,81 @@ describe("useChatOutline", () => {
     expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
     expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(4);
 
-    // Unmount discards any in-flight prefetch cleanly.
+    // Unmount discards a joined in-flight jump without applying or starting a fallback fetch.
     const afterUnmount = deferred<{ agentId: string; seq: number }>();
     runtime.prefetchAgentTimelinePage.mockReturnValueOnce(afterUnmount.promise);
+    const fetchesBeforeUnmount = runtime.fetchAgentTimeline.mock.calls.length;
     act(() => {
       result.current.prefetchPromptJump(1);
+      result.current.jumpToPrompt(1);
     });
     unmount();
     await act(async () => {
       afterUnmount.resolve({ agentId: "agent-2", seq: 1 });
     });
     expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
+    expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(fetchesBeforeUnmount);
+  });
+
+  it("retries with a live fetch when a rewind lands after click joined an in-flight prefetch", async () => {
+    const joinedPrefetch = deferred<{ agentId: string; seq: number }>();
+    const retryFetch = deferred<void>();
+    runtime.listAgentTimelinePrompts.mockResolvedValue({
+      epoch: "epoch-1",
+      prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "p1" }],
+    });
+    runtime.prefetchAgentTimelinePage.mockReturnValueOnce(joinedPrefetch.promise);
+    runtime.fetchAgentTimeline.mockReturnValueOnce(retryFetch.promise);
+    const { viewportRef, scrollToMessage } = createOutlineViewport();
+    const prompt1 = {
+      id: "prompt-1",
+      kind: "user_message" as const,
+      text: "p1",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    };
+    const { result, rerender } = renderHook(
+      ({ rewindSeq, tail }) =>
+        useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          rewindSeq,
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError: vi.fn(),
+        }),
+      {
+        initialProps: {
+          rewindSeq: null as number | null,
+          tail: [] as (typeof prompt1)[],
+        },
+      },
+    );
+
+    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    act(() => {
+      result.current.prefetchPromptJump(1);
+      result.current.jumpToPrompt(1);
+    });
+    expect(runtime.fetchAgentTimeline).not.toHaveBeenCalled();
+
+    // A rewind lands while the joined prefetch is still pending.
+    rerender({ rewindSeq: 20, tail: [] });
+    await act(async () => {
+      joinedPrefetch.resolve({ agentId: "agent-1", seq: 1 });
+    });
+
+    // Must not apply the pre-rewind page; must retry with a live fetch and complete the jump.
+    expect(runtime.applyAgentTimelinePage).not.toHaveBeenCalled();
+    expect(runtime.fetchAgentTimeline).toHaveBeenCalledTimes(1);
+
+    rerender({ rewindSeq: 20, tail: [prompt1] });
+    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledWith("prompt-1"));
+    await act(async () => {
+      retryFetch.resolve();
+    });
   });
 });

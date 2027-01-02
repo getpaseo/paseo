@@ -36,6 +36,7 @@ export interface ChatOutlineTickProps {
   onJumpToPrompt: (seq: number) => void;
   onSchedulePrefetch: (seq: number) => void;
   onImmediatePrefetch: (seq: number) => void;
+  onDismiss: () => void;
 }
 
 /**
@@ -50,6 +51,7 @@ export const ChatOutlineTick = memo(function ChatOutlineTick({
   onJumpToPrompt,
   onSchedulePrefetch,
   onImmediatePrefetch,
+  onDismiss,
 }: ChatOutlineTickProps) {
   const { index, jumpSeq, preview } = tick;
   const isActive = useIsReadingWithin(outline, activePrompt, tick.start, tick.end);
@@ -115,7 +117,7 @@ export const ChatOutlineTick = memo(function ChatOutlineTick({
         />
       </PressHighlight>
       {hasAttention && preview !== null ? (
-        <ChatOutlinePreview text={preview} onDismiss={interaction.dismiss} />
+        <ChatOutlinePreview text={preview} onDismiss={onDismiss} />
       ) : null}
     </View>
   );

@@ -118,7 +118,10 @@ export function useChatOutline({
   const readingSeqRef = useRef<number | null>(null);
   const nextJumpRequestIdRef = useRef(0);
   const nextIndexRequestIdRef = useRef(0);
-  const prefetchScopeVersionRef = useRef(0);
+  // Tracks the mounted chat/epoch so unmounting or switching chats cancels in-flight clicks.
+  const activeChatVersionRef = useRef(0);
+  // Tracks cache invalidations (including rewinds) so pre-rewind pages are never buffered or applied.
+  const prefetchCacheVersionRef = useRef(0);
   const prefetchedPagesRef = useRef(new Map<string, PrefetchedTimelinePage>());
   const inFlightPrefetchesRef = useRef(new Map<string, Promise<PrefetchedTimelinePage>>());
   // The newest loaded prompt the held index was requested for.
@@ -145,13 +148,20 @@ export function useChatOutline({
   }, [agentId, enabled, serverId, timelineEpoch]);
 
   useLayoutEffect(() => {
+    activeChatVersionRef.current += 1;
+    return () => {
+      activeChatVersionRef.current += 1;
+    };
+  }, [agentId, enabled, serverId, timelineEpoch]);
+
+  useLayoutEffect(() => {
     const prefetchedPages = prefetchedPagesRef.current;
     const inFlightPrefetches = inFlightPrefetchesRef.current;
-    prefetchScopeVersionRef.current += 1;
+    prefetchCacheVersionRef.current += 1;
     prefetchedPages.clear();
     inFlightPrefetches.clear();
     return () => {
-      prefetchScopeVersionRef.current += 1;
+      prefetchCacheVersionRef.current += 1;
       prefetchedPages.clear();
       inFlightPrefetches.clear();
     };
@@ -270,6 +280,25 @@ export function useChatOutline({
     },
   );
 
+  const applyOrRefetchJump = useStableEvent(
+    (
+      requestId: number,
+      seq: number,
+      request: PromptJumpRequest,
+      prefetched: PrefetchedTimelinePage,
+    ) => {
+      const outcome = getHostRuntimeStore().applyAgentTimelinePage(serverId, agentId, prefetched);
+      if (outcome === "applied") {
+        setPendingJump((current) => {
+          if (current === null) return { requestId, seq, fetchSettled: true };
+          return current.requestId === requestId ? { ...current, fetchSettled: true } : current;
+        });
+        return;
+      }
+      startLiveFetchJump(requestId, seq, request);
+    },
+  );
+
   const prefetchPromptJump = useStableEvent((seq: number) => {
     if (!enabled || !index || !client || !isConnected || timelineEpoch === null) return;
     if (index.epoch !== timelineEpoch) return;
@@ -290,13 +319,13 @@ export function useChatOutline({
     const inFlightPrefetches = inFlightPrefetchesRef.current;
     if (inFlightPrefetches.has(key)) return;
 
-    const scopeVersion = prefetchScopeVersionRef.current;
+    const cacheVersion = prefetchCacheVersionRef.current;
     const request = planTimelinePromptJump({ epoch: index.epoch, seq });
     const promise = getHostRuntimeStore().prefetchAgentTimelinePage(serverId, agentId, request);
     inFlightPrefetches.set(key, promise);
     void promise.then(
       (page) => {
-        if (scopeVersion !== prefetchScopeVersionRef.current) return undefined;
+        if (cacheVersion !== prefetchCacheVersionRef.current) return undefined;
         if (inFlightPrefetches.get(key) === promise) {
           inFlightPrefetches.delete(key);
         }
@@ -304,7 +333,7 @@ export function useChatOutline({
         return undefined;
       },
       () => {
-        if (scopeVersion !== prefetchScopeVersionRef.current) return undefined;
+        if (cacheVersion !== prefetchCacheVersionRef.current) return undefined;
         if (inFlightPrefetches.get(key) === promise) {
           inFlightPrefetches.delete(key);
         }
@@ -336,40 +365,33 @@ export function useChatOutline({
     const buffered = prefetchedPages.get(key);
     if (buffered !== undefined) {
       prefetchedPages.delete(key);
-      const outcome = getHostRuntimeStore().applyAgentTimelinePage(serverId, agentId, buffered);
-      if (outcome === "applied") {
-        setPendingJump({ requestId, seq, fetchSettled: true });
-        return;
-      }
-      startLiveFetchJump(requestId, seq, request);
+      applyOrRefetchJump(requestId, seq, request, buffered);
       return;
     }
     const inFlight = inFlightPrefetchesRef.current.get(key);
     if (inFlight) {
-      const scopeVersion = prefetchScopeVersionRef.current;
+      const chatVersion = activeChatVersionRef.current;
+      const cacheVersion = prefetchCacheVersionRef.current;
       setPendingJump({ requestId, seq, fetchSettled: false });
       void inFlight.then(
         (page) => {
           if (
-            scopeVersion !== prefetchScopeVersionRef.current ||
+            chatVersion !== activeChatVersionRef.current ||
             requestId !== nextJumpRequestIdRef.current
           ) {
             return undefined;
           }
-          prefetchedPages.delete(key);
-          const outcome = getHostRuntimeStore().applyAgentTimelinePage(serverId, agentId, page);
-          if (outcome === "applied") {
-            setPendingJump((current) =>
-              current?.requestId === requestId ? { ...current, fetchSettled: true } : current,
-            );
+          if (cacheVersion !== prefetchCacheVersionRef.current) {
+            startLiveFetchJump(requestId, seq, request);
             return undefined;
           }
-          startLiveFetchJump(requestId, seq, request);
+          prefetchedPages.delete(key);
+          applyOrRefetchJump(requestId, seq, request, page);
           return undefined;
         },
         (error: unknown) => {
           if (
-            scopeVersion !== prefetchScopeVersionRef.current ||
+            chatVersion !== activeChatVersionRef.current ||
             requestId !== nextJumpRequestIdRef.current
           ) {
             return undefined;

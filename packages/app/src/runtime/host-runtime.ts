@@ -158,6 +158,10 @@ import { revokePushNotifications } from "@/push-notifications";
 import { createAppFrameCodecs } from "./frame-codecs";
 import { createAppWebSocketFactory } from "./websocket-factory";
 
+export interface PrefetchedAgentTimelinePage {
+  readonly page: Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
+}
+
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
 export type HostRegistryStatus = "loading" | "ready";
 
@@ -2474,6 +2478,10 @@ export class HostRuntimeStore {
   private connectionStatusStartedAtByServer = new Map<string, number>();
   private lastSyncAccountByServer = new Map<string, string | null>();
   private directorySyncByServer = new Map<string, DirectorySync>();
+  private readonly prefetchedPageOwners = new WeakMap<
+    PrefetchedAgentTimelinePage,
+    ViewedTimelineOwner
+  >();
   private nextCancellationRequestId = 0;
   private timelineReplicaByServer = new Map<string, TimelineReplica>();
   private configuredOverrideBootstrapInFlight: Promise<void> | null = null;
@@ -4064,28 +4072,42 @@ export class HostRuntimeStore {
     }
   }
 
-  /** Fetches a timeline page with in-flight deduplication without mutating the session store. */
+  /** Fetches a timeline page bound to the current timeline owner without mutating the session store. */
   async prefetchAgentTimelinePage(
     serverId: string,
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
     options?: TimelineReadOptions,
-  ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
+  ): Promise<PrefetchedAgentTimelinePage> {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
-    return directory.fetchTimeline(agentId, request, options);
+    const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
+    const page = await directory.fetchTimeline(agentId, request, options);
+    const entry: PrefetchedAgentTimelinePage = { page };
+    if (owner) {
+      this.prefetchedPageOwners.set(entry, owner);
+    }
+    return entry;
   }
 
-  /** Applies a previously fetched page to the viewed timeline and reports whether it landed. */
+  /** Applies an owner-bound prefetched page only if its original timeline owner is still active. */
   applyAgentTimelinePage(
     serverId: string,
     agentId: string,
-    page: Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>,
+    prefetched: PrefetchedAgentTimelinePage,
     options?: TimelineResponseApplyOptions,
   ): TimelineResponseOutcome {
-    const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
-    if (!owner || page.agentId !== agentId) return "discarded";
-    return owner.applyTimelineResponse(page, options);
+    const capturedOwner = this.prefetchedPageOwners.get(prefetched);
+    const currentOwner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
+    if (
+      !capturedOwner ||
+      !currentOwner ||
+      currentOwner !== capturedOwner ||
+      prefetched.page.agentId !== agentId
+    ) {
+      return "discarded";
+    }
+    return currentOwner.applyTimelineResponse(prefetched.page, options);
   }
 
   async fetchAgentTimeline(

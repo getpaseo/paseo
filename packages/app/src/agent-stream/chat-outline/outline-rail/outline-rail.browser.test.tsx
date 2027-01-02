@@ -743,19 +743,27 @@ describe("shared ChatOutlineRail", () => {
     const rowOuter = rowEl.parentElement!;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      // Hover row for 65 ms fires once; leaving list before 65 ms cancels.
+      // Hovering a row for 65 ms without pressing fires prefetch once for that row.
+      list
+        .element()
+        .dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: rowOuter }));
+      await vi.advanceTimersByTimeAsync(64);
+      expect(listPrefetch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(listPrefetch).toHaveBeenCalledExactlyOnceWith(targetPrompt.seq);
+      listPrefetch.mockClear();
+
+      // Leaving the list before 65 ms cancels a pending dwell timer.
       list
         .element()
         .dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: rowOuter }));
       await vi.advanceTimersByTimeAsync(20);
-      expect(listPrefetch).not.toHaveBeenCalled();
       rowOuter.dispatchEvent(
         new PointerEvent("pointerout", {
           bubbles: true,
           relatedTarget: list.element().parentElement!,
         }),
       );
-      // Leaving list cancels dwell.
       list
         .element()
         .parentElement!.dispatchEvent(
@@ -772,6 +780,21 @@ describe("shared ChatOutlineRail", () => {
       expect(listPrefetch).toHaveBeenCalledExactlyOnceWith(targetPrompt.seq);
       await vi.advanceTimersByTimeAsync(100);
       expect(listPrefetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Escape within 65 ms dismisses the list and cancels the pending row dwell timer.
+    listPrefetch.mockClear();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      list
+        .element()
+        .dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: rowOuter }));
+      await vi.advanceTimersByTimeAsync(20);
+      await userEvent.keyboard("{Escape}");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(listPrefetch).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

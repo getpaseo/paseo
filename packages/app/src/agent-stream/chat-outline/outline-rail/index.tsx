@@ -171,6 +171,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
             onJumpToPrompt={handleJump}
             onSchedulePrefetch={handleSchedulePrefetch}
             onImmediatePrefetch={handleImmediatePrefetch}
+            onDismiss={handleDismiss}
           />
         ))}
       </View>

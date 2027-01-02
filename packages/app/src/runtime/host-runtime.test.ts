@@ -7021,7 +7021,7 @@ describe("HostRuntimeStore reloading a chat", () => {
     owner.replaceVisibleAgentIds("test", [agentId]);
 
     // Seed the loaded tail so a merged prompt-jump window applies on top of it.
-    expect(store.applyAgentTimelinePage(host.serverId, agentId, tailPage)).toBe("applied");
+    expect(owner.applyTimelineResponse(tailPage)).toBe("applied");
     const shownTexts = () =>
       useSessionStore
         .getState()
@@ -7066,20 +7066,18 @@ describe("HostRuntimeStore reloading a chat", () => {
     const second = store.prefetchAgentTimelinePage(host.serverId, agentId, request);
     expect(reads).toHaveLength(1);
     reads[0].resolve(prefetchedPage);
-    const [pageA, pageB] = await Promise.all([first, second]);
-    expect(pageA).toBe(prefetchedPage);
-    expect(pageB).toBe(prefetchedPage);
+    const [entryA, entryB] = await Promise.all([first, second]);
+    expect(entryA.page).toBe(prefetchedPage);
+    expect(entryB.page).toBe(prefetchedPage);
 
     // Must not have mutated useSessionStore during prefetch.
     expect(shownTexts()).toEqual(["latest"]);
 
     // Applying a mismatched agentId is discarded.
-    expect(store.applyAgentTimelinePage(host.serverId, "other-agent", prefetchedPage)).toBe(
-      "discarded",
-    );
+    expect(store.applyAgentTimelinePage(host.serverId, "other-agent", entryA)).toBe("discarded");
 
     // Applying for the matching agent mutates the store and reports "applied".
-    expect(store.applyAgentTimelinePage(host.serverId, agentId, prefetchedPage)).toBe("applied");
+    expect(store.applyAgentTimelinePage(host.serverId, agentId, entryA)).toBe("applied");
     expect(shownTexts()).toContain("prefetched");
 
     // After a rewind retires seq 1, applying a page served before that rewind reports "stale".
@@ -7089,7 +7087,22 @@ describe("HostRuntimeStore reloading a chat", () => {
       epoch: "epoch-1",
       timestamp: new Date("2026-12-27T10:00:06.000Z"),
     });
-    expect(store.applyAgentTimelinePage(host.serverId, agentId, prefetchedPage)).toBe("stale");
+    expect(store.applyAgentTimelinePage(host.serverId, agentId, entryA)).toBe("stale");
+
+    // A page captured under a previous timeline owner is discarded after owner replacement,
+    // even when serverId, agentId, and epoch match.
+    const replacementOwner = store.createViewedTimelineOwner(host.serverId, {
+      afterPaint: createManualAfterPaintScheduler(),
+      canCheckFreshness: () => false,
+      observe: () => ({ ready: new Promise(() => undefined), release: async () => undefined }),
+      fetchPage: () => new Promise(() => undefined),
+      fetchLatestTail: async () => undefined,
+      reportError: () => undefined,
+    });
+    onTestFinished(() => replacementOwner.dispose());
+    useSessionStore.getState().setViewedTimelineSync(host.serverId, replacementOwner);
+    replacementOwner.replaceVisibleAgentIds("test", [agentId]);
+    expect(store.applyAgentTimelinePage(host.serverId, agentId, entryA)).toBe("discarded");
   });
 });
 

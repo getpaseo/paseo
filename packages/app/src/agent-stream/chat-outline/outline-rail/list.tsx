@@ -107,6 +107,7 @@ export function ChatOutlineList({
       if (event.key === "Enter" && focusedSeq !== null) {
         handleSelect(focusedSeq);
       } else if (event.key === "Escape") {
+        onCancelPrefetch();
         interaction.dismiss();
       } else {
         return false;
@@ -115,7 +116,7 @@ export function ChatOutlineList({
       event.stopPropagation();
       return true;
     },
-    [focusedSeq, handleSelect, interaction],
+    [focusedSeq, handleSelect, interaction, onCancelPrefetch],
   );
   const overlay = useOverlayRegistration({
     name: "paseo.chat-outline-list",
