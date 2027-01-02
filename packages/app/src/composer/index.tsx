@@ -420,6 +420,7 @@ function withoutOne(items: readonly string[], item: string): string[] {
 }
 
 interface PendingFileAttachment {
+  failure?: { retry: () => void; remove: () => void };
   id: number;
   file: SelectedFile;
   /** The composer target that started the upload; only its tray shows it. */
@@ -457,7 +458,11 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
     <ComposerCompactAttachments
       serverId={serverId}
       attachments={selectedAttachments}
-      pendingFiles={pendingFiles.map(({ id, file }) => ({ id, fileName: file.fileName }))}
+      pendingFiles={pendingFiles.map(({ id, file, failure }) => ({
+        id,
+        fileName: file.fileName,
+        failure,
+      }))}
       pendingIcon={pendingFilePillIcon}
       isComposerLocked={isComposerLocked}
       onOpen={handleOpenAttachment}
@@ -1363,12 +1368,13 @@ function ComposerContentImpl({
     [targetKey, uploads],
   );
   const nextPendingFileId = useRef(0);
-  const isUploadingFile = pendingFiles.length > 0;
+  const isUploadingFile = pendingFiles.some((file) => !file.failure);
   const [attachingImageTargets, setAttachingImageTargets] = useState<readonly string[]>([]);
   const isAttachingImages = attachingImageTargets.includes(targetKey);
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
-  const trayOccupied = selectedAttachments.length > 0 || isUploadingFile || isAttachingImages;
+  const trayOccupied =
+    selectedAttachments.length > 0 || pendingFiles.length > 0 || isAttachingImages;
   useLayoutEffect(() => {
     editingSession.setAttachmentTrayOccupied(trayOccupied);
     return () => editingSession.setAttachmentTrayOccupied(false);
@@ -2003,6 +2009,34 @@ function ComposerContentImpl({
     [addFiles, client, t, targetKey],
   );
 
+  const handlePasteText = useCallback(
+    (file: SelectedFile) => {
+      const id = nextPendingFileId.current++;
+      const remove = () => setUploads((current) => current.filter((entry) => entry.id !== id));
+      const upload = async () => {
+        setUploads((current) => [
+          ...current.filter((entry) => entry.id !== id),
+          { id, file, targetKey },
+        ]);
+        try {
+          if (!client) throw new Error(t("composer.errors.daemonClientDisconnected"));
+          addFiles(await uploadFileAttachments({ client, files: [file] }));
+          remove();
+        } catch (error) {
+          console.error("[Composer] Failed to upload pasted text:", error);
+          setUploads((current) =>
+            current.map((entry) =>
+              entry.id === id
+                ? { ...entry, failure: { retry: () => void upload(), remove } }
+                : entry,
+            ),
+          );
+        }
+      };
+      void upload();
+    },
+    [addFiles, client, targetKey, t],
+  );
   const handlePasteFiles = useCallback(
     (files: File[]) => {
       void uploadSelectedFiles(files.map(selectedFileFromWebFile));
@@ -2188,6 +2222,7 @@ function ComposerContentImpl({
   const stableHandleQueue = useStableEvent(handleQueue);
   const stableHandleCommandKeyPress = useStableEvent(handleCommandKeyPress);
   const stableAddImages = useStableEvent(addImages);
+  const stableHandlePasteText = useStableEvent(handlePasteText);
   const stableHandlePasteFiles = useStableEvent(handlePasteFiles);
   const stableHandleNativePasteImages = useStableEvent(handleNativePasteImages);
   const stableHandlePickFile = useStableEvent(handlePickFile);
@@ -2504,6 +2539,7 @@ function ComposerContentImpl({
   const isSubmitLoadingVisible = isSubmitting || isUploadingFile || isAttachingImages;
   const isSubmitDisabled =
     isSubmitBlocked ||
+    pendingFiles.length > 0 ||
     isSubmitLoadingVisible ||
     (waitForForgeAutoAttachOnSubmit && isForgeResolving);
 
@@ -2634,6 +2670,7 @@ function ComposerContentImpl({
         getAttachmentMenuItems={getAttachmentMenuItems}
         onAttachButtonRef={handleAttachButtonRef}
         onAddImages={mode.showAttachments ? stableAddImages : undefined}
+        onPasteText={mode.showAttachments ? stableHandlePasteText : undefined}
         onPasteFiles={mode.showAttachments ? stableHandlePasteFiles : undefined}
         onPasteImages={mode.showAttachments ? stableHandleNativePasteImages : undefined}
         client={client}

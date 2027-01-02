@@ -1,4 +1,6 @@
 import { useActionScope } from "@/actions";
+import { largePasteFile } from "./clipboard-paste";
+import type { SelectedFile } from "@/attachments/selected-file";
 import {
   supportsConfigurableComposerSendKeys,
   useHardwareKeyboardPresent,
@@ -193,6 +195,7 @@ export interface MessageInputProps {
   getAttachmentMenuItems: () => AttachmentMenuItem[];
   onAttachButtonRef?: (node: View | null) => void;
   onAddImages?: (images: ImageAttachment[]) => void;
+  onPasteText?: (file: SelectedFile) => void;
   onPasteFiles?: (files: File[]) => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   client: DaemonClient | null;
@@ -502,6 +505,27 @@ function handleDesktopKeyPressImpl(event: PromptKeyEvent, ctx: DesktopKeyPressCo
   ctx.handleDefaultSendAction();
 }
 
+function attachPasteFiles(
+  files: File[],
+  text: string,
+  {
+    isConnected,
+    isSubmitLoading,
+    onPasteFiles,
+    onPasteText,
+  }: Pick<ComposerPasteArgs, "isConnected" | "isSubmitLoading" | "onPasteFiles" | "onPasteText">,
+): boolean {
+  if (!isConnected || isSubmitLoading) return false;
+  if (files.length > 0 && onPasteFiles && !getIsElectron()) {
+    onPasteFiles(files);
+    return true;
+  }
+  if (!onPasteText) return false;
+  const file = largePasteFile(text);
+  if (!file) return false;
+  onPasteText(file);
+  return true;
+}
 interface ComposerPasteArgs {
   documentKey: string;
   isConnected: boolean;
@@ -510,6 +534,7 @@ interface ComposerPasteArgs {
   isDictating: boolean;
   isRealtimeVoiceForCurrentAgent: boolean;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
+  onPasteText: ((file: SelectedFile) => void) | undefined;
   onPasteFiles: ((files: File[]) => void) | undefined;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
 }
@@ -540,6 +565,7 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
     isDictating,
     isRealtimeVoiceForCurrentAgent,
     onAddImages,
+    onPasteText,
     onPasteFiles,
     onPasteImages,
   } = args;
@@ -563,10 +589,12 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
 
       const imageFiles = collectImageFiles(blobs);
       const otherFiles = blobs.filter((file) => !isRasterImageFile(file));
-      const canPasteFiles =
-        isConnected && !isSubmitLoading && onPasteFiles !== undefined && !getIsElectron();
-      const didPasteFiles = canPasteFiles && otherFiles.length > 0;
-      if (didPasteFiles) onPasteFiles(otherFiles);
+      const didPasteFiles = attachPasteFiles(otherFiles, paste.text, {
+        isConnected,
+        isSubmitLoading,
+        onPasteFiles,
+        onPasteText,
+      });
 
       if (imageFiles.length === 0) {
         if (didPasteFiles) return null;
@@ -593,6 +621,7 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
       isRealtimeVoiceForCurrentAgent,
       isSubmitLoading,
       onAddImages,
+      onPasteText,
       onPasteFiles,
       onPasteImages,
     ],
@@ -1164,6 +1193,7 @@ interface ResolvedMessageInputProps {
   getAttachmentMenuItems: () => AttachmentMenuItem[];
   onAttachButtonRef: ((node: View | null) => void) | undefined;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
+  onPasteText: ((file: SelectedFile) => void) | undefined;
   onPasteFiles: ((files: File[]) => void) | undefined;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
   client: DaemonClient | null;
@@ -1220,6 +1250,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     getAttachmentMenuItems: props.getAttachmentMenuItems,
     onAttachButtonRef: props.onAttachButtonRef,
     onAddImages: props.onAddImages,
+    onPasteText: props.onPasteText,
     onPasteFiles: props.onPasteFiles,
     onPasteImages: props.onPasteImages,
     client: props.client,
@@ -1311,6 +1342,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       getAttachmentMenuItems,
       onAttachButtonRef,
       onAddImages,
+      onPasteText,
       onPasteFiles,
       onPasteImages,
       client,
@@ -1871,6 +1903,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isDictating,
       isRealtimeVoiceForCurrentAgent,
       onAddImages,
+      onPasteText,
       onPasteFiles,
       onPasteImages,
     });

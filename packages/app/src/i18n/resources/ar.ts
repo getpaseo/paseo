@@ -306,6 +306,7 @@ export const ar: TranslationResources = {
       removeAttachment: "إزالة المرفق",
       removeImage: "إزالة مرفق الصورة",
       removeFile: "Remove file attachment",
+      fileUploadFailed: "فشل رفع الملف. أعد المحاولة أو أزله.",
       openGithub: "افتح {{kind}} {{number}}",
       removeGithub: "إزالة {{kind}} {{number}}",
       element: "عنصر",
