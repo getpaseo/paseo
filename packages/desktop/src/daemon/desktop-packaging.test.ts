@@ -5,18 +5,41 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const requireFromTest = createRequire(import.meta.url);
+
+function readAsarUnpackEntries(configYaml: string): string[] {
+  const entries: string[] = [];
+  let inAsarUnpack = false;
+  for (const rawLine of configYaml.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, "");
+    if (!inAsarUnpack) {
+      if (/^asarUnpack:\s*$/.test(line)) {
+        inAsarUnpack = true;
+      }
+      continue;
+    }
+    if (/^\S/.test(line)) {
+      break;
+    }
+    const item = /^\s+-\s+(.+?)\s*$/.exec(line);
+    if (item?.[1]) {
+      entries.push(item[1].replace(/^["']|["']$/g, ""));
+    }
+  }
+  return entries;
+}
 
 function parseBooleanEntitlementKeys(plistPath: string): string[] {
   const xml = readFileSync(plistPath, "utf8");
@@ -121,6 +144,18 @@ describe("desktop packaging", () => {
     );
   });
 
+  it("unpacks and invokes the node entrypoint runner with an explicit .mjs extension", () => {
+    const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
+    const asarUnpack = readAsarUnpackEntries(config);
+    const posixShim = readFileSync(join(packageRoot, "bin", "paseo"), "utf8");
+    const windowsShim = readFileSync(join(packageRoot, "bin", "paseo.cmd"), "utf8");
+
+    expect(asarUnpack).toContain("dist/daemon/node-entrypoint-runner.mjs");
+    expect(asarUnpack).not.toContain("dist/daemon/node-entrypoint-runner.js");
+    expect(posixShim).toContain("app.asar.unpacked/dist/daemon/node-entrypoint-runner.mjs");
+    expect(windowsShim).toContain("app.asar.unpacked\\dist\\daemon\\node-entrypoint-runner.mjs");
+  });
+
   it("excludes package debug/source files from the packaged app", () => {
     const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
 
@@ -138,16 +173,24 @@ describe("desktop packaging", () => {
 
   it("uses the server skill catalog without a duplicate desktop resource", () => {
     const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
-    const serverPackage = readFileSync(join(packageRoot, "..", "server", "package.json"), "utf8");
-    const runtimeTrace = readFileSync(
-      join(packageRoot, "..", "..", "scripts", "trace-daemon.mjs"),
-      "utf8",
-    );
+    const repoSkillsDir = join(packageRoot, "..", "..", "skills");
+    const builtServerSkillsDir = join(packageRoot, "..", "server", "dist", "server", "skills");
 
     expect(config).not.toContain("from: ../../skills");
-    expect(serverPackage).toContain("fs.rmSync('dist/server/skills',{recursive:true,force:true})");
-    expect(serverPackage).toContain("fs.cpSync('../../skills','dist/server/skills'");
-    expect(runtimeTrace).toContain('"packages/server/dist/server/skills/**"');
+    expect(
+      existsSync(builtServerSkillsDir),
+      "expected built server skills directory (run npm run build:server first)",
+    ).toBe(true);
+
+    const listRelativeFiles = (rootDir: string): string[] =>
+      readdirSync(rootDir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => relative(rootDir, join(entry.parentPath, entry.name)).split(sep).join("/"))
+        .sort();
+
+    const expectedFiles = listRelativeFiles(repoSkillsDir);
+    expect(expectedFiles.length).toBeGreaterThan(0);
+    expect(listRelativeFiles(builtServerSkillsDir)).toEqual(expectedFiles);
   });
 
   it("registers Paseo agent links with the operating system", () => {
@@ -186,7 +229,7 @@ describe("desktop packaging", () => {
 
       expect(result.status).toBe(0);
       expect(result.stdout).toContain(`plugin-helper env=1/production cli=${bundle.shimPath}`);
-      expect(result.stdout).toContain("node-entrypoint-runner.js");
+      expect(result.stdout).toContain("node-entrypoint-runner.mjs");
       expect(result.stdout).toContain("node-script");
       expect(result.stdout).toContain("@getpaseo/cli/dist/index.js");
       expect(result.stdout).toContain("--version");

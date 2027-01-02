@@ -5,9 +5,12 @@ import {
   openForkedListing,
   test,
 } from "../support/helpers/plugin-directory";
+import { answerDialog } from "../support/helpers/dialog";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
   confirmInstall,
+  directoryRowLook,
+  expectPluginDisabledEverywhere,
   expectPluginHosts,
   expectPluginStatus,
   goBackInHostsMenu,
@@ -24,10 +27,12 @@ import {
   backToPlugins,
   expectPluginsOff,
   expectPluginsOn,
+  expectToast,
   openPluginPage,
   openPluginsWithHosts,
   pluginPageHost,
   pluginPageName,
+  pluginRow,
   selectHostPluginsAction,
   selectInstalledTab,
   selectPluginPageHostAction,
@@ -86,6 +91,38 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
     await expect(hostMenuRow(page, workstation.serverId)).toContainText("Disabled");
     await expect(hostMenuRow(page, laptop.serverId)).toContainText("Enabled");
     await page.keyboard.press("Escape");
+  });
+
+  await test.step("disabling a required copy asks first and names its host", async () => {
+    await selectHostAction(page, workstation.serverId, "Enable");
+    await openHostsMenu(page);
+    await expect(hostMenuRow(page, workstation.serverId)).toContainText("Enabled");
+    await hostMenuRow(page, workstation.serverId).click();
+    await page.getByRole("menuitem", { name: /^Mark required/ }).click();
+    await expectToast(page, "Marked Directory example as required");
+
+    const disable = () => selectHostAction(page, workstation.serverId, "Disable");
+    expect(await answerDialog(page, "dismiss", disable)).toBe(
+      "Disable Directory example?\n\nDirectory example is marked as required on workstation. " +
+        "Disabling it removes that mark, so new and reopened agents can run without it.",
+    );
+    await openHostsMenu(page);
+    await expect(hostMenuRow(page, workstation.serverId)).toContainText("Enabled");
+    await page.keyboard.press("Escape");
+
+    await answerDialog(page, "accept", disable);
+    await expectPluginStatus(page, "Disabled on workstation");
+  });
+
+  await test.step("disabled on every host reads as it does with one host", async () => {
+    const enabled = await directoryRowLook(page);
+    await selectHostAction(page, laptop.serverId, "Disable");
+    await expectPluginDisabledEverywhere(page, enabled);
+    await selectHostAction(page, laptop.serverId, "Enable");
+    await expectPluginStatus(page, "Disabled on workstation");
+    await expect(
+      pluginRow(page, "directory-example").getByText("disabled", { exact: true }),
+    ).toHaveCount(0);
   });
 
   await test.step("uninstalling from one host names only that host", async () => {

@@ -1,6 +1,6 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { router } from "expo-router";
 import { StyleSheet } from "react-native-unistyles";
 import { ScreenHeader } from "./screen-header";
@@ -17,6 +17,12 @@ const NO_SHORTCUT: ShortcutKey[] = [];
 
 interface BackHeaderProps {
   title?: string;
+  /** Drawn before the title on compact, such as the icon of what the screen is about. */
+  titleIcon?: ReactNode;
+  /** A line under the title on compact, such as the host a page belongs to. */
+  subtitle?: string;
+  /** Drawn before the subtitle. */
+  subtitleIcon?: ReactNode;
   rightContent?: ReactNode;
   barGroups?: readonly VerticalBarGroupSpec<ReactNode>[];
   verticalBarActive?: boolean;
@@ -29,17 +35,35 @@ function goBack(): void {
 
 export function BackHeader({
   title,
+  titleIcon,
+  subtitle,
+  subtitleIcon,
   rightContent,
   barGroups,
   verticalBarActive,
   onBack,
 }: BackHeaderProps) {
   const isCompact = useIsCompactFormFactor();
+  const subtitleLine = useMemo(
+    () =>
+      subtitle ? (
+        <View style={styles.subtitleLine}>
+          {subtitleIcon ? <View testID="header-subtitle-icon">{subtitleIcon}</View> : null}
+          <Text style={styles.subtitle} numberOfLines={1}>
+            {subtitle}
+          </Text>
+        </View>
+      ) : undefined,
+    [subtitle, subtitleIcon],
+  );
   if (isCompact) {
     return (
       <CompactHeader
         navigation="back"
+        testID="back-header"
         title={title}
+        titleIcon={titleIcon}
+        subtitle={subtitleLine}
         onBack={onBack}
         actions={rightContent}
         barGroups={barGroups}
@@ -121,6 +145,17 @@ function DesktopBackHeader({ title, rightContent, barGroups, onBack }: BackHeade
 }
 
 const styles = StyleSheet.create((theme) => ({
+  subtitleLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  subtitle: {
+    flexShrink: 1,
+    minWidth: 0,
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
   left: {
     gap: theme.spacing[2],
   },

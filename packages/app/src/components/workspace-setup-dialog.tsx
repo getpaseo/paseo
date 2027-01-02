@@ -481,6 +481,7 @@ export function WorkspaceSetupDialog() {
             cwd={sourceDirectory}
             getDraftRevision={chatDraft.getRevision}
             clearDraft={chatDraft.clear}
+            holdDraftForSend={chatDraft.holdForSend}
             autoFocus
             commandDraft={composerState?.commandDraft}
             agentControls={agentControlsWithDisabled}

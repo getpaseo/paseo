@@ -2,6 +2,7 @@ import { collectTimelineSnapshot } from "./test-utils/v2-timeline.js";
 import type { SessionMessageAssistant, SessionMessageUser } from "@opencode/client";
 import { V2Timeline } from "./v2/timeline.js";
 import { describe, expect, it } from "vitest";
+import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 
 import { translateOpenCodeEvent, type OpenCodeEventTranslationState } from "../opencode-agent.js";
 
@@ -1408,13 +1409,164 @@ describe("translateOpenCodeEvent", () => {
       {
         type: "timeline",
         provider: "opencode",
-        item: { type: "error", message: "Provider retry (attempt 3): Internal server error" },
+        item: expect.objectContaining({
+          type: "tool_call",
+          name: "opencode_retry",
+          status: "running",
+          error: null,
+          detail: {
+            type: "plain_text",
+            label: "Provider retry (attempt 3): Internal server error",
+            icon: "sparkles",
+          },
+          metadata: { synthetic: true, source: "opencode_stream_retry" },
+        }),
       },
     ]);
     // Streaming state must NOT be reset — the turn is still alive, opencode
     // will eventually either succeed or emit session.idle / session.error.
     expect(state.materializedParts.size).toBe(1);
     expect(state.partTypes.size).toBe(1);
+  });
+
+  it("updates one in-place retry status row across repeated retry attempts and settles on recovery or failure", () => {
+    const state = createState();
+
+    const attempt1 = translateOpenCodeEvent(
+      {
+        type: "session.status",
+        properties: {
+          sessionID: "session-1",
+          status: { type: "retry", attempt: 1, message: "Network down", next: Date.now() + 1000 },
+        },
+      },
+      state,
+    );
+    // Transient busy between retries must not open a second retry row.
+    const busyBetween = translateOpenCodeEvent(
+      {
+        type: "session.status",
+        properties: { sessionID: "session-1", status: { type: "busy" } },
+      },
+      state,
+    );
+    const attempt2 = translateOpenCodeEvent(
+      {
+        type: "session.status",
+        properties: {
+          sessionID: "session-1",
+          status: { type: "retry", attempt: 2, message: "Still down", next: Date.now() + 2000 },
+        },
+      },
+      state,
+    );
+
+    expect(busyBetween).toEqual([]);
+    const expectToolCall = (event: AgentStreamEvent | undefined) => {
+      if (event?.type !== "timeline" || event.item.type !== "tool_call") {
+        throw new Error(`Expected tool_call timeline event, got ${JSON.stringify(event)}`);
+      }
+      return event.item;
+    };
+    const item1 = expectToolCall(attempt1[0]);
+    const item2 = expectToolCall(attempt2[0]);
+    expect(item2.callId).toBe(item1.callId);
+    expect(item2.detail).toEqual({
+      type: "plain_text",
+      label: "Provider retry (attempt 2): Still down",
+      icon: "sparkles",
+    });
+
+    // When assistant output resumes, the single retry row settles as Reconnected.
+    translateOpenCodeEvent(
+      {
+        type: "message.updated",
+        properties: {
+          info: { id: "msg-1", sessionID: "session-1", role: "assistant" },
+        },
+      },
+      state,
+    );
+    const resumed = translateOpenCodeEvent(
+      {
+        type: "message.part.delta",
+        properties: {
+          sessionID: "session-1",
+          messageID: "msg-1",
+          partID: "part-1",
+          field: "text",
+          delta: "Back online",
+        },
+      },
+      state,
+    );
+    expect(resumed).toEqual([
+      {
+        type: "timeline",
+        provider: "opencode",
+        item: {
+          type: "tool_call",
+          callId: item1.callId,
+          name: "opencode_retry",
+          status: "completed",
+          error: null,
+          detail: { type: "plain_text", label: "Reconnected", icon: "sparkles" },
+          metadata: { synthetic: true, source: "opencode_stream_retry" },
+        },
+      },
+      {
+        type: "timeline",
+        provider: "opencode",
+        item: { type: "assistant_message", text: "Back online", messageId: "msg-1" },
+      },
+    ]);
+
+    // A later retry that ends in session.error settles as failed on its single row.
+    const nextRetry = translateOpenCodeEvent(
+      {
+        type: "session.status",
+        properties: {
+          sessionID: "session-1",
+          status: { type: "retry", attempt: 1, message: "Upstream 503", next: Date.now() + 1000 },
+        },
+      },
+      state,
+    );
+    const nextItem = expectToolCall(nextRetry[0]);
+    expect(nextItem.callId).not.toBe(item1.callId);
+
+    const failed = translateOpenCodeEvent(
+      {
+        type: "session.error",
+        properties: {
+          sessionID: "session-1",
+          error: { name: "APIError", data: { message: "Exhausted retries" } },
+        },
+      },
+      state,
+    );
+    expect(failed[0]).toEqual({
+      type: "timeline",
+      provider: "opencode",
+      item: {
+        type: "tool_call",
+        callId: nextItem.callId,
+        name: "opencode_retry",
+        status: "failed",
+        error: '{"name":"APIError","data":{"message":"Exhausted retries"}}',
+        detail: {
+          type: "plain_text",
+          label: "Provider retry (attempt 1): Upstream 503",
+          icon: "sparkles",
+        },
+        metadata: { synthetic: true, source: "opencode_stream_retry" },
+      },
+    });
+    expect(failed[1]).toEqual({
+      type: "turn_failed",
+      provider: "opencode",
+      error: '{"name":"APIError","data":{"message":"Exhausted retries"}}',
+    });
   });
 
   it("forwards retry without a message using just the attempt number", () => {
@@ -1440,7 +1592,18 @@ describe("translateOpenCodeEvent", () => {
       {
         type: "timeline",
         provider: "opencode",
-        item: { type: "error", message: "Provider retry (attempt 1)" },
+        item: expect.objectContaining({
+          type: "tool_call",
+          name: "opencode_retry",
+          status: "running",
+          error: null,
+          detail: {
+            type: "plain_text",
+            label: "Provider retry (attempt 1)",
+            icon: "sparkles",
+          },
+          metadata: { synthetic: true, source: "opencode_stream_retry" },
+        }),
       },
     ]);
   });

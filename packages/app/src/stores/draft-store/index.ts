@@ -47,6 +47,12 @@ import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { applyMetadataPatch } from "@/composer/draft/metadata";
 import { hasDraftContent } from "@/composer/draft/input-draft-core";
 
+export interface DraftSendHold {
+  isCurrent: () => boolean;
+  restore: (restoreComposer: () => void) => void;
+  release: () => void;
+}
+
 export type { DraftInput, DraftLifecycleState } from "./state";
 
 interface DraftStoreActions {
@@ -75,6 +81,11 @@ interface DraftStoreActions {
     draftKey: string;
     lifecycle?: Exclude<DraftLifecycleState, "active">;
   }) => void;
+  /**
+   * Runs a synchronous composer clear while keeping the pre-send active draft persisted on disk
+   * until a later edit, cross-tab update, `clearDraftInput("sent")`, restore, or release.
+   */
+  holdDraftForSend: (input: { draftKey: string; clear: () => void }) => DraftSendHold;
   discardOrphanedWorkspaceDrafts: (openDraftKeys: ReadonlySet<string>) => boolean;
   /** Plugin metadata the draft will create its agent with; see `composer/draft/metadata`. */
   patchDraftMetadata: (input: { draftKey: string; patch: Record<string, JsonValue> }) => void;
@@ -107,6 +118,45 @@ export function hasUnsavedDraft(state: DraftStoreState, draftKey: string): boole
 }
 
 const stagedDraftText = new Map<string, AfterPaintPublication<string>>();
+
+interface InFlightDraftHold {
+  token: number;
+  record: DraftRecord;
+  phase: "clearing" | "pending";
+  submittedRecord: DraftRecord | undefined;
+}
+
+let nextInFlightDraftToken = 1;
+const inFlightDrafts = new Map<string, InFlightDraftHold>();
+
+function isInFlightHoldCurrent(
+  draftKey: string,
+  entry: InFlightDraftHold,
+  drafts: Record<string, DraftRecord>,
+): boolean {
+  if (entry.phase === "clearing") {
+    return true;
+  }
+  return drafts[draftKey] === entry.submittedRecord;
+}
+
+function reconcileAndApplyInFlightDrafts(
+  drafts: Record<string, DraftRecord>,
+): Record<string, DraftRecord> {
+  if (inFlightDrafts.size === 0) {
+    return drafts;
+  }
+  let nextDrafts: Record<string, DraftRecord> | null = null;
+  for (const [draftKey, entry] of inFlightDrafts) {
+    if (!isInFlightHoldCurrent(draftKey, entry, drafts)) {
+      inFlightDrafts.delete(draftKey);
+      continue;
+    }
+    nextDrafts ??= { ...drafts };
+    nextDrafts[draftKey] = entry.record;
+  }
+  return nextDrafts ?? drafts;
+}
 
 function cancelStagedDraftText(draftKey: string): void {
   stagedDraftText.get(draftKey)?.cancel();
@@ -184,7 +234,11 @@ async function runAttachmentGc(): Promise<void> {
   const nowMs = Date.now();
 
   useDraftStore.setState((state) => {
-    const prunedDrafts = pruneFinalizedDraftRecords({ drafts: state.drafts, nowMs });
+    const prunedDrafts = pruneFinalizedDraftRecords({
+      drafts: state.drafts,
+      nowMs,
+      preservedKeys: inFlightDrafts.size > 0 ? new Set(inFlightDrafts.keys()) : undefined,
+    });
     if (prunedDrafts === state.drafts) {
       return state;
     }
@@ -448,6 +502,7 @@ export const useDraftStore = create<DraftStore>()(
 
       clearDraftInput: ({ draftKey, lifecycle }) => {
         cancelStagedDraftText(draftKey);
+        const hadInFlightHold = inFlightDrafts.has(draftKey);
         set((state) => {
           const existing = state.drafts[draftKey];
           if (!existing) {
@@ -471,7 +526,86 @@ export const useDraftStore = create<DraftStore>()(
           return { drafts: nextDrafts };
         });
 
+        if (hadInFlightHold && lifecycle === "sent") {
+          void flushDraftPersistStorage();
+        }
         scheduleAttachmentGc();
+      },
+
+      holdDraftForSend: ({ draftKey, clear }) => {
+        get().flushDraftText(draftKey);
+        const record = get().drafts[draftKey];
+        if (!record || record.lifecycle !== "active" || !hasDraftContent(record.input)) {
+          clear();
+          get().flushDraftText(draftKey);
+          const submittedRecord = get().drafts[draftKey];
+          return {
+            isCurrent: () => {
+              get().flushDraftText(draftKey);
+              return get().drafts[draftKey] === submittedRecord;
+            },
+            restore: (restoreComposer) => {
+              restoreComposer();
+            },
+            release: () => {},
+          };
+        }
+
+        const token = nextInFlightDraftToken++;
+        const entry: InFlightDraftHold = {
+          token,
+          record,
+          phase: "clearing",
+          submittedRecord: undefined,
+        };
+        inFlightDrafts.set(draftKey, entry);
+
+        try {
+          clear();
+          get().flushDraftText(draftKey);
+        } catch (error) {
+          if (inFlightDrafts.get(draftKey)?.token === token) {
+            inFlightDrafts.delete(draftKey);
+          }
+          throw error;
+        }
+
+        entry.phase = "pending";
+        entry.submittedRecord = get().drafts[draftKey];
+        // Flush the pre-send checkpoint immediately so newly added images survive eviction
+        // even when Send is tapped inside the 200ms throttle window.
+        void flushDraftPersistStorage();
+
+        return {
+          isCurrent: () => {
+            get().flushDraftText(draftKey);
+            return (
+              inFlightDrafts.get(draftKey)?.token === token &&
+              isInFlightHoldCurrent(draftKey, entry, get().drafts)
+            );
+          },
+          restore: (restoreComposer) => {
+            if (inFlightDrafts.get(draftKey)?.token !== token) {
+              restoreComposer();
+              return;
+            }
+            // Keep the complete pre-send draft persisted across both text and attachment restores
+            // so a crash between the two writes can never leave a text-only recovery draft.
+            entry.phase = "clearing";
+            try {
+              restoreComposer();
+            } finally {
+              if (inFlightDrafts.get(draftKey)?.token === token) {
+                inFlightDrafts.delete(draftKey);
+              }
+            }
+          },
+          release: () => {
+            if (inFlightDrafts.get(draftKey)?.token === token) {
+              inFlightDrafts.delete(draftKey);
+            }
+          },
+        };
       },
 
       discardOrphanedWorkspaceDrafts: (openDraftKeys) => {
@@ -577,7 +711,10 @@ export const useDraftStore = create<DraftStore>()(
       name: DRAFT_STORE_STORAGE_KEY,
       version: DRAFT_STORE_VERSION,
       storage: draftPersistStorage,
-      partialize: ({ drafts, createModalDraft }) => ({ drafts, createModalDraft }),
+      partialize: ({ drafts, createModalDraft }) => ({
+        drafts: reconcileAndApplyInFlightDrafts(drafts),
+        createModalDraft,
+      }),
       migrate: (state) =>
         migratePersistedState(state, {
           migrateLegacyImages,

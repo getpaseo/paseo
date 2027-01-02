@@ -92,6 +92,7 @@ import {
   type DiagnosticEntry,
 } from "./providers/diagnostic-utils.js";
 import { LaunchWrapUnsupportedError } from "./provider-options.js";
+import { composeAgentSystemPrompt } from "./system-prompt.js";
 import { preapprovedMcpTools } from "./tool-policy.js";
 import type { RegisteredProviderDefinition } from "./provider-registry.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
@@ -1644,7 +1645,10 @@ class PluginAgentSession implements AgentSession {
   readonly initialTimeline: ImportedProviderSession["timeline"];
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
   private readonly history = new PluginSessionHistory();
-  private readonly pendingPermissions = new Map<string, AgentPermissionRequest>();
+  private readonly pendingPermissions = new Map<
+    string,
+    { request: AgentPermissionRequest; turnId: string | undefined }
+  >();
   private readonly permissionResponses = new Map<string, AgentPermissionResponse>();
   private readonly revertTokens = new Map<string, ProviderTimelineItem["revertToken"]>();
   private readonly timelineSnapshots = new Map<string, TimelineTextSnapshot>();
@@ -1840,7 +1844,7 @@ class PluginAgentSession implements AgentSession {
   }
 
   getPendingPermissions(): AgentPermissionRequest[] {
-    return [...this.pendingPermissions.values()];
+    return Array.from(this.pendingPermissions.values(), (entry) => entry.request);
   }
 
   async respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void> {
@@ -2122,18 +2126,28 @@ class PluginAgentSession implements AgentSession {
     event: Extract<ProviderEvent, { type: "session.permission" }>,
   ): AgentStreamEvent {
     const request: AgentPermissionRequest = { ...event.request, provider: this.provider };
-    this.pendingPermissions.set(request.id, request);
+    // Explicit null marks non-turn/child scope; omitted inherits currentTurnId for legacy plugins.
+    let turnId: string | undefined;
+    if (event.turnId === null) {
+      turnId = undefined;
+    } else if (event.turnId !== undefined) {
+      turnId = event.turnId;
+    } else {
+      turnId = this.currentTurnId ?? undefined;
+    }
+    this.pendingPermissions.set(request.id, { request, turnId });
     return {
       type: "permission_requested",
       provider: this.provider,
       request,
-      turnId: this.currentTurnId ?? undefined,
+      turnId,
     };
   }
 
   private translatePermissionResolution(
     event: Extract<ProviderEvent, { type: "session.permission_resolved" }>,
   ): AgentStreamEvent {
+    const turnId = this.pendingPermissions.get(event.permissionId)?.turnId;
     this.pendingPermissions.delete(event.permissionId);
     const resolution = this.permissionResponses.get(event.permissionId) ?? {
       behavior: "deny" as const,
@@ -2145,7 +2159,7 @@ class PluginAgentSession implements AgentSession {
       provider: this.provider,
       requestId: event.permissionId,
       resolution,
-      turnId: this.currentTurnId ?? undefined,
+      turnId,
     };
   }
 
@@ -2357,7 +2371,7 @@ class PluginAgentSession implements AgentSession {
   private async replayBinding(): Promise<void> {
     const replay = this.replay!;
     if (!replay.closed) {
-      for (const request of this.pendingPermissions.values()) {
+      for (const { request } of this.pendingPermissions.values()) {
         await this.respondToPermission(request.id, {
           behavior: "deny",
           message: "Session replaced after rewind",
@@ -2500,11 +2514,7 @@ function mapSessionConfig(
   return {
     cwd: config.cwd,
     env: sanitizeProviderEnvOverlay(launchContext?.env),
-    systemPrompt: combineSystemPrompts(
-      config.systemPrompt,
-      config.daemonAppendSystemPrompt,
-      ...(config.pluginAppendSystemPrompt ?? []),
-    ),
+    systemPrompt: composeAgentSystemPrompt(config),
     mcpServers: { ...config.mcpServers },
     toolPolicy: providerToolPolicy(config),
     model: config.model,
@@ -2517,17 +2527,6 @@ function mapSessionConfig(
     persist,
     ...(launchContext?.wrap ? { wrap: launchContext.wrap } : {}),
   };
-}
-
-function combineSystemPrompts(
-  systemPrompt: string | undefined,
-  daemonPrompt: string | undefined,
-  ...pluginPrompts: string[]
-): string | undefined {
-  const parts = [systemPrompt, daemonPrompt, ...pluginPrompts].filter(
-    (value): value is string => typeof value === "string" && value.trim().length > 0,
-  );
-  return parts.length > 0 ? parts.join("\n\n") : undefined;
 }
 
 function mapPromptInput(

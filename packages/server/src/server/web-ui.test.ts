@@ -7,6 +7,10 @@ import express from "express";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import pino from "pino";
 
+import {
+  cancelHttpDownloadAfterFirstChunk,
+  expectFileDescriptorsClosed,
+} from "./test-utils/http-download-descriptors.js";
 import { createWebUiMiddleware } from "./web-ui.js";
 
 const logger = pino({ level: "silent" });
@@ -67,6 +71,19 @@ async function request(
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+}
+
+function deferUntilResponseClosed(
+  onArrived: () => void,
+  onAfterNext: (headers: ReturnType<express.Response["getHeaders"]>) => void,
+): express.RequestHandler {
+  return (_req, res, next) => {
+    res.once("close", () => {
+      next();
+      onAfterNext({ ...res.getHeaders() });
+    });
+    onArrived();
+  };
 }
 
 function createApp(options: { enabled: boolean; distDir: string | null }): express.Application {
@@ -342,6 +359,72 @@ describe("daemon web UI route module", () => {
     const res = await request(app, "GET", "/styles.css");
 
     expect(res.headers["cache-control"]).toBe("no-cache");
+  });
+
+  test.skipIf(process.platform !== "linux")(
+    "closes the asset file when the client disconnects mid-transfer",
+    async () => {
+      const assetPath = path.join(distDir, "_expo", "large.js");
+      const fileSize = 32 * 1024 * 1024;
+      await mkdir(path.dirname(assetPath), { recursive: true });
+      // Larger than the socket buffers, so the transfer cannot finish on its own.
+      await writeFile(assetPath, Buffer.alloc(fileSize));
+      const server = http.createServer(createApp({ enabled: true, distDir }));
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const { port } = server.address() as { port: number };
+      const assetUrl = `http://127.0.0.1:${port}/_expo/large.js`;
+
+      try {
+        const completed = await fetch(assetUrl);
+        expect(completed.status).toBe(200);
+        expect((await completed.arrayBuffer()).byteLength).toBe(fileSize);
+        await expectFileDescriptorsClosed(assetPath);
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await cancelHttpDownloadAfterFirstChunk(assetUrl, fileSize);
+        }
+        await expectFileDescriptorsClosed(assetPath);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+  );
+
+  test("skips serving an asset when the response is already closed", async () => {
+    const requestArrived = Promise.withResolvers<void>();
+    const headersAfterNext = Promise.withResolvers<ReturnType<express.Response["getHeaders"]>>();
+    const app = express();
+    app.use(deferUntilResponseClosed(requestArrived.resolve, headersAfterNext.resolve));
+    app.use(createWebUiMiddleware({ enabled: true, distDir, label: "test-label", logger }));
+
+    const server = http.createServer(app);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as { port: number };
+
+    let req: http.ClientRequest | undefined;
+    try {
+      req = http.get({
+        hostname: "127.0.0.1",
+        port,
+        path: "/styles.css",
+        agent: false,
+      });
+      req.on("error", () => {});
+      await requestArrived.promise;
+      req.destroy();
+
+      const headers = await headersAfterNext.promise;
+      expect(headers["content-type"]).toBeUndefined();
+      expect(headers["cache-control"]).toBeUndefined();
+      expect(headers.vary).toBeUndefined();
+    } finally {
+      req?.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   test("only handles GET and HEAD requests", async () => {

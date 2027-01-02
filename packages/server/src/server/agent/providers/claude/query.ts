@@ -1,5 +1,5 @@
 import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { query, type Options, type Query, type SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
+import type { Options, Query, SpawnOptions, query } from "@anthropic-ai/claude-agent-sdk";
 
 import {
   createProviderEnvSpec,
@@ -17,6 +17,7 @@ import type { AgentLaunchContext } from "../../agent-sdk-types.js";
 export type ClaudeOptions = Options;
 export type ClaudeQueryInput = Parameters<typeof query>[0] & { options: ClaudeOptions };
 export type ClaudeQueryFactory = (input: ClaudeQueryInput) => Query;
+export const MAX_CLAUDE_STDERR_CHARS = 4_000;
 
 /**
  * What one session starts every Claude process with. The keys are required so that a launch
@@ -30,7 +31,7 @@ export interface ClaudeSessionLaunch {
 }
 
 export interface ClaudeQueryContext extends ClaudeSessionLaunch {
-  queryFactory?: ClaudeQueryFactory;
+  queryFactory: ClaudeQueryFactory;
   /** Called with the spawned child process so the caller can tree-kill it on close. */
   onChildProcess?: (child: ChildProcess) => void;
 }
@@ -156,9 +157,14 @@ function applyRuntimeSettingsToClaudeOptions(
   };
 }
 
+/** The SDK's query function. Loads the SDK on the first call. */
+export async function loadClaudeQuery(): Promise<ClaudeQueryFactory> {
+  const sdk = await import("@anthropic-ai/claude-agent-sdk");
+  return sdk.query;
+}
+
 export function claudeQuery(input: ClaudeQueryInput, context: ClaudeQueryContext): Query {
-  const launchQuery = context.queryFactory ?? query;
-  return launchQuery({
+  return context.queryFactory({
     ...input,
     options: applyRuntimeSettingsToClaudeOptions(input.options, context),
   });

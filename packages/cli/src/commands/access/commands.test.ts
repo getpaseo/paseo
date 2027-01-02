@@ -1,6 +1,6 @@
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -10,6 +10,7 @@ import { render } from "../../output/render.js";
 import {
   runDisableCommand,
   runEnableCommand,
+  runInviteCommand,
   runListCommand,
   runRequireRelayInvitesCommand,
   runRevokeCommand,
@@ -21,6 +22,17 @@ interface Policy {
   relayRequiresAuth: boolean;
 }
 
+interface DaemonStatusReply {
+  listen: string | null;
+  extraListeners?: Array<{ address: string; state: "waiting" | "listening" }>;
+  tailscale?: {
+    ip: string | null;
+    address: string | null;
+    state: "unavailable" | "off" | "waiting" | "on";
+    lockedBy?: "main" | "launch";
+  };
+}
+
 interface HostState {
   independentHostPassword: boolean;
   passwordConfigured: boolean;
@@ -28,11 +40,56 @@ interface HostState {
   /** What the host answers a policy change with, and reports from then on. */
   policyAfterChange?: Policy;
   disconnectedSessionCount?: number;
+  /** When set, answers `daemon.get_status.request` with this payload (or replies with an RPC error if `"fail"`). */
+  daemonStatus?: DaemonStatusReply | "fail";
+  /** Server features reported during hello. */
+  daemonStatusRpc?: boolean;
 }
 
 const UPDATED_AT = "2026-01-01T00:00:00.000Z";
 const OWNER = { id: "owner", service: false, label: "Owner" };
 const DISCONNECTED = 2;
+
+function replyDaemonStatus(
+  reply: (message: unknown) => void,
+  requestId: string | undefined,
+  daemonStatus: HostState["daemonStatus"],
+) {
+  if (daemonStatus === "fail") {
+    reply({
+      type: "rpc_error",
+      payload: { requestId, error: "status unavailable", code: "internal_error" },
+    });
+    return;
+  }
+  reply({
+    type: "daemon.get_status.response",
+    payload: {
+      requestId,
+      serverId: "srv_cli_access_test",
+      pid: process.pid,
+      nodePath: process.execPath,
+      providers: [],
+      ...(daemonStatus ?? { listen: null }),
+    },
+  });
+}
+
+function replyHello(reply: (message: unknown) => void, state: HostState) {
+  reply({
+    type: "status",
+    payload: {
+      status: "server_info",
+      serverId: "srv_cli_access_test",
+      passwordConfigured: state.passwordConfigured,
+      features: {
+        daemonAccounts: true,
+        ...(state.daemonStatusRpc ? { daemonStatusRpc: true } : {}),
+        ...(state.independentHostPassword ? { independentHostPassword: true } : {}),
+      },
+    },
+  });
+}
 
 /** A running host that answers the access policy commands with the policies it is given. */
 async function startFakeHost(state: HostState) {
@@ -48,18 +105,7 @@ async function startFakeHost(state: HostState) {
       };
       const reply = (message: unknown) => socket.send(JSON.stringify({ type: "session", message }));
       if (frame.type === "hello") {
-        reply({
-          type: "status",
-          payload: {
-            status: "server_info",
-            serverId: "srv_cli_access_test",
-            passwordConfigured: state.passwordConfigured,
-            features: {
-              daemonAccounts: true,
-              ...(state.independentHostPassword ? { independentHostPassword: true } : {}),
-            },
-          },
-        });
+        replyHello(reply, state);
       } else if (frame.message?.type === "access.status.get.request") {
         reply({
           type: "access.status.get.response",
@@ -154,6 +200,35 @@ async function startFakeHost(state: HostState) {
           type: "access.invitation.revoke.response",
           payload: { requestId: frame.message.requestId, revoked: true },
         });
+      } else if (frame.message?.type === "access.invitation.create.request") {
+        reply({
+          type: "access.invitation.create.response",
+          payload: {
+            requestId: frame.message.requestId,
+            token: "tok_simulated_invite_123456",
+            invitation: {
+              id: "inv_sim_1",
+              targetKind: "existing_account",
+              targetAccountId: "owner",
+              targetLabel: null,
+              targetPermissions: null,
+              createdByAccountId: "owner",
+              createdAt: UPDATED_AT,
+              expiresAt: "2026-12-31T00:00:00.000Z",
+            },
+          },
+        });
+      } else if (frame.message?.type === "daemon.get_pairing_offer.request") {
+        reply({
+          type: "daemon.get_pairing_offer.response",
+          payload: {
+            requestId: frame.message.requestId,
+            relayEnabled: false,
+            url: "",
+          },
+        });
+      } else if (frame.message?.type === "daemon.get_status.request") {
+        replyDaemonStatus(reply, frame.message.requestId, state.daemonStatus);
       }
     });
   });
@@ -428,5 +503,100 @@ describe("access policy commands", () => {
       kind: "invitation",
       revoked: true,
     });
+  });
+
+  async function inviteFromLocalDaemon(listen: string, daemonStatus: HostState["daemonStatus"]) {
+    fakeHost = await startFakeHost({
+      independentHostPassword: true,
+      passwordConfigured: false,
+      policy: PROTECTED,
+      daemonStatusRpc: true,
+      daemonStatus,
+    });
+    await writeFile(
+      path.join(home, "paseo.pid"),
+      JSON.stringify({
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        hostname: hostname(),
+        uid: typeof process.getuid === "function" ? process.getuid() : 0,
+        listen,
+        ownerEndpoint: fakeHost.host,
+      }),
+    );
+    return runInviteCommand(
+      { daemonTarget: { kind: "instance", home }, addDevice: "owner" },
+      new Command(),
+    );
+  }
+
+  test("invite falls back to Tailscale when main listen is 0.0.0.0", async () => {
+    const result = await inviteFromLocalDaemon("0.0.0.0:6767", {
+      listen: "0.0.0.0:6767",
+      extraListeners: [],
+      tailscale: {
+        ip: "100.64.0.7",
+        address: "100.64.0.7:6767",
+        state: "on",
+        lockedBy: "main",
+      },
+    });
+    expect(result.data.links.direct).toBe(`tcp://100.64.0.7:6767?invite=${result.data.token}`);
+  });
+
+  test("invite prefers an active LAN extra listener over Tailscale", async () => {
+    const result = await inviteFromLocalDaemon("127.0.0.1:6767", {
+      listen: "127.0.0.1:6767",
+      extraListeners: [{ address: "192.0.2.10:6767", state: "listening" }],
+      tailscale: {
+        ip: "100.64.0.7",
+        address: "100.64.0.7:6767",
+        state: "on",
+      },
+    });
+    expect(result.data.links.direct).toBe(`tcp://192.0.2.10:6767?invite=${result.data.token}`);
+  });
+
+  test("invite skips a waiting extra listener and uses Tailscale", async () => {
+    const result = await inviteFromLocalDaemon("127.0.0.1:6767", {
+      listen: "127.0.0.1:6767",
+      extraListeners: [{ address: "192.0.2.10:6767", state: "waiting" }],
+      tailscale: {
+        ip: "100.64.0.7",
+        address: "100.64.0.7:6767",
+        state: "on",
+      },
+    });
+    expect(result.data.links.direct).toBe(`tcp://100.64.0.7:6767?invite=${result.data.token}`);
+  });
+
+  test("invite falls back to instance listen address when daemon status fails", async () => {
+    const result = await inviteFromLocalDaemon("192.0.2.10:6767", "fail");
+    expect(result.data.links.direct).toBe(`tcp://192.0.2.10:6767?invite=${result.data.token}`);
+  });
+
+  test("invite with explicit --host never substitutes daemon-reported private addresses", async () => {
+    fakeHost = await startFakeHost({
+      independentHostPassword: true,
+      passwordConfigured: false,
+      policy: PROTECTED,
+      daemonStatusRpc: true,
+      daemonStatus: {
+        listen: "0.0.0.0:6767",
+        extraListeners: [{ address: "192.0.2.10:6767", state: "listening" }],
+        tailscale: {
+          ip: "100.64.0.7",
+          address: "100.64.0.7:6767",
+          state: "on",
+          lockedBy: "main",
+        },
+      },
+    });
+
+    const result = await runInviteCommand(
+      { daemonTarget: { kind: "endpoint", host: fakeHost.host }, addDevice: "owner" },
+      new Command(),
+    );
+    expect(result.data.links.direct).toBeUndefined();
   });
 });

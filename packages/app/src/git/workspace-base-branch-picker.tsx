@@ -7,7 +7,11 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { Combobox, ComboboxItem, type ComboboxProps } from "@/components/ui/combobox";
-import { ToolbarLabelSelectTrigger } from "@/components/ui/toolbar-label-trigger";
+import {
+  ToolbarLabelSelectTrigger,
+  toolbarLabelTriggerFrameStyle,
+  toolbarLabelTriggerTextStyle,
+} from "@/components/ui/toolbar-label-trigger";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Button } from "@/components/ui/button";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -23,6 +27,8 @@ interface Props {
   baseRef: string;
   /** The checkout has origin, so a local base needs telling apart from origin's branch. */
   hasRemote: boolean;
+  /** Nothing follows the picker in its row. */
+  endsRow: boolean;
 }
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -39,6 +45,7 @@ export function WorkspaceBaseBranchPicker({
   cwd,
   baseRef,
   hasRemote,
+  endsRow,
 }: Props) {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
@@ -86,7 +93,9 @@ export function WorkspaceBaseBranchPicker({
   );
   const error = mutation.error ?? branches.error;
   const title = t("workspace.git.diff.baseBranch.title");
-  const label = workspaceBaseBranchLabel(baseRef, { hasRemote });
+  const label = t("workspace.git.diff.baseBranch.comparedTo", {
+    baseRef: workspaceBaseBranchLabel(baseRef, { hasRemote }),
+  });
 
   const { reset, mutate, isPending } = mutation;
   const { refetch, isError } = branches;
@@ -137,7 +146,15 @@ export function WorkspaceBaseBranchPicker({
     [t, isPending, error, isError, handleRetry],
   );
 
-  if (!supported || !workspaceId) return <Text style={styles.text}>{label}</Text>;
+  if (!supported || !workspaceId) {
+    return (
+      <View style={[toolbarLabelTriggerFrameStyle({ endsRow }), styles.anchor]}>
+        <Text style={toolbarLabelTriggerTextStyle(false)} numberOfLines={1}>
+          {label}
+        </Text>
+      </View>
+    );
+  }
 
   return (
     <View ref={anchorRef} collapsable={false} style={styles.anchor}>
@@ -145,6 +162,7 @@ export function WorkspaceBaseBranchPicker({
         testID="workspace-base-branch-trigger"
         label={label}
         open={open}
+        endsRow={endsRow}
         disabled={!connected || mutation.isPending}
         accessibilityRole="button"
         accessibilityLabel={title}
@@ -163,7 +181,7 @@ export function WorkspaceBaseBranchPicker({
         open={open}
         onOpenChange={setOpen}
         anchorRef={anchorRef}
-        desktopPlacement="bottom-start"
+        desktopPlacement="bottom-end"
         desktopPreventInitialFlash
         desktopMinWidth={300}
         renderOption={renderOption}
@@ -174,10 +192,8 @@ export function WorkspaceBaseBranchPicker({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // The branch name truncates first so a short base like "main" stays readable; the cap lets
-  // a long base still truncate instead of overflowing the header.
-  anchor: { flexShrink: 0, minWidth: 0, maxWidth: "40%" },
+  // The view menu and the diff stat keep their width, so a long base is what truncates.
+  anchor: { flexShrink: 1, minWidth: 0 },
   footer: { padding: theme.spacing[3], gap: theme.spacing[2] },
-  text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
 }));

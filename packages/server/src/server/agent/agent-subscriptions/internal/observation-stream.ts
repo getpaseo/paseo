@@ -84,6 +84,9 @@ function observeFrame(
       buffer.push(event);
       return;
     }
+    case "out_of_band_completed":
+      buffer.push({ kind: frame.kind, snapshot: frame.agent.snapshot, commandId: frame.commandId });
+      return;
     case "waits_changed":
       buffer.push({ kind: "state_change", snapshot: frame.agent.snapshot });
       return;

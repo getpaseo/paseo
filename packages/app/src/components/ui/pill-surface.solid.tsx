@@ -23,6 +23,22 @@ export function PillHighlightOverlay({
   );
 }
 
+function resolveSolidPillToneStyle(
+  tone: PillSurfaceProps["tone"],
+  hovered: boolean,
+  pressed: boolean,
+  disabled: boolean,
+) {
+  const isPrimary = tone === "primary";
+  const showPressed = pressed && !disabled;
+  const showHovered = hovered && !disabled && !showPressed;
+  return [
+    isPrimary && styles.primary,
+    showHovered && (isPrimary ? styles.primaryHovered : styles.hovered),
+    showPressed && (isPrimary ? styles.primaryPressed : styles.pressed),
+  ];
+}
+
 /** Solid pill surface backed by `floatingChrome(theme)`, used off iOS and on iOS < 26. */
 export const SolidPillSurface = forwardRef<View, PillSurfaceProps>(function SolidPillSurface(
   {
@@ -30,6 +46,7 @@ export const SolidPillSurface = forwardRef<View, PillSurfaceProps>(function Soli
     tone = "raised",
     floating = true,
     elevated = false,
+    hovered = false,
     pressed = false,
     pressedOverlayStyle,
     highlightedOverlayStyle,
@@ -40,17 +57,17 @@ export const SolidPillSurface = forwardRef<View, PillSurfaceProps>(function Soli
   },
   ref,
 ) {
-  const showPressed = pressed && !disabled;
+  const pressedOverlayFill =
+    tone === "primary" ? styles.primaryPressedOverlayFill : styles.pressedOverlayFill;
   return (
     <View
       ref={ref}
       pointerEvents={pointerEvents}
       style={[
         styles.surface,
-        tone === "primary" && styles.primary,
+        ...resolveSolidPillToneStyle(tone, hovered, pressed, disabled),
         elevated && floating && styles.elevated,
         !floating && styles.inline,
-        showPressed && (tone === "primary" ? styles.primaryPressed : styles.pressed),
         disabled && styles.disabled,
         style,
       ]}
@@ -58,11 +75,7 @@ export const SolidPillSurface = forwardRef<View, PillSurfaceProps>(function Soli
     >
       {pressedOverlayStyle ? (
         <Animated.View pointerEvents="none" style={[rnStyles.edgeOverlay, pressedOverlayStyle]}>
-          <View
-            style={
-              tone === "primary" ? styles.primaryPressedOverlayFill : styles.pressedOverlayFill
-            }
-          />
+          <View style={pressedOverlayFill} />
         </Animated.View>
       ) : null}
       {highlightedOverlayStyle ? (
@@ -113,8 +126,16 @@ const styles = StyleSheet.create((theme) => ({
     shadowOffset: { width: 0, height: 0 },
     elevation: 0,
   },
-  pressed: {
+  hovered: {
     backgroundColor: theme.colors.surface3,
+    borderColor: theme.colors.borderFocus,
+  },
+  primaryHovered: {
+    backgroundColor: theme.colors.accentHover,
+    borderColor: theme.colors.accentHover,
+  },
+  pressed: {
+    backgroundColor: theme.colors.surface4,
   },
   primaryPressed: {
     backgroundColor: theme.colors.accentBright,

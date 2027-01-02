@@ -1,9 +1,10 @@
+import { gate as createGate } from "../../test-utils/gate.js";
 import {
   AgentModeUnavailableError,
   AgentTurnBusyError,
   AgentTurnChangedError,
 } from "../agent-prompt.js";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -49,7 +50,7 @@ test("a queued child report and completion reach the recipient in one prompt aft
     schedule: clock.schedule,
     dispatch: async (batch) => {
       sent.push(batch);
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       throw error;
@@ -107,7 +108,7 @@ test("recipient timers are independent, later messages form another batch, and a
     schedule: clock.schedule,
     dispatch: async (request) => {
       sent.push(`${request.recipientId}:${request.messageIds.join(",")}`);
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       throw error;
@@ -155,7 +156,7 @@ test("explicit interrupt and conflicting session modes retain ordered dispatch b
     schedule: clock.schedule,
     dispatch: async (request) => {
       sent.push(request);
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       throw error;
@@ -225,7 +226,7 @@ test("dispatch failures hold queued batches instead of discarding them and recov
     dispatch: async (request) => {
       if (shouldFail && request.messageIds.includes("bad")) throw failed;
       sent.push([...request.messageIds]);
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       errors.push(error);
@@ -265,7 +266,7 @@ test("canceling a completion wait leaves queued delivery intact", async () => {
   const delivery = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
     schedule: clock.schedule,
-    dispatch: async () => "steered",
+    dispatch: async () => ({ disposition: "steered" }),
     onError: (error) => {
       throw error;
     },
@@ -287,7 +288,7 @@ test("canceling a completion wait leaves queued delivery intact", async () => {
 test("batches retain each sender's attachment context and image order", async () => {
   let prompt: AgentPromptInput = "";
   const clock = createClock();
-  const paseoHome = await mkdtemp(join(tmpdir(), "paseo-delivery-images-"));
+  const paseoHome = await realpath(await mkdtemp(join(tmpdir(), "paseo-delivery-images-")));
   onTestFinished(() => rm(paseoHome, { recursive: true, force: true }));
   const delivery = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
@@ -295,7 +296,7 @@ test("batches retain each sender's attachment context and image order", async ()
     schedule: clock.schedule,
     dispatch: async (request) => {
       prompt = request.prompt;
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       throw error;
@@ -303,13 +304,14 @@ test("batches retain each sender's attachment context and image order", async ()
   });
   const firstImage = { type: "image" as const, data: "Zmlyc3Q=", mimeType: "image/png" };
   const secondImage = { type: "image" as const, data: "c2Vjb25k", mimeType: "image/png" };
+  const firstUpload = await writeUploadedImage({ paseoHome, ...firstImage });
   const secondUpload = await writeUploadedImage({ paseoHome, ...secondImage });
   const first = await delivery.enqueue({
     recipientId: "parent",
     messageId: "first",
     source: { kind: "agent-message", agentId: "one" },
     text: "First",
-    attachments: [await writeUploadedImage({ paseoHome, ...firstImage })],
+    attachments: [firstUpload],
   });
   const second = await delivery.enqueue({
     recipientId: "parent",
@@ -331,25 +333,34 @@ test("batches retain each sender's attachment context and image order", async ()
   clock.advance(2000);
   await Promise.all([first.dispatched, second.dispatched]);
   await delivery.close();
-  expect(prompt).toEqual([
-    {
-      type: "text",
-      text: 'First\n\n<paseo-message kind="agent-message" message-id="first" source-agent-id="one" length="5"/>',
-    },
-    firstImage,
-    {
-      type: "text",
-      text: 'Second\n\nGitHub Issue #42: Context\nhttps://example.com/42\n\nAttached\n\n<paseo-message kind="agent-message" message-id="second" source-agent-id="two" length="66"/>',
-    },
-    secondImage,
-  ]);
+  const firstBody = "First";
+  const firstPaths = `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${firstUpload.path}\n</paseo-image-paths>`;
+  const secondBody = "Second\n\nGitHub Issue #42: Context\nhttps://example.com/42\n\nAttached";
+  const secondPaths = `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${secondUpload.path}\n</paseo-image-paths>`;
+  if (!Array.isArray(prompt)) {
+    throw new Error("Expected block array prompt");
+  }
+  expect(prompt).toHaveLength(4);
+  expect(prompt[0]).toMatchObject({ type: "text" });
+  expect(prompt[1]).toEqual(firstImage);
+  expect(prompt[2]).toMatchObject({ type: "text" });
+  expect(prompt[3]).toEqual(secondImage);
+  if (prompt[0]?.type !== "text" || prompt[2]?.type !== "text") {
+    throw new Error("Expected text blocks");
+  }
+  expect(prompt[0].text).toContain(firstPaths);
+  expect(prompt[2].text).toContain(secondPaths);
+  const parsed = parseAgentMessages([prompt[0].text, prompt[2].text].join("\n"));
   expect(
-    parseAgentMessages(
-      (prompt as Exclude<AgentPromptInput, string>)
-        .flatMap((block) => (block.type === "text" ? [block.text] : []))
-        .join("\n"),
-    )?.map((message) => message.source?.agentId),
-  ).toEqual(["one", "two"]);
+    parsed?.map((message) => ({
+      id: message.id,
+      agentId: message.source?.agentId,
+      text: message.text,
+    })),
+  ).toEqual([
+    { id: "first", agentId: "one", text: firstBody },
+    { id: "second", agentId: "two", text: secondBody },
+  ]);
 });
 
 test("runtime safety sees queued messages until provider dispatch settles", async () => {
@@ -363,7 +374,7 @@ test("runtime safety sees queued messages until provider dispatch settles", asyn
     schedule: clock.schedule,
     dispatch: async () => {
       await dispatched;
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       throw error;
@@ -394,7 +405,7 @@ test("messages wait across quiet windows and batch after the recipient turn ends
     isRunning: () => running,
     dispatch: async (request) => {
       sent.push(request.messageIds);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -438,7 +449,7 @@ test("a turn starting during dispatch preparation keeps receipts queued and join
     dispatch: async (request) => {
       if (busy) throw new AgentTurnBusyError("concurrent turn");
       sent.push(request.messageIds);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -474,7 +485,7 @@ test("an interrupt takes the messages queued before it along in one replacing di
         behavior: request.activeTurnBehavior,
         idleOnly: request.idleOnly,
       });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -554,7 +565,7 @@ test("conflicting modes dispatch on separate turn ends without changing the acti
       if (busy) throw new AgentTurnBusyError("concurrent turn");
       sent.push({ ids: request.messageIds, mode });
       busy = true;
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -592,7 +603,7 @@ test("each interrupt releases at admission and keeps its own mode choice", async
     isRunning: () => true,
     dispatch: async (request) => {
       sent.push({ ids: request.messageIds, mode: request.sessionMode });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -625,6 +636,37 @@ test("each interrupt releases at admission and keeps its own mode choice", async
   await delivery.close();
 });
 
+test("a held retry does not hide a rejected mode from the dispatch wait", async () => {
+  const clock = createClock();
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    onError: () => {},
+    dispatch: async (request) => {
+      if (request.sessionMode) throw new AgentModeUnavailableError("Invalid mode");
+      throw new Error("Temporary failure");
+    },
+  });
+  const message = {
+    recipientId: "agent",
+    source: { kind: "agent-message" as const, agentId: "sender" },
+    activeTurnBehavior: "queue" as const,
+  };
+  const bad = await delivery.enqueue({
+    ...message,
+    messageId: "bad",
+    text: "bad",
+    sessionMode: "missing",
+  });
+  await delivery.enqueue({ ...message, messageId: "retry", text: "retry" });
+  const wait = delivery.waitForDispatch("agent", new AbortController().signal);
+  clock.advance(2000);
+  await expect(bad.dispatched).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  clock.advance(2000);
+  await expect(wait).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  await delivery.close();
+});
+
 test("a queued message whose session mode the agent rejects is dropped alone and later messages still deliver", async () => {
   const clock = createClock();
   const store = createMemoryAgentMessageQueueStore();
@@ -638,7 +680,7 @@ test("a queued message whose session mode the agent rejects is dropped alone and
         throw new AgentModeUnavailableError('Invalid Codex mode "code"');
       }
       sent.push({ ids: request.messageIds, mode: request.sessionMode });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       reported.push(error);
@@ -656,11 +698,19 @@ test("a queued message whose session mode the agent rejects is dropped alone and
     sessionMode: "code",
   });
   const rejection = expect(bad.dispatched).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  const rejectedWait = expect(
+    delivery.waitForDispatch("agent", new AbortController().signal),
+  ).rejects.toBeInstanceOf(AgentModeUnavailableError);
   const good = await delivery.enqueue({ ...message, messageId: "good", text: "good" });
+  const drained = expect(
+    delivery.waitForDispatch("agent", new AbortController().signal),
+  ).resolves.toBeUndefined();
   clock.advance(2000);
   await rejection;
   clock.advance(2000);
   await good.dispatched;
+  await rejectedWait;
+  await drained;
 
   await delivery.close();
   expect(sent).toEqual([{ ids: ["good"], mode: undefined }]);
@@ -686,7 +736,7 @@ test("a settled-turn event releases a ready batch without waiting for the next t
     },
     dispatch: async (request) => {
       sent.push(request.recipientId);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -727,7 +777,7 @@ test.each([false, true])(
       },
       dispatch: async () => {
         sent++;
-        return "turn_started";
+        return { disposition: "turn_started", started: Promise.resolve() };
       },
       onError: (error) => {
         throw error;
@@ -773,7 +823,7 @@ test("a busy admission retry stays ready for the next settled-turn event", async
         throw new AgentTurnBusyError("next turn started");
       }
       sent.push(request.recipientId);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -821,7 +871,7 @@ test("out-of-band acceptance owns callbacks and receipts; a failed attempt does 
     },
     dispatch: async (request) => {
       sent.push(...parseAgentMessages(String(request.prompt)).map((message) => message.text));
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       errors.push(error);
@@ -892,7 +942,7 @@ test("shutdown waits for an in-flight out-of-band attempt and keeps its unhandle
     },
     dispatch: async (request) => {
       dispatched.push(request.idleOnly);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -937,7 +987,7 @@ test("a declined out-of-band message is offered once across running-turn retries
     },
     dispatch: async () => {
       dispatched++;
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -1033,7 +1083,7 @@ test.each([false, true])(
           throw new Error("batch was withdrawn");
         }
         starts.push(parseAgentMessages(String(batch.prompt))!.map(({ text }) => text));
-        return "turn_started";
+        return { disposition: "turn_started", started: Promise.resolve() };
       },
       onError(error) {
         throw error;
@@ -1090,7 +1140,7 @@ test("a declined child command offer cannot bring back a withdrawn digest", asyn
     async dispatch(batch) {
       if (!batch.admit()) throw new Error("batch was withdrawn");
       starts.push(parseAgentMessages(String(batch.prompt))!.map(({ text }) => text));
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError(error) {
       throw error;
@@ -1214,14 +1264,14 @@ function createRecipient(
       running = true;
       await providerAnswer;
       if (
-        options.steerDisposition &&
+        options.steerDisposition === "steered" &&
         wasRunning &&
         request.activeTurnBehavior === "steer" &&
         !request.replaceRunning
       ) {
-        return options.steerDisposition;
+        return { disposition: "steered" };
       }
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -1440,7 +1490,7 @@ test("a steer that misses the turn's end goes again with the messages it carries
         throw new AgentTurnChangedError("Active turn changed before steering could be delivered");
       }
       sent.push({ ids: request.messageIds, behavior: request.activeTurnBehavior });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -2130,6 +2180,20 @@ test("an interrupt the provider runs as a command beside the turn takes no queue
   await recipient.delivery.close();
 });
 
+test("an idle agent receives a queued /compact and the next question in separate turns", async () => {
+  const recipient = createRecipient({ running: false });
+  recipient.send("queue", "/compact");
+  recipient.send("queue", "What changed?");
+
+  await recipient.tick();
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["/compact"]]);
+
+  await recipient.endTurn();
+  await recipient.tick();
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["/compact"], ["What changed?"]]);
+  await recipient.delivery.close();
+});
+
 test("an interrupt keeps its place ahead of a later person's prompt when a queue step is already in line", async () => {
   // The provider is offered waiting messages as commands, so a closed window lines up a
   // queue step behind the dispatch in flight.
@@ -2310,7 +2374,7 @@ test("a non-agent queued message starts immediately on an idle recipient as a ra
         idleOnly: request.idleOnly,
         clearPendingPermissions: request.clearPendingPermissions,
       });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -2364,7 +2428,7 @@ test("a non-agent queued message waits behind a running turn and delivers unwrap
         idleOnly: request.idleOnly,
         clearPendingPermissions: request.clearPendingPermissions,
       });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -2413,7 +2477,7 @@ test("multiple queued non-agent and agent messages preserve FIFO order and user 
     },
     dispatch: async (request) => {
       sent.push(request.prompt);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -2515,7 +2579,7 @@ test("a queued non-agent slash command dispatches raw and alone in FIFO order", 
     dispatch: async (request) => {
       sent.push(request.prompt);
       running = true;
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -2568,7 +2632,7 @@ test("a message is saved before admission resolves, and shutdown leaves it queue
     isRunning: () => true,
     dispatch: async (request) => {
       sent.push(...request.messageIds);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -3070,7 +3134,7 @@ test("a direct broader-mode send runs alone without disturbing a plan-mode dispa
       if (!request.admit()) throw new Error("not admitted");
       dispatched.push({ ids: request.messageIds, mode: request.sessionMode });
       busy = true;
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -3661,7 +3725,7 @@ test("deliver preserves queued batches across AgentTurnBusyError on steer and tr
       if (mode === "rpc_error") throw new Error("turn/steer RPC rejected");
       if (!request.admit()) throw new Error("not admitted");
       sent.push({ ids: request.messageIds, idleOnly: request.idleOnly });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       errors.push(error);
@@ -3736,7 +3800,7 @@ test("promote (Send now) with steer on a non-steering provider still replaces th
         behavior: request.activeTurnBehavior,
         replaceRunning: request.replaceRunning,
       });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -3836,7 +3900,7 @@ test("finish notice after waiting human message does not demote phase to collect
     },
     dispatch: async (request) => {
       sent.push({ ids: request.messageIds, idleOnly: request.idleOnly });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -3885,7 +3949,7 @@ test("unheld sendDirect does not block a rescue interrupt behind a stalled turn 
     store: createMemoryAgentMessageQueueStore(),
     isRunning: () => false,
     awaitStart: async (_recipientId, started) => await started,
-    dispatch: async () => "turn_started",
+    dispatch: async () => ({ disposition: "turn_started", started: Promise.resolve() }),
     onError: (error) => {
       throw error;
     },
@@ -3955,7 +4019,7 @@ test("finish notices under a waiting human message still honor the 10-second col
         behavior: request.activeTurnBehavior,
         idleOnly: request.idleOnly,
       });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -4077,7 +4141,7 @@ test("offerOutOfBand asks before marking dispatching, awaits markDispatching bef
     },
     dispatch: async (request) => {
       dispatched.push([...request.messageIds]);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       errors.push(error);
@@ -4197,7 +4261,7 @@ test("multi-message batches carry per-message uploadedImagesByMessageId without 
     },
     dispatch: async (request) => {
       requests.push(request);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -4249,7 +4313,7 @@ test("hasReadyFollowUp ignores collecting notifications, notifyTurnEnded preserv
     onFollowUpCleared: (recipientId) => cleared.push(recipientId),
     dispatch: async (request) => {
       sent.push([...request.messageIds]);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -4328,7 +4392,7 @@ test("out-of-band command stays queued and retryable when store.markDispatching 
   const delivery = createAgentMessageDelivery({
     store,
     isRunning: () => running,
-    dispatch: async () => "turn_started",
+    dispatch: async () => ({ disposition: "turn_started", started: Promise.resolve() }),
     tryRunOutOfBand: async (request, onAccepted) => {
       const admitted = await onAccepted?.();
       if (admitted === false) return false;
@@ -4392,7 +4456,7 @@ test("promote resolves dispatched: [] and holds the row queued when Stop or fail
       dispatchEntered();
       await dispatchGate;
       if (!request.admit()) throw new Error("Stopped before admission");
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: () => undefined,
   });
@@ -4432,7 +4496,7 @@ test("promote resolves dispatched: [] and holds the row queued when Stop or fail
         failStart = false;
         throw new Error("provider unavailable");
       }
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       errors.push(error);
@@ -4478,7 +4542,7 @@ test("clearRecipient still announces in-memory removals without stale replay whe
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("not admitted");
       dispatched.push([...request.messageIds]);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: () => {},
   });
@@ -4548,7 +4612,7 @@ test("queued synthetic schedule sender preserves account and origin when access 
         permissions: request.caller.account.permissions,
         origin: { ...request.caller.origin },
       });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: () => {},
   });
@@ -4736,7 +4800,7 @@ test("urgent steer blocked by conflicting sessionMode, restoring, or Stop report
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("not admitted");
       dispatchedAfterRestore.push([...request.messageIds]);
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       throw error;
@@ -4775,7 +4839,7 @@ test("bounded wait uses delivery schedule, stays unsettled before deadline, and 
       if (!request.admit()) throw new Error("not admitted");
       admitted = true;
       await slowDispatch.promise;
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -4859,7 +4923,7 @@ test("concurrent idempotent retry shares the in-flight urgent attempt and post-c
       dispatchCalls += 1;
       await dispatchGate.promise;
       if (!request.admit()) throw new Error("not admitted");
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       throw error;
@@ -4917,7 +4981,7 @@ test("sendDirect returns dispatched (not queued) when retrying a message that al
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("not admitted");
       dispatchCalls += 1;
-      return "steered";
+      return { disposition: "steered" };
     },
     onDelivered: async () => {
       await deliveredGate.promise;
@@ -5020,7 +5084,7 @@ test("mixed batch carried by an interrupt reports the applied interrupt behavior
         throw new AgentTurnBusyError("steer unavailable");
       }
       refuse = false;
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onDelivered: async () => {
       await deliveredGate.promise;
@@ -5066,4 +5130,53 @@ test("mixed batch carried by an interrupt reports the applied interrupt behavior
 
   deliveredGate.resolve();
   await delivery.close();
+});
+
+test("a second send during archive rollback survives the clear and dispatches once", async () => {
+  const archive = createGate();
+  const clock = createClock();
+  const delivered: string[] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    onError(error) {
+      throw error;
+    },
+    dispatch: async (batch) => {
+      if (batch.messageIds.includes("wake")) {
+        if (batch.rearchiveOnLoadFailure?.()) {
+          await archive.pass();
+          await delivery.clearRecipient(batch.recipientId, "archived");
+        }
+        throw new Error("history failed");
+      }
+      delivered.push(...batch.messageIds);
+      return { disposition: "steered" };
+    },
+  });
+  onTestFinished(() => delivery.close());
+  const first = delivery.enqueue({
+    recipientId: "chat",
+    messageId: "wake",
+    text: "Wake up",
+    direct: true,
+    activeTurnBehavior: "steer",
+  });
+  await archive.entered;
+  const second = delivery.enqueue({
+    recipientId: "chat",
+    messageId: "next",
+    text: "Keep me",
+    activeTurnBehavior: "queue",
+  });
+  archive.release();
+  await expect(first).rejects.toThrow("history failed");
+  const receipt = await second;
+  expect((await delivery.list("chat")).items).toMatchObject([{ id: "next" }]);
+  clock.advance(2000);
+  await receipt.dispatched;
+  await expect
+    .poll(async () => (await delivery.list("chat")).items, { timeout: 10_000 })
+    .toEqual([]);
+  expect(delivered).toEqual(["next"]);
 });

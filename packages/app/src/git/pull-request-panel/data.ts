@@ -6,13 +6,18 @@ import { type Forge, getForgePresentation } from "@/git/forge";
 import type { PresentableCheck } from "@/git/check-presentation";
 import { parseClientForgeFacts } from "@/git/forges";
 import type { ForgeSpecificStatusFacts } from "@/git/merge-capability";
+import { readPullRequestNumber } from "@/git/pr-hint";
+import {
+  hasMergeConflicts,
+  readPullRequestState,
+  type PullRequestState,
+} from "@/git/pull-request-state";
 import { deriveIdentityColorName, identityColor } from "@/styles/identity-colors";
 import { type CheckStatus, mapCheckStatus } from "./check-status";
 import { getNativeFallbackChecks } from "./native-data";
 
 export type { CheckStatus } from "./check-status";
 
-export type PrState = "open" | "draft" | "merged" | "closed";
 export type ReviewState = "approved" | "changes_requested" | "commented";
 export type ActivityKind = "review" | "comment";
 export type PullRequestProvider = Forge;
@@ -91,7 +96,9 @@ export interface PrPaneData {
   /** Neutral project identity (GitLab namespaces nest beyond owner/name). */
   projectPath?: string;
   title: string;
-  state: PrState;
+  state: PullRequestState;
+  /** The branch the pull request merges into, while merging into it conflicts. */
+  conflictsWith: string | null;
   url: string;
   reviewDecision: "approved" | "changes_requested" | "pending";
   awaitingReviewers: string[];
@@ -119,7 +126,7 @@ export function mapPrPaneData(
     return null;
   }
 
-  const number = status.number ?? parsePullRequestNumber(status.url);
+  const number = readPullRequestNumber(status);
   if (number === null) {
     return null;
   }
@@ -136,7 +143,8 @@ export function mapPrPaneData(
     repoName: status.repoName,
     projectPath: status.projectPath,
     title: status.title,
-    state: derivePrState(status),
+    state: readPullRequestState(status),
+    conflictsWith: hasMergeConflicts(status) ? status.baseRefName : null,
     url: status.url,
     reviewDecision: mapReviewDecision(status.reviewDecision),
     // Requested reviewers are intentionally unwired until the server exposes them.
@@ -188,19 +196,6 @@ export function formatAge(createdAtMs: number, nowMs = Date.now()): string {
   }
 
   return `${Math.floor(elapsedDays / 365)}y ago`;
-}
-
-function derivePrState(status: NonNullable<CheckoutPrStatus>): PrState {
-  if (status.isMerged || status.state === "merged") {
-    return "merged";
-  }
-  if (status.state !== "open") {
-    return "closed";
-  }
-  if (status.isDraft) {
-    return "draft";
-  }
-  return "open";
 }
 
 function mapChecks(status: NonNullable<CheckoutPrStatus>, forge: Forge): PrPaneCheck[] {
@@ -302,27 +297,6 @@ function mapReviewDecision(
     return reviewDecision;
   }
   return "pending";
-}
-
-function parsePullRequestNumber(url: string): number | null {
-  try {
-    const match = new URL(url).pathname.match(/\/pull\/(\d+)(?:\/|$)/);
-    if (!match) {
-      return null;
-    }
-
-    const number = Number.parseInt(match[1], 10);
-    return Number.isFinite(number) ? number : null;
-  } catch {
-    return null;
-  }
-}
-
-export function getStateLabelKey(state: PrState) {
-  if (state === "draft") return "workspace.git.pr.states.draft";
-  if (state === "merged") return "workspace.git.pr.states.merged";
-  if (state === "closed") return "workspace.git.pr.states.closed";
-  return "workspace.git.pr.states.open";
 }
 
 export function getActivityVerbKey(item: Pick<PrPaneActivity, "kind" | "reviewState">) {

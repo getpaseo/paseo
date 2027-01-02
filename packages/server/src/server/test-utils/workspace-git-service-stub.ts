@@ -75,6 +75,8 @@ export function createNoopWorkspaceGitService(
     resolveRepoRoot: async (cwd: string) => cwd,
     resolveRepoRemoteUrl: async () => null,
     refresh: async () => {},
+    fetchRemotes: async () => ({ summary: "Already up to date." }),
+    syncCurrentBranch: async () => ({ summary: "Already up to date." }),
     requestWorkingTreeWatch: async () => ({
       repoRoot: null,
       unsubscribe: () => {},

@@ -100,4 +100,19 @@ describe("terminal palette ownership", () => {
     );
     expect(appliedPalettes).toEqual([DARK]);
   });
+
+  test("applies the first claim on an unknown-palette terminal even for dark colors", () => {
+    const { terminal, appliedPalettes } = createTerminal(undefined);
+    const owner = {};
+    const legacyDark: TerminalDefaultColors = {
+      foreground: "#e6e6e6",
+      background: "#0b0b0b",
+      cursor: "#e6e6e6",
+    };
+
+    expect(
+      applyTerminalPalette(terminal, owner, { defaultColors: legacyDark, intent: "claim" }),
+    ).toBe(true);
+    expect(appliedPalettes).toEqual([legacyDark]);
+  });
 });

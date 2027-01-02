@@ -1,3 +1,4 @@
+import { useActionScope } from "@/actions";
 import {
   supportsConfigurableComposerSendKeys,
   useHardwareKeyboardPresent,
@@ -61,8 +62,9 @@ import Square from "lucide-react-native/icons/square";
 import * as Haptics from "expo-haptics";
 import { awaitsDictationDecision, type DictationTarget, type DictationStatus } from "@/dictation";
 import { useDictation } from "@/hooks/use-dictation";
+import { useDictationAudioInput } from "@/hooks/use-dictation-audio-input";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
-import { DictationOverlay } from "@/components/dictation-controls";
+import { DictationOverlay, type DictationInputChooserProps } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
@@ -70,10 +72,11 @@ import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
 import { collectImageFiles, filesToImageAttachments } from "@/utils/image-attachments-from-files";
+import { holdSavedAttachments } from "@/attachments/service";
 import { isRasterImageFile } from "@/attachments/file-types";
 import type { ComposerAttachment } from "@/attachments/types";
 import type { ImageAttachment, MessagePayload, TextReplacement } from "@/composer/types";
-import { focusWithRetries } from "@/utils/web-focus";
+import { MessageInputAutoFocus } from "./auto-focus";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
 import {
@@ -81,6 +84,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  type DropdownMenuItemProps,
 } from "@/components/ui/dropdown-menu";
 import { useIosHardwareKeyboardSubmit } from "@/hooks/use-ios-hardware-keyboard-submit";
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
@@ -104,6 +108,7 @@ import {
   type PromptLanguage,
   type PromptPaste,
   type PromptReplaceOptions,
+  type PromptReservedKey,
   type PromptSelection,
 } from "@/rich-text";
 import { composerLineHeight } from "@/composer/line-height";
@@ -118,6 +123,7 @@ import {
   applyDictationTranscript,
   computeCanStartDictation,
   resolveAlternateSendAction,
+  resolveComposerReservedKeys,
   resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
@@ -142,6 +148,8 @@ function resolveSendKeys(sendShortcut: SendShortcut): ShortcutKey[][] {
 export interface AttachmentMenuItem {
   id: string;
   label: string;
+  description?: DropdownMenuItemProps["description"];
+  descriptionTone?: DropdownMenuItemProps["descriptionTone"];
   onSelect: () => void;
   disabled?: boolean;
   icon?: React.ReactElement | null;
@@ -213,15 +221,20 @@ export interface MessageInputProps {
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
   muteAudioWhileDictating: boolean;
+  dictationInputDeviceId?: string | null;
+  onSelectDictationInputDevice?: (deviceId: string | null) => void;
   /** Callback for queue button when agent is running */
   onQueue?: (payload: MessagePayload) => void;
   /** Optional handler used when submit button is in loading state. */
   onSubmitLoadingPress?: () => void;
   /** Intercept key press events before default handling. Return true to prevent default. */
   onKeyPress?: (event: ComposerKeyPressEvent) => boolean;
+  /** Caller-owned keys to reserve synchronously before the editor handles them. */
+  reservedKeys?: readonly PromptReservedKey[];
   /** Reports selection updates from user input and programmatic replacements. */
   onSelectionChange?: (selection: { start: number; end: number }) => void;
   onFocusChange?: (focused: boolean) => void;
+  onOverlayVisibleChange?: (visible: boolean) => void;
   onHeightChange?: (height: number) => void;
   /** Extra styles merged onto the input wrapper (e.g. elevated background). */
   inputWrapperStyle?: import("react-native").ViewStyle;
@@ -289,6 +302,8 @@ function AttachmentMenuList({ getItems }: { getItems: () => AttachmentMenuItem[]
           key={item.id}
           testID={`message-input-attachment-menu-item-${item.id}`}
           disabled={item.disabled}
+          description={item.description}
+          descriptionTone={item.descriptionTone}
           onSelect={item.onSelect}
           leading={item.icon ?? null}
         >
@@ -301,7 +316,6 @@ function AttachmentMenuList({ getItems }: { getItems: () => AttachmentMenuItem[]
 
 const AttachmentDropdown = memo(function AttachmentDropdown({
   visible,
-  isConnected,
   disabled,
   attachButtonStyle,
   renderAttachButtonIcon,
@@ -309,21 +323,19 @@ const AttachmentDropdown = memo(function AttachmentDropdown({
   addAttachmentLabel,
 }: {
   visible: boolean;
-  isConnected: boolean;
   disabled: boolean;
   attachButtonStyle: React.ComponentProps<typeof DropdownMenuTrigger>["style"];
   renderAttachButtonIcon: (input: { hovered?: boolean }) => React.ReactElement;
   getAttachmentMenuItems: () => AttachmentMenuItem[];
   addAttachmentLabel: string;
 }) {
-  const isButtonDisabled = !isConnected || disabled;
   if (!visible) return null;
   return (
     <DropdownMenu compactMode="sheet">
       <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger
-            disabled={isButtonDisabled}
+            disabled={disabled}
             accessibilityLabel={addAttachmentLabel}
             accessibilityRole="button"
             testID="message-input-attach-button"
@@ -538,7 +550,7 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
     () => () => {
       pasteGenerationRef.current += 1;
     },
-    [disabled, documentKey, isConnected, isDictating, isRealtimeVoiceForCurrentAgent, onAddImages],
+    [disabled, documentKey, isDictating, isRealtimeVoiceForCurrentAgent, onAddImages],
   );
 
   return useCallback(
@@ -560,18 +572,16 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
         if (didPasteFiles) return null;
         return convertLinkedPasteToMarkdown(paste.html, paste.text) ?? paste.text;
       }
-      if (!isConnected || !onAddImages) return didPasteFiles ? null : paste.text;
+      if (!onAddImages) return didPasteFiles ? null : paste.text;
 
       const generation = pasteGenerationRef.current;
-      void filesToImageAttachments(imageFiles)
-        .then((pastedAttachments) => {
-          if (generation !== pasteGenerationRef.current || pastedAttachments.length === 0) return;
-          onAddImages(pastedAttachments);
-          return;
-        })
-        .catch((error) => {
-          console.error("[MessageInput] Failed to process pasted images:", error);
-        });
+      void holdSavedAttachments(async () => {
+        const pastedAttachments = await filesToImageAttachments(imageFiles);
+        if (generation !== pasteGenerationRef.current || pastedAttachments.length === 0) return;
+        onAddImages(pastedAttachments);
+      }).catch((error) => {
+        console.error("[MessageInput] Failed to process pasted images:", error);
+      });
       // Content copied with both text and an image keeps both. Other files handed to the
       // composer consume the paste, so their text stays out of the draft.
       return didPasteFiles ? null : paste.text || null;
@@ -589,36 +599,6 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
   );
 }
 
-function useAutoFocusOnWebEffect(
-  textInputRef: React.MutableRefObject<PromptEditorHandle | null>,
-  autoFocus: boolean,
-  autoFocusKey: string | undefined,
-): void {
-  useEffect(() => {
-    if (!isWeb || !autoFocus) return;
-    return focusWithRetries({
-      focus: () => textInputRef.current?.focus(),
-      isFocused: () => textInputRef.current?.isFocused() ?? false,
-      deferInitialAttempt: true,
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoFocus, autoFocusKey]);
-}
-
-function MessageInputAutoFocus({
-  enabled,
-  autoFocusKey,
-  textInputRef,
-}: {
-  enabled: boolean;
-  autoFocusKey: string | undefined;
-  textInputRef: React.MutableRefObject<PromptEditorHandle | null>;
-}) {
-  const { isPaneFocused } = useComposerKeyboardScope();
-  useAutoFocusOnWebEffect(textInputRef, enabled && isPaneFocused, autoFocusKey);
-  return null;
-}
-
 function MessageInputOverlay({
   showDictationOverlay,
   showRealtimeOverlay,
@@ -626,6 +606,7 @@ function MessageInputOverlay({
   dictationVolume,
   dictationDuration,
   dictationStatus,
+  dictationInputChooser,
   onCancelRecording,
   onAcceptRecording,
   onAcceptAndSendRecording,
@@ -647,6 +628,7 @@ function MessageInputOverlay({
   dictationVolume: number;
   dictationDuration: number;
   dictationStatus: React.ComponentProps<typeof DictationOverlay>["status"];
+  dictationInputChooser?: DictationInputChooserProps;
   onCancelRecording: () => Promise<void>;
   onAcceptRecording: () => Promise<void>;
   onAcceptAndSendRecording: () => Promise<void>;
@@ -661,6 +643,7 @@ function MessageInputOverlay({
         volume={dictationVolume}
         duration={dictationDuration}
         status={dictationStatus}
+        inputChooser={dictationInputChooser}
         onCancel={onCancelRecording}
         onAccept={onAcceptRecording}
         onAcceptAndSend={onAcceptAndSendRecording}
@@ -729,6 +712,7 @@ interface ComposerTextSurfaceProps {
   onBlur: () => void;
   editable: boolean;
   reserveEnter: boolean;
+  reservedKeys?: readonly PromptReservedKey[];
   onKeyPress: ((event: PromptKeyEvent) => void) | undefined;
   onSelectionChange: (selection: PromptSelection) => void;
   onPaste: (paste: PromptPaste) => string | null;
@@ -795,6 +779,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         fullscreen={props.fullscreen}
         trailingInset={trailingInset}
         reserveEnter={props.reserveEnter}
+        reservedKeys={props.reservedKeys}
         onChangeText={props.onChangeText}
         onSelectionChange={props.onSelectionChange}
         onKeyPress={props.onKeyPress}
@@ -1114,6 +1099,17 @@ function isDictationCapturing(status: DictationStatus): boolean {
   return status.kind === "recording" || status.kind === "paused";
 }
 
+function isDictationProcessing(status: DictationStatus): boolean {
+  return status.kind === "uploading";
+}
+
+// Kept as a leaf component so MessageInput does not subscribe to ActionScope's
+// enclosing-scope context and re-render on composer scope mount/activation.
+function ActiveDictationScope(): null {
+  useActionScope("paseo.dictation", { active: true });
+  return null;
+}
+
 function computeIsDictationStartEnabled(
   isReadyForDictation: boolean | undefined,
   disabled: boolean,
@@ -1187,11 +1183,15 @@ interface ResolvedMessageInputProps {
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
   muteAudioWhileDictating: boolean;
+  dictationInputDeviceId: string | null;
+  onSelectDictationInputDevice: ((deviceId: string | null) => void) | undefined;
   onQueue: ((payload: MessagePayload) => void) | undefined;
   onSubmitLoadingPress: (() => void) | undefined;
   onKeyPressCallback: ((event: ComposerKeyPressEvent) => boolean) | undefined;
+  reservedKeys: readonly PromptReservedKey[] | undefined;
   onSelectionChangeCallback: ((selection: { start: number; end: number }) => void) | undefined;
   onFocusChange: ((focused: boolean) => void) | undefined;
+  onOverlayVisibleChange: ((visible: boolean) => void) | undefined;
   onHeightChange: ((height: number) => void) | undefined;
   inputWrapperStyle: import("react-native").ViewStyle | undefined;
   attachmentSlot: React.ReactNode;
@@ -1240,11 +1240,15 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     defaultSendBehavior: props.defaultSendBehavior,
     sendShortcut: props.sendShortcut,
     muteAudioWhileDictating: props.muteAudioWhileDictating,
+    dictationInputDeviceId: props.dictationInputDeviceId ?? null,
+    onSelectDictationInputDevice: props.onSelectDictationInputDevice,
     onQueue: props.onQueue,
     onSubmitLoadingPress: props.onSubmitLoadingPress,
     onKeyPressCallback: props.onKeyPress,
+    reservedKeys: props.reservedKeys,
     onSelectionChangeCallback: props.onSelectionChange,
     onFocusChange: props.onFocusChange,
+    onOverlayVisibleChange: props.onOverlayVisibleChange,
     onHeightChange: props.onHeightChange,
     inputWrapperStyle: props.inputWrapperStyle,
     attachmentSlot: props.attachmentSlot,
@@ -1326,11 +1330,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       defaultSendBehavior,
       sendShortcut,
       muteAudioWhileDictating,
+      dictationInputDeviceId,
+      onSelectDictationInputDevice,
       onQueue,
       onSubmitLoadingPress,
       onKeyPressCallback,
+      reservedKeys: callerReservedKeys,
       onSelectionChangeCallback,
       onFocusChange,
+      onOverlayVisibleChange,
       onHeightChange,
       inputWrapperStyle,
       attachmentSlot,
@@ -1353,9 +1361,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const discGlyphSize = TOOLBAR_DISC_GLYPH_SIZES[controlSizing];
     const toast = useToast();
     const voice = useVoiceOptional();
-    const voiceMuteToggleKeys = useShortcutKeys("paseo/message-input.voice-mute-toggle");
-    const dictationToggleKeys = useShortcutKeys("paseo/message-input.dictation-toggle");
-    const focusInputKeys = useShortcutKeys("paseo/message-input.focus");
+    const voiceMuteToggleKeys = useShortcutKeys("paseo.message-input.voice-mute-toggle");
+    const dictationToggleKeys = useShortcutKeys("paseo.message-input.dictation-toggle");
+    const focusInputKeys = useShortcutKeys("paseo.message-input.focus");
     const layoutDeferral = useLayoutCommitDeferral();
     const [isInputFocused, setSessionInputFocused] = useKeyedState(editingSession, false);
     useKeyboardFocusSurface("message-input", isInputFocused && isPaneFocused);
@@ -1528,7 +1536,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             ? { retry: retryDictation, discard: cancelDictation }
             : null,
           isDictationRecording: () => isDictating,
-          isDictationProcessing: () => dictationStatus.kind === "uploading",
+          isDictationProcessing: () => isDictationProcessing(dictationStatus),
           confirmDictationAndSend,
           cancelDictation,
           startDictation: startDictationIfAvailable,
@@ -1649,8 +1657,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       serverId: voiceServerId ?? "",
       target: dictationTarget,
       muteAudioWhileDictating,
+      inputDeviceId: dictationInputDeviceId,
+    });
+    const dictationInputChooser = useDictationAudioInput({
+      preferredDeviceId: dictationInputDeviceId,
+      onPersistPreferredDeviceId: onSelectDictationInputDevice,
     });
     const isDictating = isDictationCapturing(dictationStatus);
+    const isDictationConfirmActive = isDictating || isDictationProcessing(dictationStatus);
 
     const isRealtimeVoiceForCurrentAgent = computeIsRealtimeVoiceForAgent(
       voice,
@@ -1687,6 +1701,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     }, [showDictationOverlay]);
     const showRealtimeOverlay = isRealtimeVoiceForCurrentAgent;
     const showOverlay = showDictationOverlay || showRealtimeOverlay;
+    const reportOverlayVisible = useStableEvent((visible: boolean) => {
+      onOverlayVisibleChange?.(visible);
+    });
+    useLayoutEffect(() => {
+      reportOverlayVisible(showOverlay);
+    }, [reportOverlayVisible, showOverlay]);
+    useEffect(() => () => reportOverlayVisible(false), [reportOverlayVisible]);
     const surfacePresentation = resolveComposerSurfacePresentation(showOverlay);
 
     useEffect(() => {
@@ -1875,6 +1896,26 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       sendShortcut,
       isWeb,
     );
+    const reservedKeys = useMemo(
+      () =>
+        shouldHandleKeyPress
+          ? resolveComposerReservedKeys({
+              callerReservedKeys,
+              submitOnEnter: shouldSubmitOnEnter,
+              sendShortcut,
+              isAgentRunning,
+              onQueue,
+            })
+          : undefined,
+      [
+        callerReservedKeys,
+        isAgentRunning,
+        onQueue,
+        sendShortcut,
+        shouldHandleKeyPress,
+        shouldSubmitOnEnter,
+      ],
+    );
 
     const handleDesktopKeyPress = useCallback(
       (event: PromptKeyEvent) => {
@@ -1996,9 +2037,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
         styles.attachButton,
         Boolean(hovered || pressed) && styles.iconButtonHovered,
-        (!isConnected || disabled) && styles.buttonDisabled,
+        disabled && styles.buttonDisabled,
       ],
-      [isConnected, disabled],
+      [disabled],
     );
 
     const voiceButtonStyle = useCallback(
@@ -2168,6 +2209,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               !hasEmptyResult && !isDictating && !isRealtimeVoiceForCurrentAgent && !disabled
             }
             reserveEnter={composerSubmitBehavior === "submit"}
+            reservedKeys={reservedKeys}
             onKeyPress={shouldHandleKeyPress ? handleDesktopKeyPress : undefined}
             onSelectionChange={handleSelectionChange}
             onPaste={handlePaste}
@@ -2207,6 +2249,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isRealtimeVoiceForCurrentAgent,
         disabled,
         composerSubmitBehavior,
+        reservedKeys,
         shouldHandleKeyPress,
         handleDesktopKeyPress,
         handleSelectionChange,
@@ -2252,7 +2295,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               {!isFullscreen && (
                 <AttachmentDropdown
                   visible={mode.showAttachments}
-                  isConnected={isConnected}
                   disabled={disabled}
                   attachButtonStyle={attachButtonStyle}
                   renderAttachButtonIcon={renderAttachButtonIcon}
@@ -2289,7 +2331,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         buttonRowStyle,
         isFullscreen,
         mode.showAttachments,
-        isConnected,
         disabled,
         attachButtonStyle,
         renderAttachButtonIcon,
@@ -2326,6 +2367,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               dictationVolume={dictationVolume}
               dictationDuration={dictationDuration}
               dictationStatus={dictationStatus}
+              dictationInputChooser={dictationInputChooser}
               onCancelRecording={cancelDictation}
               onAcceptRecording={confirmDictation}
               onAcceptAndSendRecording={confirmDictationAndSend}
@@ -2345,6 +2387,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         dictationVolume,
         dictationDuration,
         dictationStatus,
+        dictationInputChooser,
         canSaveDictationRecording,
         cancelDictation,
         confirmDictation,
@@ -2371,6 +2414,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         onLayout={handleComposerLayout}
       >
         <DictationRecipient target={dictationTarget} onTranscript={handleDictationTranscript} />
+        {isDictationConfirmActive ? <ActiveDictationScope /> : null}
         <MessageInputAutoFocus
           enabled={autoFocus}
           autoFocusKey={autoFocusKey}

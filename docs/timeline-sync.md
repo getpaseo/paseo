@@ -6,7 +6,8 @@ Cross-process invariants for owned agent history, live streaming, gap recovery, 
 
 - **Two paths:** Live `agent_stream` events provide immediacy; `fetch_agent_timeline_request` is authoritative. Bounded pages never mean partial catch-up: recovery completes only when `hasNewer: false`.
 - **Presence is not delivery:** Heartbeats route notifications only. Never gate `agent_stream` correctness on focus or heartbeat state.
-- **Item size bounding:** Every item is bounded before entering either delivery path to avoid crossing the 64 MiB outbound WebSocket close limit. Tool calls get 64 KiB and other items 256 KiB. Strings up to 1 KiB survive intact; oversized `data:` URLs are replaced; arrays drop trailing elements without a marker; bounding is idempotent. The budget does not bound wide objects or multi-byte UTF-8.
+- **Item size bounding:** Every item is bounded before entering either delivery path to avoid crossing the 64 MiB outbound WebSocket close limit. Tool calls get 64 KiB and other items 256 KiB. Strings up to 1 KiB survive intact; oversized `data:` URLs are replaced; arrays drop trailing elements without a marker; bounding is idempotent. Sizes are serialized UTF-8 JSON bytes, so the budget also covers wide objects and multi-byte text.
+- **Page size bounding:** Every page holds at most 200 rows and 512 KiB, in every direction and for provider children, and always at least one whole row. `limit: 0` and `wholeTurns` stay inside that budget, so a large turn can split across pages. Clients without `bounded_timeline_pages` treat both as complete and still get complete pages (`COMPAT(boundedTimelinePages)`).
 
 ## Owned history
 
@@ -23,7 +24,8 @@ History is stored in `paseo.db` ([data-model.md](data-model.md#daemon-database))
 - **Empty chat start rule:** A live row starts coverage on an empty chat only at `seq === 1`. A later seq waits for the rows before it, so missed rows are never skipped.
 - **Foreign epoch:** A live row with a different epoch triggers `after` recovery (which returns a reset tail), never a silent drop.
 - **Subscribe-with-cursor:** The daemon attaches before comparing `{ epoch, seq }`, and the client drops messages until the ack arrives. Any row sent before the ack therefore forces `behind`. Subscribe never loads an agent.
-- **Pagination semantics:** `tail` fetches latest turns; `before` is exclusive (prompt jumps request `target.seq + 1`); `after` pages forward until `hasNewer: false`.
+- **Pagination semantics:** `tail` fetches the latest rows; `before` is exclusive (prompt jumps request `target.seq + 1`); `after` pages forward until `hasNewer: false`. `tail` and `before` split history by where a row starts, so an older row updated recently is not in the tail. Only `after` and live events follow updates.
+- **Prompt jumps:** The page budget goes to the target prompt and its reply first, then to earlier rows, so a large earlier turn cannot push the reply off the page.
 - **Rewind retirements:** `{ seq, retireFromSeq }` retires `[retireFromSeq, seq)` and spawned child descendants in one commit. Clients without `timeline_rewind_operations` receive a derived wire epoch change instead (`COMPAT(timelineRewindOperations)`).
 - **Turn footer hold:** While a check or catch-up is owed during an open turn, the timeline owner holds the running footer until commit clears it (even offline). Other surfaces read true agent status.
 

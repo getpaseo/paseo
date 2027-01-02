@@ -18,7 +18,9 @@ const MANAGE_LIST_MARKER_RE = /^You have \d+ active subagent\(s\):\r?\n/;
 const TIMESTAMP_HEADER_RE = /^(?:(?:Created At|Completed At): [^\r\n]*\r?\n)+/;
 const COMPLETED_AT_HEADER_RE = /^Completed At:\s*([^\r\n]+)/m;
 const CREATED_AT_HEADER_RE = /^Created At:\s*([^\r\n]+)/m;
-export const IDLE_NOTICE_RE = /^Subagent\s+([^\s]+)\s+has gone idle\.?$/;
+const IDLE_NOTICE_RE = /^Subagent\s+([^\s]+)\s+has gone idle\.?$/;
+const SUBAGENT_ERROR_NOTICE_RE =
+  /^The subagent .*?with id "([^"]+)" encountered an error and has either stopped or failed to start execution:\s*([\s\S]*)$/;
 export const SENDER_RE = /\bsender=([^\s\]]+)/;
 const MESSAGE_TIMESTAMP_RE = /\btimestamp=([^\s\]]+)/;
 const SYSTEM_MESSAGE_CONTENT_RE =
@@ -425,6 +427,26 @@ export function parseManagedSubagentsList(
 export function extractUserInputText(content: string): string {
   const match = USER_REQUEST_RE.exec(content);
   return (match ? match[1]! : content).trim();
+}
+
+export type SubagentNotice =
+  | { kind: "idle"; childId: string }
+  | { kind: "failed"; childId: string; errorMessage: string };
+
+export function parseSubagentNotice(body: string): SubagentNotice | null {
+  const idleMatch = IDLE_NOTICE_RE.exec(body);
+  if (idleMatch?.[1]) {
+    return { kind: "idle", childId: idleMatch[1] };
+  }
+  const errorMatch = SUBAGENT_ERROR_NOTICE_RE.exec(body);
+  if (errorMatch?.[1]) {
+    return {
+      kind: "failed",
+      childId: errorMatch[1],
+      errorMessage: trimmedString(errorMatch[2]) ?? "Subagent encountered an error",
+    };
+  }
+  return null;
 }
 
 export function extractSystemMessageBody(content: string): string {

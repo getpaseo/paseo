@@ -242,9 +242,9 @@ if (session) {
 
 ### 时间线句柄 {#timeline-handle}
 
-`agent.timeline.refetch(options?)` 获取单页时间线。选项有 `direction`、`cursor`、`limit`、`projection`、`wholeTurns`、`requestId`、`timeoutMs` 和 `signal`。`wholeTurns: true` 会把 `tail` 或 `before` 页向前扩展到它所触及的最早一轮的开头，因此 `{ direction: "tail", limit: 1, wholeTurns: true }` 返回最近一轮。它需要 `features.wholeTurnTimeline`；旧版主机会忽略它，返回 `limit` 条记录。
+`agent.timeline.refetch(options?)` 获取单页有界时间线（最多 200 条记录和 512 KiB，且始终至少返回 1 条完整记录）。选项有 `direction`、`cursor`、`limit`、`projection`、`wholeTurns`、`requestId`、`timeoutMs` 和 `signal`。省略 `limit` 或传入 `0` 会返回一页默认有界数据，存在更早历史时 `hasOlder` 为真。`wholeTurns: true` 会在主机单页预算内把 `tail` 或 `before` 页尽量向前扩展到所触及的最早一轮开头；超长轮次可能跨页，需要读取更早条目时请用 `startCursor` 继续请求 `before` 页，或直接使用 `pages()`。缺少 `features.wholeTurnTimeline` 的旧版主机会忽略 `wholeTurns`，按 `limit` 返回单页记录。
 
-`agent.timeline.pages(options?)` 返回一个 `AsyncIterable`，每次通过一次 RPC 逐页遍历有界时间线，绝不发送 `limit: 0`。未传 `cursor` 时从 `"tail"` 开始，沿 `"before"` 向前遍历；传入 `cursor` 且未指定 `direction`，或指定 `direction: "after"` 时，沿 `"after"` 向后遍历。选项有 `direction`、`cursor`、`limit`（默认 `200`，必须是正整数）、`projection`、`wholeTurns`（仅向前遍历有效）、`timeoutMs` 和 `signal`。如果主机返回非单调游标、报告 reset / staleCursor / gap，或在遍历中途切换 epoch，迭代会 reject。
+`agent.timeline.pages(options?)` 返回一个 `AsyncIterable`，每次通过一次 RPC 逐页遍历有界时间线，绝不发送 `limit: 0`。未传 `cursor` 时从 `"tail"` 开始，沿 `"before"` 向前遍历；传入 `cursor` 且未指定 `direction`，或指定 `direction: "after"` 时，沿 `"after"` 向后遍历。选项有 `direction`、`cursor`、`limit`（默认 `200`，必须是正整数，受主机单页预算上限约束）、`projection`、`wholeTurns`（仅向前遍历有效）、`timeoutMs` 和 `signal`。如果主机返回非单调游标、报告 reset / staleCursor / gap，或在遍历中途切换 epoch，迭代会 reject。
 
 `agent.timeline.fetchAll(options?)` 通过 `pages()` 从尾部向前翻页，按时间正序返回 `{ agentId, agent, epoch, projection, entries, window, startCursor, endCursor, hasOlder, truncated, pageCount, totalCount? }`。选项有 `pageSize`（默认 `200`）、`maxEntries`、`projection`、`timeoutMs` 和 `signal`。不要在长对话上使用 `fetchAll()`，因为它会把条目缓冲到内存中并逐页发出多次 RPC；只需要最近窗口时请用 `refetch()`，需要流式读取并提前停止时请用 `pages()`。
 

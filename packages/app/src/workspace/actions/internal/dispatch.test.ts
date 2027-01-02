@@ -191,33 +191,33 @@ describe("workspace actions", () => {
   });
 
   it("declines an action id it does not own", () => {
-    expect(setup().run("paseo/workspace.nope").result).toEqual({ handled: false });
+    expect(setup().run("paseo.workspace.nope").result).toEqual({ handled: false });
   });
 
   describe("tabs", () => {
     it("creates a terminal and opens the new-tab menu in the focused pane", () => {
       const { run } = setup();
-      expect(run("paseo/workspace.terminal.new").calls).toEqual([
+      expect(run("paseo.workspace.terminal.new").calls).toEqual([
         { name: "create.terminal", args: [] },
       ]);
-      expect(run("paseo/workspace.tab.menu.open").calls).toEqual([
+      expect(run("paseo.workspace.tab.menu.open").calls).toEqual([
         { name: "tabs.openNewTab", args: [{ paneId: "pane-1" }] },
       ]);
     });
 
     it("closes the focused tab, and does nothing with none", () => {
       const { ctx, run } = setup();
-      expect(run("paseo/workspace.tab.close-current").calls).toEqual([
+      expect(run("paseo.workspace.tab.close-current").calls).toEqual([
         { name: "tabs.close", args: ["focused-tab"] },
       ]);
       ctx.host.readFocusedTabId = () => null;
-      expect(run("paseo/workspace.tab.close-current").calls).toEqual([]);
+      expect(run("paseo.workspace.tab.close-current").calls).toEqual([]);
     });
 
     it.each([
-      ["paseo/workspace.tab.close-left", "tabs.closeToLeft"],
-      ["paseo/workspace.tab.close-right", "tabs.closeToRight"],
-      ["paseo/workspace.tab.close-others", "tabs.closeOthers"],
+      ["paseo.workspace.tab.close-left", "tabs.closeToLeft"],
+      ["paseo.workspace.tab.close-right", "tabs.closeToRight"],
+      ["paseo.workspace.tab.close-others", "tabs.closeOthers"],
     ])("%s closes around the focused tab", (actionId, command) => {
       const { ctx, run } = setup();
       expect(run(actionId).calls).toEqual([{ name: command, args: ["focused-tab"] }]);
@@ -227,19 +227,19 @@ describe("workspace actions", () => {
 
     it("reveals the tab at a one-based index and declines a missing index", () => {
       const { run } = setup();
-      expect(run("paseo/workspace.tab.navigate.index", { index: 3 }).calls).toEqual([
+      expect(run("paseo.workspace.tab.navigate.index", { index: 3 }).calls).toEqual([
         { name: "tabs.reveal", args: ["term-1"] },
       ]);
-      expect(run("paseo/workspace.tab.navigate.index", { index: 9 }).calls).toEqual([]);
-      expect(run("paseo/workspace.tab.navigate.index").result).toEqual({ handled: false });
+      expect(run("paseo.workspace.tab.navigate.index", { index: 9 }).calls).toEqual([]);
+      expect(run("paseo.workspace.tab.navigate.index").result).toEqual({ handled: false });
     });
 
     it("cycles to the next and previous tab, wrapping at either end", () => {
       const { ctx, run } = setup();
-      expect(run("paseo/workspace.tab.next").calls).toEqual([
+      expect(run("paseo.workspace.tab.next").calls).toEqual([
         { name: "tabs.reveal", args: ["term-1"] },
       ]);
-      expect(run("paseo/workspace.tab.previous").calls).toEqual([
+      expect(run("paseo.workspace.tab.previous").calls).toEqual([
         { name: "tabs.reveal", args: ["file-1"] },
       ]);
       ctx.focusedPane = paneState({
@@ -247,7 +247,7 @@ describe("workspace actions", () => {
         tabs: [FILE_TAB, AGENT_TAB, TERMINAL_TAB],
         activeTabId: "file-1",
       });
-      expect(run("paseo/workspace.tab.previous").calls).toEqual([
+      expect(run("paseo.workspace.tab.previous").calls).toEqual([
         { name: "tabs.reveal", args: ["term-1"] },
       ]);
       ctx.focusedPane = paneState({
@@ -255,15 +255,15 @@ describe("workspace actions", () => {
         tabs: [FILE_TAB, AGENT_TAB, TERMINAL_TAB],
         activeTabId: "term-1",
       });
-      expect(run("paseo/workspace.tab.next").calls).toEqual([
+      expect(run("paseo.workspace.tab.next").calls).toEqual([
         { name: "tabs.reveal", args: ["file-1"] },
       ]);
       ctx.focusedPane = paneState({ paneId: "pane-1", tabs: [], activeTabId: null });
-      expect(run("paseo/workspace.tab.next").calls).toEqual([]);
+      expect(run("paseo.workspace.tab.next").calls).toEqual([]);
     });
 
     it("reopens the last closed tab", () => {
-      expect(setup().run("paseo/workspace.tab.reopen-closed").calls).toEqual([
+      expect(setup().run("paseo.workspace.tab.reopen-closed").calls).toEqual([
         { name: "tabs.reopenClosed", args: [] },
       ]);
     });
@@ -272,38 +272,38 @@ describe("workspace actions", () => {
   describe("direct targets", () => {
     it("creates a draft and a browser in the focused pane", () => {
       const { run } = setup();
-      expect(run("paseo/workspace.tab.target.agent").calls).toEqual([
+      expect(run("paseo.workspace.tab.target.agent").calls).toEqual([
         { name: "create.draft", args: [{ paneId: "pane-1" }] },
       ]);
-      expect(run("paseo/workspace.tab.target.browser").calls).toEqual([
+      expect(run("paseo.workspace.tab.target.browser").calls).toEqual([
         { name: "create.browser", args: [{ paneId: "pane-1" }] },
       ]);
     });
 
     it("opens Changes only in a git checkout and Files always, with the form factor", () => {
       const { ctx, run } = setup({ isCompact: true });
-      expect(run("paseo/workspace.tab.target.changes").calls).toEqual([
+      expect(run("paseo.workspace.tab.target.changes").calls).toEqual([
         { name: "explorer.openView", args: ["changes", { isCompact: true }] },
       ]);
-      expect(run("paseo/workspace.tab.target.files").calls).toEqual([
+      expect(run("paseo.workspace.tab.target.files").calls).toEqual([
         { name: "explorer.openView", args: ["files", { isCompact: true }] },
       ]);
       ctx.isGitCheckout = false;
-      expect(run("paseo/workspace.tab.target.changes").calls).toEqual([]);
-      expect(run("paseo/workspace.tab.target.files").calls).toHaveLength(1);
+      expect(run("paseo.workspace.tab.target.changes").calls).toEqual([]);
+      expect(run("paseo.workspace.tab.target.files").calls).toHaveLength(1);
     });
   });
 
   describe("panel opens", () => {
     it("opens supporting views in the explorer and the pull request at its configured place", () => {
       const { run } = setup({ isCompact: true, pullRequestOpenLocation: "side" });
-      expect(run("paseo/workspace.tab.open.changes").calls).toEqual([
+      expect(run("paseo.workspace.tab.open.changes").calls).toEqual([
         { name: "explorer.openView", args: ["changes", { isCompact: true }] },
       ]);
-      expect(run("paseo/workspace.tab.open.files").calls).toEqual([
+      expect(run("paseo.workspace.tab.open.files").calls).toEqual([
         { name: "explorer.openView", args: ["files", { isCompact: true }] },
       ]);
-      expect(run("paseo/workspace.tab.open.pull-request").calls).toEqual([
+      expect(run("paseo.workspace.tab.open.pull-request").calls).toEqual([
         {
           name: "host.openPullRequest",
           args: [{ isCompact: true, destination: "side" }],
@@ -313,17 +313,17 @@ describe("workspace actions", () => {
 
     it("opens the pull request beside, or in the focused pane", () => {
       const { ctx, run } = setup();
-      expect(run("paseo/workspace.tab.open.pull-request.side-pane").calls).toEqual([
+      expect(run("paseo.workspace.tab.open.pull-request.side-pane").calls).toEqual([
         { name: "host.openTargetBeside", args: [{ kind: "pull_request" }] },
       ]);
-      expect(run("paseo/workspace.tab.open.pull-request.focused-pane").calls).toEqual([
+      expect(run("paseo.workspace.tab.open.pull-request.focused-pane").calls).toEqual([
         {
           name: "tabs.open",
           args: [{ kind: "pull_request" }, { placement: { mode: "pane", paneId: "pane-1" } }],
         },
       ]);
       ctx.focusedPane = paneState({ paneId: null, tabs: [], activeTabId: null });
-      expect(run("paseo/workspace.tab.open.pull-request.focused-pane").calls).toEqual([
+      expect(run("paseo.workspace.tab.open.pull-request.focused-pane").calls).toEqual([
         { name: "tabs.open", args: [{ kind: "pull_request" }, undefined] },
       ]);
     });
@@ -332,20 +332,20 @@ describe("workspace actions", () => {
   describe("current tab", () => {
     it("renames the active tab", () => {
       const { run } = setup();
-      expect(run("paseo/workspace.tab.rename-current").calls).toEqual([
+      expect(run("paseo.workspace.tab.rename-current").calls).toEqual([
         { name: "host.renameTab", args: [AGENT_TAB] },
       ]);
     });
 
     it("reloads and copies the active agent, and ignores other tab kinds", () => {
       const { ctx, run } = setup();
-      expect(run("paseo/workspace.tab.reload-current").calls).toEqual([
+      expect(run("paseo.workspace.tab.reload-current").calls).toEqual([
         { name: "host.reloadAgent", args: ["agent-a"] },
       ]);
-      expect(run("paseo/workspace.tab.copy-resume-command").calls).toEqual([
+      expect(run("paseo.workspace.tab.copy-resume-command").calls).toEqual([
         { name: "copy.resumeCommand", args: ["agent-a"] },
       ]);
-      expect(run("paseo/workspace.tab.copy-id").calls).toEqual([
+      expect(run("paseo.workspace.tab.copy-id").calls).toEqual([
         { name: "copy.agentId", args: ["agent-a"] },
       ]);
       ctx.focusedPane = paneState({
@@ -353,9 +353,9 @@ describe("workspace actions", () => {
         tabs: [TERMINAL_TAB],
         activeTabId: "term-1",
       });
-      expect(run("paseo/workspace.tab.reload-current").calls).toEqual([]);
-      expect(run("paseo/workspace.tab.copy-resume-command").calls).toEqual([]);
-      expect(run("paseo/workspace.tab.copy-id").calls).toEqual([
+      expect(run("paseo.workspace.tab.reload-current").calls).toEqual([]);
+      expect(run("paseo.workspace.tab.copy-resume-command").calls).toEqual([]);
+      expect(run("paseo.workspace.tab.copy-id").calls).toEqual([
         { name: "copy.terminalId", args: ["term-a"] },
       ]);
     });
@@ -363,25 +363,25 @@ describe("workspace actions", () => {
     it("copies and reveals the active file's path, and ignores other tab kinds", () => {
       const { ctx, run } = setup();
       ctx.focusedPane = paneState({ paneId: "pane-1", tabs: [FILE_TAB], activeTabId: "file-1" });
-      expect(run("paseo/workspace.tab.copy-file-path").calls).toEqual([
+      expect(run("paseo.workspace.tab.copy-file-path").calls).toEqual([
         { name: "host.copyFilePath", args: ["src/a.ts"] },
       ]);
-      expect(run("paseo/workspace.tab.reveal-in-files").calls).toEqual([
+      expect(run("paseo.workspace.tab.reveal-in-files").calls).toEqual([
         { name: "host.revealFileInFiles", args: ["src/a.ts"] },
       ]);
       ctx.focusedPane = paneState({ paneId: "pane-1", tabs: [AGENT_TAB], activeTabId: "agent-1" });
-      expect(run("paseo/workspace.tab.copy-file-path").calls).toEqual([]);
-      expect(run("paseo/workspace.tab.reveal-in-files").calls).toEqual([]);
+      expect(run("paseo.workspace.tab.copy-file-path").calls).toEqual([]);
+      expect(run("paseo.workspace.tab.reveal-in-files").calls).toEqual([]);
     });
 
     it("does nothing without an active tab", () => {
       const { ctx, run } = setup();
       ctx.focusedPane = paneState({ paneId: "pane-1", tabs: [], activeTabId: null });
       for (const id of [
-        "paseo/workspace.tab.rename-current",
-        "paseo/workspace.tab.reload-current",
-        "paseo/workspace.tab.copy-id",
-        "paseo/workspace.tab.copy-file-path",
+        "paseo.workspace.tab.rename-current",
+        "paseo.workspace.tab.reload-current",
+        "paseo.workspace.tab.copy-id",
+        "paseo.workspace.tab.copy-file-path",
       ]) {
         expect(run(id).calls).toEqual([]);
       }
@@ -391,34 +391,34 @@ describe("workspace actions", () => {
   describe("panes", () => {
     it.each(["left", "right", "up", "down"])("moves focus and the active tab %s", (direction) => {
       const { run } = setup();
-      expect(run(`paseo/workspace.pane.focus.${direction}`).calls).toEqual([
+      expect(run(`paseo.workspace.pane.focus.${direction}`).calls).toEqual([
         { name: "panes.focusAdjacent", args: [direction] },
       ]);
-      expect(run(`paseo/workspace.pane.move-tab.${direction}`).calls).toEqual([
+      expect(run(`paseo.workspace.pane.move-tab.${direction}`).calls).toEqual([
         { name: "panes.moveActiveTabAdjacent", args: [direction] },
       ]);
     });
 
     it("splits and closes the focused pane, and does nothing without one", () => {
       const { ctx, run } = setup();
-      expect(run("paseo/workspace.pane.split.right").calls).toEqual([
+      expect(run("paseo.workspace.pane.split.right").calls).toEqual([
         { name: "panes.splitEmpty", args: [{ targetPaneId: "pane-1", position: "right" }] },
       ]);
-      expect(run("paseo/workspace.pane.split.down").calls).toEqual([
+      expect(run("paseo.workspace.pane.split.down").calls).toEqual([
         { name: "panes.splitEmpty", args: [{ targetPaneId: "pane-1", position: "bottom" }] },
       ]);
-      expect(run("paseo/workspace.pane.close").calls).toEqual([
+      expect(run("paseo.workspace.pane.close").calls).toEqual([
         { name: "panes.close", args: ["pane-1"] },
       ]);
       ctx.focusedPane = paneState({ paneId: null, tabs: [], activeTabId: null });
-      expect(run("paseo/workspace.pane.split.right").calls).toEqual([]);
-      expect(run("paseo/workspace.pane.split.down").calls).toEqual([]);
-      expect(run("paseo/workspace.pane.close").calls).toEqual([]);
-      expect(run("paseo/workspace.pane.focus.left").calls).toHaveLength(1);
+      expect(run("paseo.workspace.pane.split.right").calls).toEqual([]);
+      expect(run("paseo.workspace.pane.split.down").calls).toEqual([]);
+      expect(run("paseo.workspace.pane.close").calls).toEqual([]);
+      expect(run("paseo.workspace.pane.focus.left").calls).toHaveLength(1);
     });
 
     it("toggles focus mode", () => {
-      expect(setup().run("paseo/workspace.focus.toggle").calls).toEqual([
+      expect(setup().run("paseo.workspace.focus.toggle").calls).toEqual([
         { name: "host.toggleFocusMode", args: [] },
       ]);
     });
@@ -426,7 +426,7 @@ describe("workspace actions", () => {
 
   describe("sidebars", () => {
     it("toggles the explorer with the form factor", () => {
-      expect(setup({ isCompact: true }).run("paseo/sidebar.toggle.right").calls).toEqual([
+      expect(setup({ isCompact: true }).run("paseo.sidebar.toggle.right").calls).toEqual([
         { name: "explorer.toggle", args: [{ isCompact: true }] },
       ]);
     });
@@ -434,16 +434,16 @@ describe("workspace actions", () => {
     it("collapses both when any is open and restores both when none is", () => {
       const { run, sidebarState } = setup();
       // The two sides change independently, so the order of their calls is not part of the contract.
-      expect(sortedByName(run("paseo/sidebar.toggle.both").calls)).toEqual([
+      expect(sortedByName(run("paseo.sidebar.toggle.both").calls)).toEqual([
         { name: "explorer.toggle", args: [{ isCompact: false }] },
         { name: "host.closeAgentList", args: [] },
       ]);
       sidebarState.agentList = false;
-      expect(run("paseo/sidebar.toggle.both").calls).toEqual([
+      expect(run("paseo.sidebar.toggle.both").calls).toEqual([
         { name: "explorer.toggle", args: [{ isCompact: false }] },
       ]);
       sidebarState.explorer = false;
-      expect(sortedByName(run("paseo/sidebar.toggle.both").calls)).toEqual([
+      expect(sortedByName(run("paseo.sidebar.toggle.both").calls)).toEqual([
         { name: "explorer.toggle", args: [{ isCompact: false }] },
         { name: "host.openAgentList", args: [] },
       ]);
@@ -463,18 +463,18 @@ describe("workspace actions", () => {
       );
       expect(hiddenIds(available)).toEqual(
         [
-          ...(input.showWorkspaceSetup ? [] : ["paseo/workspace.setup.show"]),
-          ...(input.canReopen ? [] : ["paseo/workspace.tab.reopen-closed"]),
+          ...(input.showWorkspaceSetup ? [] : ["paseo.workspace.setup.show"]),
+          ...(input.canReopen ? [] : ["paseo.workspace.tab.reopen-closed"]),
         ].toSorted(),
       );
     });
 
     it("has a handler for every gated id", () => {
       const { run } = setup();
-      expect(run("paseo/workspace.setup.show").calls).toEqual([
+      expect(run("paseo.workspace.setup.show").calls).toEqual([
         { name: "host.openSetupTab", args: [] },
       ]);
-      expect(run("paseo/workspace.tab.reopen-closed").calls).toEqual([
+      expect(run("paseo.workspace.tab.reopen-closed").calls).toEqual([
         { name: "tabs.reopenClosed", args: [] },
       ]);
     });

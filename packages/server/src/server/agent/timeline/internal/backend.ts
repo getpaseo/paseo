@@ -6,13 +6,19 @@ import type {
   ConversationRewindCut,
   ProviderSwitchContextSummary,
 } from "../../agent-sdk-types.js";
+import type { DaemonDatabase } from "../../../database/index.js";
 import type { SerializableAgentConfig } from "../../agent-storage.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
-import type { ProjectedTimelineRow, TimelineRetirement } from "../../timeline-projection.js";
+import type {
+  CommittedTimelineEntry,
+  ProjectedTimelineRow,
+  TimelineRetirement,
+} from "../../timeline-projection.js";
+export type { CommittedTimelineEntry };
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 
 /** Root history uses `agentId` alone; provider-child history adds the child's id. */
@@ -113,6 +119,12 @@ export type PromptTimelineRow = ProjectedTimelineRow & {
   item: Extract<AgentTimelineItem, { type: "user_message" }>;
 };
 
+/** The first `limit` prompts, or the first ones after `afterSeq`. */
+export interface PromptRowsPage {
+  afterSeq?: number;
+  limit: number;
+}
+
 export function isPromptRow(row: ProjectedTimelineRow): row is PromptTimelineRow {
   return row.item.type === "user_message";
 }
@@ -157,8 +169,14 @@ export interface DeliveryEvidence {
   lastPrompt: Extract<AgentTimelineItem, { type: "user_message" }> | null;
 }
 
+export interface TimelineAppendedRow {
+  row: AgentTimelineRow;
+  /** Canonical stored row anchor (`timeline_rows.seq_start`) that absorbed `row`. */
+  seqStart: number;
+}
+
 export interface TimelineBackendAppendResult {
-  rows: AgentTimelineRow[];
+  committed: TimelineAppendedRow[];
   head: TimelineHead;
 }
 
@@ -178,6 +196,9 @@ export interface TimelineBackendCommitProviderSwitchResult {
 
 export type MaybePromise<T> = T | Promise<T>;
 
+/** Runs synchronously in the history transaction, or before discarding in-memory history. */
+export type DeleteAgentRecord = (database: DaemonDatabase | null) => undefined;
+
 /**
  * Storage for the timeline owner. Each mutating call is one atomic commit: it either applies
  * fully and returns, or throws having changed nothing. The owner serializes calls per agent, so
@@ -187,7 +208,7 @@ export type MaybePromise<T> = T | Promise<T>;
 export interface AgentTimelineBackend {
   create(scope: TimelineScope, seed: TimelineSeed): MaybePromise<TimelineHead>;
   /** Deleting a root scope deletes every child scope of the agent too, retired ones included. */
-  delete(scope: TimelineScope): MaybePromise<void>;
+  delete(scope: TimelineScope, deleteRecord?: DeleteAgentRecord): MaybePromise<void>;
   head(scope: TimelineScope): MaybePromise<TimelineHead | null>;
   /** Allocates the next sequence numbers and folds the entries into the projection. */
   append(
@@ -197,7 +218,7 @@ export interface AgentTimelineBackend {
   /** Whether a new entry would land on retired history (see `TimelineProjection.isRetired`). */
   isRetired(scope: TimelineScope, entry: TimelineEntry): MaybePromise<boolean>;
   /** Active user prompt rows in display order, read without the rest of the history. */
-  promptRows(scope: TimelineScope): MaybePromise<PromptTimelineRow[]>;
+  promptRows(scope: TimelineScope, page?: PromptRowsPage): MaybePromise<PromptTimelineRow[]>;
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): MaybePromise<TimelineHead>;
   setProviderSwitch(
     scope: TimelineScope,
@@ -273,6 +294,14 @@ export interface AgentTimelineBackend {
     options: { afterSeq?: number; limit: number },
   ): MaybePromise<ProjectedTimelineRow[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
+  /**
+   * Walks active committed events in descending commit-sequence order, invoking `visit` until it
+   * returns `false` or active history is exhausted.
+   */
+  walkActiveCommitsBack(
+    scope: TimelineScope,
+    visit: (entry: CommittedTimelineEntry) => boolean,
+  ): MaybePromise<void>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */
   lastAssistantMessage(scope: TimelineScope, turnId?: string): MaybePromise<string | null>;
 }

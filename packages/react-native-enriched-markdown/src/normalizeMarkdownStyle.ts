@@ -276,6 +276,10 @@ const DEFAULT_NORMALIZED_STYLE = Object.freeze({
     color: defaultTextColor,
     backgroundColor: normalizeColor('#FEF08A')!,
   },
+  findMatch: {
+    color: normalizeColor('#181B1A')!,
+    backgroundColor: normalizeColor('#C09664')!,
+  },
 }) as MarkdownStyleInternal;
 
 const refCache = new WeakMap<MarkdownStyle, MarkdownStyleInternal>();

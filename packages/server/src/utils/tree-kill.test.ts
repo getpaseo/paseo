@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { terminateWithTreeKill } from "./tree-kill.js";
+import { signalProcessTree, terminateWithTreeKill } from "./tree-kill.js";
 
 const pollIntervalMs = 50;
 
@@ -247,4 +247,21 @@ describe("terminateWithTreeKill", () => {
       );
     },
   );
+});
+
+describe("signalProcessTree", () => {
+  test.each([0, -1])("never invokes kill when pid is %s", async (pid) => {
+    const signals: Array<NodeJS.Signals | number | undefined> = [];
+    await signalProcessTree(
+      {
+        pid,
+        kill: (signal) => {
+          signals.push(signal);
+          return true;
+        },
+      },
+      "SIGKILL",
+    );
+    expect(signals).toEqual([]);
+  });
 });

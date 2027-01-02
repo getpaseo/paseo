@@ -12,7 +12,7 @@
 
 import assert from "node:assert";
 import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createMemoryDeviceKeyStore,
@@ -22,6 +22,7 @@ import {
 import { createFileDeviceKeyStore, createLeanHostClient } from "@getpaseo/client/node/lean";
 import { connectToDaemon } from "../src/utils/client.js";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
+import { getAvailablePort } from "./helpers/network.ts";
 import { createTempDirs, startTestDaemon } from "./helpers/test-daemon.ts";
 
 console.log("=== Access Commands ===\n");
@@ -78,6 +79,28 @@ const tcp = `tcp://127.0.0.1:${daemon.port}`;
 let restartedDaemon: Awaited<ReturnType<typeof startTestDaemon>> | null = null;
 
 try {
+  {
+    const home = await mkdtemp(join(tmpdir(), "paseo-invite-listeners-"));
+    try {
+      const daemonConfig = { listen: "127.0.0.1:6797,192.0.2.10:6797", relay: { enabled: false } };
+      await writeFile(join(home, "config.json"), JSON.stringify({ daemon: daemonConfig }));
+      const invite = parseJson<InviteView>(
+        await runLocalPaseo([
+          "access",
+          "invite",
+          "--add-device",
+          "owner",
+          "--home",
+          home,
+          "--json",
+        ]),
+      );
+      assert.strictEqual(invite.links.direct, `tcp://192.0.2.10:6797?invite=${invite.token}`);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+
   {
     console.log("Test 1: status reports an open daemon and the owner account");
     const status = parseJson<PolicyView>(await owner("status", "--json"));
@@ -291,10 +314,39 @@ try {
       [bob.invitationId],
     );
 
-    restartedDaemon = await startTestDaemon({ ...offlineDirs, probeViaHome: true });
+    // Bind outside loopback only after access control is enabled.
+    const lan = Object.values(networkInterfaces())
+      .flat()
+      .find((entry) => entry?.family === "IPv4" && !entry.internal);
+    const extra = lan && `${lan.address}:${await getAvailablePort(lan.address)}`;
+    restartedDaemon = await startTestDaemon({
+      ...offlineDirs,
+      probeViaHome: true,
+      env: extra ? { PASEO_LISTEN: `127.0.0.1:0,${extra}` } : {},
+    });
     const offlineTcp = `tcp://127.0.0.1:${restartedDaemon.port}`;
     const online = (...args: string[]) => runLocalPaseo(["access", ...args, "--home", offlineHome]);
     assert.strictEqual(parseJson<PolicyView>(await online("status", "--json")).mode, "protected");
+
+    if (extra) {
+      const client = await connectToDaemon({ target: { kind: "instance", home: offlineHome } });
+      try {
+        const { extraListeners } = await client.getDaemonStatus({ includeProviders: false });
+        assert.ok(
+          extraListeners?.some(({ address, state }) => address === extra && state === "listening"),
+          "the second listener must be bound before issuing an invite",
+        );
+      } finally {
+        await client.close();
+      }
+      const liveInvite = parseJson<InviteView>(
+        await online("invite", "--add-device", "owner", "--json"),
+      );
+      assert.strictEqual(liveInvite.links.direct, `tcp://${extra}?invite=${liveInvite.token}`);
+      console.log("✓ running daemon invite uses the second listener");
+    } else {
+      console.log("Skipping second listener invite without a non-loopback IPv4 interface");
+    }
 
     const bobHome = await mkdtemp(join(tmpdir(), "paseo-access-bob-"));
     const bobPaired = await remote(bobHome, `${offlineTcp}?invite=${bob.token}`, "ls", "--json");

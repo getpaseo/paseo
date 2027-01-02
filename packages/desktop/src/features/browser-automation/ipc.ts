@@ -10,7 +10,7 @@ import type {
   TabImage,
 } from "./service.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
-import { CdpSessionQueue } from "./cdp-session-queue.js";
+import { CdpSessionQueue, type CdpCommandSender } from "./cdp-session-queue.js";
 import {
   dialogAcceptValue,
   handledDialogEvent,
@@ -38,6 +38,7 @@ const MAX_CONSOLE_MESSAGES_PER_TAB = 200;
 const consoleMessagesByContentsId = new Map<number, BrowserAutomationConsoleLogEntry[]>();
 const cdpQueuesByContentsId = new Map<number, CdpSessionQueue>();
 const dialogMonitorsByContentsId = new Map<number, DialogMonitor>();
+const documentGenerationByContentsId = new Map<number, number>();
 const observedContentsIds = new Set<number>();
 
 interface SnapshotHostWebContents {
@@ -81,7 +82,15 @@ interface WebContentsDebugger {
   on?(event: "detach", listener: () => void): void;
 }
 
-interface ConsoleMessageEmitter {
+interface BrowserAutomationFrame {
+  executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
+}
+
+interface BrowserAutomationMainFrame {
+  readonly framesInSubtree: ReadonlyArray<BrowserAutomationFrame>;
+}
+
+interface BrowserAutomationWebContents {
   on(
     event: "console-message",
     listener: (
@@ -91,19 +100,14 @@ interface ConsoleMessageEmitter {
       line: unknown,
       sourceId: unknown,
     ) => void,
-  ): void;
-  once(event: "destroyed", listener: () => void): void;
-}
-
-interface BrowserAutomationFrame {
-  executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
-}
-
-interface BrowserAutomationMainFrame {
-  readonly framesInSubtree: ReadonlyArray<BrowserAutomationFrame>;
-}
-
-interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
+  ): unknown;
+  on(
+    event: "did-start-navigation",
+    listener: (event: unknown, url: string, isSameDocument: boolean, isMainFrame: boolean) => void,
+  ): unknown;
+  on(event: "did-navigate", listener: () => void): unknown;
+  on(event: "render-process-gone", listener: (event: unknown, details: unknown) => void): unknown;
+  once(event: "destroyed", listener: () => void): unknown;
   removeListener(event: "destroyed", listener: () => void): void;
   readonly id: number;
   readonly debugger: WebContentsDebugger;
@@ -133,9 +137,10 @@ export function adaptWebContents(
   options?: { guardPointerFocus?: () => Promise<PointerFocusGuardResult> },
 ): TabContents {
   const contentsId = contents.id;
-  observeConsoleMessages(contents, contentsId);
+  observeGuestContents(contents, contentsId);
   const cdpQueue = getCdpQueue(contentsId);
-  const dialogMonitor = getDialogMonitor(contents, contentsId, cdpQueue);
+  const sendDebugCommand = createDebugCommandSender(contents, cdpQueue);
+  const dialogMonitor = getDialogMonitor(contents, contentsId, sendDebugCommand);
   return {
     id: contentsId,
     getURL: () => contents.getURL(),
@@ -144,11 +149,12 @@ export function adaptWebContents(
     canGoForward: () => contents.canGoForward(),
     isLoading: () => contents.isLoading(),
     isDestroyed: () => contents.isDestroyed(),
-    executeJavaScript: (code: string) => contents.executeJavaScript(code),
+    executeJavaScript: (code: string) =>
+      executePageScript({ contents, contentsId, cdpQueue, code }),
     executeJavaScriptInAllFrames: async (code: string) => {
       const frames = contents.mainFrame?.framesInSubtree;
       if (!frames || frames.length === 0) {
-        return [await contents.executeJavaScript(code)];
+        return [await executePageScript({ contents, contentsId, cdpQueue, code })];
       }
       return Promise.all(frames.map((frame) => frame.executeJavaScript(code).catch(() => false)));
     },
@@ -172,14 +178,148 @@ export function adaptWebContents(
     ...(options?.guardPointerFocus ? { guardPointerFocus: options.guardPointerFocus } : {}),
     getConsoleMessages: () => consoleMessagesByContentsId.get(contentsId) ?? [],
     captureDialogs: (task) => dialogMonitor.capture(task),
-    sendDebugCommand: (command: string, params?: Record<string, unknown>) =>
-      cdpQueue.run(async () => {
-        if (!contents.debugger.isAttached()) {
-          contents.debugger.attach("1.3");
-        }
-        return contents.debugger.sendCommand(command, params ?? {});
-      }),
+    sendDebugCommand,
   };
+}
+
+interface CdpRuntimeEvaluateExceptionDetails {
+  text?: string;
+  exception?: {
+    description?: string;
+    value?: unknown;
+  };
+}
+
+interface CdpRuntimeEvaluateResponse {
+  result?: { value?: unknown };
+  exceptionDetails?: CdpRuntimeEvaluateExceptionDetails;
+}
+
+function sendAttachedDebugCommand(input: {
+  contents: BrowserAutomationWebContents;
+  command: string;
+  params?: Record<string, unknown>;
+}): Promise<unknown> {
+  if (!input.contents.debugger.isAttached()) {
+    input.contents.debugger.attach("1.3");
+  }
+  return input.contents.debugger.sendCommand(input.command, input.params ?? {});
+}
+
+function createDebugCommandSender(
+  contents: BrowserAutomationWebContents,
+  cdpQueue: CdpSessionQueue,
+): CdpCommandSender {
+  return (command, params) =>
+    cdpQueue.run(() => sendAttachedDebugCommand({ contents, command, params }));
+}
+
+async function dispatchDebugCommand(input: {
+  contents: BrowserAutomationWebContents;
+  cdpQueue: CdpSessionQueue;
+  command: string;
+  params: Record<string, unknown>;
+  beforeDispatch?: () => void;
+}): Promise<unknown> {
+  // Serialize debugger attachment and CDP dispatch on the per-tab queue, then release the queue
+  // before awaiting page code so an unfinished promise cannot stall subsequent tools on the tab.
+  const pending = await input.cdpQueue.run(async () => {
+    input.beforeDispatch?.();
+    const response = sendAttachedDebugCommand({
+      contents: input.contents,
+      command: input.command,
+      params: input.params,
+    });
+    response.catch(() => {});
+    return { response };
+  });
+  return pending.response;
+}
+
+/**
+ * A document sandboxed without `allow-scripts` refuses every injected script. DevTools can still
+ * evaluate there, and the scripts of the document itself stay blocked.
+ */
+async function executePageScript(input: {
+  contents: BrowserAutomationWebContents;
+  contentsId: number;
+  cdpQueue: CdpSessionQueue;
+  code: string;
+}): Promise<unknown> {
+  const { contents, contentsId, cdpQueue, code } = input;
+  const startGeneration = contents.isDestroyed() ? null : getDocumentGeneration(contentsId);
+  try {
+    return await contents.executeJavaScript(code);
+  } catch (error) {
+    if (startGeneration === null) {
+      throw error;
+    }
+    if (!isSameLiveDocument({ contents, contentsId, expectedGeneration: startGeneration })) {
+      throw error;
+    }
+    const documentRunsScripts = await runsScripts(contents);
+    if (documentRunsScripts) {
+      throw error;
+    }
+    const evaluated = (await dispatchDebugCommand({
+      contents,
+      cdpQueue,
+      command: "Runtime.evaluate",
+      params: {
+        expression: code,
+        awaitPromise: true,
+        returnByValue: true,
+      },
+      beforeDispatch: () => {
+        if (!isSameLiveDocument({ contents, contentsId, expectedGeneration: startGeneration })) {
+          throw error;
+        }
+      },
+    })) as CdpRuntimeEvaluateResponse | undefined;
+    const thrown = evaluated?.exceptionDetails;
+    if (thrown) {
+      throw new Error(formatCdpException(thrown), { cause: error });
+    }
+    return evaluated?.result?.value;
+  }
+}
+
+function getDocumentGeneration(contentsId: number): number {
+  return documentGenerationByContentsId.get(contentsId) ?? 0;
+}
+
+function isSameLiveDocument(input: {
+  contents: BrowserAutomationWebContents;
+  contentsId: number;
+  expectedGeneration: number;
+}): boolean {
+  return (
+    !input.contents.isDestroyed() &&
+    getDocumentGeneration(input.contentsId) === input.expectedGeneration
+  );
+}
+
+function formatCdpException(details: CdpRuntimeEvaluateExceptionDetails): string {
+  const description = details.exception?.description;
+  if (typeof description === "string" && description.length > 0) {
+    return description;
+  }
+  if (details.exception && "value" in details.exception && details.exception.value !== undefined) {
+    return String(details.exception.value);
+  }
+  if (typeof details.text === "string" && details.text.length > 0) {
+    return details.text;
+  }
+  return "Script failed to execute";
+}
+
+async function runsScripts(contents: BrowserAutomationWebContents): Promise<boolean> {
+  try {
+    await contents.executeJavaScript("0");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function captureViewportFrame(
@@ -227,11 +367,22 @@ function getCdpQueue(contentsId: number): CdpSessionQueue {
   return queue;
 }
 
-function observeConsoleMessages(contents: BrowserAutomationWebContents, contentsId: number): void {
+function observeGuestContents(contents: BrowserAutomationWebContents, contentsId: number): void {
   if (observedContentsIds.has(contentsId)) {
     return;
   }
   observedContentsIds.add(contentsId);
+  documentGenerationByContentsId.set(contentsId, 0);
+  const advanceDocumentGeneration = () => {
+    documentGenerationByContentsId.set(contentsId, getDocumentGeneration(contentsId) + 1);
+  };
+  contents.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
+    if (isMainFrame && !isSameDocument) {
+      advanceDocumentGeneration();
+    }
+  });
+  contents.on("did-navigate", advanceDocumentGeneration);
+  contents.on("render-process-gone", advanceDocumentGeneration);
   contents.on("console-message", (_event, level, message, line, sourceId) => {
     const entry = normalizeConsoleMessage({ level, message, line, sourceId });
     const messages = consoleMessagesByContentsId.get(contentsId) ?? [];
@@ -243,19 +394,20 @@ function observeConsoleMessages(contents: BrowserAutomationWebContents, contents
     consoleMessagesByContentsId.delete(contentsId);
     cdpQueuesByContentsId.delete(contentsId);
     dialogMonitorsByContentsId.delete(contentsId);
+    documentGenerationByContentsId.delete(contentsId);
   });
 }
 
 function getDialogMonitor(
   contents: BrowserAutomationWebContents,
   contentsId: number,
-  cdpQueue: CdpSessionQueue,
+  sendDebugCommand: CdpCommandSender,
 ): DialogMonitor {
   const existing = dialogMonitorsByContentsId.get(contentsId);
   if (existing) {
     return existing;
   }
-  const monitor = new DialogMonitor(contents, contentsId, cdpQueue);
+  const monitor = new DialogMonitor(contents, contentsId, sendDebugCommand);
   dialogMonitorsByContentsId.set(contentsId, monitor);
   return monitor;
 }
@@ -269,7 +421,7 @@ class DialogMonitor {
   public constructor(
     private readonly contents: BrowserAutomationWebContents,
     private readonly contentsId: number,
-    private readonly cdpQueue: CdpSessionQueue,
+    private readonly sendDebugCommand: CdpCommandSender,
   ) {}
 
   public async capture<T>(
@@ -388,28 +540,13 @@ class DialogMonitor {
     }
   }
 
-  private async sendDebugCommand(
-    command: string,
-    params?: Record<string, unknown>,
-  ): Promise<unknown> {
-    return this.cdpQueue.run(async () => {
-      if (!this.contents.debugger.isAttached()) {
-        this.contents.debugger.attach("1.3");
-      }
-      return this.contents.debugger.sendCommand(command, params ?? {});
-    });
-  }
-
   private async sendDialogResponseCommand(
     command: string,
     params?: Record<string, unknown>,
   ): Promise<unknown> {
     // Dialogs can block the CDP command that opened them, so the unblocker must not wait behind
     // the per-tab command queue.
-    if (!this.contents.debugger.isAttached()) {
-      this.contents.debugger.attach("1.3");
-    }
-    return this.contents.debugger.sendCommand(command, params ?? {});
+    return sendAttachedDebugCommand({ contents: this.contents, command, params });
   }
 }
 

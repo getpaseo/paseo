@@ -129,6 +129,7 @@ export interface FakeCodexAppServer {
   declinesCommand(params: FakeTerminalCommand): void;
   declinesFileChange(params: FakeFileChange): void;
   typesIntoTerminal(params: FakeTerminalInput): void;
+  streamsText(params: { threadId: string; itemId: string; delta: string }): void;
   says(params: { threadId: string; itemId?: string; text: string; chunks?: string[] }): void;
   requestCommandApproval(params: {
     itemId: string;
@@ -158,8 +159,10 @@ export interface FakeCodexAppServer {
     threadId: string;
     turnId: string | null;
     serverName: string;
+    mode?: "form" | "openai/form" | "url";
     message: string;
-    requestedSchema: Record<string, unknown>;
+    requestedSchema?: unknown;
+    url?: string;
     _meta?: Record<string, unknown>;
   }): void;
   waitForMcpElicitationDecision(): Promise<unknown>;
@@ -715,6 +718,9 @@ export function createFakeCodexAppServer(
         processId: params.processId,
         stdin: params.text,
       });
+    },
+    streamsText(params) {
+      writeNotification("item/agentMessage/delta", params);
     },
     says(params) {
       if (params.itemId) {

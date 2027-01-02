@@ -14,9 +14,11 @@ const entries = {
   "./server/usage": "server",
   "./server/authentication": "server",
   "./server/acp": "server",
+  "./internal/session-search": "server",
   "./internal/lifecycle": "server",
   "./internal/process-backend": "server",
   "./internal/windows-command": "server",
+  "./internal/acp-subagents": "server",
   "./client": "client",
   "./client/host": "client",
   "./client/ui": "client",
@@ -2584,12 +2586,14 @@ describe("plugin code block renderer SDK boundary", () => {
       function describePlace(input: PluginCodeBlockRenderInput): string {
         const fence: string = input.code + input.language;
         const phase: "streaming" | "complete" = input.phase;
+        const closed: boolean = input.closed;
+        const messagePhase: "streaming" | "complete" = input.messagePhase;
         const look: string = input.theme.colors.foreground + input.host.id + input.layout.platform;
         if (input.context === "agent") return input.workspaceId.concat(input.agentId);
         if (input.context === "workspace") {
           // @ts-expect-error a workspace's Markdown names no agent
           input.agentId;
-          return input.workspaceId.concat(fence, phase, look);
+          return input.workspaceId.concat(fence, phase, String(closed), messagePhase, look);
         }
         // @ts-expect-error host-wide Markdown names no workspace
         input.workspaceId;
@@ -3070,6 +3074,92 @@ describe("plugin provider session import SDK boundary", () => {
       export function contribute(server: PluginServerContext, context: PluginHandlerContext) {
         return [bring(server.paseo), bring(context.paseo), bring(usePaseo())];
       }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});
+
+describe("plugin menu UI SDK boundary", () => {
+  it("types ContextMenu and DropdownMenu with lazy MenuEntry builders", () => {
+    expect(
+      typeErrors(`
+      import {
+        ContextMenu,
+        DropdownMenu,
+        Icon,
+        type ContextMenuProps,
+        type DropdownMenuProps,
+        type MenuEntry,
+      } from "@getpaseo/plugin/client/ui";
+      import { Pressable, Text, View } from "react-native";
+
+      const CustomIcon = ({ size, color }: { size: number; color: string }) => {
+        void size;
+        void color;
+        return null;
+      };
+
+      function WorkspaceRow({ pinned, onPin, onArchive }: { pinned: boolean; onPin(): void; onArchive(): Promise<void> }) {
+        const getItems = (): readonly MenuEntry[] => [
+          { kind: "label", id: "section-actions", title: "Workspace" },
+          { kind: "item", id: "pin", title: "Pin", icon: "Pin", checked: pinned, onPress: onPin },
+          {
+            kind: "menu",
+            id: "more",
+            title: "More",
+            icon: { svg: "<svg viewBox='0 0 16 16'></svg>" },
+            items: [
+              { kind: "item", id: "custom", title: "Custom icon", icon: CustomIcon, disabled: false, visible: true, onPress() {} },
+            ],
+          },
+          { kind: "separator", id: "sep-danger" },
+          { kind: "item", id: "archive", title: "Archive", icon: "Archive", tone: "danger", onPress: onArchive },
+        ];
+
+        const contextProps: ContextMenuProps = {
+          title: "My workspace",
+          items: getItems,
+          disabled: false,
+          children: <Text>Row</Text>,
+        };
+        const dropdownProps: DropdownMenuProps = {
+          title: "My workspace",
+          items: getItems,
+          disabled: false,
+          children: <Icon name="Ellipsis" size={14} />,
+        };
+        void contextProps;
+        void dropdownProps;
+
+        return (
+          <View>
+            <ContextMenu title="My workspace" items={getItems}>
+              <View>
+                <Text>Row</Text>
+                <DropdownMenu title="My workspace" items={getItems}>
+                  <Pressable accessibilityLabel="More actions">
+                    <Icon name="Ellipsis" size={14} />
+                  </Pressable>
+                </DropdownMenu>
+              </View>
+            </ContextMenu>
+            {/* @ts-expect-error items must be a lazy builder function, not an eager array */}
+            <ContextMenu items={[{ kind: "item", id: "bad", title: "Bad", onPress() {} }]}>
+              <Text>Bad</Text>
+            </ContextMenu>
+            {/* @ts-expect-error items must be a lazy builder function, not an eager array */}
+            <DropdownMenu items={[{ kind: "item", id: "bad", title: "Bad", onPress() {} }]}>
+              <Text>Bad</Text>
+            </DropdownMenu>
+            {/* @ts-expect-error tone must be default or danger */}
+            <ContextMenu items={() => [{ kind: "item", id: "bad-tone", title: "Bad", tone: "warning", onPress() {} }]}>
+              <Text>Bad tone</Text>
+            </ContextMenu>
+          </View>
+        );
+      }
+
+      export { WorkspaceRow };
     `),
     ).toEqual([]);
   }, 30_000);

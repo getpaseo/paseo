@@ -17,7 +17,7 @@ import {
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { ElementRef, ReactNode } from "react";
-import { systemBackPress } from "./back-press";
+import { systemBackPress } from "@/components/ui/system-back-press";
 import {
   type BottomSheetController,
   createBottomSheetVisibilityTracker,
@@ -377,6 +377,4 @@ export function useIsolatedBottomSheetVisibility({
 
 export { SheetVisibleFrame, useBottomSheetSafeAreaPaddingStyle } from "./visible-frame";
 export { getBottomSheetVisibleContentHeight } from "./visible-frame-layout";
-export { systemBackPress } from "./back-press";
-export type { BackPressSource } from "./visibility-tracker";
 export { SheetHostScope } from "./host-scope";

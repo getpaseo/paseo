@@ -10,7 +10,7 @@ function explorerRows(overrides: Record<string, string | null> = {}): ShortcutRo
   const core = createRecordingCoreRegistries(overrides);
   core.keybindings.registerBinding({
     id: "sidebar-toggle-right-ctrl-backquote",
-    actionId: "paseo/sidebar.toggle.right",
+    actionId: "paseo.sidebar.toggle.right",
     combo: "Ctrl+`",
     when: { commandCenter: false },
   });
@@ -18,7 +18,7 @@ function explorerRows(overrides: Record<string, string | null> = {}): ShortcutRo
   core.keybindings.dispose();
   return buildShortcutSections({ bindings, platform: LINUX, translate: (key) => key })
     .flatMap((section) => section.rows)
-    .filter((row) => row.binding.actionId === "paseo/sidebar.toggle.right");
+    .filter((row) => row.binding.actionId === "paseo.sidebar.toggle.right");
 }
 
 describe("a Settings → Shortcuts row's menu name", () => {
@@ -59,7 +59,7 @@ describe("a Settings → Shortcuts row's menu name", () => {
     const bindings = createRecordingCoreRegistries().keybindings.getBindings();
     const rows = buildShortcutSections({ bindings, platform: LINUX, translate: (key) => key })
       .flatMap((section) => section.rows)
-      .filter((row) => row.binding.actionId === "paseo/theme.cycle");
+      .filter((row) => row.binding.actionId === "paseo.theme.cycle");
 
     expect(menuNamesByRow(rows, "non-mac").get(rows[0].id)).toBe(rows[0].label);
   });
@@ -68,12 +68,12 @@ describe("a Settings → Shortcuts row's menu name", () => {
 describe("shortcut row ids", () => {
   it("never repeat when a plugin names a binding after another action", () => {
     const core = createRecordingCoreRegistries();
-    core.actions.registerAction({ id: "plugin-x/open", title: "Open" });
-    core.actions.registerAction({ id: "plugin-x/refresh", title: "Refresh" });
+    core.actions.registerAction({ id: "x.open", title: "Open" });
+    core.actions.registerAction({ id: "x.refresh", title: "Refresh" });
     for (const [id, actionId, combo] of [
-      ["plugin-x/open", "plugin-x/open", "Mod+Shift+O"],
-      ["plugin-x/refresh", "plugin-x/open", "Mod+Shift+P"],
-      ["plugin-x/refresh.primary", "plugin-x/refresh", "Mod+Shift+R"],
+      ["x.open", "x.open", "Mod+Shift+O"],
+      ["x.refresh", "x.open", "Mod+Shift+P"],
+      ["x.refresh.primary", "x.refresh", "Mod+Shift+R"],
     ] as const) {
       core.keybindings.registerBinding({ id, actionId, combo });
     }
@@ -86,8 +86,8 @@ describe("shortcut row ids", () => {
           id: "plugin:x",
           title: "X",
           rows: [
-            { actionId: "plugin-x/open", label: "Open" },
-            { actionId: "plugin-x/refresh", label: "Refresh" },
+            { actionId: "x.open", label: "Open" },
+            { actionId: "x.refresh", label: "Refresh" },
           ],
         },
       ],

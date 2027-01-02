@@ -26,6 +26,8 @@ export function useDraftProviderOptions(input: {
   modelId: string | null | undefined;
   thinkingOptionId: string | null | undefined;
   initialOptions?: ProviderOptions;
+  /** Called before an explicit option edit is applied (e.g. to supersede a queued profile). */
+  onUserOptionEdit?: () => void;
   /** A staged switch owns its model, including its initial selection and remembered values. */
   model?: DraftOptionsModel;
 }) {
@@ -38,6 +40,7 @@ export function useDraftProviderOptions(input: {
     modelId,
     thinkingOptionId,
     initialOptions,
+    onUserOptionEdit,
   } = input;
   const [formModel] = useState(() =>
     openDraftOptions({ provider, seed: initialOptions, currentProvider: getProvider }),
@@ -49,8 +52,8 @@ export function useDraftProviderOptions(input: {
   const persisted = preferences.providerPreferences?.[provider ?? ""]?.options;
 
   useEffect(() => {
-    if (model === formModel) model.observeProvider(provider);
-  }, [formModel, model, provider]);
+    if (model === formModel) model.observeProvider(getProvider());
+  }, [formModel, getProvider, model, provider]);
   useEffect(() => {
     if (model === formModel) model.setRemembered(persisted ?? {});
   }, [formModel, model, persisted]);
@@ -106,6 +109,7 @@ export function useDraftProviderOptions(input: {
   // An edit belongs to the provider the form has now, even before the render that shows it.
   const setOption = useCallback(
     (key: string, value: unknown) => {
+      onUserOptionEdit?.();
       model.setOption(key, value);
       const current = getProvider();
       if (!current) return;
@@ -119,7 +123,7 @@ export function useDraftProviderOptions(input: {
         console.warn("[useDraftProviderOptions] persist option preference failed", error);
       });
     },
-    [getProvider, model, updatePreferences],
+    [getProvider, model, onUserOptionEdit, updatePreferences],
   );
 
   const view = viewDraftOptions(state, { provider, requestKey });

@@ -1,8 +1,26 @@
 import { type PermissionResponse } from "expo-modules-core";
 import ExpoTwoWayAudioModule from "./ExpoTwoWayAudioModule";
+import {
+  type AudioInputDevice,
+  type AudioInputDeviceKind,
+  type AudioInputFallbackReason,
+  type AudioInputRouteState,
+  getActiveInputDeviceOn,
+  getInputDevicesOn,
+  isInputDeviceSelectionSupportedOn,
+  resolveInputDeviceOn,
+  startDictationOn,
+  switchDictationInputOn,
+} from "./input-devices";
 import { type StopRecordingOptions, stopRecordingOn } from "./stop-drain";
 
-export type { StopRecordingOptions };
+export type {
+  AudioInputDevice,
+  AudioInputDeviceKind,
+  AudioInputFallbackReason,
+  AudioInputRouteState,
+  StopRecordingOptions,
+};
 
 export async function initialize(): Promise<boolean> {
   return await ExpoTwoWayAudioModule.initialize();
@@ -33,13 +51,28 @@ export function toggleRecording(val: boolean): boolean {
 }
 
 /** Capture speech without treating another app's playback focus as a microphone failure. */
-export function startDictation(): boolean {
-  // COMPAT(dictationCapture): added after v0.11.2, remove after 2027-01-16 once
-  // the native binary floor includes startDictation. Older OTA clients retain legacy capture.
-  if (typeof ExpoTwoWayAudioModule.startDictation !== "function") {
-    return ExpoTwoWayAudioModule.toggleRecording(true);
-  }
-  return ExpoTwoWayAudioModule.startDictation();
+export function startDictation(inputDeviceId?: string | null): boolean {
+  return startDictationOn(ExpoTwoWayAudioModule, inputDeviceId);
+}
+
+export function isInputDeviceSelectionSupported(): boolean {
+  return isInputDeviceSelectionSupportedOn(ExpoTwoWayAudioModule);
+}
+
+export function getInputDevices(): AudioInputDevice[] {
+  return getInputDevicesOn(ExpoTwoWayAudioModule);
+}
+
+export function getActiveInputDevice(): AudioInputDevice | null {
+  return getActiveInputDeviceOn(ExpoTwoWayAudioModule);
+}
+
+export function resolveInputDevice(deviceId: string): AudioInputDevice {
+  return resolveInputDeviceOn(ExpoTwoWayAudioModule, deviceId);
+}
+
+export function switchDictationInput(inputDeviceId: string | null): Promise<AudioInputRouteState> {
+  return switchDictationInputOn(ExpoTwoWayAudioModule, inputDeviceId);
 }
 
 export function isRecording(): boolean {

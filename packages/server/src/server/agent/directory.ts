@@ -1,14 +1,18 @@
+import path from "node:path";
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels, isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import {
-  compareMatchClasses,
-  textFieldsMatchClass,
-  type MatchClass,
-} from "@getpaseo/protocol/search/text-match";
+import { textFieldsMatchClass, type MatchClass } from "@getpaseo/protocol/search/text-match";
+import { prepareAgentHistoryQuery } from "../agent-history-search.js";
 import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
 import { CursorError, type DecodedCursor } from "../pagination/cursor.js";
-import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
+import {
+  SortablePager,
+  compareTupleWithId,
+  compareUtf8Binary,
+  toSqliteAsciiLower,
+  type SortSpec,
+} from "../pagination/sortable-pager.js";
 import {
   isStoredAgentProviderAvailable,
   resolveStoredAgentUpdatedAt,
@@ -16,19 +20,20 @@ import {
 import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
-import { projectStoredStatus } from "./agent-projections.js";
 import {
   AGENT_STATUS_SORT_ORDER,
-  compareAgentListItems,
   resolveAgentListActivityTime,
   resolveEffectiveThinkingOptionId,
 } from "./agent-projections.js";
-import type {
-  AgentListRow,
-  AgentOrderKey,
-  AgentOrderPosition,
-  AgentStorage,
-  StoredAgentRecord,
+import {
+  MAX_AGENT_QUERY_LIMIT,
+  resolveAgentRowOrderDirections,
+  type AgentQueryFilter,
+  type AgentQueryPosition,
+  type AgentQueryRow,
+  type AgentRowOrder,
+  type AgentStorage,
+  type StoredAgentRecord,
 } from "./agent-storage.js";
 
 /**
@@ -48,119 +53,44 @@ interface AgentDirectoryFilter {
   /** Include parent chains by ID for workspace root classification. */
   includeAncestors?: boolean;
   labels?: Record<string, string>;
-  includeArchived?: boolean;
   includeBackground?: BackgroundVisibility;
   includeUnavailablePersisted?: boolean;
 }
 
-/** An agent in a listing, whose record may not have been read yet. */
-export interface ListedAgent {
-  readonly id: string;
-  readonly workspaceId: string | undefined;
-  readonly title: string | null | undefined;
-  /** Null once the record is gone. */
-  load(): Promise<AgentSnapshotPayload | null>;
-}
-
-interface OrderedAgent extends ListedAgent {
-  orderValue(key: AgentOrderKey): number;
-}
-
-const ORDER_KEYS: readonly AgentOrderKey[] = ["created_at", "updated_at", "archived_at"];
 /** Rows read between two turns of the event loop once a page needs more than its first batch. */
-const SCAN_BATCH_SIZE = 500;
+const SCAN_BATCH_SIZE = MAX_AGENT_QUERY_LIMIT;
 
-/** When an agent sorts by a key the database can order by; `readOrdered` computes the same in SQL. */
+function parseTimestampMs(value: string | null | undefined): number {
+  if (!value) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/** Matches SQLite's `CAST(round(ifnull(unixepoch(..., 'subsec'), 0) * 1000) AS INTEGER)`. */
 function orderTime(
-  agent: Pick<AgentListRow, "createdAt" | "updatedAt" | "lastActivityAt" | "archivedAt">,
-  key: AgentOrderKey,
+  agent: Pick<StoredAgentRecord, "createdAt" | "updatedAt" | "lastActivityAt" | "archivedAt">,
+  key: "created_at" | "updated_at" | "archived_at",
 ): number {
-  if (key === "created_at") return Date.parse(agent.createdAt);
-  if (key === "updated_at") return Date.parse(resolveStoredAgentUpdatedAt(agent));
-  return agent.archivedAt ? Date.parse(agent.archivedAt) : 0;
+  if (key === "created_at") return parseTimestampMs(agent.createdAt);
+  if (key === "updated_at") return parseTimestampMs(resolveStoredAgentUpdatedAt(agent));
+  return agent.archivedAt ? parseTimestampMs(agent.archivedAt) : 0;
 }
 
-/** A stored agent known by the columns a listing orders and filters by. */
-class StoredRowAgent implements OrderedAgent {
-  constructor(
-    private readonly row: AgentListRow,
-    readonly load: () => Promise<AgentSnapshotPayload | null>,
-  ) {}
-  get id() {
-    return this.row.id;
-  }
-  get workspaceId() {
-    return this.row.workspaceId;
-  }
-  get title() {
-    return this.row.title;
-  }
-  orderValue(key: AgentOrderKey): number {
-    return orderTime(this.row, key);
+function agentSnapshotSortValue(
+  agent: AgentSnapshotPayload,
+  key: FetchAgentsSortKey,
+): number | string {
+  switch (key) {
+    case "status_priority":
+      return snapshotPriority(agent);
+    case "title":
+      return toSqliteAsciiLower(agent.title ?? "");
+    case "created_at":
+    case "updated_at":
+    case "archived_at":
+      return orderTime(agent, key);
   }
 }
-
-class DirectoryCandidate implements OrderedAgent {
-  private projected?: AgentSnapshotPayload;
-  constructor(
-    private readonly source: StoredAgentRecord | AgentSnapshotPayload,
-    private readonly project: (record: StoredAgentRecord) => AgentSnapshotPayload,
-  ) {}
-  get id() {
-    return this.source.id;
-  }
-  get workspaceId() {
-    return this.source.workspaceId;
-  }
-  get archivedAt() {
-    return this.source.archivedAt;
-  }
-  get listingState(): ListingState {
-    const source = this.source;
-    return {
-      status: "lastStatus" in source ? source.lastStatus : source.status,
-      archivedAt: source.archivedAt,
-      labels: source.labels ?? {},
-    };
-  }
-  get title() {
-    return this.source.title;
-  }
-  async load(): Promise<AgentSnapshotPayload> {
-    return this.snapshot();
-  }
-  orderValue(key: AgentOrderKey): number {
-    return orderTime(this.source, key);
-  }
-  snapshot(): AgentSnapshotPayload {
-    if (!("lastStatus" in this.source)) return this.source;
-    return (this.projected ??= this.project(this.source));
-  }
-  static sortValue(
-    candidate: DirectoryCandidate | AgentSnapshotPayload,
-    key: FetchAgentsSortKey,
-  ): number | string {
-    const row = candidate instanceof DirectoryCandidate ? candidate.source : candidate;
-    switch (key) {
-      case "status_priority":
-        if (candidate instanceof DirectoryCandidate && "lastStatus" in candidate.source) {
-          return snapshotPriority(
-            projectStoredStatus(candidate.source, () => candidate.snapshot()),
-          );
-        }
-        return snapshotPriority(
-          candidate instanceof DirectoryCandidate ? candidate.snapshot() : candidate,
-        );
-      case "title":
-        return row.title?.toLocaleLowerCase() ?? "";
-      case "created_at":
-      case "updated_at":
-      case "archived_at":
-        return orderTime(row, key);
-    }
-  }
-}
-export type AgentDirectoryCandidate = DirectoryCandidate;
 
 function snapshotPriority(
   agent: Pick<
@@ -172,7 +102,7 @@ function snapshotPriority(
     | "backgroundWork"
     | "waitingOn"
   >,
-) {
+): number {
   return getAgentStatusPriority({
     status: agent.status,
     requiresAttention: agent.requiresAttention,
@@ -200,51 +130,20 @@ export const FETCH_AGENTS_SORT_KEYS = [
 export type FetchAgentsSortKey = (typeof FETCH_AGENTS_SORT_KEYS)[number];
 
 export function createFetchAgentsPager() {
-  return new SortablePager<AgentDirectoryCandidate | AgentSnapshotPayload, FetchAgentsSortKey>({
+  return new SortablePager<AgentSnapshotPayload, FetchAgentsSortKey>({
     validKeys: FETCH_AGENTS_SORT_KEYS,
     defaultSort: [{ key: "updated_at", direction: "desc" }],
     label: "fetch_agents",
     getId: (row) => row.id,
-    getSortValue: DirectoryCandidate.sortValue,
+    getSortValue: agentSnapshotSortValue,
+    compareStrings: compareUtf8Binary,
   });
-}
-
-function createOrderedAgentPager() {
-  return new SortablePager<OrderedAgent, AgentOrderKey>({
-    validKeys: ORDER_KEYS,
-    defaultSort: [{ key: "updated_at", direction: "desc" }],
-    label: "fetch_agents",
-    getId: (agent) => agent.id,
-    getSortValue: (agent, key) => agent.orderValue(key),
-  });
-}
-
-/** The single key the database can order by, or null when the sort needs the records. */
-function databaseOrder(
-  sort: readonly SortSpec<FetchAgentsSortKey>[],
-): SortSpec<AgentOrderKey> | null {
-  const [first] = sort;
-  const key = ORDER_KEYS.find((candidate) => candidate === first?.key);
-  return sort.length === 1 && first && key ? { key, direction: first.direction } : null;
-}
-
-/** What a scan yields, for live and stored agents and under every sort. */
-export type ScanAgentsFilter = Omit<AgentDirectoryFilter, "workspaceIds" | "includeAncestors"> &
-  Pick<QueryAgentsInput, "statuses" | "archivedOnly" | "excludeSubagents"> & {
-    workspaceId?: string;
-  };
-
-export interface ScanAgentsInput {
-  filter: ScanAgentsFilter;
-  sort: readonly SortSpec<FetchAgentsSortKey>[];
-  cursor: DecodedCursor<FetchAgentsSortKey> | null;
-  /** Rows the first batch reads: enough for the page the caller is filling. */
-  firstBatchSize: number;
 }
 
 export interface QueryAgentsInput {
   query?: string;
   order?: "updated_at" | "attention";
+  sort?: readonly SortSpec<FetchAgentsSortKey>[];
   workspaceId?: string;
   cwd?: string;
   statuses?: readonly AgentSnapshotPayload["status"][];
@@ -253,7 +152,7 @@ export interface QueryAgentsInput {
   requiresAttention?: boolean;
   thinkingOptionId?: string | null;
   includeArchived?: boolean;
-  /** Only archived agents; the caller also sets `includeArchived` so they are loaded. */
+  /** Only archived agents; implies loading archived records unless active-scoped. */
   archivedOnly?: boolean;
   /** Leave out agents labelled with a parent agent. */
   excludeSubagents?: boolean;
@@ -266,6 +165,11 @@ export interface QueryAgentsInput {
   cursor?: string;
 }
 
+export interface QueryAgentHistoryInput extends Omit<QueryAgentsInput, "order"> {
+  /** Typo-tolerant history search matching title + workspace/branch/project names. */
+  historySearch?: string;
+}
+
 export interface QueryAgentsEntry {
   agent: AgentSnapshotPayload;
   project: ProjectPlacementPayload | null;
@@ -274,6 +178,12 @@ export interface QueryAgentsEntry {
 export interface QueryAgentsResult {
   entries: QueryAgentsEntry[];
   totalCount: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export interface QueryAgentHistoryResult {
+  entries: QueryAgentsEntry[];
   hasMore: boolean;
   nextCursor: string | null;
 }
@@ -324,7 +234,11 @@ function decodeAgentQueryCursor(token: string, query: string): AgentQueryCursor 
     candidate.mode !== "agent_query" ||
     typeof candidate.query !== "string" ||
     typeof candidate.matchClassRank !== "number" ||
+    !Number.isInteger(candidate.matchClassRank) ||
+    candidate.matchClassRank < 0 ||
+    candidate.matchClassRank > 2 ||
     typeof candidate.recencyMs !== "number" ||
+    !Number.isFinite(candidate.recencyMs) ||
     typeof candidate.id !== "string"
   ) {
     throw invalid;
@@ -336,17 +250,20 @@ function decodeAgentQueryCursor(token: string, query: string): AgentQueryCursor 
 }
 
 function isAfterAgentQueryCursor(
-  item: { entry: QueryAgentsEntry; matchClass: MatchClass; recencyMs: number },
+  item: { id: string; matchClass: MatchClass; recencyMs: number },
   cursor: AgentQueryCursor,
 ): boolean {
   const itemRank = AGENT_MATCH_CLASS_CURSOR_ORDER[item.matchClass];
-  if (itemRank !== cursor.matchClassRank) {
-    return itemRank > cursor.matchClassRank;
-  }
-  if (item.recencyMs !== cursor.recencyMs) {
-    return item.recencyMs < cursor.recencyMs;
-  }
-  return item.entry.agent.id.localeCompare(cursor.id) > 0;
+  return (
+    compareTupleWithId(
+      ["asc", "desc"],
+      item.id,
+      cursor.id,
+      (index) => (index === 0 ? itemRank : item.recencyMs),
+      (index) => (index === 0 ? cursor.matchClassRank : cursor.recencyMs),
+      compareUtf8Binary,
+    ) > 0
+  );
 }
 
 interface AgentAttentionCursor {
@@ -361,7 +278,7 @@ function encodeAgentAttentionCursor(agent: AgentSnapshotPayload): string {
   const payload: AgentAttentionCursor = {
     mode: "agent_attention",
     requiresAttention: agent.requiresAttention ?? false,
-    statusRank: AGENT_STATUS_SORT_ORDER[agent.status] ?? 999,
+    statusRank: AGENT_STATUS_SORT_ORDER[agent.status] ?? 4,
     recencyMs: resolveAgentListActivityTime(agent),
     id: agent.id,
   };
@@ -384,32 +301,14 @@ function decodeAgentAttentionCursor(token: string): AgentAttentionCursor {
     candidate.mode !== "agent_attention" ||
     typeof candidate.requiresAttention !== "boolean" ||
     typeof candidate.statusRank !== "number" ||
+    !Number.isFinite(candidate.statusRank) ||
     typeof candidate.recencyMs !== "number" ||
+    !Number.isFinite(candidate.recencyMs) ||
     typeof candidate.id !== "string"
   ) {
     throw invalid;
   }
   return candidate as AgentAttentionCursor;
-}
-
-function isAfterAgentAttentionCursor(
-  agent: AgentSnapshotPayload,
-  cursor: AgentAttentionCursor,
-): boolean {
-  const attentionDelta =
-    Number(cursor.requiresAttention) - Number(agent.requiresAttention ?? false);
-  if (attentionDelta !== 0) {
-    return attentionDelta > 0;
-  }
-  const statusRank = AGENT_STATUS_SORT_ORDER[agent.status] ?? 999;
-  if (statusRank !== cursor.statusRank) {
-    return statusRank > cursor.statusRank;
-  }
-  const recencyMs = resolveAgentListActivityTime(agent);
-  if (recencyMs !== cursor.recencyMs) {
-    return recencyMs < cursor.recencyMs;
-  }
-  return agent.id.localeCompare(cursor.id) > 0;
 }
 
 type ListingState = Pick<AgentSnapshotPayload, "status" | "archivedAt" | "labels">;
@@ -454,15 +353,31 @@ export function matchesAgentSnapshotFilters(
   return true;
 }
 
+function resolveWin32DrivePrefix(): string | undefined {
+  if (process.platform !== "win32") return undefined;
+  return path
+    .resolve("/")
+    .match(/^[a-z]:/i)?.[0]
+    ?.toLowerCase();
+}
+
 export function matchesAgentCwd(filterCwd: string | undefined, candidateCwd: string): boolean {
   const trimmed = filterCwd?.trim();
   if (!trimmed) return true;
   return isSameOrDescendantPath(expandUserPath(trimmed), expandUserPath(candidateCwd));
 }
 
+export type AgentQueryMatchable = Pick<
+  AgentSnapshotPayload,
+  "id" | "title" | "cwd" | "provider"
+> & {
+  model?: string | null;
+  runtimeInfo?: { model?: string | null } | null;
+};
+
 export function agentQueryMatchClass(
   query: string,
-  agent: AgentSnapshotPayload,
+  agent: AgentQueryMatchable,
   project: ProjectPlacementPayload | null,
   workspace?: PersistedWorkspaceRecord | null,
 ): MatchClass | null {
@@ -500,19 +415,327 @@ function thinkingOptionMatches(
   return resolved === expected;
 }
 
+type OrderedDirectoryItem =
+  | {
+      kind: "overlay";
+      id: string;
+      workspaceId: string | undefined;
+      title: string | null;
+      provider: string;
+      cwd: string;
+      model: string | null;
+      snapshot: AgentSnapshotPayload;
+      sortValues: readonly (number | string)[];
+    }
+  | {
+      kind: "stored";
+      id: string;
+      workspaceId: string;
+      title: string | null;
+      provider: string;
+      cwd: string;
+      model: string | null;
+      row: AgentQueryRow;
+      sortValues: readonly (number | string)[];
+    };
+
+interface EligibleDirectoryItem {
+  item: OrderedDirectoryItem;
+  /** Resolved during search, or undefined to defer placement lookup until page selection. */
+  project: ProjectPlacementPayload | null | undefined;
+  matchClass: MatchClass | null;
+}
+
+type ResolvedWorkspaceScope =
+  | { kind: "empty" }
+  | {
+      kind: "allow";
+      workspaceIds: string[];
+      allowedSet: ReadonlySet<string>;
+      excludeBackgroundAgents: boolean;
+      validated: boolean;
+    }
+  | {
+      kind: "all";
+      excludeWorkspaceIds: string[];
+      excludedSet: ReadonlySet<string>;
+      excludeBackgroundAgents: boolean;
+      validated: boolean;
+    };
+
+interface NormalizedBoundedFilter {
+  workspaceId?: string;
+  cwd?: string;
+  statuses?: readonly AgentSnapshotPayload["status"][];
+  labels?: Record<string, string>;
+  projectKeys: readonly string[];
+  requiresAttention?: boolean;
+  thinkingOptionId?: string | null;
+  archived: "exclude" | "include" | "only";
+  archivedOnly: boolean;
+  excludeSubagents: boolean;
+  includeBackground: BackgroundVisibility;
+  includeUnavailablePersisted: boolean;
+  activePlacementsByWorkspaceId: ReadonlyMap<string, ProjectPlacementPayload | null> | null;
+  requireProjectPlacement: boolean;
+  includeProjectless: boolean;
+  requireWorkspaceId: boolean;
+}
+
+interface WorkspaceValidator {
+  ensureValidated(workspaceIds: readonly string[]): Promise<void>;
+  isValid(workspaceId: string): boolean;
+}
+
+interface BoundedQueryContext {
+  filter: NormalizedBoundedFilter;
+  workspaceScope: Exclude<ResolvedWorkspaceScope, { kind: "empty" }>;
+  workspaceValidator: WorkspaceValidator;
+  providers: ReadonlySet<string>;
+  getPlacement: (workspaceId: string | undefined) => Promise<ProjectPlacementPayload | null>;
+  getWorkspaceRecord: (workspaceId: string | undefined) => Promise<PersistedWorkspaceRecord | null>;
+}
+
+type BoundedQueryPlan =
+  | { kind: "ranked_query"; cursor: AgentQueryCursor | null }
+  | { kind: "attention"; order: { kind: "attention" }; after: AgentQueryPosition | undefined }
+  | {
+      kind: "sort";
+      specs: SortSpec<FetchAgentsSortKey>[];
+      order: { kind: "sort"; specs: SortSpec<FetchAgentsSortKey>[] };
+      after: AgentQueryPosition | undefined;
+    };
+
+interface RankedSlimCandidate {
+  item: OrderedDirectoryItem;
+  project: ProjectPlacementPayload | null;
+  matchClass: MatchClass;
+  recencyMs: number;
+}
+
+function comparePositions(
+  left: AgentQueryPosition,
+  right: AgentQueryPosition,
+  directions: readonly ("asc" | "desc")[],
+): number {
+  if (left.values.length !== directions.length || right.values.length !== directions.length) {
+    throw new Error(
+      `Sort position arity mismatch (${left.values.length}, ${right.values.length} vs ${directions.length})`,
+    );
+  }
+  for (let i = 0; i < directions.length; i++) {
+    if (typeof left.values[i] !== typeof right.values[i]) {
+      throw new Error(
+        `Cross-domain sort position comparison at index ${i} (${typeof left.values[i]} vs ${typeof right.values[i]})`,
+      );
+    }
+  }
+  return compareTupleWithId(
+    directions,
+    left.id,
+    right.id,
+    (index) => left.values[index]!,
+    (index) => right.values[index]!,
+    compareUtf8Binary,
+  );
+}
+
+function computeSnapshotSortValues(
+  snapshot: AgentSnapshotPayload,
+  order: AgentRowOrder,
+): Array<number | string> {
+  if (order.kind === "attention") {
+    return [
+      snapshot.requiresAttention ? 1 : 0,
+      AGENT_STATUS_SORT_ORDER[snapshot.status] ?? 4,
+      resolveAgentListActivityTime(snapshot),
+    ];
+  }
+  if (order.kind === "activity") {
+    return [resolveAgentListActivityTime(snapshot)];
+  }
+  return order.specs.map((spec) => agentSnapshotSortValue(snapshot, spec.key));
+}
+
+function decodeSortCursorToPosition(
+  cursor: DecodedCursor<FetchAgentsSortKey>,
+  specs: readonly SortSpec<FetchAgentsSortKey>[],
+): AgentQueryPosition {
+  const values: Array<number | string> = [];
+  for (const spec of specs) {
+    const raw = cursor.values[spec.key];
+    if (spec.key === "title") {
+      if (typeof raw !== "string") {
+        throw new CursorError("Invalid fetch_agents cursor");
+      }
+      values.push(raw);
+    } else {
+      if (typeof raw !== "number" || !Number.isFinite(raw)) {
+        throw new CursorError("Invalid fetch_agents cursor");
+      }
+      values.push(raw);
+    }
+  }
+  return { values, id: cursor.id };
+}
+
+function attentionCursorToPosition(cursor: AgentAttentionCursor): AgentQueryPosition {
+  return {
+    values: [cursor.requiresAttention ? 1 : 0, cursor.statusRank, cursor.recencyMs],
+    id: cursor.id,
+  };
+}
+
+function mergeSortedItems(
+  overlay: readonly OrderedDirectoryItem[],
+  stored: readonly OrderedDirectoryItem[],
+  directions: readonly ("asc" | "desc")[],
+): OrderedDirectoryItem[] {
+  if (overlay.length === 0) return stored as OrderedDirectoryItem[];
+  if (stored.length === 0) return overlay as OrderedDirectoryItem[];
+  const merged: OrderedDirectoryItem[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < overlay.length && j < stored.length) {
+    const left = overlay[i]!;
+    const right = stored[j]!;
+    if (
+      comparePositions(
+        { values: left.sortValues, id: left.id },
+        { values: right.sortValues, id: right.id },
+        directions,
+      ) <= 0
+    ) {
+      merged.push(left);
+      i++;
+    } else {
+      merged.push(right);
+      j++;
+    }
+  }
+  while (i < overlay.length) merged.push(overlay[i++]!);
+  while (j < stored.length) merged.push(stored[j++]!);
+  return merged;
+}
+
+function toStoredDirectoryItem(row: AgentQueryRow): OrderedDirectoryItem {
+  return {
+    kind: "stored",
+    id: row.id,
+    workspaceId: row.workspaceId,
+    title: row.title,
+    provider: row.provider,
+    cwd: row.cwd,
+    model: row.model,
+    row,
+    sortValues: row.sortValues,
+  };
+}
+
+function toOverlayDirectoryItem(
+  snapshot: AgentSnapshotPayload,
+  order: AgentRowOrder,
+): OrderedDirectoryItem {
+  return {
+    kind: "overlay",
+    id: snapshot.id,
+    workspaceId: snapshot.workspaceId,
+    title: snapshot.title ?? null,
+    provider: snapshot.provider,
+    cwd: snapshot.cwd,
+    model: snapshot.runtimeInfo?.model ?? snapshot.model ?? null,
+    snapshot,
+    sortValues: computeSnapshotSortValues(snapshot, order),
+  };
+}
+
+function sortIncludesStatusPriority(order: AgentRowOrder): boolean {
+  return order.kind === "sort" && order.specs.some((spec) => spec.key === "status_priority");
+}
+
+function resolveArchivedMode(
+  input: QueryAgentsInput,
+  activePlacements: ReadonlyMap<string, ProjectPlacementPayload | null> | null,
+): "exclude" | "include" | "only" {
+  if (activePlacements) return "exclude";
+  if (input.archivedOnly) return "only";
+  if (input.includeArchived) return "include";
+  return "exclude";
+}
+
+function requiresWorkspaceId(input: QueryAgentsInput): boolean {
+  if (input.requireProjectPlacement) return true;
+  if (input.activePlacementsByWorkspaceId) return true;
+  if (input.includeProjectless === false) return true;
+  return Boolean(input.projectKeys?.some((key) => key.trim().length > 0));
+}
+
+function workspaceScopeSqlFilter(
+  workspaceScope: Exclude<ResolvedWorkspaceScope, { kind: "empty" }>,
+): Pick<AgentQueryFilter, "workspaceIds" | "excludeWorkspaceIds"> {
+  if (workspaceScope.kind === "allow") {
+    return { workspaceIds: workspaceScope.workspaceIds };
+  }
+  if (workspaceScope.excludeWorkspaceIds.length > 0) {
+    return { excludeWorkspaceIds: workspaceScope.excludeWorkspaceIds };
+  }
+  return {};
+}
+
+function resolveInitialBatchSize(hasSearch: boolean, limit: number | undefined): number {
+  if (hasSearch || limit === undefined) return SCAN_BATCH_SIZE;
+  if (limit === 0) return 1;
+  return Math.min(SCAN_BATCH_SIZE, limit + 1);
+}
+
+function normalizeBoundedFilter(
+  input: QueryAgentsInput,
+  options: { requireWorkspaceId: boolean },
+): NormalizedBoundedFilter {
+  const activePlacements = input.activePlacementsByWorkspaceId ?? null;
+  const archivedOnly = input.archivedOnly === true;
+  const archived = resolveArchivedMode(input, activePlacements);
+  const projectKeys = (input.projectKeys ?? [])
+    .map((key) => key.trim())
+    .filter((key) => key.length > 0);
+  return {
+    workspaceId: input.workspaceId?.trim() || undefined,
+    cwd: input.cwd?.trim() || undefined,
+    statuses: input.statuses?.length ? input.statuses : undefined,
+    labels: input.labels && Object.keys(input.labels).length > 0 ? input.labels : undefined,
+    projectKeys,
+    requiresAttention: input.requiresAttention,
+    thinkingOptionId: input.thinkingOptionId,
+    archived,
+    archivedOnly,
+    excludeSubagents: input.excludeSubagents === true,
+    includeBackground: input.includeBackground ?? false,
+    includeUnavailablePersisted: input.includeUnavailablePersisted === true,
+    activePlacementsByWorkspaceId: activePlacements,
+    requireProjectPlacement: input.requireProjectPlacement === true,
+    includeProjectless: input.includeProjectless !== false,
+    requireWorkspaceId: options.requireWorkspaceId,
+  };
+}
+
 /** Public agent discovery owns background visibility for live and durable records. */
 export class AgentDirectory {
   private readonly pager = createFetchAgentsPager();
-  private readonly orderedPager = createOrderedAgentPager();
 
   constructor(
     private readonly deps: {
-      manager: Pick<AgentManager, "listAgents">;
+      manager: Pick<AgentManager, "listAgents" | "listBusyAgentIds">;
       storage: Pick<
         AgentStorage,
-        "get" | "listActive" | "listByWorkspaces" | "listOrdered" | "lastUserMessageAtByWorkspace"
+        | "get"
+        | "getMany"
+        | "queryRows"
+        | "countByWorkspace"
+        | "listActive"
+        | "listByWorkspaces"
+        | "lastUserMessageAtByWorkspace"
       >;
-      workspaces: Pick<WorkspaceRegistry, "get">;
+      workspaces: Pick<WorkspaceRegistry, "get" | "listMetadataByIds" | "listWorkspaceIdsByFilter">;
       listWorkspaceProjectKeys?(
         workspaceIds: readonly string[],
       ): Promise<ReadonlyMap<string, string | null>>;
@@ -582,18 +805,15 @@ export class AgentDirectory {
     }
   }
 
+  /** Returns active (unarchived) agent snapshots only. Use `queryAgents` / `queryAgentHistory` for archived or paginated queries. */
   async list(filter?: AgentDirectoryFilter): Promise<AgentSnapshotPayload[]> {
-    return (await this.listCandidates(filter)).map((row) => row.snapshot());
-  }
-
-  async listCandidates(filter?: AgentDirectoryFilter): Promise<AgentDirectoryCandidate[]> {
     const requested = filter?.workspaceIds ? new Set(filter.workspaceIds) : null;
     const live = this.deps.manager.listAgents();
     const liveIds = new Set(live.map((agent) => agent.id));
     const visibility = filter?.includeBackground ?? false;
     const records = requested
-      ? await this.deps.storage.listByWorkspaces(requested, filter)
-      : await this.deps.storage.listActive(filter);
+      ? await this.deps.storage.listByWorkspaces(requested)
+      : await this.deps.storage.listActive();
     const selectedLive = requested
       ? live.filter((agent) => requested.has(agent.workspaceId ?? ""))
       : live;
@@ -608,25 +828,14 @@ export class AgentDirectory {
     const matches = (agent: FilterableAgent) =>
       matchesDirectoryFilter(agent, filter, backgroundWorkspaceIds);
     const providers = new Set(this.deps.registeredProviders());
-    const project = (record: StoredAgentRecord) => this.deps.projectStored(record, providers);
     const listing = { liveIds, providers, includeUnavailable: filter?.includeUnavailablePersisted };
+    const projectedLive = (
+      await Promise.all(selectedLive.filter(matches).map((agent) => this.deps.projectLive(agent)))
+    ).filter((agent) => matches(agent) && this.deps.isProviderVisible(agent.provider));
     const stored = records
       .filter((record) => matches(record) && this.listsStored(record, listing))
-      .map((record) => new DirectoryCandidate(record, project));
-    return [...(await this.liveCandidates(selectedLive, matches, project)), ...stored];
-  }
-
-  private async liveCandidates(
-    live: ManagedAgent[],
-    matches: (agent: FilterableAgent) => boolean,
-    project: (record: StoredAgentRecord) => AgentSnapshotPayload,
-  ): Promise<AgentDirectoryCandidate[]> {
-    const active = await Promise.all(
-      live.filter(matches).map((agent) => this.deps.projectLive(agent)),
-    );
-    return active
-      .filter((agent) => matches(agent) && this.deps.isProviderVisible(agent.provider))
-      .map((agent) => new DirectoryCandidate(agent, project));
+      .map((record) => this.deps.projectStored(record, providers));
+    return [...projectedLive, ...stored];
   }
 
   /** A stored agent is listed unless it is live, hidden, or left without its provider. */
@@ -655,354 +864,1126 @@ export class AgentDirectory {
     for (const agent of agents) {
       if (agent.workspaceId) workspaceIds.add(agent.workspaceId);
     }
-    for (const id of workspaceIds) {
-      if ((await this.deps.workspaces.get(id))?.background) background.add(id);
+    if (workspaceIds.size === 0) return background;
+    const metadataById = await this.deps.workspaces.listMetadataByIds([...workspaceIds]);
+    for (const [id, meta] of metadataById) {
+      if (meta.background) background.add(id);
     }
     return background;
   }
 
   /**
-   * Agents after `cursor` in `sort` order, a batch at a time, so a listing reads only as far as it
-   * gets. The database has no title or status order, so those read every record into one batch.
-   * A listing files agents under their workspace, so one without a workspace is never yielded.
+   * Bounded agent listing for `fetch_agents_request` (sorted, unsorted, `order: "attention"`, and
+   * ranked/filtered `query`) and MCP `list_agents`. Returns exact `totalCount` without reading
+   * `record_json` for non-page rows.
    */
-  async *scan(input: ScanAgentsInput): AsyncGenerator<ListedAgent[]> {
-    const { sort, cursor } = input;
-    const filter = input.filter.archivedOnly
-      ? { ...input.filter, includeArchived: true }
-      : input.filter;
-    const listed = (agent: DirectoryCandidate) =>
-      agent.workspaceId !== undefined && matchesListingState(agent.listingState, filter);
-    const order = databaseOrder(sort);
-    if (!order) {
-      const candidates = await this.listCandidates({
-        ...filter,
-        workspaceIds: filter.workspaceId ? [filter.workspaceId] : undefined,
-      });
-      const sorted = this.pager.sorted(candidates.filter(listed), sort);
-      yield cursor
-        ? sorted.filter((agent) => this.pager.compareWithCursor(agent, cursor, sort) > 0)
-        : sorted;
-      return;
+  async queryAgents(input: QueryAgentsInput = {}): Promise<QueryAgentsResult> {
+    const result = await this.executeBoundedQuery(input, {
+      historySearch: undefined,
+      includeTotalCount: true,
+    });
+    return {
+      entries: result.entries,
+      totalCount: result.totalCount ?? 0,
+      hasMore: result.hasMore,
+      nextCursor: result.nextCursor,
+    };
+  }
+
+  /**
+   * Bounded agent history listing for `fetch_agent_history_request`. Supports all sort keys,
+   * multi-key sorts, and typo-tolerant search over slim rows before hydration; omits `totalCount`.
+   */
+  async queryAgentHistory(input: QueryAgentHistoryInput = {}): Promise<QueryAgentHistoryResult> {
+    const result = await this.executeBoundedQuery(
+      {
+        ...input,
+        sort: this.pager.normalizeSort(input.sort),
+      },
+      {
+        historySearch: input.historySearch?.trim() || undefined,
+        includeTotalCount: false,
+      },
+    );
+    return {
+      entries: result.entries,
+      hasMore: result.hasMore,
+      nextCursor: result.nextCursor,
+    };
+  }
+
+  private decodeBoundedQueryPlan(input: QueryAgentsInput, queryText: string): BoundedQueryPlan {
+    const explicitSort = input.sort?.length ? this.pager.normalizeSort(input.sort) : null;
+    if (!explicitSort && queryText.length > 0) {
+      return {
+        kind: "ranked_query",
+        cursor: input.cursor ? decodeAgentQueryCursor(input.cursor, queryText) : null,
+      };
+    }
+    if (!explicitSort && input.order === "attention") {
+      const decoded = input.cursor ? decodeAgentAttentionCursor(input.cursor) : null;
+      return {
+        kind: "attention",
+        order: { kind: "attention" },
+        after: decoded ? attentionCursorToPosition(decoded) : undefined,
+      };
+    }
+    const specs = explicitSort ?? this.pager.normalizeSort(undefined);
+    const decoded = input.cursor ? this.pager.decode(input.cursor, specs) : null;
+    return {
+      kind: "sort",
+      specs,
+      order: { kind: "sort", specs },
+      after: decoded ? decodeSortCursorToPosition(decoded, specs) : undefined,
+    };
+  }
+
+  private async executeBoundedQuery(
+    input: QueryAgentsInput,
+    options: { historySearch: string | undefined; includeTotalCount: boolean },
+  ): Promise<{
+    entries: QueryAgentsEntry[];
+    totalCount?: number;
+    hasMore: boolean;
+    nextCursor: string | null;
+  }> {
+    const queryText = input.query?.trim() ?? "";
+    const plan = this.decodeBoundedQueryPlan(input, queryText);
+    const filter = normalizeBoundedFilter(input, {
+      requireWorkspaceId: requiresWorkspaceId(input),
+    });
+
+    const getPlacement = this.createCachedPlacementLoader(filter.activePlacementsByWorkspaceId);
+    const getWorkspaceRecord = this.createCachedWorkspaceLoader();
+    const workspaceValidator = this.createWorkspaceValidator(filter, getPlacement);
+    const workspaceScope = await this.resolveWorkspaceScope(filter, workspaceValidator);
+    if (workspaceScope.kind === "empty") {
+      return {
+        entries: [],
+        ...(options.includeTotalCount ? { totalCount: 0 } : {}),
+        hasMore: false,
+        nextCursor: null,
+      };
     }
 
-    const orderedSort = [order];
-    const direction = order.direction === "asc" ? 1 : -1;
-    const orderedCursor = cursor && { ...cursor, sort: orderedSort };
-    const live = this.deps.manager.listAgents();
-    const liveIds = new Set(live.map((agent) => agent.id));
-    const selectedLive = filter.workspaceId
-      ? live.filter((agent) => agent.workspaceId === filter.workspaceId)
-      : live;
-    const providers = new Set(this.deps.registeredProviders());
-    const project = (record: StoredAgentRecord) => this.deps.projectStored(record, providers);
-    const liveBackground = await this.backgroundWorkspaceIds(
-      selectedLive,
-      filter.includeBackground ?? false,
-    );
-    const liveListed = await this.liveCandidates(
-      selectedLive,
-      (agent) => matchesDirectoryFilter(agent, filter, liveBackground),
-      project,
-    );
-    let pendingLive = liveListed.filter(listed);
-    const listing = { liveIds, providers, includeUnavailable: filter.includeUnavailablePersisted };
+    const ctx: BoundedQueryContext = {
+      filter,
+      workspaceScope,
+      workspaceValidator,
+      providers: new Set(this.deps.registeredProviders()),
+      getPlacement,
+      getWorkspaceRecord,
+    };
 
-    let from: AgentOrderPosition | undefined = cursor
-      ? { sortValue: Number(cursor.values[order.key]), inclusive: true }
-      : undefined;
-    let limit = input.firstBatchSize;
-    for (;;) {
-      const batch = await this.deps.storage.listOrdered({
-        key: order.key,
-        direction: order.direction,
-        workspaceId: filter.workspaceId,
-        archived: archivedState(filter),
-        labels: filter.labels,
-        statuses: filter.statuses,
-        excludeSubagents: filter.excludeSubagents,
-        from,
-        limit,
+    if (plan.kind === "ranked_query") {
+      return this.rankSlimAgentsByQuery(ctx, {
+        queryText,
+        cursor: plan.cursor,
+        limit: input.limit,
+        includeTotalCount: options.includeTotalCount,
       });
-      const background = await this.backgroundWorkspaceIds(
-        batch.rows,
-        filter.includeBackground ?? false,
-      );
-      const stored = batch.rows
-        .filter(
-          (row) =>
-            admitsIn(row, background, filter.includeBackground ?? false) &&
-            this.listsStored(row, listing),
+    }
+
+    const { overlay, overlayExcludeIds } = await this.buildOverlay(ctx, plan.order);
+    const page = await this.collectBoundedPage(ctx, {
+      order: plan.order,
+      after: plan.after,
+      overlay,
+      overlayExcludeIds,
+      limit: input.limit,
+      queryText,
+      historySearch: options.historySearch,
+    });
+
+    const nextCursor = this.encodePageNextCursor(plan, page);
+    if (!options.includeTotalCount) {
+      return { entries: page.entries, hasMore: page.hasMore, nextCursor };
+    }
+
+    const totalCount = await this.resolveBoundedTotalCount(ctx, {
+      input,
+      page,
+      overlay,
+      overlayExcludeIds,
+      queryText,
+    });
+    return { entries: page.entries, totalCount, hasMore: page.hasMore, nextCursor };
+  }
+
+  private encodePageNextCursor(
+    plan: Exclude<BoundedQueryPlan, { kind: "ranked_query" }>,
+    page: { entries: QueryAgentsEntry[]; hasMore: boolean },
+  ): string | null {
+    const lastEntry = page.entries.at(-1);
+    if (!page.hasMore || !lastEntry) return null;
+    if (plan.kind === "attention") return encodeAgentAttentionCursor(lastEntry.agent);
+    return this.pager.encode(lastEntry.agent, plan.specs);
+  }
+
+  private async resolveBoundedTotalCount(
+    ctx: BoundedQueryContext,
+    params: {
+      input: QueryAgentsInput;
+      page: { entries: QueryAgentsEntry[]; hasMore: boolean };
+      overlay: readonly OrderedDirectoryItem[];
+      overlayExcludeIds: readonly string[];
+      queryText: string;
+    },
+  ): Promise<number> {
+    const { input: req, page, overlay, overlayExcludeIds, queryText } = params;
+    if (!req.cursor && !page.hasMore && (req.limit === undefined || req.limit > 0)) {
+      return page.entries.length;
+    }
+    if (queryText.length > 0) {
+      return this.countEligibleStream(ctx, {
+        order: { kind: "activity" },
+        overlay,
+        overlayExcludeIds,
+        queryText,
+      });
+    }
+    return this.countMatchingAgents(ctx, overlay, overlayExcludeIds);
+  }
+
+  private async resolveWorkspaceScope(
+    filter: NormalizedBoundedFilter,
+    validator: WorkspaceValidator,
+  ): Promise<ResolvedWorkspaceScope> {
+    if (filter.activePlacementsByWorkspaceId) {
+      return this.resolveActiveWorkspaceScope(filter, filter.activePlacementsByWorkspaceId);
+    }
+    if (filter.workspaceId) {
+      return this.resolveSingleWorkspaceScope(filter, filter.workspaceId, validator);
+    }
+    if (filter.projectKeys.length > 0) {
+      return this.resolveProjectKeysWorkspaceScope(filter, validator);
+    }
+    return this.resolveUnscopedWorkspaceScope(filter);
+  }
+
+  private async resolveActiveWorkspaceScope(
+    filter: NormalizedBoundedFilter,
+    activePlacements: ReadonlyMap<string, ProjectPlacementPayload | null>,
+  ): Promise<ResolvedWorkspaceScope> {
+    if (filter.archivedOnly) return { kind: "empty" };
+    const projectKeySet = filter.projectKeys.length > 0 ? new Set(filter.projectKeys) : null;
+
+    let candidateIds: string[];
+    if (filter.workspaceId) {
+      candidateIds = activePlacements.has(filter.workspaceId) ? [filter.workspaceId] : [];
+    } else {
+      candidateIds = Array.from(activePlacements.keys());
+    }
+
+    candidateIds = candidateIds.filter((id) => {
+      const placement = activePlacements.get(id) ?? null;
+      if (!filter.includeProjectless && !placement) return false;
+      return !projectKeySet || Boolean(placement && projectKeySet.has(placement.projectKey));
+    });
+    if (candidateIds.length === 0) return { kind: "empty" };
+
+    if (filter.includeBackground === false) {
+      candidateIds = await this.filterOutBackgroundWorkspaces(candidateIds);
+      if (candidateIds.length === 0) return { kind: "empty" };
+    }
+    return {
+      kind: "allow",
+      workspaceIds: candidateIds,
+      allowedSet: new Set(candidateIds),
+      excludeBackgroundAgents: filter.includeBackground !== true,
+      validated: true,
+    };
+  }
+
+  private async resolveSingleWorkspaceScope(
+    filter: NormalizedBoundedFilter,
+    workspaceId: string,
+    validator: WorkspaceValidator,
+  ): Promise<ResolvedWorkspaceScope> {
+    if (filter.includeBackground === false) {
+      const metadataById = await this.deps.workspaces.listMetadataByIds([workspaceId]);
+      if (metadataById.get(workspaceId)?.background === true) {
+        return { kind: "empty" };
+      }
+    }
+    const needsValidation =
+      filter.requireProjectPlacement || !filter.includeProjectless || filter.projectKeys.length > 0;
+    if (needsValidation) {
+      await validator.ensureValidated([workspaceId]);
+      if (!validator.isValid(workspaceId)) {
+        return { kind: "empty" };
+      }
+    }
+    return {
+      kind: "allow",
+      workspaceIds: [workspaceId],
+      allowedSet: new Set([workspaceId]),
+      excludeBackgroundAgents: filter.includeBackground !== true,
+      validated: true,
+    };
+  }
+
+  private async resolveProjectKeysWorkspaceScope(
+    filter: NormalizedBoundedFilter,
+    validator: WorkspaceValidator,
+  ): Promise<ResolvedWorkspaceScope> {
+    let candidateIds = await this.deps.workspaces.listWorkspaceIdsByFilter({
+      projectIds: filter.projectKeys,
+    });
+    if (candidateIds.length === 0) return { kind: "empty" };
+    if (filter.includeBackground === false) {
+      candidateIds = await this.filterOutBackgroundWorkspaces(candidateIds);
+      if (candidateIds.length === 0) return { kind: "empty" };
+    }
+    await validator.ensureValidated(candidateIds);
+    candidateIds = candidateIds.filter((id) => validator.isValid(id));
+    if (candidateIds.length === 0) return { kind: "empty" };
+    return {
+      kind: "allow",
+      workspaceIds: candidateIds,
+      allowedSet: new Set(candidateIds),
+      excludeBackgroundAgents: filter.includeBackground !== true,
+      validated: true,
+    };
+  }
+
+  private async resolveUnscopedWorkspaceScope(
+    filter: NormalizedBoundedFilter,
+  ): Promise<ResolvedWorkspaceScope> {
+    const excluded = new Set<string>();
+    if (filter.includeBackground === false) {
+      for (const id of await this.deps.workspaces.listWorkspaceIdsByFilter({
+        backgroundOnly: true,
+      })) {
+        excluded.add(id);
+      }
+    }
+    if (!filter.includeProjectless) {
+      for (const id of await this.deps.workspaces.listWorkspaceIdsByFilter({
+        projectlessOnly: true,
+      })) {
+        excluded.add(id);
+      }
+    }
+    return {
+      kind: "all",
+      excludeWorkspaceIds: [...excluded],
+      excludedSet: excluded,
+      excludeBackgroundAgents: filter.includeBackground !== true,
+      validated: !filter.requireProjectPlacement && filter.includeProjectless,
+    };
+  }
+
+  private async filterOutBackgroundWorkspaces(workspaceIds: readonly string[]): Promise<string[]> {
+    const metadataById = await this.deps.workspaces.listMetadataByIds(workspaceIds);
+    return workspaceIds.filter((id) => metadataById.get(id)?.background !== true);
+  }
+
+  private toSqlFilter(
+    filter: NormalizedBoundedFilter,
+    workspaceScope: Exclude<ResolvedWorkspaceScope, { kind: "empty" }>,
+    excludeIds: readonly string[],
+  ): { filter: AgentQueryFilter; checkProviderVisibleInJs: boolean } {
+    const registered = this.deps.registeredProviders();
+    let allowedProviders: string[] | undefined;
+    let excludedProviders: string[] | undefined;
+    let checkProviderVisibleInJs = false;
+    if (filter.includeUnavailablePersisted) {
+      excludedProviders = registered.filter((provider) => !this.deps.isProviderVisible(provider));
+      checkProviderVisibleInJs = true;
+    } else {
+      allowedProviders = registered.filter((provider) => this.deps.isProviderVisible(provider));
+    }
+
+    const win32DrivePrefix = filter.cwd ? resolveWin32DrivePrefix() : undefined;
+    const sqlFilter: AgentQueryFilter = {
+      ...workspaceScopeSqlFilter(workspaceScope),
+      archived: filter.archived,
+      excludeBackgroundAgents: workspaceScope.excludeBackgroundAgents,
+      ...(filter.statuses ? { statuses: filter.statuses } : {}),
+      ...(filter.labels ? { labels: filter.labels } : {}),
+      ...(filter.excludeSubagents ? { excludeSubagents: true } : {}),
+      ...(filter.cwd
+        ? {
+            cwd: {
+              normalizedBase: expandUserPath(filter.cwd),
+              platform: process.platform,
+              ...(win32DrivePrefix ? { drivePrefix: win32DrivePrefix } : {}),
+            },
+          }
+        : {}),
+      ...(typeof filter.requiresAttention === "boolean"
+        ? { requiresAttention: filter.requiresAttention }
+        : {}),
+      ...(filter.thinkingOptionId !== undefined
+        ? { thinkingOptionId: filter.thinkingOptionId }
+        : {}),
+      ...(allowedProviders !== undefined ? { allowedProviders } : {}),
+      ...(excludedProviders?.length ? { excludedProviders } : {}),
+      ...(excludeIds.length > 0 ? { excludeIds } : {}),
+    };
+    return { filter: sqlFilter, checkProviderVisibleInJs };
+  }
+
+  private async buildOverlay(
+    ctx: BoundedQueryContext,
+    order: AgentRowOrder,
+  ): Promise<{ overlay: OrderedDirectoryItem[]; overlayExcludeIds: string[] }> {
+    const { filter, workspaceScope, providers } = ctx;
+    const directions = resolveAgentRowOrderDirections(order);
+    const allLive = this.deps.manager.listAgents();
+    const liveIds = new Set(allLive.map((agent) => agent.id));
+    const overlayExcludeIds = Array.from(liveIds);
+
+    const eligibleLive = allLive.filter(
+      (agent) => !agent.internal && this.deps.isProviderVisible(agent.provider),
+    );
+    const liveSnapshots = await Promise.all(
+      eligibleLive.map((agent) => this.deps.projectLive(agent)),
+    );
+
+    const overlay: OrderedDirectoryItem[] = [];
+    for (const snapshot of liveSnapshots) {
+      if (this.matchesOverlaySnapshot(snapshot, filter, workspaceScope)) {
+        overlay.push(toOverlayDirectoryItem(snapshot, order));
+      }
+    }
+
+    // When sorting by `status_priority`, unarchived non-live stored agents with active background
+    // work or awaited subagents have priority 2 in memory even while SQLite has `last_status = idle`.
+    if (sortIncludesStatusPriority(order) && filter.archived !== "only") {
+      const nonLiveBusyIds = this.deps.manager.listBusyAgentIds().filter((id) => !liveIds.has(id));
+      if (nonLiveBusyIds.length > 0) {
+        const busyRecords = await this.hydrateStoredIds(nonLiveBusyIds);
+        for (const record of busyRecords.values()) {
+          if (record.internal || record.archivedAt) continue;
+          overlayExcludeIds.push(record.id);
+          if (!this.deps.isProviderVisible(record.provider)) continue;
+          if (
+            !filter.includeUnavailablePersisted &&
+            !isStoredAgentProviderAvailable(record, providers)
+          ) {
+            continue;
+          }
+          const snapshot = this.deps.projectStored(record, providers);
+          if (this.matchesOverlaySnapshot(snapshot, filter, workspaceScope)) {
+            overlay.push(toOverlayDirectoryItem(snapshot, order));
+          }
+        }
+      }
+    }
+
+    overlay.sort((left, right) =>
+      comparePositions(
+        { values: left.sortValues, id: left.id },
+        { values: right.sortValues, id: right.id },
+        directions,
+      ),
+    );
+    return { overlay, overlayExcludeIds };
+  }
+
+  private matchesOverlaySnapshot(
+    snapshot: AgentSnapshotPayload,
+    filter: NormalizedBoundedFilter,
+    workspaceScope: Exclude<ResolvedWorkspaceScope, { kind: "empty" }>,
+  ): boolean {
+    if (snapshot.internal) return false;
+    if (!this.deps.isProviderVisible(snapshot.provider)) return false;
+    if (snapshot.background && workspaceScope.excludeBackgroundAgents) return false;
+
+    if (filter.archived === "exclude" && snapshot.archivedAt) return false;
+    if (filter.archived === "only" && !snapshot.archivedAt) return false;
+
+    if (workspaceScope.kind === "allow") {
+      if (!snapshot.workspaceId || !workspaceScope.allowedSet.has(snapshot.workspaceId)) {
+        return false;
+      }
+    } else {
+      if (filter.requireWorkspaceId && !snapshot.workspaceId) return false;
+      if (snapshot.workspaceId && workspaceScope.excludedSet.has(snapshot.workspaceId)) {
+        return false;
+      }
+    }
+
+    if (filter.labels) {
+      for (const [key, value] of Object.entries(filter.labels)) {
+        if (snapshot.labels[key] !== value) return false;
+      }
+    }
+    return matchesAgentSnapshotFilters(snapshot, filter);
+  }
+
+  private async *streamOrderedItems(
+    ctx: BoundedQueryContext,
+    params: {
+      order: AgentRowOrder;
+      after?: AgentQueryPosition;
+      overlay: readonly OrderedDirectoryItem[];
+      overlayExcludeIds: readonly string[];
+      firstBatchSize: number;
+    },
+  ): AsyncGenerator<OrderedDirectoryItem[]> {
+    const { filter, workspaceScope } = ctx;
+    const { order, after, overlayExcludeIds } = params;
+    const directions = resolveAgentRowOrderDirections(order);
+    let pendingOverlay = after
+      ? params.overlay.filter(
+          (item) =>
+            comparePositions({ values: item.sortValues, id: item.id }, after, directions) > 0,
         )
-        .map((row) => new StoredRowAgent(row, () => this.loadStored(row.id, project)));
+      : [...params.overlay];
 
-      // Live agents that sort no later than where this batch ends belong to it.
-      const end = batch.next?.sortValue;
-      const isDue = (agent: AgentDirectoryCandidate) =>
-        end === undefined || (agent.orderValue(order.key) - end) * direction <= 0;
-      const merged = this.orderedPager.sorted<OrderedAgent>(
-        [...pendingLive.filter(isDue), ...stored],
-        orderedSort,
-      );
-      pendingLive = pendingLive.filter((agent) => !isDue(agent));
-      yield orderedCursor
-        ? merged.filter(
-            (agent) => this.orderedPager.compareWithCursor(agent, orderedCursor, orderedSort) > 0,
-          )
-        : merged;
+    const { filter: sqlFilter, checkProviderVisibleInJs } = this.toSqlFilter(
+      filter,
+      workspaceScope,
+      overlayExcludeIds,
+    );
 
-      if (!batch.next) return;
-      from = batch.next;
-      limit = SCAN_BATCH_SIZE;
+    let currentAfter = after;
+    let batchSize = Math.min(MAX_AGENT_QUERY_LIMIT, Math.max(1, Math.trunc(params.firstBatchSize)));
+
+    for (;;) {
+      const batch = await this.deps.storage.queryRows({
+        filter: sqlFilter,
+        order,
+        ...(currentAfter ? { after: currentAfter } : {}),
+        limit: batchSize,
+      });
+
+      const storedItems: OrderedDirectoryItem[] = [];
+      for (const row of batch.rows) {
+        if (checkProviderVisibleInJs && !this.deps.isProviderVisible(row.provider)) {
+          continue;
+        }
+        storedItems.push(toStoredDirectoryItem(row));
+      }
+
+      let dueOverlay: OrderedDirectoryItem[];
+      if (batch.endPosition === null) {
+        dueOverlay = pendingOverlay;
+        pendingOverlay = [];
+      } else {
+        let split = 0;
+        while (
+          split < pendingOverlay.length &&
+          comparePositions(
+            { values: pendingOverlay[split]!.sortValues, id: pendingOverlay[split]!.id },
+            batch.endPosition,
+            directions,
+          ) <= 0
+        ) {
+          split++;
+        }
+        dueOverlay = pendingOverlay.slice(0, split);
+        pendingOverlay = pendingOverlay.slice(split);
+      }
+
+      const merged = mergeSortedItems(dueOverlay, storedItems, directions);
+      if (merged.length > 0) {
+        yield merged;
+      }
+
+      if (batch.endPosition === null) {
+        return;
+      }
+      currentAfter = batch.endPosition;
+      batchSize = SCAN_BATCH_SIZE;
       await yieldToEventLoop();
     }
   }
 
-  private async loadStored(
-    agentId: string,
-    project: (record: StoredAgentRecord) => AgentSnapshotPayload,
-  ): Promise<AgentSnapshotPayload | null> {
-    const record = await this.deps.storage.get(agentId);
-    return record && project(record);
-  }
-
-  async queryAgents(
-    input: QueryAgentsInput = {},
-    loadCandidates: (
-      filter?: Parameters<AgentDirectory["list"]>[0],
-    ) => Promise<AgentSnapshotPayload[]> = (filter) => this.list(filter),
-  ): Promise<QueryAgentsResult> {
-    const queryText = input.query?.trim() ?? "";
-    if (queryText.length === 0) {
-      return this.queryAgentsByDefaultSort(input, loadCandidates);
-    }
-
-    const decodedQueryCursor = input.cursor
-      ? decodeAgentQueryCursor(input.cursor, queryText)
+  /**
+   * Single owner of workspace membership validation and slim-row search filtering shared by sorted
+   * pages, history pages, ranked query buckets, and search/JS counts.
+   */
+  private async *streamEligibleItems(
+    ctx: BoundedQueryContext,
+    params: {
+      order: AgentRowOrder;
+      after?: AgentQueryPosition;
+      overlay: readonly OrderedDirectoryItem[];
+      overlayExcludeIds: readonly string[];
+      firstBatchSize: number;
+      queryText?: string;
+      historySearch?: string;
+      skipIds?: ReadonlySet<string>;
+    },
+  ): AsyncGenerator<EligibleDirectoryItem[]> {
+    const queryText = params.queryText ?? "";
+    const matchesHistory = params.historySearch
+      ? prepareAgentHistoryQuery(params.historySearch, {
+          oneWorkspace: Boolean(ctx.filter.workspaceId),
+        })
       : null;
-    const candidates = await this.loadQueryCandidates(input, loadCandidates);
-    const matched = await this.matchAndRankAgents(candidates, input, queryText);
 
-    const totalCount = matched.length;
-    const afterCursor = decodedQueryCursor
-      ? matched.filter(
-          (item) =>
-            item.matchClass !== null &&
-            isAfterAgentQueryCursor(
-              { entry: item.entry, matchClass: item.matchClass, recencyMs: item.recencyMs },
-              decodedQueryCursor,
-            ),
-        )
-      : matched;
-
-    const sliced = input.limit !== undefined ? afterCursor.slice(0, input.limit) : afterCursor;
-    const entries = sliced.map((item) => item.entry);
-    const hasMore = sliced.length < afterCursor.length;
-    const lastSelected = sliced.at(-1);
-    const nextCursor =
-      hasMore && lastSelected?.matchClass
-        ? encodeAgentQueryCursor({
-            query: queryText,
-            matchClass: lastSelected.matchClass,
-            recencyMs: lastSelected.recencyMs,
-            id: lastSelected.entry.agent.id,
-          })
-        : null;
-    return { entries, totalCount, hasMore, nextCursor };
+    for await (const batch of this.streamOrderedItems(ctx, params)) {
+      const eligible = await this.filterEligibleBatch(
+        ctx,
+        batch,
+        queryText,
+        matchesHistory,
+        params.skipIds,
+      );
+      if (eligible.length > 0) {
+        yield eligible;
+      }
+    }
   }
 
-  private async queryAgentsByDefaultSort(
-    input: QueryAgentsInput,
-    loadCandidates: (
-      filter?: Parameters<AgentDirectory["list"]>[0],
-    ) => Promise<AgentSnapshotPayload[]>,
-  ): Promise<QueryAgentsResult> {
-    const attentionOrder = input.order === "attention";
-    const sort: SortSpec<FetchAgentsSortKey>[] = this.pager.normalizeSort(undefined);
-    const decodedAttentionCursor =
-      attentionOrder && input.cursor ? decodeAgentAttentionCursor(input.cursor) : null;
-    const decodedDefaultCursor =
-      !attentionOrder && input.cursor ? this.pager.decode(input.cursor, sort) : null;
-    const candidates = await this.loadQueryCandidates(input, loadCandidates);
-    const projectKeys =
-      input.projectKeys && input.projectKeys.length > 0
-        ? new Set(input.projectKeys.filter((item) => item.trim().length > 0))
-        : null;
-    const activePlacements = input.activePlacementsByWorkspaceId ?? null;
-    const getPlacement = this.createCachedPlacementLoader(activePlacements);
-
-    const eligible = await this.filterDefaultSortMembership({
-      candidates,
-      activePlacements,
-      projectKeys,
-      requireProjectPlacement: input.requireProjectPlacement === true,
-      includeProjectless: input.includeProjectless !== false,
-      getPlacement,
-    });
-
-    eligible.sort((left, right) =>
-      attentionOrder ? compareAgentListItems(left, right) : this.pager.compare(left, right, sort),
-    );
-    const totalCount = eligible.length;
-    let afterCursor = eligible;
-    if (decodedAttentionCursor) {
-      afterCursor = eligible.filter((agent) =>
-        isAfterAgentAttentionCursor(agent, decodedAttentionCursor),
-      );
-    } else if (decodedDefaultCursor) {
-      afterCursor = eligible.filter(
-        (agent) => this.pager.compareWithCursor(agent, decodedDefaultCursor, sort) > 0,
+  private async filterEligibleBatch(
+    ctx: BoundedQueryContext,
+    batch: readonly OrderedDirectoryItem[],
+    queryText: string,
+    matchesHistory: ReturnType<typeof prepareAgentHistoryQuery> | null,
+    skipIds?: ReadonlySet<string>,
+  ): Promise<EligibleDirectoryItem[]> {
+    if (batch.length === 0) return [];
+    if (!ctx.workspaceScope.validated) {
+      await ctx.workspaceValidator.ensureValidated(
+        batch
+          .map((item) => item.workspaceId)
+          .filter((id): id is string => typeof id === "string" && id.length > 0),
       );
     }
 
-    const sliced = input.limit !== undefined ? afterCursor.slice(0, input.limit) : afterCursor;
-    const entries = await Promise.all(
-      sliced.map(async (agent) => ({
+    const eligible: EligibleDirectoryItem[] = [];
+    for (const item of batch) {
+      if (skipIds?.has(item.id)) continue;
+      const matched = await this.evaluateEligibleItem(ctx, item, queryText, matchesHistory);
+      if (matched) eligible.push(matched);
+    }
+    return eligible;
+  }
+
+  private async evaluateEligibleItem(
+    ctx: BoundedQueryContext,
+    item: OrderedDirectoryItem,
+    queryText: string,
+    matchesHistory: ReturnType<typeof prepareAgentHistoryQuery> | null,
+  ): Promise<EligibleDirectoryItem | null> {
+    if (
+      !ctx.workspaceScope.validated &&
+      (!item.workspaceId || !ctx.workspaceValidator.isValid(item.workspaceId))
+    ) {
+      return null;
+    }
+    if (queryText.length === 0 && matchesHistory === null) {
+      return { item, project: undefined, matchClass: null };
+    }
+    const project = await ctx.getPlacement(item.workspaceId);
+    const workspace =
+      !project && item.workspaceId ? await ctx.getWorkspaceRecord(item.workspaceId) : null;
+    const matchClass =
+      queryText.length > 0 ? agentQueryMatchClass(queryText, item, project, workspace) : null;
+    if (queryText.length > 0 && !matchClass) return null;
+    if (matchesHistory && !matchesHistory({ agent: { title: item.title }, project, workspace })) {
+      return null;
+    }
+    return { item, project, matchClass };
+  }
+
+  private async collectBoundedPage(
+    ctx: BoundedQueryContext,
+    params: {
+      order: AgentRowOrder;
+      after?: AgentQueryPosition;
+      overlay: readonly OrderedDirectoryItem[];
+      overlayExcludeIds: readonly string[];
+      limit: number | undefined;
+      queryText: string;
+      historySearch: string | undefined;
+    },
+  ): Promise<{ entries: QueryAgentsEntry[]; hasMore: boolean }> {
+    const { limit, queryText, historySearch } = params;
+    const hasSearch = queryText.length > 0 || Boolean(historySearch);
+    const iterator = this.streamEligibleItems(ctx, {
+      order: params.order,
+      after: params.after,
+      overlay: params.overlay,
+      overlayExcludeIds: params.overlayExcludeIds,
+      firstBatchSize: resolveInitialBatchSize(hasSearch, limit),
+      queryText,
+      historySearch,
+    })[Symbol.asyncIterator]();
+
+    const bufferedSlim: EligibleDirectoryItem[] = [];
+    let streamDone = false;
+
+    const pullUntil = async (targetCount: number | null): Promise<void> => {
+      while (!streamDone) {
+        if (targetCount !== null && bufferedSlim.length >= targetCount) break;
+        const next = await iterator.next();
+        if (next.done) {
+          streamDone = true;
+          break;
+        }
+        bufferedSlim.push(...next.value);
+      }
+    };
+
+    try {
+      if (limit === 0) {
+        await pullUntil(1);
+        return { entries: [], hasMore: bufferedSlim.length > 0 };
+      }
+
+      if (limit === undefined) {
+        await pullUntil(null);
+        const entries = await this.hydrateSelectedSlimItems(bufferedSlim, ctx);
+        return { entries, hasMore: false };
+      }
+
+      const entries: QueryAgentsEntry[] = [];
+      while (entries.length < limit) {
+        const needed = limit - entries.length;
+        await pullUntil(needed + 1);
+        if (bufferedSlim.length === 0) break;
+
+        const batchToHydrate = bufferedSlim.splice(0, needed);
+        const hydrated = await this.hydrateSelectedSlimItems(batchToHydrate, ctx);
+        entries.push(...hydrated);
+      }
+
+      if (entries.length === limit && bufferedSlim.length === 0 && !streamDone) {
+        await pullUntil(1);
+      }
+
+      return { entries, hasMore: bufferedSlim.length > 0 };
+    } finally {
+      await iterator.return?.(undefined);
+    }
+  }
+
+  private async hydrateSelectedSlimItems(
+    items: readonly EligibleDirectoryItem[],
+    ctx: BoundedQueryContext,
+  ): Promise<QueryAgentsEntry[]> {
+    const storedIds = items
+      .filter((entry) => entry.item.kind === "stored")
+      .map((entry) => entry.item.id);
+    const recordsById = await this.hydrateStoredIds(storedIds);
+
+    const hydrated: Array<{
+      agent: AgentSnapshotPayload;
+      project: ProjectPlacementPayload | null | undefined;
+    }> = [];
+    for (const { item, project } of items) {
+      if (item.kind === "overlay") {
+        hydrated.push({ agent: item.snapshot, project });
+        continue;
+      }
+      const record = recordsById.get(item.id);
+      if (!record) continue;
+      hydrated.push({ agent: this.deps.projectStored(record, ctx.providers), project });
+    }
+
+    return Promise.all(
+      hydrated.map(async ({ agent, project }) => ({
         agent,
-        project: await getPlacement(agent.workspaceId),
+        project: project !== undefined ? project : await ctx.getPlacement(agent.workspaceId),
       })),
     );
-    const hasMore = sliced.length < afterCursor.length;
-    const lastSelected = sliced.at(-1);
-    let nextCursor: string | null = null;
-    if (hasMore && lastSelected) {
-      nextCursor = attentionOrder
-        ? encodeAgentAttentionCursor(lastSelected)
-        : this.pager.encode(lastSelected, sort);
-    }
-    return { entries, totalCount, hasMore, nextCursor };
   }
 
-  private async filterDefaultSortMembership(input: {
-    candidates: AgentSnapshotPayload[];
-    activePlacements: ReadonlyMap<string, ProjectPlacementPayload | null> | null;
-    projectKeys: ReadonlySet<string> | null;
-    requireProjectPlacement: boolean;
-    includeProjectless: boolean;
-    getPlacement: (workspaceId: string | undefined) => Promise<ProjectPlacementPayload | null>;
-  }): Promise<AgentSnapshotPayload[]> {
-    const {
-      candidates,
-      activePlacements,
-      projectKeys,
-      requireProjectPlacement,
-      includeProjectless,
-      getPlacement,
-    } = input;
-    if (activePlacements) {
-      if (!projectKeys?.size && includeProjectless) return candidates;
-      return candidates.filter((agent) => {
-        if (!agent.workspaceId) return false;
-        const placement = activePlacements.get(agent.workspaceId);
-        if (!includeProjectless && !placement) return false;
-        return !projectKeys?.size || Boolean(placement && projectKeys.has(placement.projectKey));
-      });
-    }
-    if (!requireProjectPlacement && includeProjectless && !projectKeys?.size) {
-      return candidates;
-    }
-    if (this.deps.listWorkspaceProjectKeys) {
-      const uniqueWorkspaceIds = [
-        ...new Set(
-          candidates
-            .map((agent) => agent.workspaceId)
-            .filter((workspaceId): workspaceId is string => Boolean(workspaceId)),
-        ),
-      ];
-      const projectKeysByWorkspaceId = await this.deps.listWorkspaceProjectKeys(uniqueWorkspaceIds);
-      return candidates.filter((agent) => {
-        if (!agent.workspaceId || !projectKeysByWorkspaceId.has(agent.workspaceId)) return false;
-        const projectKey = projectKeysByWorkspaceId.get(agent.workspaceId) ?? null;
-        if (!projectKeys?.size) return includeProjectless || projectKey !== null;
-        return projectKey !== null && projectKeys.has(projectKey);
-      });
-    }
-    const placements = await Promise.all(
-      candidates.map((agent) => getPlacement(agent.workspaceId)),
-    );
-    return candidates.filter((_, index) => {
-      const placement = placements[index];
-      if (!placement) return false;
-      return !projectKeys?.size || projectKeys.has(placement.projectKey);
-    });
-  }
+  private async hydrateStoredIds(
+    storedIds: readonly string[],
+    cache?: Map<string, StoredAgentRecord>,
+  ): Promise<Map<string, StoredAgentRecord>> {
+    const records = new Map<string, StoredAgentRecord>();
+    if (storedIds.length === 0) return records;
 
-  private async loadQueryCandidates(
-    input: QueryAgentsInput,
-    loadCandidates: (
-      filter?: Parameters<AgentDirectory["list"]>[0],
-    ) => Promise<AgentSnapshotPayload[]>,
-  ): Promise<AgentSnapshotPayload[]> {
-    const workspaceIdFilter = input.workspaceId?.trim() || undefined;
-    let candidates = await loadCandidates({
-      workspaceIds: workspaceIdFilter ? [workspaceIdFilter] : undefined,
-      labels: input.labels,
-      includeArchived: input.includeArchived,
-      includeBackground: input.includeBackground,
-      includeUnavailablePersisted: input.includeUnavailablePersisted,
-    });
-    if (workspaceIdFilter) {
-      candidates = candidates.filter((agent) => agent.workspaceId === workspaceIdFilter);
-    }
-    const activePlacements = input.activePlacementsByWorkspaceId ?? null;
-    if (activePlacements) {
-      candidates = candidates.filter(
-        (agent) =>
-          !agent.archivedAt && agent.workspaceId != null && activePlacements.has(agent.workspaceId),
-      );
-    }
-    return candidates.filter((agent) => matchesAgentSnapshotFilters(agent, input));
-  }
-
-  private async matchAndRankAgents(
-    candidates: AgentSnapshotPayload[],
-    input: QueryAgentsInput,
-    queryText: string,
-    defaultSort: readonly SortSpec<FetchAgentsSortKey>[] = this.pager.normalizeSort(undefined),
-  ): Promise<Array<{ entry: QueryAgentsEntry; matchClass: MatchClass | null; recencyMs: number }>> {
-    const projectKeys =
-      input.projectKeys && input.projectKeys.length > 0
-        ? new Set(input.projectKeys.filter((item) => item.trim().length > 0))
-        : null;
-    const getPlacement = this.createCachedPlacementLoader(
-      input.activePlacementsByWorkspaceId ?? null,
-    );
-    const getWorkspaceRecord = this.createCachedWorkspaceLoader();
-
-    const includeProjectless = input.includeProjectless !== false;
-    const hydrated = await Promise.all(
-      candidates.map(async (agent) => {
-        const project = await getPlacement(agent.workspaceId);
-        if (projectKeys?.size && (!project || !projectKeys.has(project.projectKey))) return null;
-        const workspace =
-          !project && agent.workspaceId ? await getWorkspaceRecord(agent.workspaceId) : null;
-        if (
-          (input.requireProjectPlacement || !includeProjectless) &&
-          !project &&
-          (!includeProjectless || !workspace || workspace.projectId !== null)
-        ) {
-          return null;
-        }
-        const recencyMs = resolveAgentListActivityTime(agent);
-        if (queryText.length === 0) {
-          return { entry: { agent, project }, matchClass: null, recencyMs };
-        }
-        const matchClass = agentQueryMatchClass(queryText, agent, project, workspace);
-        return matchClass ? { entry: { agent, project }, matchClass, recencyMs } : null;
-      }),
-    );
-
-    const matched = hydrated.filter((item): item is NonNullable<typeof item> => item !== null);
-    matched.sort((left, right) => {
-      if (queryText.length > 0 && left.matchClass && right.matchClass) {
-        const classDelta = compareMatchClasses(left.matchClass, right.matchClass);
-        if (classDelta !== 0) return classDelta;
-        if (right.recencyMs !== left.recencyMs) return right.recencyMs - left.recencyMs;
-        return left.entry.agent.id.localeCompare(right.entry.agent.id);
+    const toFetch: string[] = [];
+    for (const id of storedIds) {
+      const cached = cache?.get(id);
+      if (cached) {
+        records.set(id, cached);
+      } else {
+        toFetch.push(id);
       }
-      return this.pager.compare(left.entry.agent, right.entry.agent, defaultSort);
-    });
-    return matched;
+    }
+    if (toFetch.length === 0) return records;
+
+    for (let offset = 0; offset < toFetch.length; offset += MAX_AGENT_QUERY_LIMIT) {
+      const chunk = toFetch.slice(offset, offset + MAX_AGENT_QUERY_LIMIT);
+      for (const [id, record] of await this.deps.storage.getMany(chunk)) {
+        records.set(id, record);
+        cache?.set(id, record);
+      }
+    }
+    return records;
+  }
+
+  private async rankSlimAgentsByQuery(
+    ctx: BoundedQueryContext,
+    params: {
+      queryText: string;
+      cursor: AgentQueryCursor | null;
+      limit: number | undefined;
+      includeTotalCount: boolean;
+    },
+  ): Promise<{
+    entries: QueryAgentsEntry[];
+    totalCount?: number;
+    hasMore: boolean;
+    nextCursor: string | null;
+  }> {
+    const { queryText, cursor, limit, includeTotalCount } = params;
+    const order: AgentRowOrder = { kind: "activity" };
+    const { overlay, overlayExcludeIds } = await this.buildOverlay(ctx, order);
+
+    const droppedMissingIds = new Set<string>();
+    // Retain already-decoded records across an overflow retry so no archived row is decoded twice.
+    const hydratedCache = new Map<string, StoredAgentRecord>();
+
+    for (;;) {
+      const scan = await this.collectRankedSlimBuckets(ctx, {
+        order,
+        overlay,
+        overlayExcludeIds,
+        queryText,
+        cursor,
+        limit,
+        droppedMissingIds,
+      });
+
+      if (limit === 0) {
+        return {
+          entries: [],
+          ...(includeTotalCount ? { totalCount: scan.totalCount } : {}),
+          hasMore: scan.afterCursorCount > 0,
+          nextCursor: null,
+        };
+      }
+
+      const hydrated = await this.hydrateRankedBuckets(ctx, {
+        buckets: scan.buckets,
+        bucketOverflowed: scan.bucketOverflowed,
+        limit,
+        droppedMissingIds,
+        hydratedCache,
+      });
+
+      if (hydrated.needsOverflowRescan && hydrated.missingCount > 0) {
+        continue;
+      }
+
+      const effectiveTotalCount = Math.max(
+        hydrated.entries.length,
+        scan.totalCount - hydrated.missingCount,
+      );
+      const effectiveAfterCursor = Math.max(
+        hydrated.entries.length,
+        scan.afterCursorCount - hydrated.missingCount,
+      );
+      const hasMore = limit !== undefined && hydrated.entries.length < effectiveAfterCursor;
+      const lastSelected = hydrated.entries.at(-1);
+      const nextCursor =
+        hasMore && lastSelected
+          ? encodeAgentQueryCursor({
+              query: queryText,
+              matchClass: lastSelected.matchClass,
+              recencyMs: lastSelected.recencyMs,
+              id: lastSelected.entry.agent.id,
+            })
+          : null;
+
+      return {
+        entries: hydrated.entries.map((item) => item.entry),
+        ...(includeTotalCount ? { totalCount: effectiveTotalCount } : {}),
+        hasMore,
+        nextCursor,
+      };
+    }
+  }
+
+  private async collectRankedSlimBuckets(
+    ctx: BoundedQueryContext,
+    params: {
+      order: AgentRowOrder;
+      overlay: readonly OrderedDirectoryItem[];
+      overlayExcludeIds: readonly string[];
+      queryText: string;
+      cursor: AgentQueryCursor | null;
+      limit: number | undefined;
+      droppedMissingIds: ReadonlySet<string>;
+    },
+  ): Promise<{
+    buckets: [RankedSlimCandidate[], RankedSlimCandidate[], RankedSlimCandidate[]];
+    bucketOverflowed: [boolean, boolean, boolean];
+    totalCount: number;
+    afterCursorCount: number;
+  }> {
+    const { order, overlay, overlayExcludeIds, queryText, cursor, limit, droppedMissingIds } =
+      params;
+    const buckets: [RankedSlimCandidate[], RankedSlimCandidate[], RankedSlimCandidate[]] = [
+      [],
+      [],
+      [],
+    ];
+    const bucketOverflowed: [boolean, boolean, boolean] = [false, false, false];
+    const bucketCap = limit === undefined ? null : limit + 1;
+    let totalCount = 0;
+    let afterCursorCount = 0;
+
+    for await (const batch of this.streamEligibleItems(ctx, {
+      order,
+      overlay,
+      overlayExcludeIds,
+      firstBatchSize: SCAN_BATCH_SIZE,
+      queryText,
+      skipIds: droppedMissingIds,
+    })) {
+      for (const { item, project, matchClass } of batch) {
+        if (!matchClass) continue;
+        totalCount += 1;
+        const recencyMs = Number(item.sortValues[0]);
+        if (cursor && !isAfterAgentQueryCursor({ id: item.id, matchClass, recencyMs }, cursor)) {
+          continue;
+        }
+        afterCursorCount += 1;
+        const rank = AGENT_MATCH_CLASS_CURSOR_ORDER[matchClass];
+        if (bucketCap === null || buckets[rank]!.length < bucketCap) {
+          buckets[rank]!.push({ item, project: project ?? null, matchClass, recencyMs });
+        } else {
+          bucketOverflowed[rank] = true;
+        }
+      }
+    }
+
+    return { buckets, bucketOverflowed, totalCount, afterCursorCount };
+  }
+
+  private async hydrateRankedBuckets(
+    ctx: BoundedQueryContext,
+    params: {
+      buckets: readonly [RankedSlimCandidate[], RankedSlimCandidate[], RankedSlimCandidate[]];
+      bucketOverflowed: readonly [boolean, boolean, boolean];
+      limit: number | undefined;
+      droppedMissingIds: Set<string>;
+      hydratedCache: Map<string, StoredAgentRecord>;
+    },
+  ): Promise<{
+    entries: Array<{ entry: QueryAgentsEntry; matchClass: MatchClass; recencyMs: number }>;
+    missingCount: number;
+    needsOverflowRescan: boolean;
+  }> {
+    const { buckets, bucketOverflowed, limit, droppedMissingIds, hydratedCache } = params;
+    const entries: Array<{ entry: QueryAgentsEntry; matchClass: MatchClass; recencyMs: number }> =
+      [];
+    let missingCount = 0;
+
+    for (let rank = 0; rank < buckets.length; rank++) {
+      const bucket = buckets[rank]!;
+      const hydrated = await this.hydrateSingleRankedBucket(ctx, {
+        bucket,
+        remaining: limit === undefined ? bucket.length : limit - entries.length,
+        droppedMissingIds,
+        hydratedCache,
+      });
+      entries.push(...hydrated.entries);
+      missingCount += hydrated.missingCount;
+
+      // Never fall through to a lower match class while a higher class had truncated matches.
+      if (limit !== undefined && entries.length < limit && bucketOverflowed[rank]) {
+        return { entries, missingCount, needsOverflowRescan: true };
+      }
+      if (limit !== undefined && entries.length >= limit) {
+        break;
+      }
+    }
+
+    return { entries, missingCount, needsOverflowRescan: false };
+  }
+
+  private async hydrateSingleRankedBucket(
+    ctx: BoundedQueryContext,
+    params: {
+      bucket: readonly RankedSlimCandidate[];
+      remaining: number;
+      droppedMissingIds: Set<string>;
+      hydratedCache: Map<string, StoredAgentRecord>;
+    },
+  ): Promise<{
+    entries: Array<{ entry: QueryAgentsEntry; matchClass: MatchClass; recencyMs: number }>;
+    missingCount: number;
+  }> {
+    const { bucket, remaining, droppedMissingIds, hydratedCache } = params;
+    const entries: Array<{ entry: QueryAgentsEntry; matchClass: MatchClass; recencyMs: number }> =
+      [];
+    let index = 0;
+    let missingCount = 0;
+
+    while (entries.length < remaining && index < bucket.length) {
+      const needed = remaining - entries.length;
+      const slice = bucket.slice(index, index + needed);
+      index += slice.length;
+
+      const storedIds = slice
+        .filter((candidate) => candidate.item.kind === "stored")
+        .map((candidate) => candidate.item.id);
+      const recordsById = await this.hydrateStoredIds(storedIds, hydratedCache);
+
+      for (const candidate of slice) {
+        if (candidate.item.kind === "overlay") {
+          entries.push({
+            entry: { agent: candidate.item.snapshot, project: candidate.project },
+            matchClass: candidate.matchClass,
+            recencyMs: candidate.recencyMs,
+          });
+          continue;
+        }
+        const record = recordsById.get(candidate.item.id);
+        if (!record) {
+          droppedMissingIds.add(candidate.item.id);
+          missingCount += 1;
+          continue;
+        }
+        entries.push({
+          entry: {
+            agent: this.deps.projectStored(record, ctx.providers),
+            project: candidate.project,
+          },
+          matchClass: candidate.matchClass,
+          recencyMs: candidate.recencyMs,
+        });
+      }
+    }
+
+    return { entries, missingCount };
+  }
+
+  private async countEligibleStream(
+    ctx: BoundedQueryContext,
+    params: {
+      order: AgentRowOrder;
+      overlay: readonly OrderedDirectoryItem[];
+      overlayExcludeIds: readonly string[];
+      queryText?: string;
+    },
+  ): Promise<number> {
+    const queryText = params.queryText ?? "";
+    // Counting is order-independent: evaluate overlay items directly instead of merging
+    // `plan.order`-keyed overlay tuples into a differently ordered SQLite stream, while keeping
+    // `overlayExcludeIds` so SQLite never double-counts shadowed rows.
+    const eligibleOverlay = await this.filterEligibleBatch(ctx, params.overlay, queryText, null);
+    let total = eligibleOverlay.length;
+    for await (const batch of this.streamEligibleItems(ctx, {
+      order: params.order,
+      overlay: [],
+      overlayExcludeIds: params.overlayExcludeIds,
+      firstBatchSize: SCAN_BATCH_SIZE,
+      queryText,
+    })) {
+      total += batch.length;
+    }
+    return total;
+  }
+
+  private async countMatchingAgents(
+    ctx: BoundedQueryContext,
+    overlay: readonly OrderedDirectoryItem[],
+    overlayExcludeIds: readonly string[],
+  ): Promise<number> {
+    const { filter, workspaceScope, workspaceValidator } = ctx;
+    const { filter: sqlFilter, checkProviderVisibleInJs } = this.toSqlFilter(
+      filter,
+      workspaceScope,
+      overlayExcludeIds,
+    );
+
+    // When `includeUnavailablePersisted` is set alongside `totalCount`, `isProviderVisible` may
+    // exclude unregistered providers that SQL cannot enumerate, so count via the shared slim stream.
+    if (checkProviderVisibleInJs) {
+      return this.countEligibleStream(ctx, {
+        order: { kind: "sort", specs: [{ key: "updated_at", direction: "desc" }] },
+        overlay,
+        overlayExcludeIds,
+      });
+    }
+
+    const countsByWorkspace = await this.deps.storage.countByWorkspace(sqlFilter);
+
+    if (workspaceScope.validated) {
+      let total = overlay.length;
+      for (const count of countsByWorkspace.values()) {
+        total += count;
+      }
+      return total;
+    }
+
+    const candidateWorkspaceIds = new Set<string>(countsByWorkspace.keys());
+    for (const item of overlay) {
+      if (item.workspaceId) candidateWorkspaceIds.add(item.workspaceId);
+    }
+    await workspaceValidator.ensureValidated([...candidateWorkspaceIds]);
+
+    let total = 0;
+    for (const [workspaceId, count] of countsByWorkspace) {
+      if (workspaceValidator.isValid(workspaceId)) {
+        total += count;
+      }
+    }
+    for (const item of overlay) {
+      if (item.workspaceId && workspaceValidator.isValid(item.workspaceId)) {
+        total += 1;
+      }
+    }
+    return total;
+  }
+
+  private createWorkspaceValidator(
+    filter: NormalizedBoundedFilter,
+    getPlacement: (workspaceId: string | undefined) => Promise<ProjectPlacementPayload | null>,
+  ): WorkspaceValidator {
+    const cache = new Map<string, boolean>();
+    const projectKeySet = filter.projectKeys.length > 0 ? new Set(filter.projectKeys) : null;
+
+    return {
+      ensureValidated: async (workspaceIds: readonly string[]) => {
+        const unknown = Array.from(new Set(workspaceIds.filter((id) => !cache.has(id))));
+        if (unknown.length === 0) return;
+
+        if (this.deps.listWorkspaceProjectKeys) {
+          const projectKeysByWorkspaceId = await this.deps.listWorkspaceProjectKeys(unknown);
+          for (const id of unknown) {
+            if (!projectKeysByWorkspaceId.has(id)) {
+              cache.set(id, false);
+              continue;
+            }
+            const projectKey = projectKeysByWorkspaceId.get(id) ?? null;
+            if (!projectKeySet) {
+              cache.set(id, filter.includeProjectless || projectKey !== null);
+            } else {
+              cache.set(id, projectKey !== null && projectKeySet.has(projectKey));
+            }
+          }
+          return;
+        }
+
+        const metadataById = await this.deps.workspaces.listMetadataByIds(unknown);
+        await Promise.all(
+          unknown.map(async (id) => {
+            const meta = metadataById.get(id);
+            if (!meta) {
+              cache.set(id, false);
+              return;
+            }
+            if (meta.projectId === null) {
+              cache.set(id, filter.includeProjectless && !projectKeySet);
+              return;
+            }
+            const placement = await getPlacement(id);
+            if (!placement) {
+              cache.set(id, false);
+              return;
+            }
+            cache.set(id, !projectKeySet || projectKeySet.has(placement.projectKey));
+          }),
+        );
+      },
+      isValid: (workspaceId: string) => cache.get(workspaceId) === true,
+    };
   }
 
   private createCachedPlacementLoader(
@@ -1050,7 +2031,7 @@ function matchesDirectoryFilter(
   backgroundWorkspaceIds: ReadonlySet<string>,
 ): boolean {
   return (
-    (filter?.includeArchived || !agent.archivedAt) &&
+    !agent.archivedAt &&
     admitsIn(agent, backgroundWorkspaceIds, filter?.includeBackground ?? false) &&
     Object.entries(filter?.labels ?? {}).every(([key, value]) => agent.labels?.[key] === value)
   );
@@ -1066,11 +2047,6 @@ function admitsIn(
     agent.workspaceId !== undefined && backgroundWorkspaceIds.has(agent.workspaceId),
     visibility,
   );
-}
-
-function archivedState(filter: ScanAgentsFilter): "exclude" | "include" | "only" {
-  if (filter.archivedOnly) return "only";
-  return filter.includeArchived ? "include" : "exclude";
 }
 
 function admits(

@@ -61,5 +61,28 @@ describe("libghostty-vt ABI", () => {
     );
     expect(abi.pointTagScreen).toBe(2);
     expect(abi.screen).toEqual({ PRIMARY: 0, ALTERNATE: 1 });
+    expect(abi.option.PROGRAM_STATUS).toBeGreaterThanOrEqual(0);
+    expect(abi.programStatusState).toEqual({
+      IDLE: 0,
+      WORKING: 1,
+      DONE: 2,
+      BLOCKED: 3,
+      ERROR: 4,
+      CLEAR: 5,
+    });
+    expect(abi.programStatusKind).toEqual({
+      NONE: 0,
+      PERMISSION: 1,
+      QUESTION: 2,
+      AUTH: 3,
+    });
+    expect(abi.layout.programStatus.size).toBe(44);
+    expect(abi.layout.programStatus.state).toBe(0);
+    expect(abi.layout.programStatus.kind).toBe(4);
+    expect(abi.layout.programStatus.progress).toBe(8);
+    expect(abi.layout.programStatus.id).toEqual({ ptr: 12, len: 16 });
+    expect(abi.layout.programStatus.app).toEqual({ ptr: 20, len: 24 });
+    expect(abi.layout.programStatus.title).toEqual({ ptr: 28, len: 32 });
+    expect(abi.layout.programStatus.message).toEqual({ ptr: 36, len: 40 });
   });
 });

@@ -1,8 +1,17 @@
-import { TimelineDeliveryHistory, type TimelineDelivery } from "../../timeline-delivery.js";
+import {
+  isTimelineNoticeResetActivity,
+  TimelineDeliveryHistory,
+  timelineNoticeDedupeKey,
+  timelineNoticeDelivery,
+  TimelineNoticeLedger,
+  type TimelineDelivery,
+  type TimelineNoticeLedgerEntry,
+} from "../../timeline-delivery.js";
 import { randomUUID } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import type {
   AgentMetric,
+  HistoryReply,
   AgentPersistenceHandle,
   AgentTimelineItem,
   ConversationRewindCut,
@@ -21,6 +30,7 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  DeleteAgentRecord,
   DeliveryEvidence,
   DeliveryKeys,
   TimelineChild,
@@ -34,7 +44,7 @@ import type {
 } from "./backend.js";
 import { toTimelinePrompt, UnknownTimelineError, type PromptTimelineRow } from "./backend.js";
 import { MemoryTimelineBackend } from "./memory-backend.js";
-import { planProviderHistory } from "./provider-history.js";
+import { planProviderHistory, type ProviderHistoryPlan } from "./provider-history.js";
 import {
   TIMELINE_SEARCH_PAGE_SIZE,
   createTimelineSearchPattern,
@@ -45,6 +55,7 @@ import {
 export type { TimelineSearchLocation } from "./search.js";
 
 export type {
+  DeleteAgentRecord,
   DeliveryEvidence,
   DeliveryKeys,
   TimelineChild,
@@ -64,6 +75,8 @@ export interface TimelinePrompts {
 
 export interface TimelineCommit {
   row: AgentTimelineRow;
+  /** Canonical stored row anchor (`timeline_rows.seq_start`). */
+  seqStart: number;
   epoch: string;
   /** Rewinds applied to this history so far. */
   retirementCount: number;
@@ -146,6 +159,7 @@ export interface TimelineSearchResult {
 }
 
 const DEFAULT_WALK_BATCH_SIZE = 200;
+const PROMPT_BATCH_SIZE = 64;
 
 export class TimelineRewindPendingError extends Error {
   constructor(readonly intent: TimelineRewindIntent) {
@@ -320,19 +334,47 @@ export class AgentTimeline {
   reconcileProviderHistory(
     scope: TimelineScope,
     entries: readonly TimelineEntry[],
-    options?: { publish?: (commits: TimelineCommit[]) => void },
+    options?: ReconcileOptions,
   ): Promise<TimelineReconcileResult> {
     return this.run(scope, async () => {
       const head = await this.requireHead(scope);
       if (head.rewind) return { kind: "rewind_open" };
       if (head.providerSwitch) return { kind: "provider_switch_open" };
+      const promptRows = await this.backendFor(scope).promptRows(scope);
       const plan = planProviderHistory({
-        promptRows: await this.backendFor(scope).promptRows(scope),
+        promptRows,
         provider: entries.map(withProviderMessageId),
         activeSegmentStartSeq: head.activeSegmentStartSeq,
       });
-      if (plan.kind !== "append") return plan;
-      const commits = await this.commit(scope, plan.entries);
+      const gap = plan.kind === "check_reply" ? head.seq - plan.promptSeq : 0;
+      const last = gap === 1 ? await this.backendFor(scope).lastItem(scope) : undefined;
+      const resolved =
+        plan.kind === "check_reply" ? resolveReply(plan, entries, gap, last, options) : plan;
+      // A later answer seals the gap. Report it only after ruling out append-only recovery.
+      if (
+        resolved.kind === "unchanged" &&
+        plan.kind === "check_reply" &&
+        plan.previous &&
+        replyStatus(plan.previous.reply.item, entries, options?.replies) === "completed" &&
+        replyStatus(plan.reply.item, entries, options?.replies) === "completed"
+      ) {
+        const rows = await this.backendFor(scope).rowsAfter(scope, {
+          afterSeq: plan.previous.promptSeq,
+          limit: 4,
+        });
+        if (
+          hasMissingPreviousReply(rows, plan.previous.promptSeq, plan, head.seq) &&
+          options?.canRecoverReply?.() !== false
+        ) {
+          return {
+            kind: "diverged",
+            reason: "A completed Codex reply is missing before the last prompt",
+          };
+        }
+      }
+      if (resolved.kind !== "append") return resolved;
+      const commits = await this.commit(scope, resolved.entries);
+      this.observeCommittedNotices(scope, commits);
       const failure = publishCommitted(options?.publish, commits);
       return failure
         ? { kind: "unpublished", commits, error: failure.error }
@@ -410,15 +452,19 @@ export class AgentTimeline {
   }
 
   /** Deleting an agent's root history deletes all of its children's too. */
-  delete(scope: TimelineScope): Promise<void> {
+  delete(scope: TimelineScope, deleteRecord?: DeleteAgentRecord): Promise<void> {
     return this.run(scope, async () => {
-      await this.backendFor(scope).delete(scope);
-      this.deliveries.delete(sizeKey(scope));
+      if (deleteRecord && scope.subagentId !== undefined) {
+        throw new Error("Cannot delete an agent record with a child timeline");
+      }
+      await this.backendFor(scope).delete(scope, deleteRecord);
       if (scope.subagentId !== undefined) {
+        this.deliveries.delete(sizeKey(scope));
         this.sizes.delete(sizeKey(scope));
         return;
       }
       this.memoryAgents.delete(scope.agentId);
+      this.forgetAgentScopes(this.deliveries, scope.agentId);
       this.forgetResidentSizes(scope.agentId);
     });
   }
@@ -437,23 +483,37 @@ export class AgentTimeline {
           return {
             kind: "duplicate",
             row: existing,
+            seqStart: existing.seq,
             epoch: head.epoch,
             retirementCount: head.retirementCount,
           };
         }
       }
       if (await this.backendFor(scope).isRetired(scope, entry)) return { kind: "dropped" };
-      const delivery = options?.delivery;
+      let delivery = options?.delivery;
+      if (!delivery && timelineNoticeDedupeKey(entry.item) !== null) {
+        delivery = timelineNoticeDelivery(entry.item);
+      }
       let record: ReturnType<TimelineDelivery> | undefined;
       if (delivery) {
-        const key = sizeKey(scope);
-        const history = this.deliveries.get(key) ?? new TimelineDeliveryHistory();
-        this.deliveries.set(key, history);
+        const history = this.deliveryHistory(scope);
+        if (delivery.requiresNoticeLedger) {
+          const ledger = history.state(TimelineNoticeLedger);
+          if (!ledger.isSeeded) {
+            await this.ensureNoticeLedgerSeeded(scope, ledger);
+          }
+        }
         record = delivery(history);
         if (!record) return { kind: "dropped" };
       }
       const [commit] = await this.commit(scope, [entry]);
       record?.(commit.row.seq);
+      if (!delivery && isTimelineNoticeResetActivity(entry.item)) {
+        this.deliveries
+          .get(sizeKey(scope))
+          ?.state(TimelineNoticeLedger)
+          .observeActivity(commit.row.seq);
+      }
       const failure = publishCommitted(options?.publish, commit);
       return failure
         ? { kind: "unpublished", ...commit, error: failure.error }
@@ -470,6 +530,7 @@ export class AgentTimeline {
     return this.run(scope, async () => {
       const commits =
         entries.length === 0 ? [] : await this.commit(scope, entries.map(providerHistoryEntry));
+      this.observeCommittedNotices(scope, commits);
       const failure = publishCommitted(options?.publish, commits);
       return failure
         ? { kind: "unpublished", commits, error: failure.error }
@@ -599,12 +660,25 @@ export class AgentTimeline {
     };
   }
 
-  /** The active user prompt rows and the head they belong to, without replies or tool output. */
+  /**
+   * The active user prompt rows and the head they belong to, without replies or tool output. Other
+   * chats are served between batches. This chat's own changes wait, so the list is of one moment.
+   */
   readPrompts(scope: TimelineScope): Promise<TimelinePrompts> {
-    return this.run(scope, async () => ({
-      head: await this.requireHead(scope),
-      rows: await this.backendFor(scope).promptRows(scope),
-    }));
+    return this.run(scope, async () => {
+      const head = await this.requireHead(scope);
+      const backend = this.backendFor(scope);
+      const rows: PromptTimelineRow[] = [];
+      for (;;) {
+        const batch = await backend.promptRows(scope, {
+          afterSeq: rows.at(-1)?.seqStart,
+          limit: PROMPT_BATCH_SIZE,
+        });
+        rows.push(...batch);
+        if (batch.length < PROMPT_BATCH_SIZE) return { head, rows };
+        await setImmediate();
+      }
+    });
   }
 
   /** What the history shows of messages sent to the agent, to tell which ones reached it. */
@@ -676,6 +750,7 @@ export class AgentTimeline {
       this.track(scope, result.head);
       const commit: TimelineCommit = {
         row: result.row,
+        seqStart: result.row.seq,
         epoch: result.head.epoch,
         retirementCount: result.head.retirementCount,
       };
@@ -872,10 +947,14 @@ export class AgentTimeline {
 
   /** Stops reporting sizes for an agent and its children, such as when the agent closes. */
   forgetResidentSizes(agentId: string): void {
-    this.sizes.delete(sizeKey({ agentId }));
+    this.forgetAgentScopes(this.sizes, agentId);
+  }
+
+  private forgetAgentScopes<T>(entries: Map<string, T>, agentId: string): void {
+    entries.delete(sizeKey({ agentId }));
     const childPrefix = sizeKey({ agentId, subagentId: "" });
-    for (const key of this.sizes.keys()) {
-      if (key.startsWith(childPrefix)) this.sizes.delete(key);
+    for (const key of entries.keys()) {
+      if (key.startsWith(childPrefix)) entries.delete(key);
     }
   }
 
@@ -930,14 +1009,57 @@ export class AgentTimeline {
     }
   }
 
+  private deliveryHistory(scope: TimelineScope): TimelineDeliveryHistory {
+    const key = sizeKey(scope);
+    let history = this.deliveries.get(key);
+    if (!history) {
+      history = new TimelineDeliveryHistory();
+      this.deliveries.set(key, history);
+    }
+    return history;
+  }
+
+  private observeCommittedNotices(scope: TimelineScope, commits: readonly TimelineCommit[]): void {
+    const history = this.deliveries.get(sizeKey(scope));
+    if (!history || commits.length === 0) return;
+    const ledger = history.state(TimelineNoticeLedger);
+    if (!ledger.isSeeded) return;
+    for (const commit of commits) {
+      ledger.observeCommitted(commit.row.item, commit.row.seq);
+    }
+  }
+
+  private async ensureNoticeLedgerSeeded(
+    scope: TimelineScope,
+    ledger: TimelineNoticeLedger,
+  ): Promise<void> {
+    const entries: TimelineNoticeLedgerEntry[] = [];
+    let floorSeq = 0;
+    await this.backendFor(scope).walkActiveCommitsBack(scope, ({ seq, item }) => {
+      if (isTimelineNoticeResetActivity(item)) {
+        floorSeq = seq;
+        entries.push({ seq, key: null });
+        return false;
+      }
+      const key = timelineNoticeDedupeKey(item);
+      if (key !== null) {
+        entries.push({ seq, key });
+      }
+      return true;
+    });
+    entries.reverse();
+    ledger.seed(entries, floorSeq);
+  }
+
   private async commit(
     scope: TimelineScope,
     entries: readonly TimelineEntry[],
   ): Promise<TimelineCommit[]> {
-    const { rows, head } = await this.backendFor(scope).append(scope, entries.map(boundEntry));
+    const { committed, head } = await this.backendFor(scope).append(scope, entries.map(boundEntry));
     this.track(scope, head);
-    return rows.map((row) => ({
+    return committed.map(({ row, seqStart }) => ({
       row,
+      seqStart,
       epoch: head.epoch,
       retirementCount: head.retirementCount,
     }));
@@ -1025,6 +1147,113 @@ function withProviderMessageId(entry: TimelineEntry): TimelineEntry {
     entry.providerMessageId ??
     (item.type === "user_message" && item.clientMessageId ? item.messageId : undefined);
   return { ...entry, ...(providerMessageId ? { providerMessageId } : {}) };
+}
+
+interface ReconcileOptions extends TimelineAppendOptions {
+  replies?: readonly HistoryReply[];
+  canRecoverReply?: () => boolean;
+}
+
+type ReplyPlan = Extract<ProviderHistoryPlan, { kind: "check_reply" }>;
+
+// Only unique provider message IDs can tie a replay outcome to a candidate.
+// Check the in-memory replay, never scan the owned transcript.
+function replyStatus(
+  item: AgentTimelineItem,
+  entries: readonly TimelineEntry[],
+  replies?: readonly HistoryReply[],
+): HistoryReply["status"] | undefined {
+  if (item.type !== "assistant_message" || !item.messageId?.trim()) return undefined;
+  const matches = replies?.filter((reply) => reply.messageId === item.messageId);
+  if (matches?.length !== 1) return undefined;
+  let seen = false;
+  for (const entry of entries) {
+    if (entry.item.type !== "assistant_message" || entry.item.messageId !== item.messageId)
+      continue;
+    if (seen) return undefined;
+    seen = true;
+  }
+  return matches[0].status;
+}
+
+function replyAction(
+  plan: ReplyPlan,
+  entries: readonly TimelineEntry[],
+  replies?: readonly HistoryReply[],
+): "recover" | "skip" | "retry" {
+  const status = replyStatus(plan.reply.item, entries, replies);
+  if (!plan.continuation) return status === "completed" ? "recover" : "retry";
+  const newer = plan.continuation[1];
+  if (newer) {
+    const nextStatus = replyStatus(newer.item, entries, replies);
+    if (!nextStatus) return "retry";
+    if (nextStatus !== "completed" || status === "non_final") return "skip";
+  }
+  // A prompt alone cannot establish that an earlier commentary was the final answer.
+  if (status === "unsuccessful") return "skip";
+  return status === "completed" ? "recover" : "retry";
+}
+
+function resolveReply(
+  plan: ReplyPlan,
+  entries: readonly TimelineEntry[],
+  gap: number,
+  last: AgentTimelineItem | null | undefined,
+  options?: ReconcileOptions,
+):
+  | { kind: "append"; entries: TimelineEntry[] }
+  | Extract<TimelineReconcileResult, { kind: "diverged" | "unchanged" }> {
+  // A disconnect may leave one notification. Never repair across other output.
+  if (gap > 1 || (gap === 1 && last?.type !== "notification")) {
+    return plan.continuation
+      ? { kind: "append", entries: plan.continuation }
+      : { kind: "unchanged" };
+  }
+  const action = replyAction(plan, entries, options?.replies);
+  if (action === "retry" || options?.canRecoverReply?.() === false) {
+    return {
+      kind: "diverged",
+      reason: "The provider has a reply whose completion could not be verified",
+    };
+  }
+  if (plan.continuation && action === "skip") {
+    return { kind: "append", entries: plan.continuation };
+  }
+  return { kind: "append", entries: [plan.reply, ...(plan.continuation ?? [])] };
+}
+
+function hasMissingPreviousReply(
+  rows: readonly ProjectedTimelineRow[],
+  previousSeq: number,
+  plan: ReplyPlan,
+  headSeq: number,
+): boolean {
+  const reply = plan.reply.item;
+  const prompt = rows[plan.promptSeq - previousSeq - 1];
+  const last = rows.at(-1);
+  return (
+    prompt?.item.type === "user_message" &&
+    rows.every(
+      (row, index) =>
+        row.seqStart === previousSeq + index + 1 &&
+        (row === last || row.seqStart === row.seqEnd) &&
+        !row.rejected &&
+        (row.provider === undefined || row.provider === "codex") &&
+        (row === prompt || row === last || row.item.type === "notification"),
+    ) &&
+    last?.provider === "codex" &&
+    last.seqStart <= plan.promptSeq + 2 &&
+    last.seqEnd === headSeq &&
+    // A streamed answer can span many events, but an interruption may lie beyond our row limit.
+    last.sourceSeqRanges.length === 1 &&
+    last.sourceSeqRanges[0].startSeq === last.seqStart &&
+    last.sourceSeqRanges[0].endSeq === headSeq &&
+    (!prompt.turnId || !last.turnId || prompt.turnId === last.turnId) &&
+    last.item.type === "assistant_message" &&
+    reply.type === "assistant_message" &&
+    last.item.messageId === reply.messageId &&
+    last.item.text === reply.text
+  );
 }
 
 function providerHistoryEntry(entry: TimelineEntry): TimelineEntry {

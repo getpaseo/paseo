@@ -147,29 +147,6 @@ export function executableExists(
   return exists(executablePath) ? executablePath : null;
 }
 
-// PATH lookup that never runs the candidate, unlike findExecutable which probes
-// each one with `--version`. A terminal spawn path cannot afford that probe: it
-// would execute the profile command once before the terminal even opens.
-// `path` overrides the PATH to search, so a caller can resolve against the
-// environment its child process will actually get rather than the daemon's own.
-export async function findExecutableWithoutProbing(
-  name: string,
-  options: { path?: string; cwd: string },
-): Promise<string | null> {
-  if (!name) {
-    return null;
-  }
-  const path =
-    options.path === undefined
-      ? undefined
-      : options.path
-          .split(delimiter)
-          .map((entry) => resolve(options.cwd, entry))
-          .join(delimiter);
-  const candidates = await enumerateCandidatesViaLibrary(name, { PATH: path });
-  return candidates[0] ?? null;
-}
-
 async function isLocalExecutable(candidate: string): Promise<boolean> {
   try {
     const info = await stat(candidate);

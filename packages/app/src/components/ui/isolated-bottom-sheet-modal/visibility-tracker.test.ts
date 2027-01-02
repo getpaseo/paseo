@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
+import type { BackPressSource } from "@/components/ui/system-back-press";
 import {
-  type BackPressSource,
   type BottomSheetController,
   createBottomSheetVisibilityTracker,
 } from "./visibility-tracker";

@@ -28,6 +28,8 @@ import {
   expectAgentProfileBesideList,
   expectAgentProfileForm,
   expectAgentProfileList,
+  expectAgentProfileListHeader,
+  expectAgentProfileListStrip,
   expectAgentProfileNameDraft,
   expectAgentProfileNotesDraft,
   expectAgentProfileOrder,
@@ -378,7 +380,9 @@ test.describe("Agent profiles settings", () => {
       await openAgentProfileSettings(page);
 
       await test.step("narrower and wider windows keep the edited name and save it", async () => {
+        await expectAgentProfileListHeader(page);
         await openAgentProfileEditor(page, "Original profile");
+        await expectAgentProfileListStrip(page);
         await fillAgentProfileName(page, "Draft rename");
 
         await page.setViewportSize({ width: 1000, height: 900 });
@@ -614,10 +618,7 @@ test.describe("Agent profiles settings", () => {
         await expect(page).toHaveURL(originalUrl);
         await expectAgentProfileNameDraft(page, "Host draft");
         await switchSettingsHostWithConfirm(page, otherHost.serverId, "accept");
-        await expectAppRoute(
-          page,
-          buildSettingsHostSectionRoute(otherHost.serverId, "agent-profiles"),
-        );
+        await expectAppRoute(page, buildSettingsHostSectionRoute(otherHost.serverId, "connection"));
         await expect(agentProfilePage(page)).toHaveCount(0);
       });
     } finally {
@@ -869,7 +870,7 @@ test.describe("Agent profiles settings", () => {
     ]);
 
     try {
-      // Narrow viewport pushes Open project -> Settings -> Agent profiles -> profile onto history.
+      // Narrow viewport pushes Open project -> Settings -> host -> Agent profiles -> profile onto history.
       await page.setViewportSize({ width: 390, height: 844 });
       await openCompactAgentProfileSettings(page);
 
@@ -877,8 +878,8 @@ test.describe("Agent profiles settings", () => {
       const profileUrl = page.url();
       await fillAgentProfileName(page, "Unsaved multi-step edit");
 
-      await test.step("canceling a three-step Back jump keeps the page and its draft", async () => {
-        await browserHistoryJumpWithConfirm(page, -3, "dismiss");
+      await test.step("canceling a four-step Back jump keeps the page and its draft", async () => {
+        await browserHistoryJumpWithConfirm(page, -4, "dismiss");
         await expect(page).toHaveURL(profileUrl, { timeout: 15_000 });
         await expectAgentProfileNameDraft(page, "Unsaved multi-step edit");
       });
@@ -888,13 +889,13 @@ test.describe("Agent profiles settings", () => {
         await expectAgentProfileNameDraft(page, "UI work");
         await fillAgentProfileName(page, "Post-reload draft");
 
-        await browserHistoryJumpWithConfirm(page, -3, "dismiss");
+        await browserHistoryJumpWithConfirm(page, -4, "dismiss");
         await expect(page).toHaveURL(profileUrl, { timeout: 15_000 });
         await expectAgentProfileNameDraft(page, "Post-reload draft");
       });
 
       await test.step("confirming the jump lands directly on the selected destination", async () => {
-        await browserHistoryJumpWithConfirm(page, -3, "accept");
+        await browserHistoryJumpWithConfirm(page, -4, "accept");
         await expect(page).toHaveURL(/\/new(?:\?|$)/, { timeout: 15_000 });
         await expect(agentProfilePage(page)).toHaveCount(0, { timeout: 30_000 });
       });

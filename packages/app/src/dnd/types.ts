@@ -144,6 +144,12 @@ export interface SortableListRenderItemInfo<T> {
   isDragging: boolean;
 }
 
+export interface SortableListCellInfo<T> {
+  item: T;
+  index: number;
+  children: ReactElement;
+}
+
 export interface SortableItemLayout {
   x: number;
   y: number;
@@ -189,6 +195,12 @@ export interface SortableListProps<T, K extends keyof DragPayloadMap = keyof Dra
    * outer `FlatList` virtualize rows near the viewport.
    */
   virtualized?: boolean;
+  /**
+   * Optional wrapper around each non-virtualized row (for example, `ViewportWindowCell`). The list
+   * keeps an outer slot view mounted so layout bounds and drop measurement stay accurate while
+   * offscreen rows defer mounting `SortableTransformHost` and drag handlers until the cell mounts.
+   */
+  renderCell?: (info: SortableListCellInfo<T>) => ReactElement;
   /** Optional typed payload factory for items that can also drop onto external `<DropZone>`s or sibling lists. */
   getItemPayload?: (item: T, index: number) => DragPayload;
   /** Optional cross-container drop target configuration for external payloads dropped into this list. */

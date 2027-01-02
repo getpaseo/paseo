@@ -7,7 +7,7 @@
 //            by a config_option_update after the write is answered
 //   adds:    { [configId]: option[] } writes that make more selects appear, announced the same way
 import { Readable, Writable } from "node:stream";
-import { AgentSideConnection, ndJsonStream } from "@agentclientprotocol/sdk";
+import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk";
 
 const scenario = JSON.parse(process.argv[2] ?? "{}");
 let options = scenario.options ?? [];
@@ -20,19 +20,24 @@ function set(id, value) {
 }
 
 const stream = ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin));
-export const connection = new AgentSideConnection(
-  (agentConnection) => ({
-    async initialize() {
-      return { protocolVersion: 1, agentCapabilities: {} };
-    },
-    async newSession() {
-      return { sessionId: "session-1", modes: null, models: null, configOptions: options };
-    },
-    async setSessionConfigOption({ sessionId, configId, value }) {
+export const connection = agent()
+  .onRequest(methods.agent.initialize, async () => ({
+    protocolVersion: 1,
+    agentCapabilities: {},
+  }))
+  .onRequest(methods.agent.session.new, async () => ({
+    sessionId: "session-1",
+    modes: null,
+    models: null,
+    configOptions: options,
+  }))
+  .onRequest(
+    methods.agent.session.setConfigOption,
+    async ({ params: { sessionId, configId, value }, client: agentClient }) => {
       if (options.some((o) => o.id === configId && o.category === "model")) startupModel = null;
       set(configId, scenario.answers?.[configId] ?? value);
       const announce = () =>
-        agentConnection.sessionUpdate({
+        agentClient.notify(methods.client.session.update, {
           sessionId,
           update: { sessionUpdate: "config_option_update", configOptions: options },
         });
@@ -50,21 +55,21 @@ export const connection = new AgentSideConnection(
       }
       return { configOptions: options };
     },
-    async authenticate() {
-      return {};
-    },
-    async prompt({ sessionId }) {
+  )
+  .onRequest(methods.agent.authenticate, async () => ({}))
+  .onRequest(
+    methods.agent.session.prompt,
+    async ({ params: { sessionId }, client: agentClient }) => {
       if (startupModel) {
         set(options.find((o) => o.category === "model").id, startupModel);
         startupModel = null;
-        await agentConnection.sessionUpdate({
+        await agentClient.notify(methods.client.session.update, {
           sessionId,
           update: { sessionUpdate: "config_option_update", configOptions: options },
         });
       }
       return { stopReason: "end_turn" };
     },
-    async cancel() {},
-  }),
-  stream,
-);
+  )
+  .onNotification(methods.agent.session.cancel, async () => {})
+  .connect(stream);

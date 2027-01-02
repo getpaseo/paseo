@@ -1,4 +1,5 @@
-import { createMarkdownParser } from "@/utils/markdown-parser";
+import type { Nodes } from "mdast";
+import { parseFences } from "@/components/markdown/fence/closing-lines";
 
 /**
  * Paced reveal for streaming assistant text.
@@ -211,7 +212,34 @@ function trimIncompleteTrailingCluster(text: string): string {
 
 // Only parse block context when the current line can still become a closer.
 const UNFINISHED_FENCE_RUN = /^ {0,3}(`+|~+)$/;
-const fenceParser = createMarkdownParser({ linkify: false }).disable("inline");
+
+// Reuses the shared fence parser (mdast-util-from-markdown) instead of markdown-it so streaming
+// text reveal never instantiates LinkifyIt and never disagrees with rendering on fence closure.
+function findOpenFenceAtLastLine(text: string): string | null {
+  const lineCount = text.split("\n").length;
+  const { tree, closingLines, openers } = parseFences(text);
+  let openOpener: string | null = null;
+  const visit = (node: Nodes) => {
+    if (node.type === "code") {
+      const opener = openers.get(node);
+      if (
+        opener &&
+        closingLines.get(node) === false &&
+        node.position &&
+        node.position.start.line < lineCount &&
+        node.position.end.line === lineCount
+      ) {
+        openOpener = opener;
+      }
+      return;
+    }
+    if ("children" in node) {
+      for (const child of node.children) visit(child);
+    }
+  };
+  visit(tree);
+  return openOpener;
+}
 
 /**
  * Hold back the closing fence of a code block while it is still being typed.
@@ -228,19 +256,11 @@ export function withholdPartialClosingFence(text: string): string {
   if (lineStart === 0) return text;
   const run = UNFINISHED_FENCE_RUN.exec(text.slice(lineStart))?.[1];
   if (!run) return text;
+  if (!text.includes("```") && !text.includes("~~~")) return text;
   // Source maps include container boundaries: a list closer must not become a
   // new top-level opener, and a fence-looking line in indented code is not one.
-  const lastLine = text.split("\n").length - 1;
-  const open = fenceParser
-    .parse(text, {})
-    .findLast(
-      (token) =>
-        token.type === "fence" &&
-        token.map !== null &&
-        token.map[0] < lastLine &&
-        token.map[1] === lastLine + 1,
-    );
-  if (!open || open.markup[0] !== run[0] || run.length >= open.markup.length) return text;
+  const openOpener = findOpenFenceAtLastLine(text);
+  if (!openOpener || openOpener[0] !== run[0] || run.length >= openOpener.length) return text;
   return text.slice(0, lineStart);
 }
 

@@ -124,7 +124,7 @@ const patchedPackages = [
     patchPrefix: "@gorhom+bottom-sheet+",
   },
   // Android resize: retain until upstream clears descendant geometry when the SVG canvas resizes.
-  // The native pixel regression is included in the patch; preserve the separate transform hunks.
+  // Native tests live in packages/app/native-tests/react-native-svg; preserve the transform hunks.
   // Android lengths: retain until upstream ignores invalid lengths such as `-inf` instead of throwing.
   // Android paths: retain until upstream stops at malformed path data instead of throwing.
   // Android icon bitmap cache: shares rendered bitmaps across identical static SVG icons behind a

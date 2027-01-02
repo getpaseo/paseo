@@ -1638,14 +1638,14 @@ describe("Claude model discovery process", () => {
       (input) => {
         expect(input.options).toMatchObject({
           pathToClaudeCodeExecutable: "/claude",
-          env: { CLAUDE_CONFIG_DIR: "/provider-config" },
+          env: { CLAUDE_CONFIG_DIR: "/provider-config", CLAUDE_CODE_SAFE_MODE: "1" },
           persistSession: false,
           tools: [],
-          mcpServers: {},
-          strictMcpConfig: true,
           settingSources: ["user"],
           settings: { disableAllHooks: true },
         });
+        expect(input.options.strictMcpConfig).toBeUndefined();
+        expect(input.options.mcpServers).toBeUndefined();
         if (typeof input.prompt === "string") throw new Error("unexpected inference prompt");
         promptEnded = input.prompt[Symbol.asyncIterator]().next();
         return {
