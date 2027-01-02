@@ -27,6 +27,7 @@ import {
   inheritWorkspaceBackground,
   resolveCreateAgentIntent,
 } from "./intent.js";
+import type { CreateAgentIntent } from "./intent.js";
 import type {
   ProviderOptions,
   UploadedImage,
@@ -308,6 +309,20 @@ async function resolveSessionCreateAgent(
   };
 }
 
+function inheritsParentProjectApproval(
+  intent: CreateAgentIntent,
+  parentAgent: ManagedAgent | null,
+  sessionConfig: AgentSessionConfig,
+): boolean {
+  return (
+    intent.parentAgentId !== null &&
+    parentAgent !== null &&
+    parentAgent.internal !== true &&
+    sessionConfig.internal !== true &&
+    intent.workspaceId === parentAgent.workspaceId
+  );
+}
+
 async function resolveMcpCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentFromMcpInput,
@@ -360,17 +375,26 @@ async function resolveMcpCreateAgent(
   });
 
   const trimmedPrompt = input.initialPrompt?.trim() ?? "";
+  const sessionConfig = buildMcpSessionConfig({
+    input,
+    resolvedProviderModel,
+    provider,
+    resolvedCwd: intent.cwd,
+    trimmedPrompt,
+    resolvedMode: resolvedCreateConfig.modeId,
+    resolvedProviderOptions: resolvedCreateConfig.providerOptions,
+  });
+  // An attached child launched in its parent's own workspace inherits the parent's
+  // project-resource approval, so Pi loads the project's skills and settings on first
+  // launch instead of only on resume. AgentManager still re-checks the workspace's
+  // trust (not archived, no untrusted source, cwd match) before granting it. Children
+  // in another workspace - including a new worktree of the same project - do not
+  // inherit approval; that broader grant is a separate maintainer decision (#14131).
+  const inheritsApproval = inheritsParentProjectApproval(intent, parentAgent, sessionConfig);
   return {
-    config: buildMcpSessionConfig({
-      input,
-      resolvedProviderModel,
-      provider,
-      resolvedCwd: intent.cwd,
-      trimmedPrompt,
-      resolvedMode: resolvedCreateConfig.modeId,
-      resolvedProviderOptions: resolvedCreateConfig.providerOptions,
-    }),
+    config: sessionConfig,
     createOptions: {
+      ...(inheritsApproval ? { approveProjectResources: true } : {}),
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
       workspaceId: intent.workspaceId,
       owner: input.owner,
