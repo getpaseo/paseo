@@ -1,3 +1,13 @@
+export interface QueueRunContext {
+  queued: boolean;
+}
+
+interface QueueStepInput {
+  previous: Promise<void> | null;
+  work: () => Promise<void>;
+  onError: (error: unknown) => void;
+}
+
 /**
  * Runs synchronous work immediately when idle and chains asynchronous work in strict FIFO order.
  * Subsequent synchronous calls automatically queue behind in-flight async work until the tail
@@ -10,19 +20,19 @@ export class OrderedAsyncQueue {
     return this.tail !== null;
   }
 
-  runOrEnqueue(work: () => void, onError: (error: unknown) => void): void {
+  runOrEnqueue(work: (context: QueueRunContext) => void, onError: (error: unknown) => void): void {
     if (this.tail === null) {
-      work();
+      work({ queued: false });
       return;
     }
     this.enqueue(async () => {
-      work();
+      work({ queued: true });
     }, onError);
   }
 
   enqueue(work: () => Promise<void>, onError: (error: unknown) => void): void {
     const previous = this.tail;
-    const step = this.runStep(previous, work, onError);
+    const step = this.runStep({ previous, work, onError });
     this.tail = step;
     void step.finally(() => {
       if (this.tail === step) this.tail = null;
@@ -35,16 +45,12 @@ export class OrderedAsyncQueue {
     }
   }
 
-  private async runStep(
-    previous: Promise<void> | null,
-    work: () => Promise<void>,
-    onError: (error: unknown) => void,
-  ): Promise<void> {
+  private async runStep(input: QueueStepInput): Promise<void> {
     try {
-      await previous;
-      await work();
+      await input.previous;
+      await input.work();
     } catch (error: unknown) {
-      onError(error);
+      input.onError(error);
     }
   }
 }

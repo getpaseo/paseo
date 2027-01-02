@@ -3027,23 +3027,18 @@ class AcpRuntime {
       return;
     }
     const revealedAfterSuppression = tool?.included === true && !tool.publishedToolRow;
-    this.publishToolCallRow(
-      update.sessionUpdate === "tool_call" || revealedAfterSuppression,
-      advanced.state,
-      advanced.row,
+    this.publishToolCallRow({
+      clearsFallbackChunks: update.sessionUpdate === "tool_call" || revealedAfterSuppression,
+      state: advanced.state,
+      row: advanced.row,
       wasOpenQualifying,
       wireSeq,
-    );
+    });
   }
 
   /** Publishes a standard tool_call timeline row and updates live open-tool tracking. */
-  private publishToolCallRow(
-    clearsFallbackChunks: boolean,
-    state: AcpToolCallState,
-    row: ToolCallTimelineItem,
-    wasOpenQualifying: boolean,
-    wireSeq: number,
-  ): void {
+  private publishToolCallRow(input: PublishToolCallRowInput): void {
+    const { clearsFallbackChunks, state, row, wasOpenQualifying, wireSeq } = input;
     const snapshot = state.presentation;
     this.toolCalls.set(snapshot.id, state);
     if (clearsFallbackChunks) this.fallbackChunkIds.clear();
@@ -4505,6 +4500,14 @@ type ToolCallTimelineItem = Extract<ProviderTimelineItem, { type: "tool_call" }>
 
 function toolCallDetail(snapshot: AcpToolCallSnapshot): ProviderToolCallDetail {
   return snapshot.detail ?? standardToolCallDetail(snapshot);
+}
+
+interface PublishToolCallRowInput {
+  clearsFallbackChunks: boolean;
+  state: AcpToolCallState;
+  row: ToolCallTimelineItem;
+  wasOpenQualifying: boolean;
+  wireSeq: number;
 }
 
 interface SelectToolCallImagesInput {

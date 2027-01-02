@@ -445,16 +445,18 @@ export function resolveToolCallImages(
   if (images.length === 0) {
     return { status: "ready", images: [] };
   }
+  if (images.some((image) => image.type === "inline")) {
+    return {
+      status: "deferred",
+      resolve: () => materializeToolCallImages(images, options),
+    };
+  }
   const syncResolved: ToolCallImage[] = [];
   for (const image of images) {
-    if (image.type === "inline") {
-      return {
-        status: "deferred",
-        resolve: () => materializeToolCallImages(images, options),
-      };
+    if (image.type === "path" || image.type === "url") {
+      const entry = resolveNonInlineToolCallImage(image);
+      if (entry) syncResolved.push(entry);
     }
-    const entry = resolveNonInlineToolCallImage(image);
-    if (entry) syncResolved.push(entry);
   }
   return { status: "ready", images: syncResolved };
 }

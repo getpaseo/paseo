@@ -27,14 +27,17 @@ describe("raster-image", () => {
     expect(isSvgMimeType("IMAGE/SVG+XML; charset=utf-8")).toBe(true);
   });
 
-  test("detects .svg extensions across POSIX, Windows, percent-encoded, and literal # paths", () => {
+  test("detects .svg extensions across POSIX, Windows, percent-encoded, literal backslash, and literal # paths", () => {
     expect(hasSvgExtension("/tmp/chart.svg")).toBe(true);
     expect(hasSvgExtension("C:\\images\\chart.SVG")).toBe(true);
     expect(hasSvgExtension("/tmp/dir#1/chart.svg")).toBe(true);
     expect(hasSvgExtension("/tmp/chart%2esvg")).toBe(true);
+    expect(hasSvgExtension("/tmp/a\\.svg")).toBe(true);
+    expect(hasSvgExtension("/a%5c.svg")).toBe(true);
     expect(hasSvgExtension("/tmp/.svg")).toBe(false);
     expect(hasSvgExtension("/tmp/dir#1/chart.png")).toBe(false);
     expect(isSvgPath("/tmp/chart.svg?v=1#top")).toBe(true);
+    expect(isSvgPath("/tmp/a\\.svg")).toBe(true);
     expect(isSvgPath("/tmp/dir#1/chart.png")).toBe(false);
   });
 });

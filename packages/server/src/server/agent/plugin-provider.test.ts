@@ -7327,7 +7327,8 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       const opening = client.createSession({ cwd: "/repo" });
       await rootStarted.promise;
 
-      // Post-ready launch tool AND live child arrive while opening replay still waits on the root image.
+      // Post-ready launch tool, live child, AND root turn completion arrive in order while
+      // opening replay still waits on the root image.
       harness.emit({
         type: "timeline.item",
         sessionId: openedRootId,
@@ -7355,8 +7356,15 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
         sessionId: "child-queued",
         item: { type: "assistant_message", id: "child-msg", text: "Child ran" },
       });
+      harness.emit({
+        type: "session.turn",
+        sessionId: openedRootId,
+        turnId: "turn-after-child",
+        state: "completed",
+      });
 
-      rootGate.resolve({ path: `/tmp/paseo-attachments/${"d".repeat(64)}.png` });
+      const rootImagePath = `/tmp/paseo-attachments/${"d".repeat(64)}.png`;
+      rootGate.resolve({ path: rootImagePath });
       const session = await opening;
 
       const received: AgentStreamEvent[] = [];
@@ -7374,9 +7382,156 @@ describe("plugin provider tool_call.images materialization and ordering", () => 
       const childMsgIndex = received.findIndex(
         (event) => event.type === "provider_subagent" && event.event.type === "timeline",
       );
+      const rootDoneIndex = received.findIndex(
+        (event) => event.type === "turn_completed" && event.turnId === "turn-after-child",
+      );
       expect(spawnIndex).toBeGreaterThanOrEqual(0);
       expect(childUpsertIndex).toBeGreaterThan(spawnIndex);
       expect(childMsgIndex).toBeGreaterThan(childUpsertIndex);
+      expect(rootDoneIndex).toBeGreaterThan(childMsgIndex);
+
+      const history: AgentStreamEvent[] = [];
+      for await (const event of session.streamHistory()) history.push(event);
+      const replayedRootIndex = history.findIndex(
+        (event) =>
+          event.type === "timeline" &&
+          event.item.type === "tool_call" &&
+          event.item.callId === "root-replayed",
+      );
+      const historySpawnIndex = history.findIndex(
+        (event) =>
+          event.type === "timeline" &&
+          event.item.type === "tool_call" &&
+          event.item.callId === "spawn-tool",
+      );
+      expect(replayedRootIndex).toBeGreaterThanOrEqual(0);
+      expect(history[replayedRootIndex]).toMatchObject({
+        type: "timeline",
+        item: {
+          type: "tool_call",
+          callId: "root-replayed",
+          images: [{ source: rootImagePath, mimeType: "image/png" }],
+        },
+      });
+      expect(historySpawnIndex).toBeGreaterThan(replayedRootIndex);
+
+      await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("delivers post-ready live updates from a pre-ready child while root opening replay writes an inline image", async () => {
+    const logger = createTestLogger();
+    const rootGate = Promise.withResolvers<{ path: string }>();
+    const rootStarted = Promise.withResolvers<void>();
+
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.open") return false;
+        emit({
+          type: "session.opened",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          capabilities: CAPABILITIES,
+          restoration: "core",
+          persistence: input.persistence ?? { version: 1, data: { id: "pre-ready-child-live" } },
+          cwd: input.config.cwd,
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: {
+            id: "root-img",
+            type: "tool_call",
+            callId: "root-img",
+            name: "capture",
+            detail: { type: "read", filePath: "/repo/root.png" },
+            images: [{ type: "inline", data: "cm9vdA==", mimeType: "image/png" }],
+            status: "completed",
+            error: null,
+          },
+        });
+        emit({
+          type: "session.opened",
+          sessionId: "existing-child",
+          parentSessionId: input.sessionId,
+          toolCallId: "spawn-existing",
+          capabilities: CAPABILITIES,
+          restoration: "parent",
+          cwd: input.config.cwd,
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: "existing-child",
+          item: { type: "assistant_message", id: "child-initial", text: "Initial child history" },
+        });
+        emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+        return true;
+      },
+    });
+
+    const registry = new PluginAgentClientRegistry(logger, {
+      materializeImage: async () => {
+        rootStarted.resolve();
+        return await rootGate.promise;
+      },
+    });
+    registry.replace([harness.registration]);
+
+    try {
+      const client = registry.clients()[harness.registration.id]!;
+      const opening = client.createSession({ cwd: "/repo" });
+      await rootStarted.promise;
+
+      // The pre-ready child emits its live final message and completion during root image drain.
+      harness.emit({
+        type: "timeline.item",
+        sessionId: "existing-child",
+        item: { type: "assistant_message", id: "child-final", text: "Final child result" },
+      });
+      harness.emit({
+        type: "session.turn",
+        sessionId: "existing-child",
+        turnId: "child-turn-1",
+        state: "completed",
+      });
+
+      rootGate.resolve({ path: `/tmp/paseo-attachments/${"e".repeat(64)}.png` });
+      const session = await opening;
+
+      const received: AgentStreamEvent[] = [];
+      session.subscribe((event) => received.push(event));
+
+      // Pre-ready child history must NOT duplicate into live subscribe(), while post-ready
+      // live updates from that same child MUST reach the first subscriber in order.
+      expect(received).not.toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            id: "existing-child",
+            item: expect.objectContaining({ text: "Initial child history" }),
+          }),
+        }),
+      );
+      const finalMsgIndex = received.findIndex(
+        (event) =>
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.id === "existing-child" &&
+          event.event.item.type === "assistant_message" &&
+          event.event.item.text === "Final child result",
+      );
+      const completedIndex = received.findIndex(
+        (event) =>
+          event.type === "provider_subagent" &&
+          event.event.type === "upsert" &&
+          event.event.id === "existing-child" &&
+          event.event.status === "completed",
+      );
+      expect(finalMsgIndex).toBeGreaterThanOrEqual(0);
+      expect(completedIndex).toBeGreaterThan(finalMsgIndex);
 
       await session.close();
     } finally {

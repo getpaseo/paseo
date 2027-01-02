@@ -69,28 +69,32 @@ function decodeUriPathOnce(value: string): string {
   }
 }
 
-function extnameLower(value: string): string {
-  let end = value.length;
-  while (end > 0 && (value[end - 1] === "/" || value[end - 1] === "\\")) {
-    end -= 1;
-  }
-  const trimmed = value.slice(0, end);
-  const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+function extnameLower(value: string, separators: "posix" | "win32"): string {
+  const trimmed = separators === "win32" ? value.replace(/[/\\]+$/, "") : value.replace(/\/+$/, "");
+  const slash =
+    separators === "win32"
+      ? Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"))
+      : trimmed.lastIndexOf("/");
   const base = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
   const dot = base.lastIndexOf(".");
   if (dot <= 0) return "";
   return base.slice(dot).toLowerCase();
 }
 
+function isSvgExtname(value: string): boolean {
+  return extnameLower(value, "posix") === ".svg" || extnameLower(value, "win32") === ".svg";
+}
+
 /**
  * Checks whether an already-decoded path or URL pathname ends with `.svg`
- * without truncating literal `#` or `?` characters in directory names.
+ * without truncating literal `#` or `?` characters in directory names, and
+ * treating literal backslashes as filename characters under POSIX/URL rules.
  */
 export function hasSvgExtension(decodedPath: string): boolean {
   const trimmed = decodedPath.trim();
   if (!trimmed) return false;
-  if (extnameLower(trimmed) === ".svg") return true;
-  return extnameLower(decodeUriPathOnce(trimmed)) === ".svg";
+  if (isSvgExtname(trimmed)) return true;
+  return isSvgExtname(decodeUriPathOnce(trimmed));
 }
 
 /** Checks whether a raw path string (possibly carrying `?query#fragment`) targets an `.svg` file. */
