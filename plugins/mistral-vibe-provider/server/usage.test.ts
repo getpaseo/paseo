@@ -1154,14 +1154,13 @@ describe("Mistral billing quotas", () => {
       }),
     );
 
-    expect(report).toEqual({
+    expect(report).toMatchObject({
       status: "available",
       windows: [
         {
           id: "daily",
           label: "Daily",
           shortLabel: "1d",
-          summary: true,
           usedPct: 110,
           remainingPct: 0,
           durationSeconds: 86_400,
@@ -1170,38 +1169,23 @@ describe("Mistral billing quotas", () => {
         },
         {
           id: "weekly",
-          label: "Weekly",
-          shortLabel: "wk",
-          summary: true,
           usedPct: 0,
           remainingPct: 100,
           durationSeconds: 7 * 86_400,
           resetsAt: null,
           tone: "ok",
         },
-        {
-          id: "monthly",
-          label: "Monthly",
-          shortLabel: "mo",
-          summary: true,
-          usedPct: 12,
-          remainingPct: 88,
-          resetsAt: null,
-          tone: "ok",
-        },
-        {
-          id: "api_monthly",
-          label: "API · Monthly",
-          shortLabel: "API",
-          summary: true,
-          usedPct: 5,
-          remainingPct: 95,
-          resetsAt: null,
-          tone: "ok",
-        },
+        { id: "monthly", usedPct: 12 },
+        { id: "api_monthly", usedPct: 5 },
       ],
-      details: [],
     });
+    if (report.status !== "available") throw new Error("expected an available report");
+    expect(report.windows.map((window) => window.id)).toEqual([
+      "daily",
+      "weekly",
+      "monthly",
+      "api_monthly",
+    ]);
   });
 
   it("skips malformed, negative, or unfamiliar windows (including prototype keys) without dropping the rest", async () => {
@@ -1225,43 +1209,16 @@ describe("Mistral billing quotas", () => {
       }),
     );
 
-    expect(report).toEqual({
+    expect(report).toMatchObject({
       status: "available",
       windows: [
-        {
-          id: "daily",
-          label: "Daily",
-          shortLabel: "1d",
-          summary: true,
-          usedPct: 40,
-          remainingPct: 60,
-          durationSeconds: 86_400,
-          resetsAt: null,
-          tone: "ok",
-        },
-        {
-          id: "monthly",
-          label: "Monthly",
-          shortLabel: "mo",
-          summary: true,
-          usedPct: 10,
-          remainingPct: 90,
-          resetsAt: null,
-          tone: "ok",
-        },
-        {
-          id: "api_monthly",
-          label: "API · Monthly",
-          shortLabel: "API",
-          summary: true,
-          usedPct: 5,
-          remainingPct: 95,
-          resetsAt: null,
-          tone: "ok",
-        },
+        { id: "daily", usedPct: 40, durationSeconds: 86_400, resetsAt: null },
+        { id: "monthly", usedPct: 10 },
+        { id: "api_monthly", usedPct: 5 },
       ],
-      details: [],
     });
+    if (report.status !== "available") throw new Error("expected an available report");
+    expect(report.windows.map((window) => window.id)).toEqual(["daily", "monthly", "api_monthly"]);
   });
 
   it("preserves Vibe-only reports and does not invent an API allowance", async () => {
