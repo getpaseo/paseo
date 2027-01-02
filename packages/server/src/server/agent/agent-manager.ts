@@ -7073,16 +7073,14 @@ export class AgentManager {
 
     try {
       const result = await agent.session.respondToPermission(requestId, response);
-      agent.pendingPermissions.delete(requestId);
-      agent.pendingPermissionTurnIds.delete(requestId);
+      this.removePendingPermission(agent, requestId);
 
       try {
         await this.refreshSessionState(agent);
       } catch {
         // Ignore refresh errors - state sync after permission approval is best effort.
       }
-      agent.pendingPermissions.delete(requestId);
-      agent.pendingPermissionTurnIds.delete(requestId);
+      this.removePendingPermission(agent, requestId);
 
       this.touchUpdatedAt(agent);
       await this.persistAndEmitState(agent);
@@ -7250,7 +7248,7 @@ export class AgentManager {
         agent.provider,
         undefined,
         "Interrupted",
-        (requestId) => agent.pendingPermissionTurnIds.get(requestId) === interruptedTurnId,
+        interruptedTurnId,
       )
     ) {
       this.touchUpdatedAt(agent);
@@ -9357,9 +9355,7 @@ export class AgentManager {
       event.provider,
       options,
       "Turn failed",
-      eventTurnId
-        ? (requestId) => agent.pendingPermissionTurnIds.get(requestId) === eventTurnId
-        : undefined,
+      eventTurnId,
     );
     await this.appendSystemErrorTimelineMessage(
       agent,
@@ -9400,9 +9396,7 @@ export class AgentManager {
       event.provider,
       options,
       "Interrupted",
-      eventTurnId
-        ? (requestId) => agent.pendingPermissionTurnIds.get(requestId) === eventTurnId
-        : undefined,
+      eventTurnId,
     );
   }
 
@@ -9468,12 +9462,7 @@ export class AgentManager {
     }
 
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
-    agent.pendingPermissions.set(event.request.id, event.request);
-    if (eventTurnId) {
-      agent.pendingPermissionTurnIds.set(event.request.id, eventTurnId);
-    } else {
-      agent.pendingPermissionTurnIds.delete(event.request.id);
-    }
+    this.setPendingPermission(agent, event.request, eventTurnId);
     this.refreshSessionPersistence(agent);
     if (!hadPendingPermissions && raisesAttention(agent)) {
       this.broadcastAgentAttention(agent, "permission");
@@ -9582,8 +9571,7 @@ export class AgentManager {
       (request) => answerFromToolPolicy(agent.config.toolPolicy, request) !== null,
     );
     for (const request of held) {
-      agent.pendingPermissions.delete(request.id);
-      agent.pendingPermissionTurnIds.delete(request.id);
+      this.removePendingPermission(agent, request.id);
     }
     return held;
   }
@@ -9610,8 +9598,7 @@ export class AgentManager {
     flags: StreamEventFlags;
   }): void {
     const { agent, event, eventTurnId, options, flags } = params;
-    agent.pendingPermissions.delete(event.requestId);
-    agent.pendingPermissionTurnIds.delete(event.requestId);
+    this.removePendingPermission(agent, event.requestId);
     this.refreshSessionPersistence(agent);
     if (agent.policyAnsweredPermissions.delete(event.requestId)) {
       agent.permissionCallers.delete(event.requestId);
@@ -9652,19 +9639,38 @@ export class AgentManager {
     return undefined;
   }
 
+  private setPendingPermission(
+    agent: ActiveManagedAgent,
+    request: AgentPermissionRequest,
+    turnId: string | undefined,
+  ): void {
+    agent.pendingPermissions.set(request.id, request);
+    if (turnId) {
+      agent.pendingPermissionTurnIds.set(request.id, turnId);
+    } else {
+      agent.pendingPermissionTurnIds.delete(request.id);
+    }
+  }
+
+  private removePendingPermission(agent: ActiveManagedAgent, requestId: string): void {
+    agent.pendingPermissions.delete(requestId);
+    agent.pendingPermissionTurnIds.delete(requestId);
+  }
+
   private resolvePendingPermissionsForAgent(
     agent: ActiveManagedAgent,
     provider: AgentProvider,
     options: { fromHistory?: boolean } | undefined,
     message: string,
-    matches: (requestId: string) => boolean = () => true,
+    turnId?: string,
   ): boolean {
     let resolvedAny = false;
     for (const [requestId] of agent.pendingPermissions) {
-      if (!matches(requestId)) continue;
+      if (turnId !== undefined && agent.pendingPermissionTurnIds.get(requestId) !== turnId) {
+        continue;
+      }
       resolvedAny = true;
-      agent.pendingPermissions.delete(requestId);
-      agent.pendingPermissionTurnIds.delete(requestId);
+      this.removePendingPermission(agent, requestId);
       const caller = this.consumePermissionCaller(agent, requestId);
       if (!options?.fromHistory) {
         this.dispatchStream(

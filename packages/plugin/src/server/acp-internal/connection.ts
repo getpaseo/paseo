@@ -1051,7 +1051,11 @@ class AcpRuntime {
         UNKNOWN_SESSION_UPDATE_METHOD,
         (params) => params,
         ({ params }) =>
-          this.enqueueObserverNotification({ method: methods.client.session.update, params }),
+          this.enqueueObserverNotification({
+            method: methods.client.session.update,
+            params,
+            beforeNotify: () => this.dropForeignToolPermission(params),
+          }),
       )
       .onNotification("*", ({ method, params }) => this.receiveNotification(method, params));
     this.connection = app.connect(
@@ -1768,11 +1772,7 @@ class AcpRuntime {
     const pending = this.permissions.get(permissionId);
     if (!pending) return;
     const active = this.activePrompt;
-    if (
-      active?.cancelling &&
-      pending.ownerSessionId === this.nativeSessionId &&
-      pending.turnId === active.turnId
-    ) {
+    if (active?.cancelling && this.isOwnedByActiveTurn(pending)) {
       return;
     }
     if (pending.kind === "elicitation") {
@@ -1813,6 +1813,37 @@ class AcpRuntime {
     this.closePermission(permissionId, () => pending.cancel());
   }
 
+  private isOwnedByActiveTurn(pending: PendingPermission): boolean {
+    return (
+      this.activePrompt !== null &&
+      pending.ownerSessionId === this.nativeSessionId &&
+      pending.turnId === this.activePrompt.turnId
+    );
+  }
+
+  private hasActiveTurnPermissions(): boolean {
+    for (const pending of this.permissions.values()) {
+      if (this.isOwnedByActiveTurn(pending)) return true;
+    }
+    return false;
+  }
+
+  private dropForeignToolPermission(params: unknown): void {
+    if (!this.belongsToOtherSession(params)) return;
+    if (typeof params !== "object" || params === null) return;
+    const { sessionId, update } = params as { sessionId?: unknown; update?: unknown };
+    if (typeof sessionId !== "string" || typeof update !== "object" || update === null) return;
+    const { sessionUpdate, toolCallId, status } = update as {
+      sessionUpdate?: unknown;
+      toolCallId?: unknown;
+      status?: unknown;
+    };
+    if (sessionUpdate !== "tool_call" && sessionUpdate !== "tool_call_update") return;
+    if (status !== "completed" && status !== "failed") return;
+    if (typeof toolCallId !== "string") return;
+    this.dropToolPermission(sessionId, toolCallId);
+  }
+
   private closePermission(permissionId: string, answer: () => void): void {
     const pending = this.permissions.get(permissionId);
     if (!pending) return;
@@ -1824,7 +1855,9 @@ class AcpRuntime {
       sessionId: this.options.boundarySessionId,
       permissionId,
     });
-    if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+    if (this.activePrompt?.deferred && this.isOwnedByActiveTurn(pending)) {
+      this.scheduleDeferredSettle();
+    }
   }
 
   /** Registers a question for the user. Every permission goes through here and `closePermission`. */
@@ -1851,7 +1884,9 @@ class AcpRuntime {
       signal.addEventListener("abort", onAbort, { once: true });
     }
     try {
-      if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+      if (this.activePrompt?.deferred && this.isOwnedByActiveTurn(pending)) {
+        this.scheduleDeferredSettle();
+      }
       this.emit({
         type: "session.permission",
         sessionId: this.options.boundarySessionId,
@@ -3069,7 +3104,11 @@ class AcpRuntime {
       params: rawParams,
       wireSeq,
       beforeNotify: () => {
-        if (!this.belongsToOtherSession(notification)) this.sessionUpdate(notification, wireSeq);
+        if (this.belongsToOtherSession(notification)) {
+          this.dropForeignToolPermission(notification);
+          return;
+        }
+        this.sessionUpdate(notification, wireSeq);
       },
     });
   }
@@ -3595,7 +3634,7 @@ class AcpRuntime {
     return (
       (this.activePrompt?.wirePromptsInFlight ?? 0) > 0 ||
       this.hasQualifyingOpenTools() ||
-      this.permissions.size > 0 ||
+      this.hasActiveTurnPermissions() ||
       this.pendingCompactions.size > 0
     );
   }

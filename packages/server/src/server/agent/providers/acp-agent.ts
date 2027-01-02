@@ -3716,6 +3716,16 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       return;
     }
     if (params.sessionId !== this.sessionId) {
+      const { update } = params;
+      if (
+        (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
+        (update.status === "completed" || update.status === "failed")
+      ) {
+        this.cancelPendingPermissions(
+          (pending) =>
+            pending.ownerSessionId === params.sessionId && pending.toolCallId === update.toolCallId,
+        );
+      }
       return;
     }
 

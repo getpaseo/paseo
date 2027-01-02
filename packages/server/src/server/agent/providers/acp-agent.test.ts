@@ -7961,151 +7961,257 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 
 describe("ACP permission session ownership and post-prompt lifecycle", () => {
-  test("keeps non-root permission alive across parent turn end and interrupt, and isolates colliding toolCallIds", async () => {
-    const session = createSessionWithConfig({ provider: "generic-acp" });
-    const internals = asInternals<ACPSessionInternals>(session);
-    const sentNotifications: Array<{ method: string; params: unknown }> = [];
-    internals.sessionId = "parent-session";
-    internals.connection = {
-      agent: {
-        notify: async (method: string, params: unknown) => {
-          sentNotifications.push({ method, params });
+  test("verifies live stdio ACP permission ownership, bidirectional tool completion isolation, post-prompt updates, idle session/cancel, and wire $/cancel_request", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-perm-ownership-"));
+    const scriptPath = path.join(dir, "perm-ownership-acp.mjs");
+    const logPath = path.join(dir, "wire.jsonl");
+    await writeFile(
+      scriptPath,
+      `
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const log = (entry) => appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(entry) + "\\n");
+const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+let activePromptId = null;
+
+const askPermission = (id, sessionId, toolCallId, title) =>
+  write({
+    jsonrpc: "2.0",
+    id,
+    method: "session/request_permission",
+    params: {
+      sessionId,
+      toolCall: { toolCallId, title, status: "pending" },
+      options: [
+        { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+        { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+      ],
+    },
+  });
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    write({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    write({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "parent-session" } });
+    return;
+  }
+  if (msg.method === "session/cancel") {
+    log({ kind: "cancel", sessionId: msg.params?.sessionId ?? null });
+    if (activePromptId !== null) {
+      const id = activePromptId;
+      activePromptId = null;
+      write({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+    }
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const text = msg.params?.prompt?.[0]?.text ?? "";
+    if (text === "complete-first") {
+      write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      setTimeout(() => {
+        write({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "parent-session",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "post-prompt reply" },
+            },
+          },
+        });
+        write({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "parent-session",
+            update: { sessionUpdate: "usage_update", used: 1200, size: 10000 },
+          },
+        });
+      }, 20);
+      return;
+    }
+    if (text === "collision-turn") {
+      activePromptId = msg.id;
+      askPermission("perm-parent-1", "parent-session", "call_001", "Parent tool 1");
+      askPermission("perm-child-1", "child-session", "call_001", "Child tool 1");
+      setTimeout(() => {
+        write({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "child-session",
+            update: { sessionUpdate: "tool_call_update", toolCallId: "call_001", status: "completed" },
+          },
+        });
+      }, 30);
+      return;
+    }
+    if (text === "parent-complete") {
+      activePromptId = msg.id;
+      askPermission("perm-parent-2", "parent-session", "call_002", "Parent tool 2");
+      askPermission("perm-child-2", "child-session", "call_002", "Child tool 2");
+      setTimeout(() => {
+        write({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "parent-session",
+            update: { sessionUpdate: "tool_call_update", toolCallId: "call_002", status: "completed" },
+          },
+        });
+      }, 30);
+      return;
+    }
+    if (text === "cancel-child-wire") {
+      write({
+        jsonrpc: "2.0",
+        method: "$/cancel_request",
+        params: { requestId: "perm-child-2" },
+      });
+      write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+    write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    return;
+  }
+  if (!msg.method && msg.id !== undefined) {
+    log({ kind: "response", id: msg.id, result: msg.result });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const session = new ACPAgentSession(
+      { provider: "generic-acp", cwd: dir },
+      {
+        provider: "generic-acp",
+        logger: createTestLogger(),
+        defaultCommand: [process.execPath, scriptPath],
+        defaultModes: [],
+        waitForInitialCommands: false,
+        capabilities: {
+          supportsStreaming: true,
+          supportsSessionPersistence: false,
+          supportsDynamicModes: false,
+          supportsMcpServers: false,
+          supportsReasoningStream: true,
+          supportsToolInvocations: true,
         },
-        request: async () => ({}),
       },
+    );
+    const readLog = async () => {
+      const content = await readFile(logPath, "utf8").catch(() => "");
+      return content
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map(
+          (line) =>
+            JSON.parse(line) as { kind: string; id?: string; sessionId?: string; result?: unknown },
+        );
     };
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
 
-    internals.activeForegroundTurnId = "parent-turn-1";
-    const options: PermissionOption[] = [
-      { optionId: "allow-once", name: "Allow", kind: "allow_once" },
-      { optionId: "reject-once", name: "Reject", kind: "reject_once" },
-    ];
-    const parentPermission = session.requestPermission({
-      sessionId: "parent-session",
-      toolCall: { toolCallId: "call_001", title: "Parent tool", status: "pending" },
-      options,
-    } satisfies RequestPermissionRequest);
-    const childPermission = session.requestPermission({
-      sessionId: "child-session",
-      toolCall: { toolCallId: "call_001", title: "Child tool", status: "pending" },
-      options,
-    } satisfies RequestPermissionRequest);
+    const hasTurnCompleted = () => events.some((event) => event.type === "turn_completed");
+    const pendingPermissionIds = () => session.getPendingPermissions().map((request) => request.id);
 
-    const requested = events.filter(
-      (event): event is Extract<AgentStreamEvent, { type: "permission_requested" }> =>
-        event.type === "permission_requested",
-    );
-    expect(requested).toHaveLength(2);
-    expect(requested[0]?.turnId).toBe("parent-turn-1");
-    expect(requested[1]?.turnId).toBeUndefined();
-    const childRequestId = requested[1]!.request.id;
+    try {
+      await session.initializeNewSession();
 
-    // Parent tool completion with the same toolCallId only cancels parent permission.
-    await session.sessionUpdate({
-      sessionId: "parent-session",
-      update: { sessionUpdate: "tool_call_update", toolCallId: "call_001", status: "completed" },
-    });
-    await expect(parentPermission).resolves.toEqual({ outcome: { outcome: "cancelled" } });
-    expect(session.getPendingPermissions().map((request) => request.id)).toEqual([childRequestId]);
+      // 1. Complete a real prompt, then verify post-prompt parent message + usage arrive.
+      await session.startTurn("complete-first");
+      await vi.waitFor(() => {
+        expect(hasTurnCompleted()).toBe(true);
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: "timeline",
+            turnId: undefined,
+            item: expect.objectContaining({ type: "assistant_message", text: "post-prompt reply" }),
+          }),
+        );
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: "usage_updated",
+            turnId: undefined,
+            usage: expect.objectContaining({
+              contextWindowUsedTokens: 1200,
+              contextWindowMaxTokens: 10000,
+            }),
+          }),
+        );
+      });
 
-    // Parent turn end leaves child permission pending.
-    asInternals<{
-      finishTurn(
-        event: Extract<
-          AgentStreamEvent,
-          { type: "turn_completed" | "turn_failed" | "turn_canceled" }
-        >,
-      ): void;
-    }>(session).finishTurn({
-      type: "turn_failed",
-      provider: "generic-acp",
-      turnId: "parent-turn-1",
-      error: "parent failed",
-    });
-    expect(session.getPendingPermissions().map((request) => request.id)).toEqual([childRequestId]);
+      // 2. Idle interrupt after a completed prompt still sends session/cancel on the wire.
+      await session.interrupt();
+      await expect
+        .poll(readLog, { timeout: 10_000 })
+        .toContainEqual({ kind: "cancel", sessionId: "parent-session" });
 
-    // Post-prompt interrupt still sends session/cancel for the root session and leaves child permission alive.
-    await session.interrupt();
-    expect(sentNotifications).toEqual([
-      { method: "session/cancel", params: { sessionId: "parent-session" } },
-    ]);
-    expect(session.getPendingPermissions().map((request) => request.id)).toEqual([childRequestId]);
+      // 3. Child tool completion withdraws only the child approval while parent approval stays open.
+      await session.startTurn("collision-turn");
+      await vi.waitFor(async () => {
+        expect(await readLog()).toContainEqual({
+          kind: "response",
+          id: "perm-child-1",
+          result: { outcome: { outcome: "cancelled" } },
+        });
+      });
+      const parentOne = session.getPendingPermissions();
+      expect(parentOne.map((request) => request.title)).toEqual(["Parent tool 1"]);
+      const parentOneReq = events.find(
+        (event): event is Extract<AgentStreamEvent, { type: "permission_requested" }> =>
+          event.type === "permission_requested" && event.request.id === parentOne[0]!.id,
+      )!;
+      const childOneReq = events.find(
+        (event): event is Extract<AgentStreamEvent, { type: "permission_requested" }> =>
+          event.type === "permission_requested" && event.request.title === "Child tool 1",
+      )!;
+      expect(parentOneReq.turnId).toBeDefined();
+      expect(childOneReq.turnId).toBeUndefined();
 
-    await session.respondToPermission(childRequestId, { behavior: "allow" });
-    await expect(childPermission).resolves.toEqual({
-      outcome: { outcome: "selected", optionId: "allow-once" },
-    });
-    expect(session.getPendingPermissions()).toEqual([]);
-  });
+      await session.interrupt();
+      await vi.waitFor(() => expect(session.getPendingPermissions()).toEqual([]));
+      await expect.poll(readLog, { timeout: 10_000 }).toContainEqual({
+        kind: "response",
+        id: "perm-parent-1",
+        result: { outcome: { outcome: "cancelled" } },
+      });
 
-  test("delivers post-prompt parent agent_message_chunk and usage_update events", async () => {
-    const session = createSessionWithConfig({ provider: "generic-acp" });
-    const internals = asInternals<ACPSessionInternals>(session);
-    internals.sessionId = "parent-session";
-    const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
+      // 4. Parent tool completion and interrupt leave child approval open; wire $/cancel_request withdraws it.
+      await session.startTurn("parent-complete");
+      await vi.waitFor(async () => {
+        expect(await readLog()).toContainEqual({
+          kind: "response",
+          id: "perm-parent-2",
+          result: { outcome: { outcome: "cancelled" } },
+        });
+      });
+      const childTwo = session.getPendingPermissions();
+      expect(childTwo.map((request) => request.title)).toEqual(["Child tool 2"]);
+      await session.interrupt();
+      await vi.waitFor(() => {
+        expect(pendingPermissionIds()).toEqual([childTwo[0]!.id]);
+      });
 
-    await session.sessionUpdate({
-      sessionId: "parent-session",
-      update: {
-        sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: "post-prompt reply" },
-      },
-    });
-    await session.sessionUpdate({
-      sessionId: "parent-session",
-      update: {
-        sessionUpdate: "usage_update",
-        used: 1200,
-        size: 10000,
-      },
-    });
-
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        type: "timeline",
-        turnId: undefined,
-        item: expect.objectContaining({ type: "assistant_message", text: "post-prompt reply" }),
-      }),
-    );
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        type: "usage_updated",
-        turnId: undefined,
-        usage: expect.objectContaining({
-          contextWindowUsedTokens: 1200,
-          contextWindowMaxTokens: 10000,
-        }),
-      }),
-    );
-  });
-
-  test("cancels a non-root permission when its AbortSignal fires ($/cancel_request)", async () => {
-    const session = createSessionWithConfig({ provider: "generic-acp" });
-    asInternals<ACPSessionInternals>(session).sessionId = "parent-session";
-    const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
-    const controller = new AbortController();
-
-    const permission = (
-      session as unknown as {
-        requestPermission(params: RequestPermissionRequest, signal?: AbortSignal): Promise<unknown>;
-      }
-    ).requestPermission(
-      {
-        sessionId: "child-session",
-        toolCall: { toolCallId: "child-call", title: "Child call", status: "pending" },
-        options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
-      },
-      controller.signal,
-    );
-    expect(session.getPendingPermissions()).toHaveLength(1);
-
-    controller.abort();
-    await expect(permission).resolves.toEqual({ outcome: { outcome: "cancelled" } });
-    expect(session.getPendingPermissions()).toEqual([]);
-    expect(events).toContainEqual(expect.objectContaining({ type: "permission_resolved" }));
-  });
+      await session.startTurn("cancel-child-wire");
+      await vi.waitFor(() => expect(session.getPendingPermissions()).toEqual([]));
+      await expect.poll(readLog, { timeout: 10_000 }).toContainEqual({
+        kind: "response",
+        id: "perm-child-2",
+        result: { outcome: { outcome: "cancelled" } },
+      });
+    } finally {
+      await session.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

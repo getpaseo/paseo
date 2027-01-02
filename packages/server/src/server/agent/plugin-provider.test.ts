@@ -6081,37 +6081,40 @@ test("keeps non-root plugin ACP permission alive across parent turn end and canc
   const registration = runAcpProvider({
     id: "child-perm-plugin",
     label: "Child Perm Plugin",
-    connector: async () => {
-      let controller!: ReadableStreamDefaultController<Record<string, unknown>>;
+    connector() {
+      let controller!: ReadableStreamDefaultController<AcpStreamMessage>;
       let nextId = 1;
       const pending = new Map<string | number, (result: unknown) => void>();
-      const send = (message: Record<string, unknown>) => {
+      const send = (message: AcpStreamMessage) => {
         controller.enqueue(message);
       };
-      const readable = new ReadableStream<Record<string, unknown>>({
+      const readable = new ReadableStream<AcpStreamMessage>({
         start(nextController) {
           controller = nextController;
         },
       });
-      const writable = new WritableStream<Record<string, unknown>>({
+      const writable = new WritableStream<AcpStreamMessage>({
         write(msg) {
-          if (msg.method === "initialize" && msg.id !== undefined) {
-            send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
-          } else if (msg.method === "session/new" && msg.id !== undefined) {
-            send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "root-acp" } });
-          } else if (msg.method === "session/prompt" && msg.id !== undefined) {
-            promptRequest = {
-              id: msg.id as string | number,
-              method: msg.method,
-              params: msg.params,
-            };
-          } else if (msg.method === "session/cancel" && promptRequest) {
+          if (!("method" in msg)) {
+            if ("id" in msg && msg.id !== null && "result" in msg) {
+              pending.get(msg.id)?.(msg.result);
+              pending.delete(msg.id);
+            }
+            return;
+          }
+          if (msg.method === "session/cancel" && promptRequest) {
             const req = promptRequest;
             promptRequest = null;
             send({ jsonrpc: "2.0", id: req.id, result: { stopReason: "cancelled" } });
-          } else if (msg.id !== undefined && !msg.method) {
-            pending.get(msg.id as string | number)?.(msg.result);
-            pending.delete(msg.id as string | number);
+            return;
+          }
+          if (!("id" in msg) || msg.id === null) return;
+          if (msg.method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+          } else if (msg.method === "session/new") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "root-acp" } });
+          } else if (msg.method === "session/prompt") {
+            promptRequest = { id: msg.id, method: msg.method, params: msg.params };
           }
         },
       });
@@ -6128,7 +6131,7 @@ test("keeps non-root plugin ACP permission alive across parent turn end and canc
       return {
         readable,
         writable,
-      } as never;
+      };
     },
   });
   const plugins = new PluginAgentClientRegistry(logger);
