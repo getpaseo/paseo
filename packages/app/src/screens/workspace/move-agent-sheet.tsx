@@ -167,7 +167,8 @@ export function MoveAgentSheet({
         {phase === "waiting"
           ? t("workspace.tabs.menu.moveWaiting")
           : t("workspace.tabs.menu.moveHint", {
-              title: source?.title || t("workspace.tabs.fallback.agent"),
+              // Read by id: the conversation leaves the source list before the move returns.
+              title: agents?.get(agentId ?? "")?.title || t("workspace.tabs.fallback.agent"),
             })}
       </Text>
       {error ? (
