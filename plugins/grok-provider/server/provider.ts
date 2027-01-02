@@ -146,7 +146,7 @@ function createGrokTransformer() {
       let target =
         resolveGrokModelSelection(change.value, sessionCatalog) ??
         resolveGrokModelSelection(change.value, knownModels());
-      if (!target && metadata.size === 0 && change.value.includes("[")) {
+      if (!target && change.value.includes("[")) {
         await fetchModelList(context.request);
         target = resolveGrokModelSelection(change.value, knownModels());
       }

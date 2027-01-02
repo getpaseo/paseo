@@ -3021,6 +3021,7 @@ describe("Grok Build turn usage, context window, HookDenied, and retry notices",
   it("selects a discovered 576k model even when the session config only lists grok-4.7", async () => {
     const session = await connect({
       models: { currentModelId: "grok-4.7", availableModels: [grok47, grok5] },
+      modelsUpdate: { currentModelId: "grok-4.7", availableModels: [grok47] },
       sessions: {
         saved: {
           configOptions: modelOption("grok-4.7", "Grok 4.7"),
