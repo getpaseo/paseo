@@ -1,9 +1,17 @@
-import { resolveSubmissionReadiness } from "@/provider-selection/provider-selection";
+import {
+  resolveSubmissionReadiness,
+  type SubmissionReadinessBlocker,
+} from "@/provider-selection/provider-selection";
 import type { WorkspaceDraftTabSetup } from "@/workspace-tabs/model";
 
 export interface WorkspaceDraftAutoSubmitConfig {
   provider: string;
   model: string | null;
+}
+
+export interface DraftSubmissionValidationError {
+  code: SubmissionReadinessBlocker;
+  message: string;
 }
 
 export function shouldAllowEmptyDraftText(input: {
@@ -26,7 +34,7 @@ export function validateDraftSubmission(input: {
   autoSubmitConfig: WorkspaceDraftAutoSubmitConfig | null;
   workspaceDirectory: string | null;
   isConnected: boolean;
-}): string | null {
+}): DraftSubmissionValidationError | null {
   const {
     text,
     allowsEmptyAutoSubmit,
@@ -49,7 +57,7 @@ export function validateDraftSubmission(input: {
     workspaceDirectory,
     isConnected,
   });
-  return readiness.ok ? null : (readiness.reason ?? null);
+  return readiness.ok ? null : { code: readiness.code, message: readiness.reason };
 }
 
 export function resolveDraftWorkingDirectory(input: {

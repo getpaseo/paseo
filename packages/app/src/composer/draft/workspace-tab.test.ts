@@ -34,7 +34,10 @@ describe("workspace draft agent model validation", () => {
           isModelLoading: true,
         },
       }),
-    ).toBe("Host is not connected");
+    ).toEqual({
+      code: "host_disconnected",
+      message: "Host is not connected",
+    });
   });
 
   test("allows a ready provider with no models to submit without a selected model", () => {
@@ -49,7 +52,10 @@ describe("workspace draft agent model validation", () => {
           isModelLoading: true,
         },
       }),
-    ).toBe("Model defaults are still loading");
+    ).toEqual({
+      code: "model_defaults_loading",
+      message: "Model defaults are still loading",
+    });
   });
 
   test("still requires a selected model when the provider exposes models", () => {
@@ -60,7 +66,10 @@ describe("workspace draft agent model validation", () => {
           availableModels: [{ id: "deepseek/deepseek-v4-pro" }],
         },
       }),
-    ).toBe("No model is available for the selected provider");
+    ).toEqual({
+      code: "no_model_available",
+      message: "No model is available for the selected provider",
+    });
   });
 });
 

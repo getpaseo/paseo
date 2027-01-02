@@ -467,6 +467,7 @@ describe("combined model selector data", () => {
       }),
     ).toEqual({
       ok: false,
+      code: "no_model_available",
       reason: "No model is available for the selected provider",
     });
 
@@ -530,7 +531,7 @@ describe("combined model selector data", () => {
           workspaceDirectory: "/repo",
           isConnected: true,
         }),
-      ).toEqual({ ok: false, reason: "初始提示词必填" });
+      ).toEqual({ ok: false, code: "initial_prompt_required", reason: "初始提示词必填" });
     } finally {
       await i18n.changeLanguage("en");
     }
