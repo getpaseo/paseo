@@ -5628,6 +5628,32 @@ export class DaemonClientCore {
     };
   }
 
+  async moveAgentToWorkspace(input: {
+    agentId: string;
+    sourceWorkspaceId: string;
+    workspaceId: string;
+  }): Promise<void> {
+    if (!this.hostFeatures()?.agentWorkspaceMove) {
+      throw new HostFeatureUnsupportedError(
+        "agentWorkspaceMove",
+        "Update the host to move conversations.",
+      );
+    }
+    const requestId = this.createRequestId();
+    const { error } = await this.sendCorrelatedRequest({
+      requestId,
+      message: this.codec.parseInbound({
+        ...input,
+        type: "agent.workspace.move.request",
+        requestId,
+      }),
+      responseType: "agent.workspace.move.response",
+      timeout: 60000,
+      options: { skipQueue: true },
+    });
+    if (error) throw new Error(error);
+  }
+
   /** Moves the chat to another provider without sending a prompt. */
   async switchAgentProvider(
     agentId: string,

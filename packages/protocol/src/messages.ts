@@ -2753,6 +2753,14 @@ export const AgentRewindResponseMessageSchema = z.object({
   }),
 });
 
+export const AgentWorkspaceMoveRequestSchema = z.object({
+  type: z.literal("agent.workspace.move.request"),
+  agentId: z.string().min(1),
+  sourceWorkspaceId: z.string().min(1),
+  workspaceId: z.string().min(1),
+  requestId: z.string(),
+});
+
 export const AgentProviderSwitchRequestSchema = z.object({
   type: z.literal("agent.provider.switch.request"),
   requestId: z.string(),
@@ -4410,6 +4418,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceArchiveInspectRequestSchema,
   SetVoiceModeMessageSchema,
   SendAgentMessageRequestSchema,
+  AgentWorkspaceMoveRequestSchema,
   AgentProviderSwitchRequestSchema,
   WaitForFinishRequestSchema,
   DaemonGetStatusRequestSchema,
@@ -4972,6 +4981,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(imperativeProviderSwitch): added in v0.23.0, remove gate after 2027-06-27.
         // The host switches without a prompt and reads `providerSwitch` on a queued message.
         imperativeProviderSwitch: z.boolean().optional(),
+        agentWorkspaceMove: z.boolean().optional(),
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: z.boolean().optional(),
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.
@@ -6604,6 +6614,14 @@ export const SendAgentMessageResponseMessageSchema = z.object({
     activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
     /** What happened to the message, and how the sender can change it. */
     guidance: z.string().optional(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const AgentWorkspaceMoveResponseMessageSchema = z.object({
+  type: z.literal("agent.workspace.move.response"),
+  payload: z.object({
+    requestId: z.string(),
     error: z.string().nullable(),
   }),
 });
@@ -9203,6 +9221,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceClearAttentionResponseSchema,
   WorkspaceMarkUnreadResponseSchema,
   SendAgentMessageResponseMessageSchema,
+  AgentWorkspaceMoveResponseMessageSchema,
   AgentProviderSwitchResponseMessageSchema,
   SetVoiceModeResponseMessageSchema,
   DaemonGetStatusResponseSchema,

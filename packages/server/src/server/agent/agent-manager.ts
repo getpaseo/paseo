@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import type {
   AttachedAgentTool,
   PluginSessionsRuntime,
@@ -2184,8 +2184,8 @@ export class AgentManager {
       this.runLifecycleMutation(agentId, async () => {
         if (!(await this.needsPluginSessionReload(agentId))) return;
         const session = this.getAgent(agentId)?.session;
-        if (!session || !(await this.canStopPluginSession(agentId, session))) return;
-        if (this.getAgent(agentId)?.session !== session || !this.isPluginSessionIdle(agentId)) {
+        if (!session || !(await this.canStopProviderSession(agentId, session))) return;
+        if (this.getAgent(agentId)?.session !== session || !this.isProviderSessionIdle(agentId)) {
           return;
         }
         await this.reloadSession(agentId);
@@ -2193,7 +2193,7 @@ export class AgentManager {
     );
   }
 
-  private async canStopPluginSession(agentId: string, session: AgentSession): Promise<boolean> {
+  private async canStopProviderSession(agentId: string, session: AgentSession): Promise<boolean> {
     if (!session.canStopRuntime) return true;
     try {
       return await withTimeout(
@@ -2202,10 +2202,7 @@ export class AgentManager {
         `Runtime safety probe timed out for ${agentId}`,
       );
     } catch (error) {
-      this.logger.debug(
-        { agentId, err: error },
-        "Could not confirm runtime safety for plugin reopen",
-      );
+      this.logger.debug({ agentId, err: error }, "Could not confirm runtime safety for reopen");
       return false;
     }
   }
@@ -2213,10 +2210,10 @@ export class AgentManager {
   private async needsPluginSessionReload(agentId: string): Promise<boolean> {
     const agent = this.getAgent(agentId);
     if (!agent || agent.lifecycle === "closed" || this.hasInFlightRun(agentId)) return false;
-    return (await this.refreshPluginTools(agentId)).stale && this.isPluginSessionIdle(agentId);
+    return (await this.refreshPluginTools(agentId)).stale && this.isProviderSessionIdle(agentId);
   }
 
-  private isPluginSessionIdle(agentId: string): boolean {
+  private isProviderSessionIdle(agentId: string): boolean {
     const agent = this.getAgent(agentId);
     if (!agent || agent.lifecycle === "closed" || this.hasInFlightRun(agentId)) return false;
     const backgroundWorkItemCount = this.backgroundWork
@@ -2228,7 +2225,7 @@ export class AgentManager {
     // so the first idle prompt after that work ends reopens it. Daemon-owned items (heartbeats) outlive the session.
     this.logger.info(
       { agentId, backgroundWorkItemCount, runningSubagentCount },
-      "Deferring stale plugin session reopen while background work is active",
+      "Deferring session reopen while background work is active",
     );
     return false;
   }
@@ -4688,6 +4685,69 @@ export class AgentManager {
       !this.sessionEventTails.has(agent.id) &&
       !this.runningProviderSubagents.has(agent.id)
     );
+  }
+
+  moveAgentToWorkspace(input: {
+    agentId: string;
+    sourceWorkspaceId: string;
+    workspaceId: string;
+    cwd: string;
+    caller?: DaemonCaller;
+  }): Promise<void> {
+    const { agentId, sourceWorkspaceId, workspaceId, cwd, caller } = input;
+    return this.runLifecycleMutation(agentId, async () => {
+      const registry = this.requireRegistry();
+      const record = await registry.get(agentId);
+      if (
+        !record ||
+        record.archivedAt ||
+        record.owner ||
+        record.workspaceId !== sourceWorkspaceId
+      ) {
+        throw new Error("Conversation is no longer available in the original workspace.");
+      }
+      if (workspaceId === sourceWorkspaceId) return;
+      if (record.provider !== "claude" && record.provider !== "codex") {
+        throw new Error("This provider cannot move conversations between workspaces.");
+      }
+      if (!record.persistence?.sessionId) {
+        throw new Error("Send a message before moving this conversation.");
+      }
+      await assertUsableWorkingDirectory(cwd);
+      const live = this.agents.get(agentId);
+      if (live) {
+        const idle = () =>
+          this.agents.get(agentId) === live &&
+          !live.internal &&
+          !live.pendingTurnClaim &&
+          !this.hasPendingActivity(agentId) &&
+          !live.inFlightPermissionResponses.size &&
+          this.isProviderSessionIdle(agentId);
+        // Providers can still be draining final notifications when the turn settles.
+        let ready = false;
+        for (let attempt = 0; attempt < 4 && idle(); attempt++) {
+          if (await this.canStopProviderSession(agentId, live.session)) {
+            ready = true;
+            break;
+          }
+          if (attempt < 3) await delay(250);
+        }
+        if (
+          !ready ||
+          !(await this.closeAgentRuntime(agentId, idle, { caller, emitState: false }))
+        ) {
+          throw new Error("Finish pending work before moving this conversation.");
+        }
+      }
+      // Closing persists the latest provider handle. Registration commits the new
+      // location only after resume succeeds, so a failed launch can reopen at source.
+      const closed = await registry.get(agentId);
+      if (!closed?.persistence?.sessionId) throw new Error("Conversation cannot be resumed.");
+      await this.loadStoredRecordUnlocked(
+        { ...closed, workspaceId, cwd },
+        { purpose: "interactive", caller },
+      );
+    });
   }
 
   closeAgent(agentId: string, options?: { caller?: DaemonCaller }): Promise<void> {

@@ -907,6 +907,12 @@ export const ja: TranslationResources = {
         closeRight: "右のタブを閉じる",
         closeOthers: "他のタブを閉じる",
         moveToMain: "メインパネルへ移動",
+        moveAgent: "ワークスペースに移動",
+        moveConfirm: "会話を移動",
+        moveHint: "選択したワークスペースで会話を続けます。ファイルは移動しません。",
+        moveWaiting: "現在の応答が終わるのを待っています…",
+        moveBusy: "処理が完了してからもう一度お試しください。",
+        moveEmpty: "このホストに他のワークスペースはありません。",
         reloadAgent: "エージェントを再読み込み",
         reloadAgentTooltip:
           "スキル、MCP、ログイン状態を更新するためにエージェントを再読み込みします。",

@@ -4115,6 +4115,8 @@ export class Session {
     switch (msg.type) {
       case "agent.rewind.request":
         return this.handleAgentRewindRequest(msg, source);
+      case "agent.workspace.move.request":
+        return this.handleAgentWorkspaceMove(msg, source);
       case "agent.provider.switch.request":
         return this.handleAgentProviderSwitchRequest(msg, source);
       default:
@@ -10893,6 +10895,48 @@ export class Session {
     if (!this.supports(CLIENT_CAPS.agentActiveTurnBehaviors))
       return requested === "interrupt" ? "interrupt" : "queue";
     return requested ?? "steer";
+  }
+
+  private async handleAgentWorkspaceMove(
+    msg: Extract<SessionInboundMessage, { type: "agent.workspace.move.request" }>,
+    source?: object,
+  ): Promise<void> {
+    const { agentId, sourceWorkspaceId, workspaceId, requestId } = msg;
+    let error: string | null = null;
+    try {
+      await this.withWorkspaceCheckout(workspaceId, async () => {
+        await this.agentMessages.runInOrder(agentId, async () => {
+          const workspace = await this.workspaceRegistry.get(workspaceId);
+          if (
+            !workspace ||
+            workspace.archivedAt ||
+            workspace.background ||
+            this.workspaceArchiveOperations.getArchivingAt(workspaceId) ||
+            this.workspaceArchiveOperations.getArchivingAt(sourceWorkspaceId)
+          )
+            throw new Error("Destination workspace is unavailable.");
+          if (workspace.untrustedSource) {
+            throw new Error(formatWorkspaceAutomationBlockedMessage(workspace.untrustedSource));
+          }
+          if ((await this.agentMessages.list(agentId)).items.length) {
+            throw new Error("Finish queued messages before moving this conversation.");
+          }
+          await this.agentManager.moveAgentToWorkspace({
+            agentId,
+            sourceWorkspaceId,
+            workspaceId,
+            cwd: workspace.cwd,
+            caller: this.currentCaller(),
+          });
+        });
+      });
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+    this.emitForSource(
+      { type: "agent.workspace.move.response", payload: { requestId, error } },
+      source,
+    );
   }
 
   private async handleAgentProviderSwitchRequest(

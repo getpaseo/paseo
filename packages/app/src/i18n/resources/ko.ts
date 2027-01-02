@@ -905,6 +905,12 @@ export const ko: TranslationResources = {
         closeRight: "오른쪽 탭 닫기",
         closeOthers: "다른 탭 닫기",
         moveToMain: "기본 패널로 이동",
+        moveAgent: "작업 공간으로 이동",
+        moveConfirm: "대화 이동",
+        moveHint: "선택한 작업 공간에서 대화를 계속합니다. 파일은 그대로 유지됩니다.",
+        moveWaiting: "현재 응답이 끝나기를 기다리는 중…",
+        moveBusy: "진행 중인 작업을 마친 후 다시 시도하세요.",
+        moveEmpty: "이 호스트에 다른 작업 공간이 없습니다.",
         reloadAgent: "에이전트 다시 로드",
         reloadAgentTooltip:
           "스킬, MCP 또는 로그인 상태를 업데이트하려면 에이전트를 다시 로드하세요.",

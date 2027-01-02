@@ -906,6 +906,13 @@ export const ptBR: TranslationResources = {
         closeRight: "Fechar à direita",
         closeOthers: "Fechar outras abas",
         moveToMain: "Mover para o painel principal",
+        moveAgent: "Mover para outro espaço de trabalho",
+        moveConfirm: "Mover conversa",
+        moveHint:
+          "Continue a conversa no espaço de trabalho selecionado. Os arquivos permanecem onde estão.",
+        moveWaiting: "Aguardando a conclusão da resposta…",
+        moveBusy: "Conclua as tarefas pendentes e tente novamente.",
+        moveEmpty: "Não há outros espaços de trabalho neste host.",
         reloadAgent: "Recarregar agente",
         reloadAgentTooltip: "Recarregue o agente para atualizar skills, MCPs ou status de login.",
         close: "Fechar",

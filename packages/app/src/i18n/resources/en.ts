@@ -903,6 +903,13 @@ export const en = {
         closeRight: "Close to the right",
         closeOthers: "Close other tabs",
         moveToMain: "Move to main panel",
+        moveAgent: "Move to workspace",
+        moveConfirm: "Move conversation",
+        moveHint:
+          "Continue this conversation in the selected workspace. Files stay where they are.",
+        moveWaiting: "Waiting for the current reply to finish…",
+        moveBusy: "Finish pending work and try again.",
+        moveEmpty: "No other workspaces on this host.",
         reloadAgent: "Reload agent",
         reloadAgentTooltip: "Reload agent to update skills, MCPs or login status.",
         close: "Close",
