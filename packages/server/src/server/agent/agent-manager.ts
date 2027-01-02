@@ -790,7 +790,7 @@ interface NativeArchiveTarget {
   storeKey: string | undefined;
   lockKey: string | undefined;
   wasEnabled: boolean;
-  bestEffort: boolean;
+  role: "current" | "previous";
 }
 
 export interface ProviderAvailability {
@@ -10794,7 +10794,11 @@ export class AgentManager {
     record: Pick<StoredAgentRecord, "provider" | "persistence" | "previousSessions">,
   ): NativeArchiveTarget[] {
     const targets: NativeArchiveTarget[] = [];
-    const add = (provider: AgentProvider, handle: AgentPersistenceHandle, bestEffort: boolean) => {
+    const add = (
+      provider: AgentProvider,
+      handle: AgentPersistenceHandle,
+      role: NativeArchiveTarget["role"],
+    ) => {
       const nativeSessionId = handle.nativeHandle ?? handle.sessionId;
       const storeKey = this.nativeStoreKeys.get(provider);
       targets.push({
@@ -10804,11 +10808,13 @@ export class AgentManager {
         storeKey,
         lockKey: storeKey ? JSON.stringify([storeKey, nativeSessionId]) : undefined,
         wasEnabled: this.clients.has(provider),
-        bestEffort,
+        role,
       });
     };
-    if (record.persistence) add(record.provider, record.persistence, false);
-    for (const previous of record.previousSessions ?? []) add(previous.provider, previous, true);
+    if (record.persistence) add(record.provider, record.persistence, "current");
+    for (const previous of record.previousSessions ?? []) {
+      add(previous.provider, previous, "previous");
+    }
     return targets;
   }
 
@@ -10886,7 +10892,7 @@ export class AgentManager {
       state === "archive" ? client?.archiveNativeSession : client?.unarchiveNativeSession;
     if (!sync) return;
     if (state === "restore") {
-      if (!target.bestEffort) {
+      if (target.role === "current") {
         await sync.call(client, target.handle);
         return;
       }
@@ -10919,7 +10925,7 @@ export class AgentManager {
     } catch (error) {
       this.logger.warn(
         { error, provider: target.provider, sessionId: target.handle.sessionId },
-        target.bestEffort
+        target.role === "previous"
           ? "Failed to archive previous native session (best-effort)"
           : "Failed to archive native session (best-effort)",
       );
