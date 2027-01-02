@@ -111,6 +111,7 @@ test("ending the voice waiting cue leaves a plugin's active audio playing", asyn
     activateKeepAwake: async () => {},
     deactivateKeepAwake: async () => {},
     loadThinkingCue: async () => (await import("../voice/thinking-cue")).loadThinkingCue(),
+    subscribeDictationStart: () => () => {},
   });
   runtime.registerSession({
     serverId: "host",

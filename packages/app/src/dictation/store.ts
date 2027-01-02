@@ -137,6 +137,18 @@ export function selectIsCapturePaused(state: DictationStoreState): boolean {
   return targetKey !== null && selectDictation(state, targetKey).status.kind === "paused";
 }
 
+/** Calls `onStart` as a dictation takes the microphone, before the microphone opens. */
+export function subscribeDictationStart(
+  store: Pick<DictationStore, "subscribe">,
+  onStart: () => void,
+): () => void {
+  return store.subscribe((state, previous) => {
+    if (previous.activeCaptureTargetKey === null && state.activeCaptureTargetKey !== null) {
+      onStart();
+    }
+  });
+}
+
 export function createDictationStore(deps: DictationStoreDeps): DictationStore {
   const state = createStore<DictationStoreState>(() => ({
     activeCaptureTargetKey: null,
