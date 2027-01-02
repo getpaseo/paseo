@@ -385,6 +385,21 @@ function unwrapDisabledTooltipTrigger(element: ReactElement<TooltipTriggerProps>
 }
 
 const NOOP = () => {};
+
+function subscribeWindowHide(onHide: () => void): () => void {
+  if (!isWeb || typeof window === "undefined" || typeof document === "undefined") {
+    return NOOP;
+  }
+  const handleVisibilityChange = () => {
+    if (document.hidden) onHide();
+  };
+  window.addEventListener("blur", onHide);
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  return () => {
+    window.removeEventListener("blur", onHide);
+    document.removeEventListener("visibilitychange", handleVisibilityChange);
+  };
+}
 const DISABLED_TOOLTIP_CONTEXT: TooltipContextValue = {
   open: false,
   setOpen: NOOP,
@@ -522,6 +537,12 @@ function EnabledTooltip({
     dismissOnResize: true,
   });
 
+  // Switching apps or tabs does not fire pointerleave on the hovered trigger.
+  useEffect(() => {
+    if (!isOpen || !enabled) return;
+    return subscribeWindowHide(dismissTooltip);
+  }, [dismissTooltip, enabled, isOpen]);
+
   const value = useMemo<TooltipContextValue>(
     () => ({
       open: isOpen,
@@ -573,7 +594,9 @@ export function TooltipTrigger({
     },
     [ctx.triggerRef],
   );
+  const { open: ctxOpen, setOpen: ctxSetOpen } = ctx;
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearPendingTimerListenersRef = useRef<(() => void) | null>(null);
   const openedByKeyboardFocusRef = useRef(false);
 
   const clearOpenTimer = useCallback(() => {
@@ -581,6 +604,8 @@ export function TooltipTrigger({
       clearTimeout(openTimerRef.current);
       openTimerRef.current = null;
     }
+    clearPendingTimerListenersRef.current?.();
+    clearPendingTimerListenersRef.current = null;
   }, []);
 
   const scheduleOpen = useCallback(() => {
@@ -590,9 +615,10 @@ export function TooltipTrigger({
       ctx.setOpen(true);
       return;
     }
+    clearPendingTimerListenersRef.current = subscribeWindowHide(clearOpenTimer);
     openTimerRef.current = setTimeout(() => {
+      clearOpenTimer();
       ctx.setOpen(true);
-      openTimerRef.current = null;
     }, ctx.delayDuration);
   }, [clearOpenTimer, ctx, disabled]);
 
@@ -610,6 +636,12 @@ export function TooltipTrigger({
   useEffect(() => {
     if (!ctx.enabled) clearOpenTimer();
   }, [ctx.enabled, clearOpenTimer]);
+
+  useEffect(() => {
+    if (!disabled) return;
+    clearOpenTimer();
+    if (ctxOpen) ctxSetOpen(false);
+  }, [clearOpenTimer, ctxOpen, ctxSetOpen, disabled]);
 
   useEffect(() => {
     if (!ctx.open) {

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactNode, type Ref } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode, type Ref } from "react";
 import { View, type ViewProps } from "react-native";
 import Maximize2 from "lucide-react-native/icons/maximize-2";
 import Minimize2 from "lucide-react-native/icons/minimize-2";
@@ -81,6 +81,30 @@ export function ComposerInputPresentation({
   // Fullscreen controls share the text rail; the toolbar disc owns its separate corner inset.
   const enterStyle = useMemo(() => [styles.enterButton, { right: railOffset }], [railOffset]);
   const exitStyle = useMemo(() => [styles.iconButton, { marginRight: railOffset }], [railOffset]);
+  const inputHidden = !fullscreen && inputPointerEvents === "none";
+  const localInputWrapperRef = useRef<View | null>(null);
+  const setInputWrapperNode = useCallback(
+    (node: View | null) => {
+      localInputWrapperRef.current = node;
+      if (typeof inputWrapperRef === "function") {
+        inputWrapperRef(node);
+      } else if (inputWrapperRef && typeof inputWrapperRef === "object") {
+        (inputWrapperRef as { current: View | null }).current = node;
+      }
+    },
+    [inputWrapperRef],
+  );
+  // When an overlay (dictation or realtime voice) covers the mounted composer, mark the hidden
+  // surface inert so controls underneath lose focus and cannot be reached by Tab or window refocus.
+  useLayoutEffect(() => {
+    if (!isWeb) return;
+    const node = localInputWrapperRef.current;
+    if (!(node instanceof HTMLElement)) return;
+    node.inert = inputHidden;
+    return () => {
+      node.inert = false;
+    };
+  }, [inputHidden]);
   return (
     <View
       ref={exitScopeRef}
@@ -105,11 +129,14 @@ export function ComposerInputPresentation({
       ) : null}
       <ComposerFullscreenBody fullscreen={fullscreen}>
         <View
-          ref={inputWrapperRef}
+          ref={setInputWrapperNode}
           // Keeps the editor's native parent across the toggle; see message-input-root.
           collapsable={false}
           style={fullscreen ? styles.fullscreenInputWrapper : inputWrapperStyle}
           pointerEvents={inputPointerEvents}
+          aria-hidden={inputHidden || undefined}
+          accessibilityElementsHidden={inputHidden}
+          importantForAccessibility={inputHidden ? "no-hide-descendants" : "auto"}
         >
           {fullscreen ? null : attachmentSlot}
           <View style={fullscreen ? styles.fullscreenTextSurface : styles.inlineTextSurface}>
