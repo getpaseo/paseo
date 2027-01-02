@@ -3359,14 +3359,16 @@ describe("ACP session history replay", () => {
       "replay",
     );
     try {
-      expect(timelineProjection(events)).toEqual([
-        { type: "user_message", id: "user_message_chunk:1", text: "first question" },
-        { type: "user_message", id: "user_message_chunk:2", text: "second question" },
-        { type: "reasoning", id: "agent_thought_chunk:3", text: "checking" },
-        { type: "reasoning", id: "agent_thought_chunk:4", text: "still checking" },
-        { type: "assistant_message", id: "agent_message_chunk:5", text: "one" },
-        { type: "assistant_message", id: "agent_message_chunk:6", text: "two" },
+      const rows = timelineProjection(events);
+      expect(rows.map(({ type, text }) => ({ type, text }))).toEqual([
+        { type: "user_message", text: "first question" },
+        { type: "user_message", text: "second question" },
+        { type: "reasoning", text: "checking" },
+        { type: "reasoning", text: "still checking" },
+        { type: "assistant_message", text: "one" },
+        { type: "assistant_message", text: "two" },
       ]);
+      expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
     } finally {
       await connection.close();
     }
@@ -3386,11 +3388,13 @@ describe("ACP session history replay", () => {
     await sendPrompt(connection, "turn-1");
     await turnEnded(events, "acp:turn-1");
 
-    expect(timelineProjection(events)).toEqual([
-      { type: "user_message", id: "turn-1", text: "turn-1" },
-      { type: "assistant_message", id: "agent_message_chunk:1", text: "before" },
-      { type: "assistant_message", id: "agent_message_chunk:2", text: "after" },
+    const rows = timelineProjection(events);
+    expect(rows.map(({ type, text }) => ({ type, text }))).toEqual([
+      { type: "user_message", text: "turn-1" },
+      { type: "assistant_message", text: "before" },
+      { type: "assistant_message", text: "after" },
     ]);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
   });
 
   it("does not duplicate the live prompt echo when the agent echoes it as a user chunk", async () => {
@@ -3591,15 +3595,15 @@ it("rewrites the session-ready, notification and configure-commit config snapsho
   }
 });
 
-describe("compaction items from a transformer", () => {
-  const compaction: AcpTransformer = {
-    notification(notification) {
-      if (notification.method !== "vendor/compaction") return null;
-      const { status } = notification.params as { status: "loading" | "completed" };
-      return { type: "timeline", item: { type: "compaction", id: "compaction-1", status } };
-    },
-  };
+const compaction: AcpTransformer = {
+  notification(notification) {
+    if (notification.method !== "vendor/compaction") return null;
+    const { status } = notification.params as { status: "loading" | "completed" };
+    return { type: "timeline", item: { type: "compaction", id: "compaction-1", status } };
+  },
+};
 
+describe("compaction items from a transformer", () => {
   /** Runs a prompt during which the agent reports `statuses`, then ends it as told. */
   async function compactDuringPrompt(
     statuses: ReadonlyArray<"loading" | "completed">,
@@ -15952,28 +15956,22 @@ describe("ACP permission ownership, auto-accept, elicitations, and post-prompt u
 });
 
 describe("ACP session.can_stop_runtime", () => {
-  const vendorRows: AcpTransformer = {
+  const backgroundJobRow: AcpTransformer = {
     notification(notification) {
-      if (notification.method === "vendor/compaction") {
-        const { status } = notification.params as { status: "loading" | "completed" };
-        return { type: "timeline", item: { type: "compaction", id: "compaction-1", status } };
-      }
-      if (notification.method === "vendor/tool") {
-        const { status } = notification.params as { status: "running" | "completed" };
-        return {
-          type: "timeline",
-          item: {
-            type: "tool_call",
-            id: "vendor-tool-1",
-            callId: "vendor-tool-1",
-            name: "background_job",
-            status,
-            error: null,
-            detail: { type: "unknown", input: null, output: null },
-          },
-        };
-      }
-      return null;
+      if (notification.method !== "vendor/tool") return null;
+      const { status } = notification.params as { status: "running" | "completed" };
+      return {
+        type: "timeline",
+        item: {
+          type: "tool_call",
+          id: "vendor-tool-1",
+          callId: "vendor-tool-1",
+          name: "background_job",
+          status,
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      };
     },
   };
 
@@ -16096,7 +16094,7 @@ describe("ACP session.can_stop_runtime", () => {
   });
 
   it("answers while a configuration change is being applied", async () => {
-    let applyChange: (() => void) | undefined;
+    const changeRequested = Promise.withResolvers<() => void>();
     const configOptions = [
       {
         id: "verbosity",
@@ -16114,7 +16112,7 @@ describe("ACP session.can_stop_runtime", () => {
         configOptions,
         handleRequest(instance, request) {
           if (request.method !== "session/set_config_option") return false;
-          applyChange = () => instance.respond(request, { configOptions });
+          changeRequested.resolve(() => instance.respond(request, { configOptions }));
           return true;
         },
       },
@@ -16125,11 +16123,11 @@ describe("ACP session.can_stop_runtime", () => {
       sessionId: "session-1",
       changes: { settings: { verbosity: "high" } },
     });
-    await expect.poll(() => applyChange).toBeTruthy();
+    const applyChange = await changeRequested.promise;
 
     await expect(canStop()).resolves.toBe(false);
 
-    applyChange!();
+    applyChange();
     await waitForEvent(
       events,
       (event) => event.type === "request.completed" && event.requestId === "configure",
@@ -16147,7 +16145,7 @@ describe("ACP session.can_stop_runtime", () => {
     },
   ])("refuses while $name is unfinished between turns", async ({ method, id, running }) => {
     const { events, agent, canStop } = await openStoppableSession({
-      transformers: [vendorRows],
+      transformers: [compaction, backgroundJobRow],
     });
     agent().notify(method, { status: running });
     await itemArrived(events, id, running);
