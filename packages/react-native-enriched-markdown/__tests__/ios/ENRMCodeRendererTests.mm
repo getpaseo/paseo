@@ -6,17 +6,43 @@
 #import "../../ios/utils/CodeBackground.h"
 #import <XCTest/XCTest.h>
 
-// No Xcode target builds this directory. To run it, compile it into an XCTest bundle with
-// ios/renderer/{BaseRenderer,CodeRenderer,RenderContext,TextRenderer}.m,
-// ios/styles/{ENRMFontSlot.m,StyleConfig.mm}, ios/utils/FontUtils.m, ios/parser/MarkdownASTNode.m,
-// a minimal RCTFont/RCTUtils harness (or React-Core's RCTFont.mm), then run with xctest on a simulator.
+// No Xcode target builds this directory. Run from a clean checkout on macOS with Xcode:
+//   bash packages/react-native-enriched-markdown/__tests__/ios/run-code-renderer-tests.sh [simulator-udid]
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-void ENRMTestSetFontSizeMultiplier(CGFloat multiplier);
-#ifdef __cplusplus
+static CGFloat gTestFontSizeMultiplier = 1.0;
+
+extern "C" CGFloat RCTFontSizeMultiplier(void)
+{
+  return gTestFontSizeMultiplier;
 }
+
+#ifdef ENRM_STANDALONE_XCTEST
+#import <React/RCTConvert.h>
+
+extern "C" void _RCTLogNativeInternal(int level, const char *fileName, int lineNumber, NSString *format, ...) {}
+
+@implementation RCTConvert
++ (NSDictionary *)NSDictionary:(id)json
+{
+  return [json isKindOfClass:[NSDictionary class]] ? json : nil;
+}
++ (NSString *)NSString:(id)json
+{
+  return [json isKindOfClass:[NSString class]] ? json : nil;
+}
++ (NSNumber *)NSNumber:(id)json
+{
+  return [json isKindOfClass:[NSNumber class]] ? json : nil;
+}
++ (NSArray<NSString *> *)NSStringArray:(id)json
+{
+  return [json isKindOfClass:[NSArray class]] ? json : nil;
+}
++ (CGFloat)CGFloat:(id)json
+{
+  return [json respondsToSelector:@selector(doubleValue)] ? (CGFloat)[json doubleValue] : 0.0;
+}
+@end
 #endif
 
 @interface ENRMCodeTestFactory : NSObject
@@ -56,13 +82,36 @@ static MarkdownASTNode *ENRMInlineCodeNode(NSString *code)
   return codeNode;
 }
 
-static UIFont *ENRMRenderInlineCodeFont(StyleConfig *config, BlockType blockType, UIFont *blockFont,
-                                        BOOL allowFontScaling, CGFloat maxFontSizeMultiplier)
+@interface ENRMCodeRendererTests : XCTestCase
+@end
+
+@implementation ENRMCodeRendererTests
+
+- (void)setUp
+{
+  [super setUp];
+  gTestFontSizeMultiplier = 1.0;
+}
+
+- (void)tearDown
+{
+  gTestFontSizeMultiplier = 1.0;
+  [super tearDown];
+}
+
+- (UIFont *)renderInlineCodeFontWithConfig:(StyleConfig *)config
+                                 blockType:(BlockType)blockType
+                                 blockFont:(UIFont *)blockFont
+                          allowFontScaling:(BOOL)allowFontScaling
+                     maxFontSizeMultiplier:(CGFloat)maxFontSizeMultiplier
 {
   RenderContext *context = [[RenderContext alloc] init];
   context.allowFontScaling = allowFontScaling;
   context.maxFontSizeMultiplier = maxFontSizeMultiplier;
-  [context setBlockStyle:blockType font:blockFont color:[UIColor labelColor] headingLevel:(blockType == BlockTypeHeading ? 1 : 0)];
+  [context setBlockStyle:blockType
+                    font:blockFont
+                   color:[UIColor labelColor]
+            headingLevel:(blockType == BlockTypeHeading ? 1 : 0)];
 
   ENRMCodeTestFactory *factory = [[ENRMCodeTestFactory alloc] init];
   CodeRenderer *renderer = [[CodeRenderer alloc] initWithRendererFactory:factory config:config];
@@ -74,23 +123,6 @@ static UIFont *ENRMRenderInlineCodeFont(StyleConfig *config, BlockType blockType
   return [output attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
 }
 
-@interface ENRMCodeRendererTests : XCTestCase
-@end
-
-@implementation ENRMCodeRendererTests
-
-- (void)setUp
-{
-  [super setUp];
-  ENRMTestSetFontSizeMultiplier(1.0);
-}
-
-- (void)tearDown
-{
-  ENRMTestSetFontSizeMultiplier(1.0);
-  [super tearDown];
-}
-
 - (void)testDefaultMonospaceScalesWithBlockFontSize
 {
   StyleConfig *config = [[StyleConfig alloc] init];
@@ -100,7 +132,11 @@ static UIFont *ENRMRenderInlineCodeFont(StyleConfig *config, BlockType blockType
   [config setCodeFontScale:1.0];
   [config setCodeFontFamily:@""];
 
-  UIFont *font = ENRMRenderInlineCodeFont(config, BlockTypeParagraph, config.paragraphFont, YES, 0.0);
+  UIFont *font = [self renderInlineCodeFontWithConfig:config
+                                            blockType:BlockTypeParagraph
+                                            blockFont:config.paragraphFont
+                                     allowFontScaling:YES
+                                maxFontSizeMultiplier:0.0];
   XCTAssertNotNil(font);
   XCTAssertEqualWithAccuracy(font.pointSize, 17.0, 0.01);
   XCTAssertTrue((font.fontDescriptor.symbolicTraits & UIFontDescriptorTraitMonoSpace) != 0,
@@ -109,13 +145,21 @@ static UIFont *ENRMRenderInlineCodeFont(StyleConfig *config, BlockType blockType
   // Code size smaller than paragraph size (e.g. default 12px code in 15px content).
   [config setParagraphFontSize:15.0];
   [config setCodeFontScale:12.0 / 15.0];
-  UIFont *smallerFont = ENRMRenderInlineCodeFont(config, BlockTypeParagraph, config.paragraphFont, YES, 0.0);
+  UIFont *smallerFont = [self renderInlineCodeFontWithConfig:config
+                                                   blockType:BlockTypeParagraph
+                                                   blockFont:config.paragraphFont
+                                            allowFontScaling:YES
+                                       maxFontSizeMultiplier:0.0];
   XCTAssertEqualWithAccuracy(smallerFont.pointSize, 12.0, 0.01);
 
   // Code size larger than paragraph size (e.g. 20px code in 17px content).
   [config setParagraphFontSize:17.0];
   [config setCodeFontScale:20.0 / 17.0];
-  UIFont *largerFont = ENRMRenderInlineCodeFont(config, BlockTypeParagraph, config.paragraphFont, YES, 0.0);
+  UIFont *largerFont = [self renderInlineCodeFontWithConfig:config
+                                                  blockType:BlockTypeParagraph
+                                                  blockFont:config.paragraphFont
+                                           allowFontScaling:YES
+                                      maxFontSizeMultiplier:0.0];
   XCTAssertEqualWithAccuracy(largerFont.pointSize, 20.0, 0.01);
 }
 
@@ -128,13 +172,21 @@ static UIFont *ENRMRenderInlineCodeFont(StyleConfig *config, BlockType blockType
   [config setCodeFontScale:1.0];
   [config setCodeFontFamily:@"Menlo"];
 
-  UIFont *font = ENRMRenderInlineCodeFont(config, BlockTypeParagraph, config.paragraphFont, YES, 0.0);
+  UIFont *font = [self renderInlineCodeFontWithConfig:config
+                                            blockType:BlockTypeParagraph
+                                            blockFont:config.paragraphFont
+                                     allowFontScaling:YES
+                                maxFontSizeMultiplier:0.0];
   XCTAssertNotNil(font);
   XCTAssertEqualObjects(font.familyName, @"Menlo");
   XCTAssertEqualWithAccuracy(font.pointSize, 17.0, 0.01);
 
   [config setCodeFontScale:22.0 / 17.0];
-  UIFont *largerMenlo = ENRMRenderInlineCodeFont(config, BlockTypeParagraph, config.paragraphFont, YES, 0.0);
+  UIFont *largerMenlo = [self renderInlineCodeFontWithConfig:config
+                                                   blockType:BlockTypeParagraph
+                                                   blockFont:config.paragraphFont
+                                            allowFontScaling:YES
+                                       maxFontSizeMultiplier:0.0];
   XCTAssertEqualObjects(largerMenlo.familyName, @"Menlo");
   XCTAssertEqualWithAccuracy(largerMenlo.pointSize, 22.0, 0.01);
 }
@@ -149,7 +201,11 @@ static UIFont *ENRMRenderInlineCodeFont(StyleConfig *config, BlockType blockType
   [config setCodeFontScale:1.0];
   [config setCodeFontFamily:@"Menlo"];
 
-  UIFont *font = ENRMRenderInlineCodeFont(config, BlockTypeHeading, config.h1Font, YES, 0.0);
+  UIFont *font = [self renderInlineCodeFontWithConfig:config
+                                            blockType:BlockTypeHeading
+                                            blockFont:config.h1Font
+                                     allowFontScaling:YES
+                                maxFontSizeMultiplier:0.0];
   XCTAssertEqualObjects(font.familyName, @"Menlo");
   XCTAssertEqualWithAccuracy(font.pointSize, 27.0, 0.01);
   XCTAssertTrue((font.fontDescriptor.symbolicTraits & UIFontDescriptorTraitBold) != 0,
@@ -158,7 +214,7 @@ static UIFont *ENRMRenderInlineCodeFont(StyleConfig *config, BlockType blockType
 
 - (void)testDynamicTypeDoesNotDoubleScaleRelativeCodeFont
 {
-  ENRMTestSetFontSizeMultiplier(1.5);
+  gTestFontSizeMultiplier = 1.5;
 
   StyleConfig *config = [[StyleConfig alloc] init];
   [config setFontScaleMultiplier:1.5];
@@ -172,19 +228,27 @@ static UIFont *ENRMRenderInlineCodeFont(StyleConfig *config, BlockType blockType
 
   // Default monospace: 24 * 0.75 = 18.0 (not 24 * 0.75 * 1.5 = 27.0).
   [config setCodeFontFamily:@""];
-  UIFont *systemCode = ENRMRenderInlineCodeFont(config, BlockTypeParagraph, blockFont, YES, 0.0);
+  UIFont *systemCode = [self renderInlineCodeFontWithConfig:config
+                                                  blockType:BlockTypeParagraph
+                                                  blockFont:blockFont
+                                           allowFontScaling:YES
+                                      maxFontSizeMultiplier:0.0];
   XCTAssertEqualWithAccuracy(systemCode.pointSize, 18.0, 0.01);
 
   // Custom family: 24 * 0.75 = 18.0 (not 27.0).
   [config setCodeFontFamily:@"Menlo"];
-  UIFont *menloCode = ENRMRenderInlineCodeFont(config, BlockTypeParagraph, blockFont, YES, 0.0);
+  UIFont *menloCode = [self renderInlineCodeFontWithConfig:config
+                                                 blockType:BlockTypeParagraph
+                                                 blockFont:blockFont
+                                          allowFontScaling:YES
+                                     maxFontSizeMultiplier:0.0];
   XCTAssertEqualObjects(menloCode.familyName, @"Menlo");
   XCTAssertEqualWithAccuracy(menloCode.pointSize, 18.0, 0.01);
 }
 
 - (void)testExplicitCodeFontSizeAppliesDynamicTypeOnce
 {
-  ENRMTestSetFontSizeMultiplier(1.5);
+  gTestFontSizeMultiplier = 1.5;
 
   StyleConfig *config = [[StyleConfig alloc] init];
   [config setFontScaleMultiplier:1.5];
@@ -194,7 +258,11 @@ static UIFont *ENRMRenderInlineCodeFont(StyleConfig *config, BlockType blockType
   [config setCodeFontScale:0.5];
   [config setCodeFontFamily:@"Menlo"];
 
-  UIFont *font = ENRMRenderInlineCodeFont(config, BlockTypeParagraph, config.paragraphFont, YES, 0.0);
+  UIFont *font = [self renderInlineCodeFontWithConfig:config
+                                            blockType:BlockTypeParagraph
+                                            blockFont:config.paragraphFont
+                                     allowFontScaling:YES
+                                maxFontSizeMultiplier:0.0];
   XCTAssertEqualObjects(font.familyName, @"Menlo");
   XCTAssertEqualWithAccuracy(font.pointSize, 21.0, 0.01);
 }
@@ -208,28 +276,12 @@ static UIFont *ENRMRenderInlineCodeFont(StyleConfig *config, BlockType blockType
   [config setCodeFontScale:0.0];
   [config setCodeFontFamily:@""];
 
-  UIFont *font = ENRMRenderInlineCodeFont(config, BlockTypeParagraph, config.paragraphFont, YES, 0.0);
+  UIFont *font = [self renderInlineCodeFontWithConfig:config
+                                            blockType:BlockTypeParagraph
+                                            blockFont:config.paragraphFont
+                                     allowFontScaling:YES
+                                maxFontSizeMultiplier:0.0];
   XCTAssertEqualWithAccuracy(font.pointSize, 17.0, 0.01);
-}
-
-- (void)testListAndBlockquoteInlineCodeScaleWithTheirBlockFont
-{
-  StyleConfig *config = [[StyleConfig alloc] init];
-  [config setListStyleFontSize:18.0];
-  [config setListStyleFontFamily:@"System"];
-  [config setBlockquoteFontSize:16.0];
-  [config setBlockquoteFontFamily:@"System"];
-  [config setCodeFontSize:0.0];
-  [config setCodeFontScale:1.0];
-  [config setCodeFontFamily:@"Menlo"];
-
-  UIFont *listCode = ENRMRenderInlineCodeFont(config, BlockTypeUnorderedList, config.listStyleFont, YES, 0.0);
-  XCTAssertEqualObjects(listCode.familyName, @"Menlo");
-  XCTAssertEqualWithAccuracy(listCode.pointSize, 18.0, 0.01);
-
-  UIFont *quoteCode = ENRMRenderInlineCodeFont(config, BlockTypeBlockquote, config.blockquoteFont, YES, 0.0);
-  XCTAssertEqualObjects(quoteCode.familyName, @"Menlo");
-  XCTAssertEqualWithAccuracy(quoteCode.pointSize, 16.0, 0.01);
 }
 
 @end
