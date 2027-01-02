@@ -19,6 +19,10 @@ interface RuntimeEntryKey {
   scriptName: string;
 }
 
+export interface ScriptLaunchClaim {
+  release(): void;
+}
+
 function isRunningService(entry: ScriptRuntimeEntry): entry is RunningServiceRuntimeEntry {
   return (
     entry.type === "service" &&
@@ -42,6 +46,48 @@ export class WorkspaceScriptRuntimeStore {
 
   private readonly entries = new Map<string, ScriptRuntimeEntry>();
   private readonly scriptsByWorkspace = new Map<string, Set<string>>();
+  private readonly inFlightLaunches = new Map<
+    string,
+    { claim: ScriptLaunchClaim; settled: Promise<void> }
+  >();
+
+  claimLaunch(key: RuntimeEntryKey): ScriptLaunchClaim | null {
+    const entryKey = this.toEntryKey(key);
+    if (this.inFlightLaunches.has(entryKey)) {
+      return null;
+    }
+
+    let settle!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+
+    const claim: ScriptLaunchClaim = {
+      release: () => {
+        if (this.inFlightLaunches.get(entryKey)?.claim !== claim) {
+          return;
+        }
+        this.inFlightLaunches.delete(entryKey);
+        settle();
+      },
+    };
+
+    this.inFlightLaunches.set(entryKey, { claim, settled });
+    return claim;
+  }
+
+  hasLaunchClaim(key: RuntimeEntryKey, claim: ScriptLaunchClaim): boolean {
+    return this.inFlightLaunches.get(this.toEntryKey(key))?.claim === claim;
+  }
+
+  async waitForLaunch(key: RuntimeEntryKey): Promise<void> {
+    const entryKey = this.toEntryKey(key);
+    let pending = this.inFlightLaunches.get(entryKey);
+    while (pending) {
+      await pending.settled;
+      pending = this.inFlightLaunches.get(entryKey);
+    }
+  }
 
   get(key: RuntimeEntryKey): ScriptRuntimeEntry | null {
     const entry = this.entries.get(this.toEntryKey(key));

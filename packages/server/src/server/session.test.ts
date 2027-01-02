@@ -4,6 +4,7 @@ import {
   createWorkspaceRuntimeStore,
   type WorkspaceRuntimeStore,
 } from "./workspace-runtime-store/index.js";
+import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
   createMessageReceiptsStub,
@@ -5544,7 +5545,7 @@ describe("session workspace script handling", () => {
         subscribeTerminalsChanged: vi.fn(() => () => {}),
         subscribeTerminalWorkspaceContributionChanged: vi.fn(() => () => {}),
       },
-      scriptRuntimeStore: { listForWorkspace: vi.fn(() => []) },
+      scriptRuntimeStore: new WorkspaceScriptRuntimeStore(),
       getDaemonTcpPort: () => 6767,
       getDaemonTcpHost: () => "127.0.0.1",
       messages,

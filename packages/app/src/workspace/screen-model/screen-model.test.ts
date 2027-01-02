@@ -29,7 +29,6 @@ import {
 } from "@/workspace/screen-model";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import { DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES } from "@/hooks/use-settings/storage";
-import { PENDING_RESTART_TTL_MS } from "./internal/script-operations";
 
 function createMemoryStorage() {
   const values = new Map<string, string>();
@@ -1712,8 +1711,8 @@ describe("WorkspaceScreenModel scripts", () => {
     expect(fake.scriptFailures).toEqual(["Could not stop dev"]);
   });
 
-  it("drops a pending restart after its window expires", async () => {
-    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  it("expires a pending restart proactively after its timeout and does not auto-start later", async () => {
+    vi.useFakeTimers();
     try {
       const { fake, model, answer } = createScriptModel();
       const running = scriptEntry("dev");
@@ -1722,10 +1721,10 @@ describe("WorkspaceScreenModel scripts", () => {
       await answer("stop");
       expect(model.scripts.getSnapshot().restarting).toEqual(new Set(["dev"]));
 
-      now.mockReturnValue(1_000 + PENDING_RESTART_TTL_MS + 1);
-      model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
-
+      vi.advanceTimersByTime(10_000);
       expect(model.scripts.getSnapshot().restarting).toEqual(new Set());
+
+      model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
       expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop"]);
 
       // A later manual stop must not resurrect the expired restart.
@@ -1733,8 +1732,92 @@ describe("WorkspaceScreenModel scripts", () => {
       await answer("stop");
       model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
       expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop", "stop"]);
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
-      now.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a pending restart and its timer on manual stop or start", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, model, answer } = createScriptModel();
+      const running = scriptEntry("dev");
+      model.scripts.observe(observation([running]));
+      model.scripts.restart(running);
+      await answer("stop");
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set(["dev"]));
+      expect(vi.getTimerCount()).toBe(1);
+
+      model.scripts.stop(running);
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set());
+      expect(vi.getTimerCount()).toBe(0);
+      await answer("stop");
+
+      model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+      expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop", "stop"]);
+
+      // A fresh sequential restart after manual stop still works cleanly.
+      model.scripts.restart(running);
+      await answer("stop");
+      model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+      expect(fake.scriptRequests.map((request) => request.kind)).toEqual([
+        "stop",
+        "stop",
+        "stop",
+        "start",
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the latest restart active if an earlier stop fails or resolves late", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, model, answer } = createScriptModel();
+      const running = scriptEntry("dev");
+      model.scripts.observe(observation([running]));
+
+      model.scripts.restart(running);
+      model.scripts.restart(running);
+      // Answer the first in-flight stop while the second is still pending, then flush its handler.
+      fake.answerScript("stop", { error: "stale stop failed" });
+      await new Promise<void>((resolve) => {
+        const unsubscribe = model.scripts.subscribe(() => {
+          if (fake.scriptFailures.includes("stale stop failed")) {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set(["dev"]));
+
+      await answer("stop");
+      model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+      expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop", "stop", "start"]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears pending restart timers on dispose", async () => {
+    vi.useFakeTimers();
+    try {
+      const { model, answer } = createScriptModel();
+      const running = scriptEntry("dev");
+      model.scripts.observe(observation([running]));
+      model.scripts.restart(running);
+      await answer("stop");
+      expect(vi.getTimerCount()).toBe(1);
+
+      model.dispose();
+      expect(model.scripts.getSnapshot().restarting).toEqual(new Set());
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

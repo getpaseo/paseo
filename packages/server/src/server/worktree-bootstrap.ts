@@ -15,7 +15,10 @@ import {
 } from "../utils/worktree.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { allocateWorkspaceServicePort } from "./workspace-service-port-allocator.js";
-import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
+import type {
+  ScriptLaunchClaim,
+  WorkspaceScriptRuntimeStore,
+} from "./workspace-script-runtime-store.js";
 import { closeServiceTunnel, type TunnelManager } from "./tunnels/index.js";
 import type { ToolCallDetail } from "./agent/agent-sdk-types.js";
 import {
@@ -376,6 +379,8 @@ export interface SpawnWorkspaceScriptOptions {
   globalServicePorts?: PaseoServicePortAllocation;
   /** Lets plugins wrap or refuse a service's port script; see `command.run.before`. */
   prepareCommand?: PrepareWorktreeLifecycleCommand;
+  /** Existing launch claim held by the caller on `runtimeStore`; omitted for direct spawns. */
+  launchClaim?: ScriptLaunchClaim;
   logger?: Logger;
   onLifecycleChanged?: () => void;
 }
@@ -501,26 +506,24 @@ async function acquireWorkspaceScriptTerminal(params: {
   return { terminal, reusableTerminal };
 }
 
-// Claims one in-flight spawn per (workspaceId, scriptName). The claim is taken
-// synchronously before the first await (config read, service setup, terminal
-// creation), closing the window where two concurrent spawns both pass the
-// runtimeStore running check and create two terminals, the second overwriting
-// the first's terminalId. Direct callers of this function get the same
-// guarantee the workspace-scripts service provides for its launch path.
-const launchingWorkspaceScripts = new Set<string>();
-
 export async function spawnWorkspaceScript(
   options: SpawnWorkspaceScriptOptions,
 ): Promise<WorktreeScriptResult> {
-  const key = `${options.workspaceId}\0${options.scriptName}`;
-  if (launchingWorkspaceScripts.has(key)) {
+  const launchKey = {
+    workspaceId: options.workspaceId,
+    scriptName: options.scriptName,
+  };
+  const callerOwnsClaim =
+    options.launchClaim !== undefined &&
+    options.runtimeStore.hasLaunchClaim(launchKey, options.launchClaim);
+  const ownClaim = callerOwnsClaim ? null : options.runtimeStore.claimLaunch(launchKey);
+  if (!callerOwnsClaim && !ownClaim) {
     throw new Error(`Script '${options.scriptName}' is already running`);
   }
-  launchingWorkspaceScripts.add(key);
   try {
     return await spawnWorkspaceScriptInternal(options);
   } finally {
-    launchingWorkspaceScripts.delete(key);
+    ownClaim?.release();
   }
 }
 
