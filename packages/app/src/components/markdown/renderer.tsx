@@ -331,13 +331,14 @@ const CommandMarkdownPart = memo(function CommandMarkdownPart(props: MarkdownPar
 type ReadMarkdownLink =
   | { kind: "web"; url: string }
   | { kind: "command"; command: string }
-  | { kind: "heading"; href: string }
+  | { kind: "heading"; fragment: string }
   | { kind: "source"; source: AssistantFileLinkSource }
   | { kind: "matcher"; press: MarkdownMatcherPress }
   | { kind: "inert" };
 
 function linkModeOf({ kind }: ReadMarkdownLink): LinkMode {
   if (kind === "inert") return "inert";
+  if (kind === "heading") return "heading";
   return kind === "matcher" || kind === "command" ? "press" : "navigate";
 }
 
@@ -475,8 +476,9 @@ function MarkdownPartBody({
         const safe = pluginOverviewUrl(url);
         return safe ? { kind: "web", url: safe } : { kind: "inert" };
       }
-      if (sourceType === "markdown" && parseHeadingFragment(url) !== null) {
-        return { kind: "heading", href: url };
+      const headingFragment = sourceType === "markdown" ? parseHeadingFragment(url) : null;
+      if (headingFragment !== null) {
+        return { kind: "heading", fragment: headingFragment };
       }
       return { kind: "source", source: linkSource(url, sourceType) };
     },
@@ -502,7 +504,7 @@ function MarkdownPartBody({
     } else if (link.kind === "command") {
       commandHints?.insert(link.command);
     } else if (link.kind === "heading") {
-      scrollToMarkdownHeading(documentRef?.current, link.href);
+      scrollToMarkdownHeading(documentRef?.current, link.fragment);
     } else if (link.kind === "source") {
       actions.open(link.source, "preferred");
     } else if (link.kind === "matcher") {

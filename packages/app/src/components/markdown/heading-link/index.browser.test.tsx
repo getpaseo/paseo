@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { preloadMarkdownParser } from "react-native-enriched-markdown";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { FileMarkdownPreview } from "@/file-panels/markdown-preview";
@@ -391,19 +392,21 @@ describe("Markdown heading links", () => {
     flushSync(() => linkByText("Inside quote", doc1).click());
     await expect.element(headingsMatching("Body Target", doc1)[0]!).toBeInViewport();
 
-    // Streamed document split across head + tail parts must still resolve across parts.
+    // Streamed document split across a sealed head part and a live tail part must resolve
+    // while streaming, before completion rejoins prose parts.
     const streamedPart1 = ["- [Jump late](#late-heading)", "", fillerParagraphs(14, "Stream")].join(
       "\n",
     );
-    const streamedFull = `${streamedPart1}\n\n## Late Heading\n\n${fillerParagraphs(12, "Late")}`;
+    const streamedLiveTail = `${streamedPart1}\n\n## Late Heading`;
     renderInScroller(<MarkdownRenderer text={streamedPart1} streaming />);
-    renderInScroller(<MarkdownRenderer text={streamedFull} streaming />);
-    renderInScroller(<MarkdownRenderer text={streamedFull} streaming={false} />);
+    renderInScroller(<MarkdownRenderer text={streamedLiveTail} streaming />);
 
+    const jumpLateLink = linkByText("Jump late");
     const lateHeading = headingsMatching("Late Heading")[0]!;
+    expect(jumpLateLink.closest(".enrm-text")).not.toBe(lateHeading.closest(".enrm-text"));
     scroller.scrollTop = 0;
     await expect.element(lateHeading).not.toBeInViewport();
-    flushSync(() => linkByText("Jump late").click());
+    flushSync(() => jumpLateLink.click());
     await expect.element(lateHeading).toBeInViewport();
   });
 
@@ -446,5 +449,40 @@ describe("Markdown heading links", () => {
     flushSync(() => linkByText("Empty").click());
     expect(onOpenWorkspaceFile).not.toHaveBeenCalled();
     expect(scroller.scrollTop).toBe(0);
+  });
+
+  it("moves keyboard focus to the target heading so Tab continues from that section", async () => {
+    const source = [
+      "# Guide",
+      "",
+      "- [Jump to target](#target-section)",
+      "- [Second TOC item](#later-section)",
+      "",
+      fillerParagraphs(20, "Intro"),
+      "",
+      "## Target Section",
+      "",
+      "Read [section link](https://example.com/after-target).",
+      "",
+      fillerParagraphs(12, "After"),
+      "",
+      "## Later Section",
+    ].join("\n");
+
+    renderInScroller(<MarkdownRenderer text={source} />);
+
+    const tocLink = linkByText("Jump to target");
+    const targetHeading = headingsMatching("Target Section")[0]!;
+    const afterTargetLink = linkByText("section link");
+
+    tocLink.focus();
+    await userEvent.keyboard("{Enter}");
+
+    await expect.element(targetHeading).toBeInViewport();
+    expect(document.activeElement).toBe(targetHeading);
+
+    await userEvent.tab();
+    expect(document.activeElement).toBe(afterTargetLink);
+    expect(targetHeading.hasAttribute("tabindex")).toBe(false);
   });
 });

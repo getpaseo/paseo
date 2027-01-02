@@ -57,6 +57,21 @@ function findHeading(documentRoot: Element, fragment: string): Element | null {
   return null;
 }
 
+function focusHeading(heading: Element): void {
+  if (!(heading instanceof HTMLElement)) return;
+  if (!heading.hasAttribute("tabindex")) {
+    heading.setAttribute("tabindex", "-1");
+    heading.addEventListener(
+      "blur",
+      () => {
+        heading.removeAttribute("tabindex");
+      },
+      { once: true },
+    );
+  }
+  heading.focus({ preventScroll: true });
+}
+
 function revealHeading(heading: Element, documentRoot: Element): void {
   let parent = heading.parentElement;
   while (parent && parent !== documentRoot) {
@@ -66,14 +81,14 @@ function revealHeading(heading: Element, documentRoot: Element): void {
     parent = parent.parentElement;
   }
   heading.scrollIntoView({ block: "start", inline: "nearest" });
+  focusHeading(heading);
 }
 
 /**
- * Scrolls to the GitHub-style heading matching `url` inside `documentRoot`.
+ * Scrolls to the GitHub-style heading matching the parsed `fragment` inside `documentRoot`.
  * Returns `true` when a matching heading was found and scrolled into view.
  */
-export function scrollToMarkdownHeading(documentRoot: unknown, url: string): boolean {
-  const fragment = parseHeadingFragment(url);
+export function scrollToMarkdownHeading(documentRoot: unknown, fragment: string): boolean {
   if (!fragment) return false;
   if (!(documentRoot instanceof Element)) return false;
 

@@ -28,7 +28,6 @@ import { useForgeShorthand } from "@/git/forge-shorthand";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useOpenLinkMenu } from "./link-menu";
-import { parseHeadingFragment } from "./heading-link";
 import { LinkModeContext } from "./link-mode";
 import { hasLinkTooltipContent, LinkTooltipBody, resolveLinkTooltip } from "./link-tooltip";
 import { FencedCodeBlock, useRenderedCodeFence } from "./fence";
@@ -116,7 +115,7 @@ function WebLink(props: LinkRendererProps) {
   if (mode === "press") {
     return <PressOnlyWebLink anchorProps={props.anchorProps}>{props.children}</PressOnlyWebLink>;
   }
-  return <NavigableWebLink {...props} />;
+  return <NavigableWebLink {...props} sameDocument={mode === "heading"} />;
 }
 
 function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
@@ -139,7 +138,13 @@ function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
   return rawHref;
 }
 
-function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRendererProps) {
+function NavigableWebLink({
+  link,
+  anchorProps,
+  plainText,
+  children,
+  sameDocument = false,
+}: LinkRendererProps & { sameDocument?: boolean }) {
   const forgeShorthand = useForgeShorthand();
   // A forge reference like `#12` carries its web URL so hover, copy and new-tab opens work.
   const forgeUrl = link.sourceType === "text" ? forgeShorthand?.resolve(link.url) : null;
@@ -164,9 +169,8 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
   const pressableProps = usePressableLinkProps(anchorProps.style);
   // Selection copy pastes a link Paseo recognized as the text the reply showed.
   const recognized = isRecognizedLink(link);
-  const isHeadingAnchor = link.sourceType === "markdown" && parseHeadingFragment(link.url) !== null;
   const copyAnchorProps = useMemo(() => {
-    const cleaned = isHeadingAnchor
+    const cleaned = sameDocument
       ? { ...anchorProps, target: undefined, rel: undefined }
       : anchorProps;
     const base =
@@ -178,7 +182,7 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
           }
         : cleaned;
     return recognized ? { ...base, [MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE]: "true" } : base;
-  }, [anchorProps, hasTooltipContent, isHeadingAnchor, recognized]);
+  }, [anchorProps, hasTooltipContent, recognized, sameDocument]);
   const openLinkMenu = useOpenLinkMenu();
   const handleContextMenu = useStableEvent((event: MouseEvent) => {
     const point = { x: event.pageX, y: event.pageY };
