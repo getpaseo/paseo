@@ -43,9 +43,21 @@ for (const command of CLIENT_SLASH_COMMANDS) {
   }
 }
 
+/** Paseo's commands without the aliases the agent uses to name its own commands and skills. */
+export function clientSlashCommandsBeside(
+  agentCommandNames: ReadonlySet<string>,
+): ClientSlashCommand[] {
+  return CLIENT_SLASH_COMMANDS.map((command) => {
+    const aliases = command.aliases.filter((alias) => !agentCommandNames.has(alias));
+    return Object.assign({}, command, { aliases });
+  });
+}
+
 export function resolveClientSlashCommand(input: {
   text: string;
   hasAttachments: boolean;
+  /** The agent's own commands and skills. They win over an alias, never over a command's name. */
+  agentCommandNames?: ReadonlySet<string>;
 }): ClientSlashCommand | null {
   if (input.hasAttachments) {
     return null;
@@ -61,7 +73,10 @@ export function resolveClientSlashCommand(input: {
     return null;
   }
 
-  return COMMAND_BY_NAME.get(commandName) ?? null;
+  const command = COMMAND_BY_NAME.get(commandName);
+  if (!command) return null;
+  if (command.name !== commandName && input.agentCommandNames?.has(commandName)) return null;
+  return command;
 }
 
 export function buildDraftAgentSetup(agent: Agent): WorkspaceDraftTabSetup {

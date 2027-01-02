@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentSlashCommand } from "./use-query";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
+import { filterAndRankCommandAutocompleteEntries } from "@/utils/agent-command-autocomplete";
 import { availableCommandsOf, promptCommandsOf, type AvailableCommand } from "./available-commands";
 
 function pluginCommand(name: string): PluginClientSlashCommand {
@@ -41,5 +42,24 @@ describe("availableCommandsOf", () => {
     expect(names(available.atStart)).toEqual(["provider:deploy"]);
 
     expect(promptCommandsOf(available).atStart).toEqual([{ name: "deploy", kind: "command" }]);
+  });
+
+  it("lists the agent's skill over a Paseo alias of the same name, and keeps the other aliases", () => {
+    const available = availableCommandsOf({
+      commands: [providerCommand("q", "skill")],
+      pluginCommands: [],
+      isDraftContext: false,
+    });
+    expect(names(available.atStart)).toEqual(["client:exit", "client:clear", "provider:q"]);
+    expect(names(filterAndRankCommandAutocompleteEntries(available.atStart, "q"))).toEqual([
+      "provider:q",
+      "client:exit",
+    ]);
+
+    const prompt = promptCommandsOf(available).atStart;
+    expect(prompt.filter((command) => command.name === "q")).toEqual([
+      { name: "q", kind: "skill" },
+    ]);
+    expect(prompt).toContainEqual({ name: "quit", kind: "command" });
   });
 });

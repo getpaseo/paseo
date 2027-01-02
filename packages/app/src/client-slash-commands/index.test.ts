@@ -86,6 +86,15 @@ describe("resolveClientSlashCommand", () => {
     });
   });
 
+  it("leaves an alias to the agent's command of that name, but not a canonical name", () => {
+    const agentCommandNames = new Set(["q", "exit"]);
+    const resolve = (text: string) =>
+      resolveClientSlashCommand({ text, hasAttachments: false, agentCommandNames });
+    expect(resolve("/q")).toBeNull();
+    expect(resolve("/quit")).toMatchObject({ name: "exit" });
+    expect(resolve("/exit")).toMatchObject({ name: "exit" });
+  });
+
   it("leaves provider commands, arguments, ordinary messages, and attachment submits alone", () => {
     expect(resolveClientSlashCommand({ text: "/clear now", hasAttachments: false })).toBeNull();
     expect(resolveClientSlashCommand({ text: "/quit now", hasAttachments: false })).toBeNull();

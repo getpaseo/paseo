@@ -2041,6 +2041,35 @@ test.describe("Composer autocomplete, mentions, and recall", () => {
     }
   });
 
+  test("sends the agent's own skill when a Paseo command has an alias of that name", async ({
+    page,
+  }) => {
+    const gate = await installDaemonWebSocketGate(page);
+    installCommandsTransformer(gate, () => ({
+      commands: [{ name: "q", description: "Example", argumentHint: "", kind: "skill" }],
+      error: null,
+    }));
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "composer-skill-alias-",
+      title: "Skill named like an alias",
+    });
+    try {
+      await openAgentRoute(page, session);
+      await expectComposerEditable(page);
+      await composerLocator(page).click();
+      await page.keyboard.type("/q", { delay: 40 });
+      await expect(autocompletePopover(page).getByText("/exit", { exact: true })).toBeVisible();
+      await expect(autocompletePopover(page).getByText("/q", { exact: true })).toBeVisible();
+      await page.keyboard.press("Enter");
+      await expectComposerText(page, "/q ");
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("user-message").filter({ hasText: "/q" })).toBeVisible();
+      await expectWorkspaceTabVisible(page, session.agentId);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("shows command autocomplete error, sends literal slash on Enter, and recovers on retry", async ({
     page,
   }) => {
