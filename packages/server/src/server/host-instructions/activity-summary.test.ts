@@ -36,3 +36,43 @@ test("a reader policy replaces only that reader's legacy grants and survives res
     await removeTempDir(home);
   }
 });
+
+test("failed installs leave workspace credentials and policy exclusions active across restart", async () => {
+  const home = await createTempDir("summary-install-");
+  try {
+    const grants = await ActivitySummaryGrants.open(home);
+    const workspace = { workspaceId: "one" };
+    const existing = await grants.issue("reader", workspace);
+    const refresh = await grants.issue("reader", workspace, true);
+    expect(await grants.authenticate(refresh.token)).toBeNull();
+    expect(await grants.authenticate(existing.token)).toMatchObject(workspace);
+    const scope = {
+      policy: {
+        defaultAccess: "all" as const,
+        overrides: [{ workspaceId: "secret", access: "exclude" as const }],
+      },
+    };
+    const migration = await grants.issue("reader", scope, true);
+    await expect(grants.activate(refresh.id)).rejects.toThrow();
+    expect(await grants.authenticate(existing.token)).toMatchObject(workspace);
+    await grants.activate(migration.id);
+    expect(await grants.authenticate(existing.token)).toBeNull();
+    const edit = await grants.issue(
+      "reader",
+      { policy: { defaultAccess: "all", overrides: [] } },
+      true,
+    );
+    const restored = await ActivitySummaryGrants.open(home);
+    expect(await restored.authenticate(edit.token)).toBeNull();
+    expect(await restored.authenticate(migration.token)).toMatchObject(scope);
+    expect((await restored.list()).summaryPolicies).toEqual([
+      { id: migration.id, sourceId: "reader", ...scope },
+    ]);
+    const stale = await restored.issue("reader", scope, true);
+    await restored.revoke(migration.id);
+    await expect(restored.activate(stale.id)).rejects.toThrow();
+    expect(await restored.authenticate(stale.token)).toBeNull();
+  } finally {
+    await removeTempDir(home);
+  }
+});

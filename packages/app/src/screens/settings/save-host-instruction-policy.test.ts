@@ -1,7 +1,7 @@
 import type { HostInstructionsCommand } from "@getpaseo/protocol/messages";
 import { ServerInfoStatusPayloadSchema } from "@getpaseo/protocol/messages";
 import { expect, it, vi } from "vitest";
-import { saveHostInstructionPolicy } from "./save-host-instruction-policy";
+import { saveHostInstructionPolicy, saveActivitySharing } from "./save-host-instruction-policy";
 
 const command = {
   action: "set_policy",
@@ -14,7 +14,7 @@ const getLastServerInfoMessage = () =>
   ServerInfoStatusPayloadSchema.parse({
     status: "server_info",
     serverId: "host",
-    features: { hostInstructionRegistrationRecovery: true },
+    features: { hostInstructionRegistrationRecovery: true, hostActivityActivation: true },
   });
 
 it("replaces the sender's installed offer when the receiver moves relay endpoints", async () => {
@@ -68,3 +68,52 @@ it("saves the receiver's policy and workspace overrides while the sender is offl
     recoverRegistration: false,
   });
 });
+
+it.each(["grant_summary", "grant_summary_policy"] as const)(
+  "does not rotate a saved %s until registration succeeds",
+  async (action) => {
+    const operations: string[] = [];
+    const destination = {
+      getLastServerInfoMessage: () =>
+        ServerInfoStatusPayloadSchema.parse({
+          status: "server_info",
+          serverId: "receiver",
+          features: { hostActivityActivation: true },
+        }),
+      manageHostInstructions: vi.fn(async (input: HostInstructionsCommand) => {
+        operations.push(input.action);
+        return {
+          requestId: "test",
+          registration: { id: "pending", offer: "offer", token: "token" },
+        };
+      }),
+    };
+    const source = {
+      getLastServerInfoMessage,
+      manageHostInstructions: vi.fn(async () => {
+        operations.push("register");
+        return { requestId: "registered" };
+      }),
+    };
+    const input: Parameters<typeof saveActivitySharing>[0] = {
+      source,
+      destination,
+      destinationId: "receiver",
+      replacing: true,
+      command:
+        action === "grant_summary"
+          ? { action, sourceId: "reader", workspaceId: "one" }
+          : { action, sourceId: "reader", policy: { defaultAccess: "all", overrides: [] } },
+    };
+    source.manageHostInstructions.mockRejectedValueOnce(new Error("offline"));
+    await expect(saveActivitySharing(input)).rejects.toThrow("offline");
+    expect(destination.manageHostInstructions).toHaveBeenCalledWith({
+      ...input.command,
+      deferActivation: true,
+    });
+    expect(operations).toEqual([action]);
+    operations.length = 0;
+    await saveActivitySharing(input);
+    expect(operations).toEqual([action, "register", "activate_summary"]);
+  },
+);

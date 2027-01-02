@@ -4069,6 +4069,8 @@ export const en = {
         summaryDefault: "Default access",
         summaryScope:
           "Choosing all workspaces also shares future ones. You can exclude individual workspaces.",
+        summaryUpdateRequired:
+          "Connect and update both hosts before replacing a saved activity grant.",
         summaryUpdate: "Update both hosts to share all workspaces and set exceptions.",
         summaryOff: "Off",
         summaryAllow: "Allow",

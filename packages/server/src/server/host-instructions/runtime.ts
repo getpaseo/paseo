@@ -55,6 +55,7 @@ const Registration = z.object({
   agentId: z.string().optional(),
   activitySummary: z.literal(true).optional(),
   summaryPolicy: z.literal(true).optional(),
+  pendingSummary: z.literal(true).optional(),
   workspaceId: z.string().optional(),
 });
 type Registration = z.infer<typeof Registration>;
@@ -79,9 +80,16 @@ const SummaryDirectory = z.object({
   after: z.string().min(1).max(256).optional(),
 });
 type SummaryDirectory = z.infer<typeof SummaryDirectory>;
+const SummaryStatus = z.object({
+  action: z.literal("summary_status"),
+  receiverId: z.string().min(1).max(256),
+  workspaceId: z.string().min(1).max(256).optional(),
+});
+type SummaryStatus = z.infer<typeof SummaryStatus>;
 const Request = z.discriminatedUnion("action", [
   ListRequest,
   SummaryDirectory,
+  SummaryStatus,
   SummaryRequest,
   z.object({ action: z.literal("submit"), instruction: HostInstructionSchema }),
   z.object({ action: z.literal("cancel"), instruction: HostInstructionSchema }),
@@ -210,7 +218,7 @@ export class HostInstructionsRuntime {
     const writer = new InstructionFileWriter(file);
     const deliver = async (
       key: string,
-      request: Exclude<Request, ListRequest | SummaryRequest | SummaryDirectory>,
+      request: Exclude<Request, ListRequest | SummaryRequest | SummaryDirectory | SummaryStatus>,
     ) => {
       const separator = key.lastIndexOf(":");
       const registration = await writer.readSettled(() =>
@@ -307,11 +315,18 @@ export class HostInstructionsRuntime {
         }
         const offer = await this.getRelayOffer();
         await this.getCredentialKey();
-        const grant = await this.summaryGrants.issue(command.sourceId, {
-          workspaceId: command.workspaceId,
-        });
+        const grant = await this.summaryGrants.issue(
+          command.sourceId,
+          {
+            workspaceId: command.workspaceId,
+          },
+          command.deferActivation,
+        );
         return { registration: { ...grant, offer, workspaceId: command.workspaceId } };
       }
+      case "activate_summary":
+        await this.summaryGrants.activate(command.id);
+        return {};
       case "revoke_summary":
         await this.summaryGrants.revoke(command.id);
         return {};
@@ -403,10 +418,16 @@ export class HostInstructionsRuntime {
     }
     const offer = await this.getRelayOffer();
     await this.getCredentialKey();
-    const grant = await this.summaryGrants.issue(command.sourceId, { policy: command.policy });
+    const grant = await this.summaryGrants.issue(
+      command.sourceId,
+      { policy: command.policy },
+      command.deferActivation,
+    );
     return { registration: { ...grant, offer } };
   }
   private validateRegistration(command: Extract<HostInstructionsCommand, { action: "register" }>) {
+    if (command.pendingSummary && !command.activitySummary)
+      throw new Error("Invalid pending registration");
     if (command.destinationId === this.options.serverId) throw new Error("Choose another host");
     if (
       command.summaryPolicy &&
@@ -426,6 +447,16 @@ export class HostInstructionsRuntime {
       );
     }
   }
+  private async receiveSummaryStatus(
+    token: string,
+    request: SummaryStatus,
+  ): Promise<z.infer<typeof Reply>> {
+    if (request.receiverId !== this.options.serverId) return { ok: false, state: "revoked" };
+    const state = await this.summaryGrants.installationStatus(token, request.workspaceId);
+    if (state === "active") return { ok: true, receipt: null };
+    return { ok: false, state: state === "pending" ? "failed" : "revoked" };
+  }
+
   private async receiveDirectory(
     token: string,
     request: SummaryDirectory,
@@ -524,10 +555,16 @@ export class HostInstructionsRuntime {
     ) {
       throw new Error("Activity summary receiver identity changed");
     }
-    if (registration.activitySummary) {
+    await this.storeRegistration(registration);
+    return {};
+  }
+
+  private async storeRegistration(registration: Registration) {
+    if (registration.activitySummary && !registration.pendingSummary) {
       for (const [previousKey, previous] of this.registrations) {
         if (
           previous.activitySummary &&
+          !previous.pendingSummary &&
           previous.destinationId === registration.destinationId &&
           (registration.summaryPolicy ||
             previous.summaryPolicy ||
@@ -537,9 +574,8 @@ export class HostInstructionsRuntime {
         }
       }
     }
-    this.registrations.set(key, registration);
+    this.registrations.set(registrationKey(registration), registration);
     await this.registrationWriter.persist([...this.registrations.values()]);
-    return {};
   }
 
   async listDestinations({ serverId, afterAgentId }: { serverId?: string; afterAgentId?: string }) {
@@ -634,6 +670,30 @@ export class HostInstructionsRuntime {
     return page;
   }
 
+  // A register acknowledgement may be lost. Keep the working registration
+  // until the owner confirms the new credential, including after restart.
+  private async reconcileSummaryRegistrations(serverId?: string) {
+    const pending = await this.registrationWriter.readSettled(() =>
+      [...this.registrations.values()].filter(
+        (entry) =>
+          entry.pendingSummary &&
+          entry.activitySummary &&
+          (!serverId || entry.destinationId === serverId),
+      ),
+    );
+    for (const entry of pending) {
+      const result = await exchangeFrame(entry, {
+        action: "summary_status",
+        receiverId: entry.destinationId,
+        workspaceId: entry.workspaceId,
+      });
+      if (this.registrations.get(registrationKey(entry)) !== entry) continue;
+      if (result?.ok) await this.storeRegistration({ ...entry, pendingSummary: undefined });
+      else if (result?.state === "revoked")
+        await retireRegistration(this.registrations, this.registrationWriter, entry);
+    }
+  }
+
   async listActivitySummaries({
     afterWorkspaceId,
     serverId,
@@ -653,9 +713,13 @@ export class HostInstructionsRuntime {
     if ((!serverId || !workspaceId) && (workspaceId || since !== undefined || cursor)) {
       throw new Error("Specify the receiver and workspace for an activity page");
     }
+    await this.reconcileSummaryRegistrations(serverId);
     const registrations = await this.registrationWriter.readSettled(() =>
       [...this.registrations.values()].filter(
-        (entry) => entry.activitySummary && (!serverId || entry.destinationId === serverId),
+        (entry) =>
+          entry.activitySummary &&
+          !entry.pendingSummary &&
+          (!serverId || entry.destinationId === serverId),
       ),
     );
     if (!serverId || !workspaceId) {
@@ -908,6 +972,7 @@ export class HostInstructionsRuntime {
       throw new Error("Instruction channel is unavailable");
     }
     const { token, request } = Frame.parse(JSON.parse(value));
+    if (request.action === "summary_status") return this.receiveSummaryStatus(token, request);
     if (request.action === "summary_directory") return this.receiveDirectory(token, request);
     if (request.action === "activity_summary") return this.receiveSummary(token, request);
     const principal = await this.inbox.authenticate(token);
@@ -1248,7 +1313,7 @@ async function retireRegistration(
 
 async function exchange(
   registration: Registration | undefined,
-  request: Exclude<Request, ListRequest | SummaryRequest | SummaryDirectory>,
+  request: Exclude<Request, ListRequest | SummaryRequest | SummaryDirectory | SummaryStatus>,
 ) {
   const id = request.action === "status" ? request.id : request.instruction.id;
   if (!registration) return { id, state: "revoked" as const };

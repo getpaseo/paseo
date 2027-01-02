@@ -4262,14 +4262,17 @@ export const HostInstructionsCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("list") }),
   z.object({
     action: z.literal("grant_summary"),
+    deferActivation: z.boolean().optional(),
     sourceId: z.string().min(1).max(256),
     workspaceId: z.string().min(1).max(256),
   }),
   z.object({
     action: z.literal("grant_summary_policy"),
+    deferActivation: z.boolean().optional(),
     sourceId: z.string().min(1).max(256),
     policy: ActivitySharingPolicySchema,
   }),
+  z.object({ action: z.literal("activate_summary"), id: z.uuid() }),
   z.object({ action: z.literal("revoke_summary"), id: z.uuid() }),
   z.object({
     action: z.literal("set_policy"),
@@ -4298,6 +4301,7 @@ export const HostInstructionsCommandSchema = z.discriminatedUnion("action", [
     workspaceId: z.string().min(1).max(256).optional(),
     activitySummary: z.literal(true).optional(),
     summaryPolicy: z.literal(true).optional(),
+    pendingSummary: z.literal(true).optional(),
   }),
   z.object({
     action: z.literal("decide"),
@@ -4970,6 +4974,7 @@ export const ServerInfoStatusPayloadSchema = z
         hostInstructions: z.boolean().optional(),
         hostInstructionWorkspacePolicies: z.boolean().optional(),
         hostInstructionRegistrationRecovery: z.boolean().optional(),
+        hostActivityActivation: z.boolean().optional(),
         hostActivityPolicies: z.boolean().optional(),
         hostActivitySummary: z.boolean().optional(),
         hostMultiplexing: z.boolean().optional(),

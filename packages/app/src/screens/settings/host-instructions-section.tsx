@@ -8,7 +8,7 @@ import type {
   HostInstructionWorkspaceOverrides,
 } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { saveHostInstructionPolicy } from "./save-host-instruction-policy";
+import { saveHostInstructionPolicy, saveActivitySharing } from "./save-host-instruction-policy";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { useSettingsRowLayout } from "@/components/settings/row-density";
 import { Button } from "@/components/ui/button";
@@ -466,7 +466,14 @@ function useSummarySharing({
   const grant = grants?.find(
     (entry) => entry.sourceId === sourceId && entry.workspaceId === workspaceId,
   );
+  const ownerActivation = useHostFeature(destinationId, "hostActivityActivation");
+  const readerActivation = useHostFeatureAvailability(sourceId, "hostActivityActivation");
+  const replacing = usePolicy
+    ? Boolean(saved || grants?.some((entry) => entry.sourceId === sourceId))
+    : Boolean(grant);
+  const needsUpdate = replacing && !(ownerActivation && readerActivation);
   const canShare = Boolean(
+    !needsUpdate &&
     grants &&
     sourceId &&
     connected &&
@@ -479,7 +486,17 @@ function useSummarySharing({
           policy.overrides.some((rule) => rule.access === "allow"))
       : selectedWorkspace && !saved),
   );
-  return { ...editor, connected, options, selectedWorkspace, selectedSource, grant, canShare };
+  return {
+    ...editor,
+    connected,
+    options,
+    selectedWorkspace,
+    selectedSource,
+    grant,
+    canShare,
+    replacing,
+    needsUpdate,
+  };
 }
 
 function ActivitySummaryCard(props: SummaryCardProps) {
@@ -488,7 +505,6 @@ function ActivitySummaryCard(props: SummaryCardProps) {
   const editor = useSummarySharing(props);
   const {
     sourceId,
-    workspaceId,
     supported,
     usePolicy,
     selectReader,
@@ -519,29 +535,15 @@ function ActivitySummaryCard(props: SummaryCardProps) {
       if (usePolicy && !source.getLastServerInfoMessage()?.features?.hostActivityPolicies)
         throw new Error("Activity summary reader unavailable");
       if (!usePolicy && !selectedWorkspace) return;
-      const { registration } = await client.manageHostInstructions(
-        usePolicy
-          ? {
-              action: "grant_summary_policy",
-              sourceId,
-              policy,
-            }
+      await saveActivitySharing({
+        destination: client,
+        source,
+        destinationId,
+        replacing: editor.replacing,
+        command: usePolicy
+          ? { action: "grant_summary_policy", sourceId, policy }
           : { action: "grant_summary", sourceId, workspaceId: selectedWorkspace?.id ?? "" },
-      );
-      if (!registration) throw new Error("Activity summary grant unavailable");
-      try {
-        await source.manageHostInstructions({
-          action: "register",
-          destinationId,
-          ...(usePolicy ? { summaryPolicy: true as const } : { workspaceId }),
-          activitySummary: true,
-          offer: registration.offer,
-          token: registration.token,
-        });
-      } catch (error) {
-        await client.manageHostInstructions({ action: "revoke_summary", id: registration.id });
-        throw error;
-      }
+      });
     });
   }, [
     canShare,
@@ -549,7 +551,7 @@ function ActivitySummaryCard(props: SummaryCardProps) {
     destinationId,
     mutate,
     sourceId,
-    workspaceId,
+    editor.replacing,
     usePolicy,
     policy,
     selectedWorkspace,
@@ -665,7 +667,10 @@ function SummaryPolicyFields({
           />
         </SettingsRow>
       )}
-      {selectedSource && supported && !usePolicy && (
+      {editor.needsUpdate && (
+        <SettingsRow hint={t("settings.host.instructions.summaryUpdateRequired")} />
+      )}
+      {selectedSource && supported && !usePolicy && !editor.needsUpdate && (
         <SettingsRow hint={t("settings.host.instructions.summaryUpdate")} />
       )}
       <SettingsRow

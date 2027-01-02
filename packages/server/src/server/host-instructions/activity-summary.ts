@@ -107,6 +107,10 @@ function digest(token: string) {
 }
 
 export class ActivitySummaryGrants {
+  // Only active grants reach disk. A failed install or daemon restart leaves
+  // the last committed scope and its credentials intact.
+  private readonly pending = new Map<string, { grant: Grant; expiresAt: number }>();
+
   private constructor(
     private grants: Grant[],
     private readonly writer: InstructionFileWriter,
@@ -140,6 +144,7 @@ export class ActivitySummaryGrants {
   async issue(
     sourceId: string,
     scope: { workspaceId: string } | { policy: ActivitySharingPolicy },
+    deferActivation = false,
   ) {
     // Older clients must never add a grant around a policy exclusion.
     if (
@@ -150,23 +155,67 @@ export class ActivitySummaryGrants {
     }
     const id = randomUUID();
     const token = `${id}.${randomBytes(32).toString("base64url")}`;
-    this.grants = [
-      ...this.grants.filter(
-        (grant) =>
-          grant.sourceId !== sourceId ||
-          ("workspaceId" in scope &&
-            "workspaceId" in grant &&
-            grant.workspaceId !== scope.workspaceId),
-      ),
-      { id, sourceId, ...scope, digest: digest(token) },
-    ];
-    await this.writer.persist(this.grants);
+    const grant = { id, sourceId, ...scope, digest: digest(token) };
+    this.discardPending(sourceId);
+    if (deferActivation) {
+      this.pending.set(id, { grant, expiresAt: Date.now() + 120_000 });
+    } else {
+      await this.replace(grant);
+    }
     return { id, token };
   }
 
+  private discardPending(sourceId: string) {
+    for (const [id, entry] of this.pending) {
+      if (entry.grant.sourceId === sourceId || entry.expiresAt <= Date.now())
+        this.pending.delete(id);
+    }
+  }
+
+  async activate(id: string) {
+    const entry = this.pending.get(id);
+    this.pending.delete(id);
+    if (!entry || entry.expiresAt <= Date.now()) throw new Error("Activity summary setup expired");
+    await this.replace(entry.grant);
+  }
+
+  private async replace(next: Grant) {
+    this.grants = [
+      ...this.grants.filter(
+        (grant) =>
+          grant.sourceId !== next.sourceId ||
+          ("workspaceId" in next &&
+            "workspaceId" in grant &&
+            grant.workspaceId !== next.workspaceId),
+      ),
+      next,
+    ];
+    await this.writer.persist(this.grants);
+  }
+
   async revoke(id: string) {
+    if (this.pending.delete(id)) return;
+    const current = this.grants.find((entry) => entry.id === id);
+    if (current) this.discardPending(current.sourceId);
     this.grants = this.grants.filter((grant) => grant.id !== id);
     await this.writer.persist(this.grants);
+  }
+
+  async installationStatus(token: string, workspaceId?: string) {
+    return this.writer.readSettled(() => {
+      const id = token.slice(0, 36);
+      const active = this.grants.find((entry) => entry.id === id);
+      const staged = this.pending.get(id);
+      const grant = active ?? staged?.grant;
+      if (
+        !grant ||
+        ("workspaceId" in grant ? grant.workspaceId : undefined) !== workspaceId ||
+        !timingSafeEqual(Buffer.from(grant.digest, "hex"), Buffer.from(digest(token), "hex"))
+      )
+        return "revoked";
+      if (active) return "active";
+      return staged && staged.expiresAt > Date.now() ? "pending" : "revoked";
+    });
   }
 
   async authenticate(token: string) {

@@ -812,6 +812,7 @@ async function waitForCapturedLog(
         const share = async (defaultAccess: "all" | "off", access: "allow" | "exclude") => {
           const { registration } = await receiver.manageHostInstructions({
             action: "grant_summary_policy",
+            deferActivation: true,
             sourceId,
             policy: { defaultAccess, overrides: [{ workspaceId: other.id, access }] },
           });
@@ -820,13 +821,15 @@ async function waitForCapturedLog(
             action: "register",
             activitySummary: true,
             summaryPolicy: true,
+            pendingSummary: true,
             destinationId: serverId,
             offer: registration.offer,
             token: registration.token,
           });
           return registration;
         };
-        await share("all", "exclude");
+        const shared = await share("all", "exclude");
+        await receiver.manageHostInstructions({ action: "activate_summary", id: shared.id });
         const future = await paseo.workspaces.create({
           source: {
             kind: "directory",
@@ -853,6 +856,11 @@ async function waitForCapturedLog(
           }),
         ).rejects.toThrow();
         const limited = await share("off", "allow");
+        // The reader persisted the replacement, but the owner has not yet
+        // received an acknowledgement. Only the previous scope is usable.
+        expect(await read()).toMatchObject({ coverage: "available" });
+        expect(await read({ workspaceId: other.id })).toMatchObject({ coverage: "denied" });
+        await receiver.manageHostInstructions({ action: "activate_summary", id: limited.id });
         expect(await discover()).toMatchObject({
           registrations: [{ serverId, workspaceId: other.id }],
         });

@@ -3658,6 +3658,7 @@ export class VoiceAssistantWebSocketServer {
         hostInstructions: this.hostInstructions !== undefined,
         hostInstructionWorkspacePolicies: this.hostInstructions !== undefined,
         hostInstructionRegistrationRecovery: this.hostInstructions !== undefined,
+        hostActivityActivation: this.hostInstructions !== undefined,
         hostActivityPolicies: this.hostInstructions !== undefined,
         hostActivitySummary: this.hostInstructions !== undefined,
         hostMultiplexing: true,
