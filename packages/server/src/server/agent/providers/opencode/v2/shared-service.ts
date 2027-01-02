@@ -250,17 +250,15 @@ function inspectErrorStep(current: unknown): { label?: string; next?: unknown } 
     return { label: String(current), next: undefined };
   }
   const code = readStringProperty(current, "code");
-  if (current instanceof AggregateError && current.errors.length > 0 && !current.message) {
-    const first: unknown = current.errors[0];
-    const next = current.cause !== undefined ? current.cause : first;
+  const cause: unknown = Reflect.get(current, "cause");
+  const aggregateFirst = current instanceof AggregateError ? current.errors[0] : undefined;
+  const next = cause ?? aggregateFirst;
+  if (current instanceof AggregateError && !current.message && next !== undefined) {
     const label = hasErrorCode(next, code) ? undefined : formatWithCode(current.name, code);
     return { label, next };
   }
   const message = readStringProperty(current, "message");
   const tag = readStringProperty(current, "_tag") ?? readStringProperty(current, "name");
-  const cause: unknown = Reflect.get(current, "cause");
-  const aggregateFirst = current instanceof AggregateError ? current.errors[0] : undefined;
-  const next = cause ?? aggregateFirst;
   const base = message ?? tag ?? code;
   if (base) return { label: formatWithCode(base, code), next };
   return { label: String(current), next: undefined };

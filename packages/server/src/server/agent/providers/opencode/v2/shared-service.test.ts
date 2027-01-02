@@ -62,6 +62,22 @@ function nestedTransportError(message: string, code: string): Error {
   return new Error("Transport", { cause: fetchFailed });
 }
 
+async function captureBindFailure(thrown: unknown): Promise<{
+  error: Error;
+  rpcCalls: RpcCallInput[];
+}> {
+  const { client, rpcCalls } = createClient({
+    pluginList: async () => pluginInventory({ status: "active" }),
+    rpcCall: async () => {
+      throw thrown;
+    },
+  });
+  const error = await captureError(
+    bridgeBindings(client, createBridge()).bindSession("s1", "/work"),
+  );
+  return { error, rpcCalls };
+}
+
 describe("OpenCode v2 bridge session binding errors", () => {
   test("reports a failed Paseo plugin check separately from the bind RPC", async () => {
     const { client, rpcCalls } = createClient({
@@ -105,16 +121,7 @@ describe("OpenCode v2 bridge session binding errors", () => {
       "connect ECONNREFUSED 127.0.0.1:4096",
       "ECONNREFUSED",
     );
-    const { client, rpcCalls } = createClient({
-      pluginList: async () => pluginInventory({ status: "active" }),
-      rpcCall: async () => {
-        throw transportError;
-      },
-    });
-
-    const error = await captureError(
-      bridgeBindings(client, createBridge()).bindSession("s1", "/work"),
-    );
+    const { error, rpcCalls } = await captureBindFailure(transportError);
 
     expect(error.message).toContain("Cannot bind the OpenCode session to the Paseo tool bridge");
     expect(error.message).toContain("Configure a reachable bridge URL");
@@ -132,7 +139,7 @@ describe("OpenCode v2 bridge session binding errors", () => {
     ]);
   });
 
-  test("surfaces HTTP failure details and dual-stack AggregateError causes", async () => {
+  test("surfaces HTTP failure details from the bind RPC", async () => {
     const httpTransport = new Error("Transport", {
       cause: new OpenCodeHttpError({
         operation: "/api/rpc/call",
@@ -140,18 +147,13 @@ describe("OpenCode v2 bridge session binding errors", () => {
         html: false,
       }),
     });
-    const { client: httpClient } = createClient({
-      pluginList: async () => pluginInventory({ status: "active" }),
-      rpcCall: async () => {
-        throw httpTransport;
-      },
-    });
 
-    const httpError = await captureError(
-      bridgeBindings(httpClient, createBridge()).bindSession("s1", "/work"),
-    );
-    expect(httpError.message).toContain("Transport: OpenCode /api/rpc/call failed (HTTP 500)");
+    const { error } = await captureBindFailure(httpTransport);
 
+    expect(error.message).toContain("Transport: OpenCode /api/rpc/call failed (HTTP 500)");
+  });
+
+  test("unwraps dual-stack AggregateError causes even when cause is null", async () => {
     const aggregateTransport = new Error("Transport", {
       cause: new TypeError("fetch failed", {
         cause: Object.assign(
@@ -164,39 +166,22 @@ describe("OpenCode v2 bridge session binding errors", () => {
             ],
             "",
           ),
-          { code: "ECONNREFUSED" },
+          { code: "ECONNREFUSED", cause: null },
         ),
       }),
     });
-    const { client: aggregateClient } = createClient({
-      pluginList: async () => pluginInventory({ status: "active" }),
-      rpcCall: async () => {
-        throw aggregateTransport;
-      },
-    });
 
-    const aggregateError = await captureError(
-      bridgeBindings(aggregateClient, createBridge()).bindSession("s1", "/work"),
-    );
-    expect(aggregateError.message).toContain(
-      "Transport: fetch failed: connect ECONNREFUSED ::1:4096",
-    );
+    const { error } = await captureBindFailure(aggregateTransport);
+
+    expect(error.message).toContain("Transport: fetch failed: connect ECONNREFUSED ::1:4096");
   });
 
   test("terminates cleanly on circular error cause chains", async () => {
     const outer = new Error("Transport");
     const inner = new Error("fetch failed", { cause: outer });
     outer.cause = inner;
-    const { client } = createClient({
-      pluginList: async () => pluginInventory({ status: "active" }),
-      rpcCall: async () => {
-        throw outer;
-      },
-    });
 
-    const error = await captureError(
-      bridgeBindings(client, createBridge()).bindSession("s1", "/work"),
-    );
+    const { error } = await captureBindFailure(outer);
 
     expect(error.message).toContain("Transport: fetch failed");
     expect(error.cause).toBe(outer);
@@ -208,16 +193,8 @@ describe("OpenCode v2 bridge session binding errors", () => {
         `Authorization: Basic dXNlcjpwYXNz failed for https://opencode:pw@bridge.example.com with Bearer other-secret-123 and ${TEST_BRIDGE_TOKEN}`,
       ),
     });
-    const { client } = createClient({
-      pluginList: async () => pluginInventory({ status: "active" }),
-      rpcCall: async () => {
-        throw leakyError;
-      },
-    });
 
-    const error = await captureError(
-      bridgeBindings(client, createBridge()).bindSession("s1", "/work"),
-    );
+    const { error } = await captureBindFailure(leakyError);
 
     expect(error.message).not.toContain(TEST_BRIDGE_TOKEN);
     expect(error.message).not.toContain("dXNlcjpwYXNz");
@@ -229,20 +206,11 @@ describe("OpenCode v2 bridge session binding errors", () => {
   });
 
   test("formats plain tagged RPC error objects without stringifying raw fields", async () => {
-    const { client } = createClient({
-      pluginList: async () => pluginInventory({ status: "active" }),
-      rpcCall: async () => {
-        throw {
-          _tag: "RpcInternalError",
-          message: "bridge handler crashed",
-          data: { secret: "must-not-appear" },
-        };
-      },
+    const { error } = await captureBindFailure({
+      _tag: "RpcInternalError",
+      message: "bridge handler crashed",
+      data: { secret: "must-not-appear" },
     });
-
-    const error = await captureError(
-      bridgeBindings(client, createBridge()).bindSession("s1", "/work"),
-    );
 
     expect(error.message).toContain("bridge handler crashed");
     expect(error.message).not.toContain("[object Object]");
