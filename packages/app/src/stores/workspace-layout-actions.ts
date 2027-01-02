@@ -278,7 +278,7 @@ export interface WorkspaceTabReconcileState {
   hiddenAgentIds?: ReadonlySet<string> | null;
   explorerSidebarPaneId: string | null;
   /** Tabs holding unsaved work that reconciliation must not close automatically. */
-  isTabModified?: (tabId: string) => boolean;
+  isTabModified: (tabId: string) => boolean;
 }
 
 export interface WorkspaceTabSnapshot {
@@ -2581,7 +2581,7 @@ function collapseStaleEntityTabs(input: {
   knownTerminalIds: Set<string>;
   pendingTerminalIds: Set<string>;
   explorerSidebarPaneId: string | null;
-  isTabModified?: (tabId: string) => boolean;
+  isTabModified: (tabId: string) => boolean;
 }): WorkspaceLayout {
   const {
     snapshot,
@@ -2602,7 +2602,7 @@ function collapseStaleEntityTabs(input: {
       isAgentPluginTab(tab) &&
       !activeAgentIds.has(tab.target.agentId) &&
       !visibleAgentIds.has(tab.target.agentId) &&
-      !isTabModified?.(tab.tabId);
+      !isTabModified(tab.tabId);
     if (stalePluginAgentTab || staleAgentTab) {
       nextLayout =
         closeTabInLayout({

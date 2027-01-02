@@ -16,6 +16,7 @@ import {
   buildAgentRoute,
   openAgentRoute,
   seedMockAgentWorkspace,
+  type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
 import {
   expectPhoneListOrder,
@@ -110,7 +111,7 @@ function paneTab(scope: Locator, title: string): Locator {
 
 async function withLayoutExample(
   initialPrompt: string | undefined,
-  run: (agent: { agentId: string; workspaceId: string }) => Promise<void>,
+  run: (agent: MockAgentWorkspace) => Promise<void>,
 ): Promise<void> {
   const example = await copyPluginExample("workspace-layout");
   const workspace = await seedMockAgentWorkspace({
@@ -991,7 +992,7 @@ async function scrollPhoneNavToWorkspaces(
 
 test("workspace layout example arranges wide panes and follows focused files", async ({ page }) => {
   test.setTimeout(180_000);
-  await withLayoutExample(undefined, async ({ agentId, workspaceId }) => {
+  await withLayoutExample(undefined, async ({ agentId, workspaceId, cwd, client }) => {
     await page.setViewportSize(LAYOUT_WIDE);
     await openAgentRoute(page, { workspaceId, agentId });
     await approveClientPluginsInUi(page, ["workspace-layout"]);
@@ -1034,6 +1035,39 @@ test("workspace layout example arranges wide panes and follows focused files", a
 
       await mainPanes(page).getByTestId("workspace-tab-file_README.md").click();
       await expectOutline(page, ["README.md", "Guide", "Install"]);
+    });
+
+    await test.step("archiving the agent remotely closes its Review panel and opens the replacement agent", async () => {
+      const reviewTab = page
+        .getByTestId("workspace-tabs-row")
+        .getByRole("button", { name: "Review", exact: true })
+        .filter({ visible: true });
+      await expect(reviewTab).toBeVisible();
+
+      await client.archiveAgent(agentId);
+      const replacement = await client.createAgent({
+        provider: "mock",
+        cwd,
+        workspaceId,
+        title: "Replacement agent",
+        modeId: "load-test",
+        model: "e2e-fast-stream",
+      });
+
+      const replacementTab = mainPanes(page).getByTestId(`workspace-tab-agent_${replacement.id}`);
+      await expect(replacementTab).toBeVisible({ timeout: 30_000 });
+      await expect(mainPanes(page).getByTestId(`workspace-tab-agent_${agentId}`)).toHaveCount(0);
+      await expect(reviewTab).toHaveCount(0);
+      await expect(page.getByText("This plugin panel is unavailable.")).toHaveCount(0);
+      await expect(paneTab(explorer(page), "Findings")).toBeVisible();
+
+      await replacementTab.click();
+      await sendToMainChat(page, "replacement ready");
+      await expect(
+        mainPanes(page).first().getByTestId("user-message").getByText("replacement ready", {
+          exact: true,
+        }),
+      ).toBeVisible({ timeout: 30_000 });
     });
   });
 });
