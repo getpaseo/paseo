@@ -1,7 +1,9 @@
-import { mapOpencodeToolCall } from "../tool-call-mapper.js";
+import type { ToolCallImage } from "@getpaseo/protocol/agent-types";
+import { mapOpencodeToolCall, readOpencodeToolFallbackFilePath } from "../tool-call-mapper.js";
 import {
-  materializeProviderImage,
-  renderProviderImageOutputAsAssistantMarkdown,
+  resolveToolResultImages,
+  type materializeToolCallImages,
+  type ProviderImageOutput,
 } from "../../provider-image-output.js";
 import type { SessionMessageAssistantTool } from "@opencode/client";
 import { STRUCTURED_OUTPUT_TOOL } from "./structured-output.js";
@@ -43,10 +45,13 @@ export class V2Timeline {
   private readonly snapshotAssistants = new Set<string>();
   private readonly settledAssistants = new Set<string>();
   private readonly acceptedStructuredTurns = new Set<string>();
+  private readonly heldDeltaKeys = new Set<string>();
+  private pendingToolPublish = false;
   private lastUserTurn: { userId: string; structured: boolean } | null = null;
 
   resetStreams() {
     this.streams.clear();
+    this.heldDeltaKeys.clear();
   }
 
   startPart(part: TextPartIdentity) {
@@ -90,24 +95,48 @@ export class V2Timeline {
 
   flushStreams(publish: (event: AgentStreamEvent) => void): void {
     for (const [key, stream] of this.streams) {
-      const { assistantMessageID, type } = stream.part;
-      if (this.settledAssistants.has(assistantMessageID)) continue;
-      if (!this.snapshotAssistants.has(assistantMessageID)) continue;
-      if (this.lastUserTurn?.structured && type === "text") continue;
-      const event = this.consumePending(key, stream);
-      if (event) publish(event);
+      if (!this.snapshotAssistants.has(stream.part.assistantMessageID)) continue;
+      this.publishStreamIfEligible(key, stream, publish);
     }
   }
 
   constructor(
     private readonly includeClientMessageId = true,
     private readonly mcp?: Pick<SessionMcp, "identify">,
+    private readonly options?: { materializeImages?: typeof materializeToolCallImages },
   ) {}
 
   delta(event: TextPartDelta): AgentStreamEvent | null {
     if (!event.delta || !this.bufferDelta(event)) return null;
     const key = textPartKey(event.assistantMessageID, event.type, event.ordinal);
+    if (this.pendingToolPublish) {
+      this.heldDeltaKeys.add(key);
+      return null;
+    }
     return this.consumePending(key, this.streams.get(key)!);
+  }
+
+  private flushHeldDeltas(publish: (event: AgentStreamEvent) => void): void {
+    if (this.heldDeltaKeys.size === 0) return;
+    const keys = [...this.heldDeltaKeys];
+    this.heldDeltaKeys.clear();
+    for (const key of keys) {
+      const stream = this.streams.get(key);
+      if (!stream) continue;
+      this.publishStreamIfEligible(key, stream, publish);
+    }
+  }
+
+  private publishStreamIfEligible(
+    key: string,
+    stream: TextStreamState,
+    publish: (event: AgentStreamEvent) => void,
+  ): void {
+    const { assistantMessageID, type } = stream.part;
+    if (this.settledAssistants.has(assistantMessageID)) return;
+    if (this.lastUserTurn?.structured && type === "text") return;
+    const event = this.consumePending(key, stream);
+    if (event) publish(event);
   }
 
   private consumePending(key: string, stream: TextStreamState): AgentStreamEvent | null {
@@ -175,15 +204,20 @@ export class V2Timeline {
       state.structured = this.lastUserTurn.structured;
       state.accepted = this.acceptedStructuredTurns.has(this.lastUserTurn.userId);
     }
-    for (let i = startIndex; i < messages.length; i++) {
-      const message = messages[i];
-      const timestamp = new Date(message.time.created).toISOString();
-      const push = (item: AgentTimelineItem) =>
-        publish({ type: "timeline", provider: "opencode", item, timestamp });
-      if (message.type === "user") this.userMessage(message, state, push);
-      else if (message.type === "assistant") await this.assistantMessage(message, state, push);
-      else if (message.type === "compaction") this.compactionMessage(message, push);
-      published?.(message);
+    try {
+      for (let i = startIndex; i < messages.length; i++) {
+        const message = messages[i];
+        const timestamp = new Date(message.time.created).toISOString();
+        const push = (item: AgentTimelineItem) =>
+          publish({ type: "timeline", provider: "opencode", item, timestamp });
+        if (message.type === "user") this.userMessage(message, state, push);
+        else if (message.type === "assistant") await this.assistantMessage(message, state, push);
+        else if (message.type === "compaction") this.compactionMessage(message, push);
+        published?.(message);
+      }
+    } finally {
+      this.pendingToolPublish = false;
+      this.flushHeldDeltas(publish);
     }
   }
 
@@ -265,15 +299,6 @@ export class V2Timeline {
       const key = `${message.id}:${partIndex}`;
       this.content.delete(key);
       this.toolParts.delete(key);
-      if ("content" in part.state && part.state.content) {
-        let imageIndex = 0;
-        for (const item of part.state.content) {
-          if (item.type === "file" && item.uri.startsWith("data:image/")) {
-            this.content.delete(`${key}:image:${imageIndex}`);
-            imageIndex += 1;
-          }
-        }
-      }
     }
     for (const key of this.streams.keys()) {
       if (key.startsWith(prefix)) this.streams.delete(key);
@@ -376,21 +401,28 @@ export class V2Timeline {
     const previous = this.toolParts.get(key);
     if (previous !== undefined && jsonValueEqual(previous, part)) return;
     this.toolParts.set(key, structuredClone(part));
-    const { output, images } = splitToolContent(part.state);
-    const item = toolFromV2(part, output, this.mcp?.identify(part.name));
-    if (item) push(item);
-    // Images follow their tool call as markdown, as Claude and Codex emit them,
-    // so base64 never reaches the tool output.
-    for (const [index, image] of images.entries()) {
-      const imageKey = `${key}:image:${index}`;
-      if (this.content.has(imageKey)) continue;
-      this.content.set(imageKey, "");
-      const imageItem = await renderProviderImageOutputAsAssistantMarkdown(
-        { url: image.uri, mimeType: image.mime },
-        { materialize: materializeProviderImage, toolCallId: part.id, imageIndex: index },
-      );
-      if (imageItem) push(imageItem);
+    const { outputWithoutImages, outputWithPlaceholders, rawImages } = splitToolContent(part.state);
+    let output = outputWithPlaceholders;
+    let attachedImages: ToolCallImage[] | undefined;
+    if (rawImages.length > 0) {
+      // Hold live text/reasoning deltas while image I/O runs so a subsequent reply cannot
+      // overtake this settled tool call. `publishMessages` releases held deltas in `finally`.
+      this.pendingToolPublish = true;
+      const resolved = await resolveToolResultImages({
+        rawImages,
+        outputWithoutImages,
+        outputWithPlaceholders,
+        options: {
+          fallbackFilePath: readOpencodeToolFallbackFilePath(part.state.input),
+          callId: part.id,
+        },
+        materializeImages: this.options?.materializeImages,
+      });
+      attachedImages = resolved.images;
+      output = resolved.output;
     }
+    const item = toolFromV2(part, output, this.mcp?.identify(part.name), attachedImages);
+    if (item) push(item);
   }
 
   private compactionMessage(
@@ -471,27 +503,45 @@ interface TextPartIdentity {
 interface TextPartDelta extends TextPartIdentity {
   delta: string;
 }
+
 function splitToolContent(state: SessionMessageAssistantTool["state"]): {
-  output: string | undefined;
-  images: { uri: string; mime: string }[];
+  outputWithoutImages: string | undefined;
+  outputWithPlaceholders: string | undefined;
+  rawImages: ProviderImageOutput[];
 } {
-  if (!("content" in state) || !state.content) return { output: undefined, images: [] };
-  const images: { uri: string; mime: string }[] = [];
-  const output = state.content
-    .map((part) => {
-      if (part.type === "text") return part.text;
-      if (!part.uri.startsWith("data:image/")) return part.uri;
-      images.push(part);
-      return "[image]";
-    })
-    .join("\n");
-  return { output, images };
+  if (!("content" in state) || !state.content) {
+    return { outputWithoutImages: undefined, outputWithPlaceholders: undefined, rawImages: [] };
+  }
+  const rawImages: ProviderImageOutput[] = [];
+  const partsWithoutImages: string[] = [];
+  const partsWithPlaceholders: string[] = [];
+  for (const part of state.content) {
+    if (part.type === "text") {
+      partsWithoutImages.push(part.text);
+      partsWithPlaceholders.push(part.text);
+      continue;
+    }
+    if (part.uri.toLowerCase().startsWith("data:image/")) {
+      rawImages.push({ url: part.uri, mimeType: part.mime });
+      partsWithPlaceholders.push("[image]");
+      continue;
+    }
+    partsWithoutImages.push(part.uri);
+    partsWithPlaceholders.push(part.uri);
+  }
+  return {
+    outputWithoutImages: partsWithoutImages.length > 0 ? partsWithoutImages.join("\n") : undefined,
+    outputWithPlaceholders:
+      partsWithPlaceholders.length > 0 ? partsWithPlaceholders.join("\n") : undefined,
+    rawImages,
+  };
 }
 
 function toolFromV2(
   tool: SessionMessageAssistantTool,
   output: string | undefined,
   mcp: McpToolIdentity | undefined,
+  images?: ToolCallImage[],
 ): AgentTimelineItem | null {
   const state = tool.state;
   return mapOpencodeToolCall({
@@ -503,5 +553,6 @@ function toolFromV2(
     output,
     error: state.status === "error" ? state.error : undefined,
     metadata: "metadata" in state ? state.metadata : undefined,
+    images,
   });
 }

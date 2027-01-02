@@ -1,3 +1,4 @@
+import type { ToolCallImage } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
 
 import type { McpToolIdentity, ToolCallTimelineItem } from "../../agent-sdk-types.js";
@@ -14,6 +15,7 @@ interface OpencodeToolCallParams {
   error?: unknown;
   metadata?: Record<string, unknown>;
   mcp?: McpToolIdentity;
+  images?: ToolCallImage[];
 }
 
 const OpencodeRawToolCallSchema = z
@@ -45,6 +47,20 @@ export function readOpenCodeMcpTool(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+export function readOpencodeToolFallbackFilePath(input: unknown): string | null {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return null;
+  }
+  const record = input as Record<string, unknown>;
+  for (const key of ["filePath", "file_path", "path"]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value;
+    }
+  }
+  return null;
+}
+
 export function mapOpencodeToolCall(params: OpencodeToolCallParams): ToolCallTimelineItem | null {
   const parsed = OpencodeRawToolCallSchema.safeParse(params);
   if (!parsed.success) {
@@ -73,6 +89,7 @@ export function mapOpencodeToolCall(params: OpencodeToolCallParams): ToolCallTim
       status: "failed",
       detail,
       error: error ?? { message: "Tool call failed" },
+      ...(params.images !== undefined ? { images: params.images } : {}),
       ...(raw.metadata ? { metadata: raw.metadata } : {}),
     };
   }
@@ -84,6 +101,7 @@ export function mapOpencodeToolCall(params: OpencodeToolCallParams): ToolCallTim
     status,
     detail,
     error: null,
+    ...(params.images !== undefined ? { images: params.images } : {}),
     ...(raw.metadata ? { metadata: raw.metadata } : {}),
   };
 }

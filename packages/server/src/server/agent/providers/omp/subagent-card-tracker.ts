@@ -46,19 +46,26 @@ export class OmpSubagentCardTracker {
   }
 
   detailFor(toolCallId: string, baseDetail: ToolCallDetail): ToolCallDetail {
-    if (baseDetail.type !== "sub_agent") {
-      return baseDetail;
-    }
+    return this.snapshotDetailMapper(toolCallId)(baseDetail);
+  }
+
+  snapshotDetailMapper(toolCallId: string): (baseDetail: ToolCallDetail) => ToolCallDetail {
     const first = this.firstChildren.get(toolCallId);
     if (!first) {
-      return baseDetail;
+      return (baseDetail) => baseDetail;
     }
-    const description = baseDetail.description ?? first.description;
-    const childSessionId = first.childSessionId ?? baseDetail.childSessionId;
-    return {
-      ...baseDetail,
-      ...(description ? { description } : {}),
-      ...(childSessionId ? { childSessionId } : {}),
+    const snapshot = { ...first };
+    return (baseDetail) => {
+      if (baseDetail.type !== "sub_agent") {
+        return baseDetail;
+      }
+      const description = baseDetail.description ?? snapshot.description;
+      const childSessionId = snapshot.childSessionId ?? baseDetail.childSessionId;
+      return {
+        ...baseDetail,
+        ...(description ? { description } : {}),
+        ...(childSessionId ? { childSessionId } : {}),
+      };
     };
   }
 

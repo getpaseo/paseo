@@ -157,7 +157,7 @@ describe("OMP history mapper", () => {
     });
   });
 
-  test("replays an OMP browser screenshot after its completed tool call", async () => {
+  test("replays an OMP browser screenshot onto tool_call.images", async () => {
     const events = await collectHistory([
       {
         role: "assistant",
@@ -179,8 +179,22 @@ describe("OMP history mapper", () => {
     ]);
     expect(events.map((event) => event.item)).toMatchObject([
       { type: "tool_call", status: "running" },
-      { type: "tool_call", status: "completed" },
-      { type: "assistant_message", text: expect.stringMatching(/!\[.*\]\(.*\.png\)/) },
+      {
+        type: "tool_call",
+        callId: "shot-1",
+        status: "completed",
+        detail: {
+          output: {
+            content: [{ type: "text", text: "Captured browser screenshot (1x1)." }],
+          },
+        },
+        images: [
+          {
+            source: expect.stringMatching(/paseo-attachments[\\/][0-9a-f]{64}\.png$/),
+            mimeType: "image/png",
+          },
+        ],
+      },
     ]);
   });
 
@@ -225,14 +239,23 @@ describe("OMP history mapper", () => {
         events.push(event);
       }
       expect(events.map((event) => event.item)).toMatchObject([
-        { type: "tool_call", status: "completed" },
-        { type: "assistant_message", text: expect.stringContaining(`${hash}.png`) },
+        {
+          type: "tool_call",
+          callId: "shot-1",
+          status: "completed",
+          detail: {
+            output: {
+              content: [{ type: "text", text: "Captured browser screenshot (1x1)." }],
+            },
+          },
+          images: [{ source: expect.stringContaining(`${hash}.png`), mimeType: "image/png" }],
+        },
       ]);
-      const item = events[1]?.item;
-      if (item?.type !== "assistant_message") throw new Error("Missing screenshot");
-      const imagePath = item.text.match(/\(([^()]+)\)/)?.[1];
-      if (!imagePath) throw new Error("Missing screenshot URL");
-      expect(await readFile(new URL(imagePath))).toEqual(png);
+      const item = events[0]?.item;
+      if (item?.type !== "tool_call") throw new Error("Missing screenshot tool_call");
+      const imagePath = item.images?.[0]?.source;
+      if (!imagePath) throw new Error("Missing screenshot path");
+      expect(await readFile(imagePath)).toEqual(png);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

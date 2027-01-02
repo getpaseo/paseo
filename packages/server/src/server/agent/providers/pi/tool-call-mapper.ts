@@ -1,6 +1,9 @@
 import { isRecord } from "./record.js";
 import type { McpToolIdentity, ToolCallDetail } from "../../agent-sdk-types.js";
-import type { ProviderImageOutput } from "../provider-image-output.js";
+import {
+  splitToolResultContentImages,
+  type ProviderImageOutput,
+} from "../provider-image-output.js";
 
 interface BashToolInput {
   command: string;
@@ -273,48 +276,33 @@ export function parseToolResult(rawResult: unknown): PiToolResult {
   return rawResult as PiToolResultObject;
 }
 
-// Pi returns images inside tool-result content as base64 blocks. Left in place they reach the
-// tool-output stringifier, which dumps base64 into the tool output. We pull those blocks out to
-// render them as image markdown and leave a "[image]" placeholder so image-only results still
-// produce non-empty output (mirroring splitClaudeToolResultImages).
-export function splitPiToolResultImages(result: PiToolResult): {
+export interface PiToolResultImagesSplit {
   images: ProviderImageOutput[];
   result: PiToolResult;
-} {
-  if (!result || typeof result === "string" || !result.content) {
-    return { images: [], result };
+  resultWithPlaceholders: PiToolResult;
+}
+
+export function readPiToolFallbackFilePath(toolCall: PiTrackedToolCall): string | null {
+  if (toolCall.kind === "read") {
+    return toolCall.args.path;
   }
-  const content = result.content;
-  let images: ProviderImageOutput[] | undefined;
-  let nextContent: PiToolResultContent[] | undefined;
-  for (let i = 0; i < content.length; i += 1) {
-    const block = content[i];
-    const image = toPiImageOutput(block);
-    if (image) {
-      if (!images) {
-        images = [image];
-        nextContent = content.slice(0, i);
-      } else {
-        images.push(image);
-      }
-      nextContent!.push({ type: "text", text: "[image]" });
-    } else if (nextContent) {
-      nextContent.push(block);
-    }
-  }
-  if (!images || !nextContent) {
-    return { images: [], result };
-  }
-  return {
-    images,
-    result: {
-      ...result,
-      content: nextContent,
-      ...(result.structuredContent === undefined
-        ? {}
-        : { structuredContent: withoutImageData(result.structuredContent) }),
-    },
-  };
+  return null;
+}
+
+// Pi returns images inside tool-result content as base64 blocks. Left in place they reach the
+// tool-output stringifier, which dumps base64 into the tool output. We pull those blocks out to
+// attach them onto tool_call.images, omitting synthetic "[image]" placeholders when images attach
+// while keeping a placeholder fallback if materialization fails.
+export function splitPiToolResultImages(result: PiToolResult): PiToolResultImagesSplit {
+  return splitToolResultContentImages({
+    result,
+    extractImage: toPiImageOutput,
+    placeholderBlock: { type: "text", text: "[image]" },
+    transformResult: (value) =>
+      value.structuredContent === undefined
+        ? value
+        : { ...value, structuredContent: withoutImageData(value.structuredContent) },
+  });
 }
 
 function withoutImageData(value: unknown): unknown {
