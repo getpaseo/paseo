@@ -1,8 +1,11 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { VoiceSpeakHandler } from "../../voice-types.js";
 import { EventEmitter } from "node:events";
 import pino from "pino";
 import { describe, expect, test, vi } from "vitest";
+import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 
 import { VoiceSession, type VoiceSessionHost } from "./voice-session.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
@@ -725,6 +728,102 @@ function createPcmChunkMessage(bytes = 64) {
   };
 }
 
+function createLogCapture(level: "error" | "warn") {
+  const entries: Array<Record<string, unknown>> = [];
+  const logger = pino(
+    { level },
+    {
+      write(chunk: string) {
+        entries.push(JSON.parse(chunk) as Record<string, unknown>);
+      },
+    },
+  );
+  return {
+    logger,
+    entries,
+    hasErrorMessage(message: string) {
+      return entries.some(
+        (entry) =>
+          typeof entry.err === "object" &&
+          entry.err !== null &&
+          (entry.err as { message?: string }).message === message,
+      );
+    },
+    hasMessage(message: string) {
+      return entries.some((entry) => entry.msg === message);
+    },
+  };
+}
+
+function createBufferedTimeoutSttFixture() {
+  const firstSttStarted = createDeferred();
+  const firstSttGate = createDeferred();
+  let firstSessionCreated = false;
+  let nextConnectionError: Error | null = null;
+
+  const provider: SpeechToTextProvider = {
+    id: "local",
+    createSession: vi.fn(() => {
+      if (!firstSessionCreated) {
+        firstSessionCreated = true;
+        const session = new FakeVoiceSttSession();
+        session.connect = async () => {
+          firstSttStarted.resolve();
+          await firstSttGate.promise;
+        };
+        session.commit = () => {
+          session.commitCount += 1;
+          session.emitCommitted({ segmentId: "seg-1" });
+          session.emitTranscript({
+            segmentId: "seg-1",
+            transcript: "first utterance",
+            isFinal: true,
+          });
+        };
+        return session;
+      }
+      if (nextConnectionError) {
+        const failure = nextConnectionError;
+        const failingSession = new FakeVoiceSttSession();
+        failingSession.connect = async () => {
+          throw failure;
+        };
+        return failingSession;
+      }
+      return new FakeVoiceSttSession();
+    }),
+  };
+
+  return {
+    provider,
+    firstSttStarted: firstSttStarted.promise,
+    releaseFirstSession() {
+      firstSttGate.resolve();
+    },
+    failNewConnections(error: Error) {
+      nextConnectionError = error;
+    },
+  };
+}
+
+function restoreEnvVar(name: string, previous: string | undefined): void {
+  if (previous === undefined) {
+    delete process.env[name];
+    return;
+  }
+  process.env[name] = previous;
+}
+
+function autoAcknowledgeAudio(host: FakeVoiceHost, onPlayed: (audioId: string) => void): void {
+  const emit = host.emit;
+  host.emit = (message) => {
+    emit(message);
+    if (message.type === "audio_output") {
+      onPlayed(message.payload.id);
+    }
+  };
+}
+
 describe("VoiceSession buffered audio timeout", () => {
   test("handles STT failure inside buffer timeout without unhandled rejection and reports the error", async () => {
     vi.useFakeTimers();
@@ -734,52 +833,11 @@ describe("VoiceSession buffered audio timeout", () => {
     };
     process.on("unhandledRejection", onUnhandledRejection);
 
-    const firstSttStarted = createDeferred();
-    const firstSttGate = createDeferred();
+    const sttFixture = createBufferedTimeoutSttFixture();
     const spokenInputStarted = createDeferred();
     const spokenInputGate = createDeferred();
-    const errorLogs: Array<Record<string, unknown>> = [];
-    const logger = pino(
-      { level: "error" },
-      {
-        write(chunk: string) {
-          errorLogs.push(JSON.parse(chunk) as Record<string, unknown>);
-        },
-      },
-    );
+    const logs = createLogCapture("error");
 
-    let sttSessionCount = 0;
-    const stt: SpeechToTextProvider = {
-      id: "local",
-      createSession: vi.fn(() => {
-        const index = sttSessionCount++;
-        if (index === 0) {
-          const session = new FakeVoiceSttSession();
-          session.connect = async () => {
-            firstSttStarted.resolve();
-            await firstSttGate.promise;
-          };
-          session.commit = () => {
-            session.commitCount += 1;
-            session.emitCommitted({ segmentId: "seg-1" });
-            session.emitTranscript({
-              segmentId: "seg-1",
-              transcript: "first utterance",
-              isFinal: true,
-            });
-          };
-          return session;
-        }
-        if (index === 1) {
-          return new FakeVoiceSttSession();
-        }
-        const failingSession = new FakeVoiceSttSession();
-        failingSession.connect = async () => {
-          throw new Error("STT provider crashed");
-        };
-        return failingSession;
-      }),
-    };
     const host = createFakeHost();
     host.sendSpokenInput = async (agentId, text) => {
       host.spokenInput.push({ agentId, text });
@@ -789,11 +847,11 @@ describe("VoiceSession buffered audio timeout", () => {
 
     const voiceSession = new VoiceSession({
       host,
-      logger,
+      logger: logs.logger,
       sessionId: "voice-buffer-timeout-error-test",
       sttLanguage: "en",
       tts: null,
-      stt,
+      stt: sttFixture.provider,
       voice: {
         turnDetection: {
           id: "local",
@@ -804,15 +862,18 @@ describe("VoiceSession buffered audio timeout", () => {
 
     const firstChunk = voiceSession.handleAudioChunk(createPcmChunkMessage());
     try {
-      await firstSttStarted.promise;
+      await sttFixture.firstSttStarted;
 
       // Buffer a second audio segment while the first is still transcribing (arms 10s bufferTimeout).
       await voiceSession.handleAudioChunk(createPcmChunkMessage());
 
       // Enable voice mode so completing the first transcript pauses in sendSpokenInput while phase is idle.
       await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
-      firstSttGate.resolve();
+      sttFixture.releaseFirstSession();
       await spokenInputStarted.promise;
+
+      // Fail any STT connection opened after the first transcript hands off to sendSpokenInput.
+      sttFixture.failNewConnections(new Error("STT provider crashed"));
 
       // Trigger the 10s buffer timeout; the buffered segment's STT call fails.
       await vi.advanceTimersByTimeAsync(10_000);
@@ -830,16 +891,9 @@ describe("VoiceSession buffered audio timeout", () => {
           }),
         }),
       );
-      expect(
-        errorLogs.some(
-          (entry) =>
-            typeof entry.err === "object" &&
-            entry.err !== null &&
-            (entry.err as { message?: string }).message === "STT provider crashed",
-        ),
-      ).toBe(true);
+      expect(logs.hasErrorMessage("STT provider crashed")).toBe(true);
     } finally {
-      firstSttGate.resolve();
+      sttFixture.releaseFirstSession();
       spokenInputGate.resolve();
       await voiceSession.cleanup();
       await firstChunk.catch(() => {});
@@ -945,6 +999,71 @@ describe("VoiceSession buffered audio timeout", () => {
       voiceSession.cancel();
       firstSttGate.reject(new Error("cancelled"));
       await firstChunk.catch(() => {});
+    }
+  });
+
+  test("logs TTS debug write failures without an unhandled rejection while still delivering playback audio", async () => {
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+
+    const tempDir = createTempDirSync("voice-tts-debug-blocked-");
+    const blockingFile = join(tempDir, "not-a-directory");
+    writeFileSync(blockingFile, "blocked");
+    const previousDebugDir = process.env.TTS_DEBUG_AUDIO_DIR;
+    process.env.TTS_DEBUG_AUDIO_DIR = blockingFile;
+    vi.resetModules();
+
+    let voiceSession: VoiceSession | null = null;
+    try {
+      const { VoiceSession: ReloadedVoiceSession } = await import("./voice-session.js");
+      let speakHandler: VoiceSpeakHandler | undefined;
+      const logs = createLogCapture("warn");
+      const host = createFakeHost();
+      const tts: TextToSpeechProvider = {
+        id: "fake",
+        async synthesizeSpeech() {
+          return { stream: Readable.from([Buffer.from("audio")]), format: "pcm;rate=24000" };
+        },
+      };
+      voiceSession = new ReloadedVoiceSession({
+        host,
+        logger: logs.logger,
+        sessionId: "voice-tts-debug-write-failure-test",
+        sttLanguage: "en",
+        tts,
+        stt: { id: "local", createSession: vi.fn(() => new FakeVoiceSttSession()) },
+        voice: {
+          turnDetection: {
+            id: "local",
+            createSession: vi.fn(() => new FakeVoiceTurnDetectionSession()),
+          },
+        },
+        voiceBridge: {
+          registerVoiceSpeakHandler: (_id, handler) => {
+            speakHandler = handler;
+          },
+        },
+      });
+      autoAcknowledgeAudio(host, (id) => voiceSession?.handleAudioPlayed(id));
+
+      await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+      await speakHandler!({ text: "Audio playback survives debug write failure." });
+
+      await vi.waitFor(() => {
+        expect(logs.hasMessage("Failed to persist TTS debug audio")).toBe(true);
+      });
+
+      expect(host.emitted.filter(isAudioOutput).length).toBeGreaterThanOrEqual(1);
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      await voiceSession?.cleanup();
+      restoreEnvVar("TTS_DEBUG_AUDIO_DIR", previousDebugDir);
+      vi.resetModules();
+      removeTempDirSync(tempDir);
+      process.off("unhandledRejection", onUnhandledRejection);
     }
   });
 });

@@ -1386,8 +1386,8 @@ export class VoiceSession {
                 { sessionId: this.sessionId, groupId, format: final.format },
                 this.sessionLogger,
               );
-              if (recordingPath && !this.closed) {
-                this.host.emit({
+              if (recordingPath) {
+                this.emit({
                   type: "activity_log",
                   payload: {
                     id: uuidv4(),
