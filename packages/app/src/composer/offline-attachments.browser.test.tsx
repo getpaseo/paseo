@@ -15,22 +15,14 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { queryClient } from "@/data/query-client";
-import {
-  PointerCapabilitiesProvider,
-  type PointerCapabilitiesSource,
-} from "@/hooks/pointer-capabilities";
+import { PointerCapabilitiesProvider } from "@/hooks/pointer-capabilities";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { catalogFixture } from "@/plugins/catalog-fixture";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
 import { createHostServerChannel } from "@/plugins/server-channel";
-import {
-  getHostRuntimeStore,
-  type HostRuntimeConnectionStatus,
-  type HostRuntimeController,
-  type HostRuntimeSnapshot,
-} from "@/runtime/host-runtime";
+import { getHostRuntimeStore, type HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore } from "@/stores/session-store";
 import { createConnectedHostClient, createHostConnection } from "@/test/connected-host";
@@ -39,6 +31,7 @@ import {
   seedSessionHostClient,
   seedSessionHosts,
 } from "@/test/seed-session";
+import { FINE_POINTER_SOURCE } from "@/test/toolbar-chrome";
 import { workspaceRef } from "@/workspace/ref";
 import { MessageInput, type AttachmentMenuItem } from "./input/input";
 
@@ -65,13 +58,6 @@ const EMPTY_MENU_ITEMS: AttachmentMenuItem[] = [];
 const GET_EMPTY_MENU_ITEMS = () => EMPTY_MENU_ITEMS;
 const ZERO_REVISION = () => 0;
 
-const FINE_POINTER_SNAPSHOT = { finePointer: true, touchScreen: false };
-const FINE_POINTER_SOURCE: PointerCapabilitiesSource = {
-  getSnapshot: () => FINE_POINTER_SNAPSHOT,
-  subscribe: () => () => {},
-  hasTouchPrimaryPointer: () => false,
-};
-
 function createDeferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -80,29 +66,6 @@ function createDeferred<T>() {
     reject = rej;
   });
   return { promise, resolve, reject };
-}
-
-function setHostRuntimeState(
-  serverId: string,
-  patch: {
-    client: ReturnType<typeof createConnectedHostClient> | null;
-    connectionStatus: HostRuntimeConnectionStatus;
-  },
-) {
-  const controllers = (
-    getHostRuntimeStore() as unknown as {
-      controllers: Map<string, HostRuntimeController>;
-    }
-  ).controllers;
-  const controller = controllers.get(serverId);
-  if (!controller) throw new Error(`Missing host controller for ${serverId}`);
-  (
-    controller as unknown as {
-      updateSnapshot: (
-        next: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
-      ) => void;
-    }
-  ).updateSnapshot(patch);
 }
 
 function createFakeAttachmentStore(
@@ -184,11 +147,19 @@ async function seedComposerHost(options: {
       }),
     },
   });
-  if (options.initialStatus !== "online") {
-    connection.disconnect();
-  }
   await seedSessionHostClient(SERVER_ID, client);
-  setHostRuntimeState(SERVER_ID, { client, connectionStatus: options.initialStatus });
+  if (options.initialStatus !== "online") {
+    act(() => {
+      connection.disconnect();
+    });
+    await vi.waitFor(() => {
+      expect(getHostRuntimeStore().getSnapshot(SERVER_ID)?.connectionStatus).not.toBe("online");
+    });
+  } else {
+    await vi.waitFor(() => {
+      expect(getHostRuntimeStore().getSnapshot(SERVER_ID)?.connectionStatus).toBe("online");
+    });
+  }
   const session = useSessionStore.getState();
   session.initializeSession(SERVER_ID, client);
   session.updateSessionServerInfo(SERVER_ID, {
@@ -502,16 +473,15 @@ describe("Composer offline attachment menu and pickers", () => {
     // Disconnect after the menu was built online, exercising handlePickFile's guard.
     act(() => {
       connection.disconnect();
-      setHostRuntimeState(SERVER_ID, {
-        client: getHostRuntimeStore().getSnapshot(SERVER_ID)?.client ?? null,
-        connectionStatus: "offline",
-      });
+    });
+    await vi.waitFor(() => {
+      expect(getHostRuntimeStore().getSnapshot(SERVER_ID)?.connectionStatus).not.toBe("online");
     });
 
     await page.getByTestId("message-input-attachment-menu-item-file").click();
-    await vi.waitFor(() => {
-      expect(document.body.textContent).toContain("Host is disconnected");
-    });
+    await expect
+      .element(page.getByTestId("app-toast-message"))
+      .toHaveTextContent("Host is disconnected");
     expect(inputClickSpy).not.toHaveBeenCalled();
     expect(uploadFile).not.toHaveBeenCalled();
   });
@@ -535,10 +505,9 @@ describe("Composer offline attachment menu and pickers", () => {
 
     act(() => {
       connection.disconnect();
-      setHostRuntimeState(SERVER_ID, {
-        client: getHostRuntimeStore().getSnapshot(SERVER_ID)?.client ?? null,
-        connectionStatus: "offline",
-      });
+    });
+    await vi.waitFor(() => {
+      expect(getHostRuntimeStore().getSnapshot(SERVER_ID)?.connectionStatus).not.toBe("online");
     });
 
     await expect
