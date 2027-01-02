@@ -761,20 +761,41 @@ describe("stdin failure before exit", () => {
     expect(closed).toHaveBeenCalledTimes(1);
     expect(child.kill).not.toHaveBeenCalled();
   });
+
+  test("a bare stdin close without error starts the grace window and rejects a no-timeout request", async () => {
+    const child = createInMemoryChildProcess();
+    const kill = vi.fn(() => true);
+    child.kill = kill;
+    const transport = startProcess({ child, gracefulSignalScope: "process" });
+    const rejected = vi.fn();
+    void transport.request({ type: "prompt" }, null).catch(rejected);
+
+    child.stdin.destroy();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(rejected).not.toHaveBeenCalled();
+    expect(kill).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(90);
+    expect(rejected).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "JSONL RPC stdin closed" }),
+    );
+    expect(transport.closed.reason).toMatchObject({ message: "JSONL RPC stdin closed" });
+    expect(kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+  });
 });
 
 describe.runIf(process.platform === "linux")("Linux ProcessLauncher proxy startup errors", () => {
-  test("surfaces child startup stderr instead of read ECONNRESET", async () => {
+  async function withLinuxProxyTransport(
+    args: string[],
+    run: (transport: JsonlRpcProcess) => Promise<void>,
+  ): Promise<void> {
     const launcher = createProcessLauncher({ mode: "proxy" });
     await launcher.start();
     try {
       const transport = new JsonlRpcProcess({
         launch: {
           command: process.execPath,
-          args: [
-            "-e",
-            'process.stderr.write("Error: Unknown option: --invalid-option\\n"); process.exit(1);',
-          ],
+          args,
           cwd: process.cwd(),
         },
         logger: pino({ level: "silent" }),
@@ -786,6 +807,22 @@ describe.runIf(process.platform === "linux")("Linux ProcessLauncher proxy startu
           }) as ChildProcessWithoutNullStreams,
       });
       try {
+        await run(transport);
+      } finally {
+        await transport.close();
+      }
+    } finally {
+      await launcher.close();
+    }
+  }
+
+  test("surfaces child startup stderr instead of read ECONNRESET", async () => {
+    await withLinuxProxyTransport(
+      [
+        "-e",
+        'process.stderr.write("Error: Unknown option: --invalid-option\\n"); process.exit(1);',
+      ],
+      async (transport) => {
         await expect(transport.request({ type: "get_state" })).rejects.toThrow(
           /Pi RPC process exited with code 1 and signal null\nError: Unknown option: --invalid-option/,
         );
@@ -793,46 +830,21 @@ describe.runIf(process.platform === "linux")("Linux ProcessLauncher proxy startu
         expect((transport.closed.reason as Error).message).toContain(
           "Error: Unknown option: --invalid-option",
         );
-      } finally {
-        await transport.close();
-      }
-    } finally {
-      await launcher.close();
-    }
+      },
+    );
   });
 
   test("fails a no-timeout request when a proxied child closes stdin with unread input and stays alive", async () => {
-    const launcher = createProcessLauncher({ mode: "proxy" });
-    await launcher.start();
-    try {
-      const transport = new JsonlRpcProcess({
-        launch: {
-          command: process.execPath,
-          args: [
-            "-e",
-            'const fs = require("node:fs"); setTimeout(() => { fs.closeSync(0); }, 25); setInterval(() => {}, 1_000);',
-          ],
-          cwd: process.cwd(),
-        },
-        logger: pino({ level: "silent" }),
-        diagnosticName: "Pi RPC",
-        spawn: (launch) =>
-          launcher.spawn(launch.command, launch.args, {
-            cwd: launch.cwd,
-            stdio: ["pipe", "pipe", "pipe"],
-          }) as ChildProcessWithoutNullStreams,
-      });
-      try {
-        await expect(transport.request({ type: "prompt" }, null)).rejects.toThrow(
-          /Pi RPC stdin (closed|is not writable)|EPIPE/,
-        );
+    await withLinuxProxyTransport(
+      [
+        "-e",
+        'const fs = require("node:fs"); const buf = Buffer.alloc(1); fs.readSync(0, buf, 0, 1, null); fs.closeSync(0); setInterval(() => {}, 1_000);',
+      ],
+      async (transport) => {
+        await expect(transport.request({ type: "prompt" }, null)).rejects.toThrow(/ECONNRESET/);
         expect(transport.closed.aborted).toBe(true);
-      } finally {
-        await transport.close();
-      }
-    } finally {
-      await launcher.close();
-    }
+      },
+    );
   });
 });
 

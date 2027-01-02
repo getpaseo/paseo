@@ -37,16 +37,7 @@ export class DeferredWritable extends Writable {
       socket.unref();
     }
 
-    socket.on("error", (error: NodeJS.ErrnoException) => {
-      // A real OS stdin pipe is write-only and never emits read errors. On Linux,
-      // the proxied full-duplex Unix domain socket emits `read ECONNRESET` when
-      // the child exits with unread stdin bytes; suppress it so callers see child
-      // exit/stderr instead of a spurious read reset.
-      if (error.syscall === "read" && (error.code === "ECONNRESET" || error.code === "EPIPE")) {
-        this.isClosed = true;
-        this.socket = null;
-        return;
-      }
+    socket.on("error", (error: Error) => {
       if (!this.destroyed) {
         this.destroy(error);
       }
@@ -54,7 +45,6 @@ export class DeferredWritable extends Writable {
 
     socket.on("close", () => {
       this.isClosed = true;
-      this.socket = null;
       if (!this.destroyed) {
         this.destroy();
       }
