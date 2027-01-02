@@ -1,6 +1,7 @@
 import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import path from "node:path";
 import pino from "pino";
+import { generateDeviceKeypair } from "@getpaseo/client/node";
 import { describe, expect, test } from "vitest";
 import { AccessService, accessSchema } from "./access/index.js";
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
@@ -336,6 +337,7 @@ describe("unified HTTP & MCP admission with AccessService", () => {
       paseoHome: dir,
       serverId: "srv-auth-test",
       daemonPublicKeyB64: Buffer.alloc(32, 1).toString("base64"),
+      hostSigningKey: generateDeviceKeypair(),
       passwordStore,
     });
     try {

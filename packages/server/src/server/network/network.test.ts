@@ -1,3 +1,4 @@
+import { generateDeviceKeypair } from "@getpaseo/client/node";
 import { fork } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -244,6 +245,7 @@ test("connected-host links send remote WebSockets through the environment proxy"
   const hosts = new ConnectedHosts({
     home,
     database,
+    pairings: { signingKey: generateDeviceKeypair(), byServerId: () => null },
     self: { serverId: "self", label: "Self" },
   });
   try {

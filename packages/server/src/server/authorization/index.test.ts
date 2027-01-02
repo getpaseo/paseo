@@ -234,6 +234,20 @@ describe("SessionAuthorization", () => {
     }
   });
 
+  test("no permissions reach nothing but channels and subscriptions the session opened", () => {
+    const authorization = new SessionAuthorization([]);
+    expect(
+      inboundOperationTypes().filter((type) => authorization.allowsInbound(inboundMessage(type))),
+    ).toEqual([
+      "hosts.link.open.request",
+      "hosts.link.ack.request",
+      "hosts.route.open.request",
+      "hosts.route.frame.request",
+      "hosts.route.close.request",
+      "subscription.release.request",
+    ]);
+  });
+
   test("requires both daemon.manage and access.manage for daemon.auth.password.set", () => {
     const daemonOnly = new SessionAuthorization(["daemon.manage"]);
     expect(daemonOnly.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(

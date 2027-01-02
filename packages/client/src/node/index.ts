@@ -12,37 +12,23 @@ export {
   createFileDeviceKeyStore,
   type FileDeviceKeyStoreInput,
 } from "./device-key-store.js";
+export {
+  generateDeviceKeypair,
+  parseDeviceKeypairJson,
+  serializeDeviceKeypairJson,
+  type DeviceKeypair,
+} from "../device-auth.js";
 
-import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
-import { parseHostTarget } from "@getpaseo/protocol/host-target";
-import { DaemonClient, type DaemonClientConfig } from "../daemon-client.js";
-import { HostTransportBudget } from "./buffering.js";
-import { createHostTransportFactory, type HostTransportOptions } from "./transport.js";
+import { DaemonClient } from "../daemon-client.js";
+import type { HostTransportBudget } from "./buffering.js";
+import { resolveHostClientConfig, type HostClientConfig } from "./host-target-config.js";
+
+export type { DialingHost } from "./host-target-config.js";
 
 export function createHostClient(
   connection: string,
-  config: Omit<DaemonClientConfig, "url"> & Pick<HostTransportOptions, "webSocketAgent" | "sshEnv">,
+  config: HostClientConfig,
   budget?: HostTransportBudget,
 ): DaemonClient {
-  const target = parseHostTarget(connection);
-  const { webSocketAgent, sshEnv, transportFactory, ...clientConfig } = config;
-  return new DaemonClient({
-    ...clientConfig,
-    frameCodecs: clientConfig.frameCodecs ?? [createNodeDeflateRawCodec()],
-    url: "ws://host-connector/ws",
-    ...(target.password ? { password: target.password } : {}),
-    ...(target.kind === "socket" && target.invite && clientConfig.invite === undefined
-      ? { invite: target.invite }
-      : {}),
-    ...(target.kind === "socket" && target.offer
-      ? {
-          serverId: clientConfig.serverId ?? target.offer.serverId,
-          pinnedDaemonPublicKeyB64:
-            clientConfig.pinnedDaemonPublicKeyB64 ?? target.offer.daemonPublicKeyB64,
-        }
-      : {}),
-    transportFactory:
-      transportFactory ??
-      createHostTransportFactory(connection, budget, { webSocketAgent, sshEnv }),
-  });
+  return new DaemonClient(resolveHostClientConfig(connection, config, budget));
 }

@@ -145,6 +145,9 @@ function deferredTransport(
     get relayed() {
       return transport?.relayed;
     },
+    get peerPublicKeyB64() {
+      return transport?.peerPublicKeyB64;
+    },
     local,
     send(data) {
       if (closed || !transport) throw new Error("Host transport is unavailable");

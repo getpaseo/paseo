@@ -19,6 +19,7 @@ export type AccessErrorCode =
   | "account_revoked"
   | "invalid_avatar"
   | "device_key_conflict"
+  | "host_pairing_conflict"
   | "not_saved";
 
 export class AccessError extends Error {

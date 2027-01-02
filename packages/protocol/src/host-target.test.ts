@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { isLocalHostTarget, parseHostTarget } from "./host-target.js";
+import { describe, expect, test } from "vitest";
+import { isLocalHostTarget, parseHostTarget, pinPairedHostLink } from "./host-target.js";
 
 test.each([
   ["127.0.0.1:6767", "tcp://127.0.0.1:6767"],
@@ -169,4 +169,103 @@ test("keeps HostTarget.description completely free of invite on tcp://, relay://
   expect(offerTarget.invite).toBe(invite);
   expect(offerTarget.description).toBe("relay://relay.paseo.sh:443/srv_host");
   expect(offerTarget.description).not.toContain(invite);
+});
+
+describe("host pairing links", () => {
+  const pair = "pair_secret_abc";
+  const signingKeyB64 = Buffer.alloc(32, 251).toString("base64");
+  const pinned = `pair=${pair}&signingKey=${encodeURIComponent(signingKeyB64)}`;
+  const relay = { endpoint: "relay.paseo.sh:443", useTls: true };
+  const offer = { v: 2, serverId: "srv_host", daemonPublicKeyB64: "pk_test", relay };
+  const offerUrl = (payload: object) =>
+    `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+
+  test.each([
+    `tcp://example.com:6767?ssl=true&${pinned}`,
+    `ws://example.com:6767/ws?${pinned}`,
+    `wss://example.com/custom?${pinned}`,
+    `ssh://deploy@build-box?daemonPort=7777&${pinned}`,
+    `relay://relay.paseo.sh:443/srv_host?key=pk_test&ssl=true&${pinned}`,
+    offerUrl({ ...offer, pair, signingKeyB64 }),
+  ])("%s yields the token and the key pin, and shows neither", (connection) => {
+    const target = parseHostTarget(connection);
+    expect(target).toMatchObject({ pair, signingKeyB64 });
+    expect(target.description).not.toContain(pair);
+    expect(target.description).not.toContain("signingKey");
+    if (target.kind === "socket") {
+      expect(target.url).not.toContain(pair);
+      expect(target.url).not.toContain("signingKey");
+    }
+  });
+
+  test.each(["tcp://example.com:6767", "ws://example.com/ws", "ssh://build-box"])(
+    "%s without a pairing has no pairing fields",
+    (connection) => {
+      const target = parseHostTarget(connection);
+      expect(target).not.toHaveProperty("pair");
+      expect(target).not.toHaveProperty("signingKeyB64");
+    },
+  );
+
+  test("a daemon password travels next to the pairing on an SSH link", () => {
+    expect(parseHostTarget(`ssh://build-box?password=hunter2&${pinned}`)).toEqual({
+      kind: "ssh",
+      ssh: { host: "build-box", daemonPort: 6767 },
+      password: "hunter2",
+      pair,
+      signingKeyB64,
+      description: "ssh://build-box (daemon port 6767)",
+    });
+  });
+
+  // A pin that is dropped instead of refused would dial without checking who answers.
+  test.each([
+    "tcp://example.com:6767?signingKey=nope",
+    "tcp://example.com:6767?signingKey=",
+    "ws://example.com/ws?signingKey=nope",
+    "ssh://build-box?signingKey=nope",
+    "relay://relay.paseo.sh:443/srv_host?key=pk_test&signingKey=nope",
+    offerUrl({ ...offer, signingKeyB64: "nope" }),
+    `ws://example.com/ws?${pinned}&${pinned}`,
+    "ssh://build-box?pair=one&pair=two",
+    "tcp://example.com:6767?pair=one&pair=two",
+    "relay://relay.paseo.sh:443/srv_host?key=pk_test&pair=one&pair=two",
+    "tcp://example.com:6767?pair=",
+    offerUrl({ ...offer, pair: "" }),
+  ])("%s is refused rather than dialed without its pairing", (connection) => {
+    expect(() => parseHostTarget(connection)).toThrow("Invalid host connection");
+  });
+
+  test.each([
+    `tcp://example.com:6767?ssl=true&password=a%20b&pair=${pair}`,
+    `ws://example.com:6767/ws?tenant=7&${pinned}`,
+    `wss://example.com/custom?pair=${pair}`,
+    `ssh://deploy@build-box:2222?daemonPort=7777&password=hunter2&pair=${pair}`,
+    `relay://relay.paseo.sh:443/srv_host?key=pk_test&ssl=true&password=x&pair=${pair}`,
+    `https://app.paseo.sh/#connect=${encodeURIComponent(`relay://relay.paseo.sh:443/srv_host?key=pk_test&pair=${pair}`)}`,
+    offerUrl({ ...offer, pair }),
+    offerUrl({ ...offer, minimumSecurityMode: "protected", pair, signingKeyB64 }),
+  ])("%s keeps its destination once paired, pinned and without the token", (link) => {
+    const { pair: _spent, ...before } = parseHostTarget(link);
+    const kept = pinPairedHostLink(link, signingKeyB64);
+    expect(kept).not.toContain(pair);
+    const after = parseHostTarget(kept);
+    expect(after).toMatchObject({ kind: before.kind, signingKeyB64 });
+    expect(after).not.toHaveProperty("pair");
+    expect(after.description).toBe(before.description);
+    expect(after.password).toBe(before.password);
+    if (before.kind === "socket" && after.kind === "socket") {
+      expect(after.url).toBe(before.url);
+      expect(after.offer?.daemonPublicKeyB64).toBe(before.offer?.daemonPublicKeyB64);
+      expect(after.offer?.minimumSecurityMode).toBe(before.offer?.minimumSecurityMode);
+    }
+    if (before.kind === "ssh" && after.kind === "ssh") expect(after.ssh).toEqual(before.ssh);
+  });
+
+  test.each(["example.com:6767", "unix:///tmp/paseo.sock", "tcp://example.com:6767?password=x"])(
+    "%s has no token to drop and is kept as it is",
+    (link) => {
+      expect(pinPairedHostLink(link, signingKeyB64)).toBe(link);
+    },
+  );
 });

@@ -74,7 +74,37 @@ const SCHEMA_V4 = `
 ALTER TABLE device_credentials ADD COLUMN expires_at TEXT;
 `;
 
-/** The daemon access, accounts, device credentials, and pairing invitations schema. */
+// A pairing is who a host is here: one key and one account, both gone with it. A token may outlive
+// the pairings it made, so `paired_by_token_id` is a record and not a reference.
+const SCHEMA_V5 = `
+CREATE TABLE host_pairings (
+  id TEXT PRIMARY KEY,
+  peer_server_id TEXT NOT NULL UNIQUE,
+  peer_signing_key_b64 TEXT NOT NULL UNIQUE,
+  account_id TEXT NOT NULL UNIQUE REFERENCES accounts(id),
+  label TEXT NOT NULL,
+  paired_by_token_id TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- local_permissions_json: NULL waits for someone to choose, and '[]' grants nothing.
+-- expires_at: NULL never expires.
+CREATE TABLE host_pairing_tokens (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  name TEXT,
+  local_permissions_json TEXT,
+  reusable INTEGER NOT NULL DEFAULT 0 CHECK (reusable IN (0, 1)),
+  uses_count INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT,
+  created_by_account_id TEXT NOT NULL REFERENCES accounts(id),
+  created_at TEXT NOT NULL,
+  consumed_at TEXT,
+  revoked_at TEXT
+);
+`;
+
+/** Accounts, their device credentials and invitations, and the hosts paired with this one. */
 export const accessSchema: SchemaModule = {
   name: "access",
   migrations: [
@@ -102,6 +132,9 @@ export const accessSchema: SchemaModule = {
     },
     {
       up: (sql) => sql.exec(SCHEMA_V4),
+    },
+    {
+      up: (sql) => sql.exec(SCHEMA_V5),
     },
   ],
 };

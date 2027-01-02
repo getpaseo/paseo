@@ -26,7 +26,7 @@ When the relay is disabled, clients connect directly over localhost, a LAN, Tail
 
 Connected clients act with the daemon user's filesystem access for regular files outside `$PASEO_HOME`. Inside `$PASEO_HOME`, the daemon file API enforces two tiers of protection after resolving `..` segments and symlinks (including symlinks from a workspace pointing into `$PASEO_HOME`):
 
-- **Blocked for every client, including owners**: Reads, writes, directory listings, file watches, downloads, and path suggestions are always refused for `terminal-worker/`, `local-credential*`, `daemon-keypair.json*`, `client-keypair.json*`, `hub-relationship*`, `hub-credentials.json*`, `hosts.json*`, and `paseo.db*` (including atomic temp files).
+- **Blocked for every client, including owners**: Reads, writes, directory listings, file watches, downloads, and path suggestions are always refused for `terminal-worker/`, `local-credential*`, `daemon-keypair.json*`, `daemon-signing-keypair.json*`, `client-keypair.json*`, `hub-relationship*`, `hub-credentials.json*`, `hosts.json*`, and `paseo.db*` (including atomic temp files).
 - **Scoped principals**: Clients without both `daemon.manage` and `access.manage` can access only six user-content folders inside `$PASEO_HOME`: `worktrees/` (or `worktrees.root` when placed inside `$PASEO_HOME`), `uploads/`, `paseo-attachments/`, `desktop-attachments/`, `plans/`, and `workspaces/`. Owners can still read non-secret daemon files such as `config.json` and `daemon.log`.
 
 This guard applies to client file API requests. Coding agents and terminals execute directly as the daemon OS user and can read `$PASEO_HOME` unless isolated in a separate OS user, container, or VM.

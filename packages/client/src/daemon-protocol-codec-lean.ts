@@ -77,6 +77,15 @@ function hasRecordPayloadForSessionType(message: Record<string, unknown>): boole
   return message.type === "browser.automation.execute.request" || isRecord(message.payload);
 }
 
+function isChallengeHostAuth(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    value.alg === "ed25519" &&
+    typeof value.publicKeyB64 === "string" &&
+    typeof value.signatureB64 === "string"
+  );
+}
+
 function validateOutbound(input: unknown): OutboundValidationResult {
   if (!isRecord(input) || typeof input.type !== "string") {
     return { success: false, error: { message: "Invalid WebSocket message envelope" } };
@@ -94,7 +103,8 @@ function validateOutbound(input: unknown): OutboundValidationResult {
     if (
       typeof input.nonce !== "string" ||
       typeof input.daemonPublicKeyB64 !== "string" ||
-      (input.serverId !== undefined && typeof input.serverId !== "string")
+      (input.serverId !== undefined && typeof input.serverId !== "string") ||
+      (input.hostAuth !== undefined && !isChallengeHostAuth(input.hostAuth))
     ) {
       return { success: false, error: { message: "Invalid hello.challenge payload" } };
     }

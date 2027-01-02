@@ -236,6 +236,15 @@ import type {
   SessionScope,
   WSHelloChallengeMessage,
 } from "@getpaseo/protocol/messages";
+import {
+  afterAdmission,
+  createHostAuthNonce,
+  createHostProof,
+  hostAuthUnsupported,
+  verifyListener,
+  type HostAuth,
+  type ProvedListener,
+} from "./host-auth.js";
 import { signDeviceAuthChallenge, type DeviceKeypair, type DeviceKeyStore } from "./device-auth.js";
 export {
   buildDeviceAuthTranscript,
@@ -512,6 +521,8 @@ function describeHelloRejection(rejection: DaemonHelloRejection): string {
       return "Invite expired";
     case "invite_used":
       return "Invite already used";
+    case "wrong_invite_kind":
+      return "This invite is for a person, not a host";
     case "account_revoked":
       return "Account revoked";
     default:
@@ -611,6 +622,7 @@ function chooseConnectionAuth(config: DaemonClientConfig): {
   headers: Record<string, string>;
   protocols?: string[];
 } {
+  if (config.hostAuth) return { helloAuth: undefined, headers: {} };
   const password = normalizePassword(config.password);
   // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
   const legacyLocalCredential = normalizePassword(config.legacyLocalCredential);
@@ -787,6 +799,13 @@ export interface DaemonClientConfig {
   acceptServerId?: (serverId: string) => boolean;
   /** Expected daemon public key; verified against hello.challenge before signing. */
   pinnedDaemonPublicKeyB64?: string;
+  /** Signs in as a paired host instead of with a password, device key or invite. */
+  hostAuth?: HostAuth;
+  /**
+   * Called once after a host has taken the token in `hostAuth.pairing`, with the key it proved.
+   * Later connections from this client leave the token out and accept only that key.
+   */
+  onHostPaired?: (host: { serverId: string; listenerSigningKeyB64: string }) => void;
   // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
   // Client-only upgrade auth for already-running pre-IPC password-protected daemons.
   legacyLocalCredential?: string;
@@ -2176,6 +2195,7 @@ export class DaemonClientCore {
   private frameTransport: FrameTransport | null = null;
   private helloAuth: HelloAuth;
   private pendingInvite: string | undefined;
+  private hostAuth: HostAuth | undefined;
   /**
    * The key sent in this attempt's hello. `serverId` is the daemon the key belongs to, or null for a
    * key made before the daemon said who it is.
@@ -2191,6 +2211,8 @@ export class DaemonClientCore {
   private sentDeviceAuthHello = false;
   private sentInviteInHello = false;
   private signedChallengeServerId: string | null = null;
+  /** This connection's host sign-in, from its hello on. Null on any other kind of sign-in. */
+  private hostHandshake: { nonce: string; listener: ProvedListener | null } | null = null;
   private transportCleanup: Array<() => void> = [];
   private rawMessageListeners: Set<(message: SessionOutboundMessage) => void> = new Set();
   private messageHandlers: Map<
@@ -2287,7 +2309,10 @@ export class DaemonClientCore {
         }),
       this.logger,
     );
-    this.pendingInvite = normalizePassword(config.invite) ?? undefined;
+    this.hostAuth = config.hostAuth;
+    this.pendingInvite = config.hostAuth
+      ? undefined
+      : (normalizePassword(config.invite) ?? undefined);
     this.relaySecurityFloorValue = config.e2ee?.minimumMode;
     this.logConnectionPath = isRelayClientWebSocketUrl(this.config.url) ? "relay" : "direct";
     this.logServerId = resolveLogServerId(this.config.url);
@@ -2386,6 +2411,7 @@ export class DaemonClientCore {
     this.sentDeviceAuthHello = false;
     this.sentInviteInHello = false;
     this.signedChallengeServerId = null;
+    this.hostHandshake = null;
     const attempt: ConnectionAttempt = { startedAt: Date.now(), timeout: null };
     this.connectionAttempt = attempt;
     this.updateConnectionState(
@@ -2452,10 +2478,7 @@ export class DaemonClientCore {
       this.transportCleanup = [
         transport.onOpen(() => {
           this.traceInstant("paseo.connection.open");
-          if (this.pendingGenericTransportErrorTimeout) {
-            clearTimeout(this.pendingGenericTransportErrorTimeout);
-            this.pendingGenericTransportErrorTimeout = null;
-          }
+          this.clearPendingTransportError();
           this.lastErrorValue = null;
           void this.sendHelloMessage();
         }),
@@ -2465,11 +2488,9 @@ export class DaemonClientCore {
               event && typeof event === "object" && "code" in event ? event.code : "unknown",
             ),
           });
-          if (this.pendingGenericTransportErrorTimeout) {
-            clearTimeout(this.pendingGenericTransportErrorTimeout);
-            this.pendingGenericTransportErrorTimeout = null;
-          }
+          this.clearPendingTransportError();
           const rejection = this.helloRejectionValue ?? helloRejectionFromLegacyClose(event);
+          if (rejection && this.refusedByUnprovedListener(rejection)) return;
           this.helloRejectionValue ??= rejection;
           // An endpoint security policy close cannot be fixed by retrying.
           const securityFailure = describeEndpointSecurityClose(event);
@@ -2535,10 +2556,7 @@ export class DaemonClientCore {
             return;
           }
 
-          if (this.pendingGenericTransportErrorTimeout) {
-            clearTimeout(this.pendingGenericTransportErrorTimeout);
-            this.pendingGenericTransportErrorTimeout = null;
-          }
+          this.clearPendingTransportError();
           this.lastErrorValue = reason;
           this.scheduleReconnect({
             reason,
@@ -2573,7 +2591,8 @@ export class DaemonClientCore {
   }
 
   private assertEncryptedRelayAuth(helloAuth: HelloAuth, isRelayTransport: boolean): void {
-    if (!isRelayTransport || !helloAuth || this.config.e2ee?.enabled === true) return;
+    const sendsCredentials = helloAuth !== undefined || this.hostAuth !== undefined;
+    if (!isRelayTransport || !sendsCredentials || this.config.e2ee?.enabled === true) return;
     this.setReconnectEnabled(false);
     throw new Error("Relay credentials require E2EE");
   }
@@ -9848,29 +9867,84 @@ export class DaemonClientCore {
     message: string,
     code: "DAEMON_IDENTITY_MISMATCH" | "DAEMON_CONNECTION_LOST" = "DAEMON_IDENTITY_MISMATCH",
   ): void {
-    this.setReconnectEnabled(false);
-    this.lastErrorValue = message;
-    const failure = new DaemonConnectionError(message, code, {
-      serverId: this.resolvePinnedServerId() ?? undefined,
-    });
-    this.disposeTransport(WS_CLOSE_DAEMON_AUTH_FAILED, message);
+    this.failHandshake(
+      new DaemonConnectionError(message, code, {
+        serverId: this.resolvePinnedServerId() ?? undefined,
+      }),
+    );
+  }
+
+  private failHandshake(failure: DaemonConnectionError): void {
+    // An update or another daemon at this address can fix a missing proof. Nothing else changes
+    // by dialing again.
+    if (failure.code !== "host_auth_unsupported") this.setReconnectEnabled(false);
+    this.lastErrorValue = failure.message;
+    this.disposeTransport(WS_CLOSE_DAEMON_AUTH_FAILED, failure.message);
     this.scheduleReconnect({
       failure,
-      reason: message,
-      event: code,
+      reason: failure.message,
+      event: failure.code,
       reasonCode: "auth_identity_mismatch",
     });
   }
 
   /** The one decision behind loading the key, the hello `device` field and the capability. */
   private resolveDeviceKeyStore(): DeviceKeyStore | null {
-    if (this.config.capabilities?.[CLIENT_CAPS.deviceAuth] === false) {
+    if (this.hostAuth || this.config.capabilities?.[CLIENT_CAPS.deviceAuth] === false) {
       return null;
     }
     return this.config.deviceKeyStore ?? null;
   }
 
+  private clearPendingTransportError(): void {
+    if (!this.pendingGenericTransportErrorTimeout) return;
+    clearTimeout(this.pendingGenericTransportErrorTimeout);
+    this.pendingGenericTransportErrorTimeout = null;
+  }
+
+  /**
+   * Whoever answers before proving the listener's key does not speak for the listener, so its
+   * refusal must not end the link the way the listener's own would.
+   */
+  private refusedByUnprovedListener(rejection: DaemonHelloRejection): boolean {
+    if (!this.hostHandshake || this.hostHandshake.listener) return false;
+    this.failHandshake(hostAuthUnsupported(describeHelloRejection(rejection)));
+    return true;
+  }
+
+  private answerListener(hostAuth: HostAuth, challenge: WSHelloChallengeMessage): void {
+    const handshake = this.hostHandshake;
+    if (!handshake || handshake.listener) return;
+    try {
+      const listener = verifyListener({
+        challenge,
+        expected: {
+          serverId: this.resolvePinnedServerId(),
+          signingKeyB64: hostAuth.listenerSigningKeyB64,
+          x25519KeysB64: [this.resolvePinnedDaemonPublicKeyB64(), this.transport?.peerPublicKeyB64],
+        },
+        dialerNonce: handshake.nonce,
+        dialerSigningKeyB64: hostAuth.signingKey.publicKeyB64,
+      });
+      if (this.turnedDown(listener.serverId)) return;
+      handshake.listener = listener;
+      this.signedChallengeServerId = listener.serverId;
+      this.sendHandshakeFrame(
+        "hello.proof",
+        "HELLO_PROOF_SEND_FAILED",
+        createHostProof(hostAuth, listener),
+      );
+    } catch (error) {
+      if (!(error instanceof DaemonConnectionError)) throw error;
+      this.failHandshake(error);
+    }
+  }
+
   private handleHelloChallenge(challenge: WSHelloChallengeMessage): void {
+    if (this.hostAuth) {
+      this.answerListener(this.hostAuth, challenge);
+      return;
+    }
     if (!this.sentDeviceAuthHello) {
       return;
     }
@@ -10070,7 +10144,9 @@ export class DaemonClientCore {
       const deviceKey = choosing ? await choosing : null;
       if (this.transport !== transport) return;
       this.helloDeviceKey = deviceKey;
-      const keypair = deviceKey?.keypair ?? null;
+      const hostAuth = this.hostAuth;
+      this.hostHandshake = hostAuth ? { nonce: createHostAuthNonce(), listener: null } : null;
+      const keypair = hostAuth?.signingKey ?? deviceKey?.keypair ?? null;
       const auth = this.helloAuth;
       const invite = this.pendingInvite;
       this.sentDeviceAuthHello = keypair !== null;
@@ -10086,6 +10162,7 @@ export class DaemonClientCore {
         ...(auth ? { auth } : {}),
         ...(keypair ? { device: this.buildHelloDevicePayload(keypair) } : {}),
         ...(invite ? { invite } : {}),
+        ...(this.hostHandshake ? { hostAuth: { nonce: this.hostHandshake.nonce } } : {}),
         capabilities: this.buildHelloCapabilities(keypair !== null),
         ...(this.config.appVersion ? { appVersion: this.config.appVersion } : {}),
         ...(this.config.clientInfo ? { clientInfo: this.config.clientInfo } : {}),
@@ -10121,6 +10198,7 @@ export class DaemonClientCore {
     this.sentDeviceAuthHello = false;
     this.sentInviteInHello = false;
     this.signedChallengeServerId = null;
+    this.hostHandshake = null;
     this.frameTransport?.close();
     this.frameTransport = null;
     this.owned.disconnected();
@@ -10141,10 +10219,7 @@ export class DaemonClientCore {
 
   private cleanupTransport(): void {
     this.clearConnectionAttempt();
-    if (this.pendingGenericTransportErrorTimeout) {
-      clearTimeout(this.pendingGenericTransportErrorTimeout);
-      this.pendingGenericTransportErrorTimeout = null;
-    }
+    this.clearPendingTransportError();
     for (const cleanup of this.transportCleanup) {
       try {
         cleanup();
@@ -10292,6 +10367,7 @@ export class DaemonClientCore {
 
     if (parsed.data.type === "hello.rejected") {
       const rejection = normalizeHelloRejection(parsed.data);
+      if (this.refusedByUnprovedListener(rejection)) return;
       this.traceInstant("paseo.connection.rejected", { reason: rejection.reason });
       this.helloRejectionValue = rejection;
       this.lastErrorValue = describeHelloRejection(rejection);
@@ -10833,10 +10909,31 @@ export class DaemonClientCore {
       });
   }
 
+  /** The host admitted this client, so its token is spent and its key is the one to expect. */
+  private settleHostAuth(): void {
+    const listener = this.hostHandshake?.listener;
+    if (!this.hostAuth || !listener) return;
+    const paired = this.hostAuth.pairing !== undefined;
+    this.hostAuth = afterAdmission(this.hostAuth, listener);
+    if (!paired) return;
+    try {
+      this.config.onHostPaired?.({
+        serverId: listener.serverId,
+        listenerSigningKeyB64: listener.signingKeyB64,
+      });
+    } catch (error) {
+      this.logger.warn({ err: error }, "onHostPaired callback failed");
+    }
+  }
+
   private applyServerInfo(serverInfo: ServerInfoStatusPayload): boolean {
     const expectedServerId = this.signedChallengeServerId ?? this.resolvePinnedServerId();
     if (expectedServerId !== null && serverInfo.serverId !== expectedServerId) {
       this.failDeviceAuthHandshake("Daemon serverId mismatch", "DAEMON_IDENTITY_MISMATCH");
+      return false;
+    }
+    if (this.hostHandshake && !this.hostHandshake.listener) {
+      this.failHandshake(hostAuthUnsupported());
       return false;
     }
     const proved = this.signedChallengeServerId !== null;
@@ -10861,6 +10958,7 @@ export class DaemonClientCore {
         this.logger.warn({ err: error }, "onInviteConsumed callback failed");
       }
     }
+    if (serverInfo.currentAccount !== undefined) this.settleHostAuth();
     this.applyServerFrameNegotiation(serverInfo);
     this.lastServerInfoMessage = serverInfo;
     this.destinationServerId = serverInfo.serverId;

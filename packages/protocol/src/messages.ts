@@ -9943,6 +9943,9 @@ export const WSHelloMessageSchema = z.object({
     })
     .optional(),
   invite: z.string().min(1).max(256).optional(),
+  // COMPAT(hostAuth): added in v0.24.0; older clients omit it and older daemons ignore it.
+  // Asks the daemon to prove its signing key, and to admit `device` only as a paired host.
+  hostAuth: z.object({ nonce: z.string().min(1).max(256) }).optional(),
   appVersion: z.string().optional(),
   // COMPAT(connectedClients): added in v0.19.0; older clients omit clientInfo and older daemons ignore it.
   clientInfo: HelloClientInfoSchema.optional(),
@@ -10008,6 +10011,7 @@ export const KNOWN_HELLO_REJECTED_REASONS = [
   "invite_expired",
   "invite_used",
   "account_revoked",
+  "wrong_invite_kind",
 ] as const;
 export type KnownHelloRejectedReason = (typeof KNOWN_HELLO_REJECTED_REASONS)[number];
 
@@ -10016,6 +10020,14 @@ export const WSHelloChallengeMessageSchema = z.object({
   nonce: z.string(),
   daemonPublicKeyB64: z.string(),
   serverId: z.string().optional(),
+  // COMPAT(hostAuth): added in v0.24.0; sent only to a hello that carried `hostAuth`.
+  hostAuth: z
+    .object({
+      alg: z.literal("ed25519"),
+      publicKeyB64: z.string(),
+      signatureB64: z.string(),
+    })
+    .optional(),
 });
 export type WSHelloChallengeMessage = z.infer<typeof WSHelloChallengeMessageSchema>;
 
@@ -10023,6 +10035,15 @@ export const WSHelloProofMessageSchema = z.object({
   type: z.literal("hello.proof"),
   alg: z.literal("ed25519"),
   signatureB64: z.string(),
+  // COMPAT(hostAuth): added in v0.24.0. On the proof, not the hello, so that a dialer that pins
+  // the daemon's key never gives the token to an impostor.
+  hostPairing: z
+    .object({
+      token: z.string().min(1).max(256),
+      serverId: z.string().min(1).max(256),
+      label: z.string().max(128).optional(),
+    })
+    .optional(),
 });
 export type WSHelloProofMessage = z.infer<typeof WSHelloProofMessageSchema>;
 

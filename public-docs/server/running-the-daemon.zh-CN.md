@@ -137,21 +137,22 @@ sudo systemctl enable --now paseo
 
 daemon 默认将所有状态保存在 `~/.paseo`。通过 `PASEO_HOME` 或 `--home <path>` 可以覆盖该目录，从而在同一台机器上运行多个相互隔离的 daemon。
 
-| 路径                    | 用途                                                                                          |
-| ----------------------- | --------------------------------------------------------------------------------------------- |
-| `config.json`           | 持久化的 daemon 配置                                                                          |
-| `paseo.db`              | 存放工作区、Agent、时间线、访问账号、设备凭据、互联主机、MCP 令牌及已保存密钥的 SQLite 数据库 |
-| `server-id`             | 供已配对客户端和中继路由使用的稳定 daemon 标识（`srv_...`）                                   |
-| `daemon-keypair.json`   | 用于中继加密的持久 X25519 密钥对（权限 `0600`）                                               |
-| `hosts.json`            | 早期版本保存的互联主机与凭据。导入 `paseo.db` 一次后保持原样（权限 `0600`）                   |
-| `hub-relationship.json` | 连接到 Paseo Hub 时的注册信息与凭据（权限 `0600`）                                            |
-| `providers/`            | 托管的 Provider 目录，例如独立的 Claude Code 或 Codex 配置目录（权限 `0700`）                 |
-| `projects/`             | 已注册的项目定义与工作区标签                                                                  |
-| `schedules/`            | 已保存的 daemon 定时任务                                                                      |
-| `plugin-settings/`      | 插件设置文件                                                                                  |
-| `plugin-data/`          | 插件状态与数据目录                                                                            |
-| `worktrees/`            | 由 Paseo 管理的 git worktree                                                                  |
-| `daemon.log`            | daemon 运行时日志文件                                                                         |
+| 路径                          | 用途                                                                                          |
+| ----------------------------- | --------------------------------------------------------------------------------------------- |
+| `config.json`                 | 持久化的 daemon 配置                                                                          |
+| `paseo.db`                    | 存放工作区、Agent、时间线、访问账号、设备凭据、互联主机、MCP 令牌及已保存密钥的 SQLite 数据库 |
+| `server-id`                   | 供已配对客户端和中继路由使用的稳定 daemon 标识（`srv_...`）                                   |
+| `daemon-keypair.json`         | 用于中继加密的持久 X25519 密钥对（权限 `0600`）                                               |
+| `daemon-signing-keypair.json` | 向其他 Paseo 主机证明 daemon 身份的持久 Ed25519 密钥对（权限 `0600`）                         |
+| `hosts.json`                  | 早期版本保存的互联主机与凭据。导入 `paseo.db` 一次后保持原样（权限 `0600`）                   |
+| `hub-relationship.json`       | 连接到 Paseo Hub 时的注册信息与凭据（权限 `0600`）                                            |
+| `providers/`                  | 托管的 Provider 目录，例如独立的 Claude Code 或 Codex 配置目录（权限 `0700`）                 |
+| `projects/`                   | 已注册的项目定义与工作区标签                                                                  |
+| `schedules/`                  | 已保存的 daemon 定时任务                                                                      |
+| `plugin-settings/`            | 插件设置文件                                                                                  |
+| `plugin-data/`                | 插件状态与数据目录                                                                            |
+| `worktrees/`                  | 由 Paseo 管理的 git worktree                                                                  |
+| `daemon.log`                  | daemon 运行时日志文件                                                                         |
 
 客户端回读的用户内容（例如 `uploads/`、`plans/` 和无项目托管的 `workspaces/`）同样存放在 `$PASEO_HOME` 下。
 
@@ -170,7 +171,7 @@ tail -f ~/.paseo/daemon.log
 ### 哪些数据会迁移，哪些需要重新配置 {#what-transfers-and-what-needs-setup}
 
 - **随 `$PASEO_HOME` 迁移的数据**：`config.json`、`paseo.db`（工作区、Agent 时间线、访问账号、已保存的设备登录、互联主机、MCP 令牌及设置中保存的 Provider 密钥）、`projects/`、`schedules/`、`plugin-settings/`、`plugin-data/`、`uploads/`、`plans/`、`workspaces/`、`hosts.json`（如存在）和 `providers/`。
-- **daemon 身份（`server-id`、`daemon-keypair.json`、`hub-relationship.json`）**：复制这些文件可以保留原主机身份，已通过中继配对的设备和 Paseo Hub 无需重新配对即可重连。不要在两台机器上同时运行同一身份，因为新的中继连接会顶掉旧连接。如需把两台机器作为独立主机同时保留，请在启动新机器前删除新机器上的 `server-id`、`daemon-keypair.json` 和 `hub-relationship.json`，禁用或移除 `schedules/` 下不希望重复执行的定时任务，再将其作为新主机配对。
+- **daemon 身份（`server-id`、`daemon-keypair.json`、`daemon-signing-keypair.json`、`hub-relationship.json`）**：复制这些文件可以保留原主机身份，已通过中继配对的设备和 Paseo Hub 无需重新配对即可重连。不要在两台机器上同时运行同一身份，因为新的中继连接会顶掉旧连接。如需把两台机器作为独立主机同时保留，请在启动新机器前删除新机器上的 `server-id`、`daemon-keypair.json`、`daemon-signing-keypair.json` 和 `hub-relationship.json`，禁用或移除 `schedules/` 下不希望重复执行的定时任务，再将其作为新主机配对。
 - **仓库路径与 git worktree**：`projects/projects.json`、`paseo.db` 和 `worktrees/`（或自定义的 `worktrees.root`）记录的都是本地绝对路径。链接 worktree 在 `<repo>/.git/worktrees/<name>` 与 worktree 检出目录之间双向引用，因此重新 `git clone`，或用户名、`$PASEO_HOME` 路径发生变化，都会让原有链接失效。要保留现有 worktree，请保持源仓库绝对路径完全一致（连同 `.git` 目录一起复制），并保持 worktree 根目录路径（`$PASEO_HOME/worktrees/` 或 `worktrees.root`）一致。如果选择重新克隆或更改路径，请先提交并推送每个分支，并备份所有 stash、游离 HEAD 提交以及未提交和未跟踪的文件，复制时跳过 `worktrees/`，再在新机器上重新创建 worktree。
 - **Provider CLI、会话文件与 `$PASEO_HOME` 之外的凭据**：请在新机器上安装所需的编程 Agent CLI 和 `gh`。存放在 `$PASEO_HOME` 之外的凭据和会话数据不会一起迁移，包括 `~/.claude`、`~/.codex`、SSH 密钥、`gh` 认证以及 macOS 钥匙串登录项。复制 `paseo.db` 会保留可读的 Paseo 对话历史，但继续已有 Claude 或 Codex 对话还需要它们在 `~/.claude`、`~/.codex` 或自定义配置目录中的 CLI 会话文件（`$PASEO_HOME/providers/` 下的托管目录会随 `$PASEO_HOME` 一起迁移）。在 macOS 上，Claude Code 的 OAuth 登录保存在钥匙串中（包括托管 Claude 目录的登录），迁移后需要重新登录。如果主目录路径发生变化，请替换 `$PASEO_HOME/providers/<id>/` 下失效的 **Share instructions and skills** 符号链接，使其指向新的 `~/.claude` 或 `~/.codex` 路径。托管 Codex 目录默认把登录保存在 `~/.paseo/providers/<id>/` 下的 `auth.json` 中，在 Paseo 设置中填写的 API key 保存在 `paseo.db` 中。
 - **直连网络地址**：通过中继配对的设备会自动跟随迁移后的 `server-id`。通过直接 TCP、SSH 或 Tailscale 连接的客户端需要更新为新机器地址。

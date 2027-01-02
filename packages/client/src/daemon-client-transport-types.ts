@@ -6,6 +6,8 @@ export interface DaemonTransport {
   local?: boolean;
   /** True when frames reach the daemon through a relay. A routed channel takes its origin's. */
   relayed?: boolean;
+  /** The peer's X25519 key, on a transport that encrypts to it. */
+  peerPublicKeyB64?: string;
   send: (data: string | Uint8Array | ArrayBuffer) => void | Promise<void>;
   close: (code?: number, reason?: string) => void;
   onMessage: (handler: (data: unknown, isBinary: boolean) => void | Promise<void>) => () => void;

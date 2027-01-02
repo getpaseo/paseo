@@ -24,7 +24,7 @@ daemon 默认监听 `127.0.0.1:6767`，并以你的操作系统用户身份运�
 
 已连接的客户端对 `$PASEO_HOME` 之外的普通文件拥有与 daemon 用户一致的文件系统访问能力。在 `$PASEO_HOME` 内部，daemon 文件 API 会在解析 `..` 路径段和符号链接（包括从工作区指向 `$PASEO_HOME` 的符号链接）之后执行两层保护：
 
-- **对所有客户端（包括 owner）一律禁止**：拒绝任何对 `terminal-worker/`、`local-credential*`、`daemon-keypair.json*`、`client-keypair.json*`、`hub-relationship*`、`hub-credentials.json*`、`hosts.json*` 和 `paseo.db*`（含原子写入临时文件）的读取、写入、目录列表、文件监听、下载和路径补全。
+- **对所有客户端（包括 owner）一律禁止**：拒绝任何对 `terminal-worker/`、`local-credential*`、`daemon-keypair.json*`、`daemon-signing-keypair.json*`、`client-keypair.json*`、`hub-relationship*`、`hub-credentials.json*`、`hosts.json*` 和 `paseo.db*`（含原子写入临时文件）的读取、写入、目录列表、文件监听、下载和路径补全。
 - **受限主体**：不同时拥有 `daemon.manage` 和 `access.manage` 的客户端，在 `$PASEO_HOME` 中仅能访问六个用户内容目录：`worktrees/`（或位于 `$PASEO_HOME` 内的 `worktrees.root`）、`uploads/`、`paseo-attachments/`、`desktop-attachments/`、`plans/` 和 `workspaces/`。owner 仍可读取 `config.json` 和 `daemon.log` 等非密钥文件。
 
 该保护仅适用于客户端文件 API 请求。编程 Agent 和终端直接以 daemon 操作系统用户身份运行，除非通过独立的操作系统用户、容器或虚拟机隔离，否则仍可直接读取 `$PASEO_HOME`。

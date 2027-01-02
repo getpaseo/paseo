@@ -11,7 +11,11 @@ import { buildCli } from "../../../../cli/scripts/build.mjs";
 import { afterAll, afterEach, expect, test } from "vitest";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { createPaseoApi } from "@getpaseo/client";
-import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
+import {
+  createHostClient,
+  createHostChannelTransport,
+  generateDeviceKeypair,
+} from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
 import { startDaemonBridge } from "../test-utils/daemon-bridge.js";
@@ -1407,6 +1411,7 @@ test("source-key registration remains idempotent at directory capacity", async (
   const registry = new ConnectedHosts({
     home,
     database,
+    pairings: { signingKey: generateDeviceKeypair(), byServerId: () => null },
     self: { serverId: "self", label: "self" },
   });
   cleanup.push(() => registry.close());

@@ -87,4 +87,23 @@ describe("SSH transport", () => {
     expect(parsed.sshPort).toBe(target.sshPort);
     expect(parsed.daemonPort).toBe(target.daemonPort);
   });
+
+  it("round-trips a host pairing", () => {
+    const signingKeyB64 = Buffer.alloc(32, 251).toString("base64");
+    const uri = serializeSshTransportUri({
+      host: "deploy@build-box",
+      daemonPort: 7777,
+      pair: "pair_secret",
+      signingKeyB64,
+    });
+    expect(uri).toBe(
+      `ssh://deploy@build-box?daemonPort=7777&pair=pair_secret&signingKey=${encodeURIComponent(signingKeyB64)}`,
+    );
+    expect(parseSshTransportUri(uri)).toEqual({
+      host: "deploy@build-box",
+      daemonPort: 7777,
+      pair: "pair_secret",
+      signingKeyB64,
+    });
+  });
 });

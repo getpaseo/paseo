@@ -1,9 +1,8 @@
-import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
-import { DaemonClientCore, type DaemonClientConfig } from "../daemon-client-core.js";
+import { DaemonClientCore } from "../daemon-client-core.js";
 import { leanProtocolCodec } from "../daemon-protocol-codec-lean.js";
-import { HostTransportBudget } from "./buffering.js";
-import { createHostTransportFactory, type HostTransportOptions } from "./transport.js";
+import type { HostTransportBudget } from "./buffering.js";
+import { resolveHostClientConfig, type HostClientConfig } from "./host-target-config.js";
 
 export { parseHostTarget };
 export { HostTransportBudget } from "./buffering.js";
@@ -32,29 +31,11 @@ export {
  */
 export function createLeanHostClient(
   connection: string,
-  config: Omit<DaemonClientConfig, "url"> & Pick<HostTransportOptions, "webSocketAgent" | "sshEnv">,
+  config: HostClientConfig,
   budget?: HostTransportBudget,
 ): DaemonClientCore {
-  const target = parseHostTarget(connection);
-  const { webSocketAgent, sshEnv, transportFactory, ...clientConfig } = config;
   return new DaemonClientCore({
-    ...clientConfig,
-    frameCodecs: clientConfig.frameCodecs ?? [createNodeDeflateRawCodec()],
-    protocolCodec: clientConfig.protocolCodec ?? leanProtocolCodec,
-    url: "ws://host-connector/ws",
-    ...(target.password ? { password: target.password } : {}),
-    ...(target.kind === "socket" && target.invite && clientConfig.invite === undefined
-      ? { invite: target.invite }
-      : {}),
-    ...(target.kind === "socket" && target.offer
-      ? {
-          serverId: clientConfig.serverId ?? target.offer.serverId,
-          pinnedDaemonPublicKeyB64:
-            clientConfig.pinnedDaemonPublicKeyB64 ?? target.offer.daemonPublicKeyB64,
-        }
-      : {}),
-    transportFactory:
-      transportFactory ??
-      createHostTransportFactory(connection, budget, { webSocketAgent, sshEnv }),
+    ...resolveHostClientConfig(connection, config, budget),
+    protocolCodec: config.protocolCodec ?? leanProtocolCodec,
   });
 }
