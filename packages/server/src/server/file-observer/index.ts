@@ -6,6 +6,7 @@ import { createObserverPaths } from "./internal/paths.js";
 import { FileObserverService } from "./internal/service.js";
 
 export { FileObservationLimitError } from "./internal/errors.js";
+export { FileObservationDirectoryLimitError } from "./internal/linux.js";
 
 export type FileChangeType = "create" | "update" | "delete";
 
