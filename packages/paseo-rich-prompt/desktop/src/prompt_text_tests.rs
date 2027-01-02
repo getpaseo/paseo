@@ -1336,19 +1336,42 @@ fn shared_lru_cache_enforces_entry_and_byte_bounds_and_lru_order() {
     assert_eq!(MAX_CACHE_ENTRIES, 64);
     assert_eq!(MAX_CACHE_BYTES, 16 * 1024 * 1024);
 
+    // Spare capacity must be counted: a doc with reserved empty run slots is rejected
+    // under a budget that admits the compact copy while fitting less than the reserved Vec.
+    let compact = make_doc("capacity-check");
+    let mut probe = SharedPromptLayoutCache::new(MAX_CACHE_ENTRIES, usize::MAX);
+    probe.insert(make_key(&compact), compact.clone());
+    let compact_bytes = probe.total_bytes();
+    let extra_slots = 64usize;
+    let extra_bytes = extra_slots * std::mem::size_of::<LaidOutRun>();
+    let tight_budget = compact_bytes + extra_bytes / 2;
+    let mut padded = (*compact).clone();
+    padded.lines[0].runs.reserve(extra_slots);
+    let padded = Arc::new(padded);
+    let mut cap_cache = SharedPromptLayoutCache::new(MAX_CACHE_ENTRIES, tight_budget);
+    cap_cache.insert(make_key(&padded), padded.clone());
+    assert!(
+        cap_cache
+            .get_verified(&make_key(&padded), &padded.source, &padded.tokens)
+            .is_none(),
+        "doc with reserved spare run capacity must exceed tight budget and be rejected"
+    );
+    cap_cache.insert(make_key(&compact), compact.clone());
+    assert!(
+        cap_cache
+            .get_verified(&make_key(&compact), &compact.source, &compact.tokens)
+            .is_some(),
+        "compact doc must fit inside tight budget"
+    );
+
     // Byte cap: test with a compact budget sized from one real entry's retained capacity.
     let body = "a".repeat(600);
     let big1 = make_doc(&format!("1{body}"));
     let big2 = make_doc(&format!("2{body}"));
     let big3 = make_doc(&format!("3{body}"));
-    let mut probe = SharedPromptLayoutCache::new(MAX_CACHE_ENTRIES, usize::MAX);
-    probe.insert(make_key(&big1), big1.clone());
-    let one_entry_bytes = probe.total_bytes();
-    assert!(
-        one_entry_bytes > big1.source.len(),
-        "capacity accounting ({one_entry_bytes}) must exceed raw source length ({})",
-        big1.source.len()
-    );
+    let mut probe2 = SharedPromptLayoutCache::new(MAX_CACHE_ENTRIES, usize::MAX);
+    probe2.insert(make_key(&big1), big1.clone());
+    let one_entry_bytes = probe2.total_bytes();
     let byte_budget = one_entry_bytes * 2 + 1;
     let mut byte_cache = SharedPromptLayoutCache::new(MAX_CACHE_ENTRIES, byte_budget);
     byte_cache.insert(make_key(&big1), big1.clone());
