@@ -94,7 +94,11 @@ async function reportFromDaemonWorker({
       cause: error,
     });
   } finally {
-    await signalProcessTree(child, "SIGKILL");
+    if (process.platform === "win32") {
+      await signalProcessTree(child, "SIGKILL");
+    } else {
+      child.kill("SIGTERM");
+    }
     await closed;
   }
 }
