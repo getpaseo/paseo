@@ -10,6 +10,7 @@ export {
   dispatchTopOverlayKeyDown,
   hasActiveOverlay,
   hasFocusManagingOverlay,
+  hasFocusManagingOverlayAbove,
   getTopOverlayKeys,
   getTopOverlayLayer,
   subscribeOverlays,

@@ -1454,7 +1454,7 @@ describe("agent chat SDK boundary", () => {
           <>
             <AgentChat {...props} />
             <AgentChat agentId="agent-1" composer={plain} />
-            <AgentChat agentId="agent-1" composer={{ controls: "all" }} />
+            <AgentChat agentId="agent-1" composer={{ controls: "all", autoFocus: true }} />
             <AgentChat agentId="agent-1" composer={false} testID="chat" />
             {/* @ts-expect-error agentId is required */}
             <AgentChat hostId={host.id} />
