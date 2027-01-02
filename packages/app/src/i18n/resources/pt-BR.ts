@@ -908,12 +908,9 @@ export const ptBR: TranslationResources = {
         moveToMain: "Mover para o painel principal",
         moveAgent: "Mover para outro espaço de trabalho",
         moveConfirm: "Mover conversa",
-        moveHint:
-          "Continue a conversa no espaço de trabalho selecionado. Os arquivos permanecem onde estão.",
+        moveHint: "Continue “{{title}}” no workspace selecionado. Os arquivos ficam onde estão.",
         moveWaiting: "Aguardando a conclusão da resposta…",
         moveBusy: "Conclua as tarefas pendentes e tente novamente.",
-        moveSource: "Conversa",
-        moveDestination: "Mover para",
         moveEmpty: "Não há outros espaços de trabalho neste host.",
         reloadAgent: "Recarregar agente",
         reloadAgentTooltip: "Recarregue o agente para atualizar skills, MCPs ou status de login.",

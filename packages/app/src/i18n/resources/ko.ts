@@ -907,11 +907,9 @@ export const ko: TranslationResources = {
         moveToMain: "기본 패널로 이동",
         moveAgent: "작업 공간으로 이동",
         moveConfirm: "대화 이동",
-        moveHint: "선택한 작업 공간에서 대화를 계속합니다. 파일은 그대로 유지됩니다.",
+        moveHint: "선택한 워크스페이스에서 “{{title}}” 대화를 이어갑니다. 파일은 그대로 남습니다.",
         moveWaiting: "현재 응답이 끝나기를 기다리는 중…",
         moveBusy: "진행 중인 작업을 마친 후 다시 시도하세요.",
-        moveSource: "대화",
-        moveDestination: "이동할 위치",
         moveEmpty: "이 호스트에 다른 작업 공간이 없습니다.",
         reloadAgent: "에이전트 다시 로드",
         reloadAgentTooltip:

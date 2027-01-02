@@ -2,8 +2,7 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { useMemo, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import ChevronDown from "lucide-react-native/icons/chevron-down";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -11,9 +10,8 @@ import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { useToast } from "@/contexts/toast-context";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
-import { useTimeAgo } from "@/hooks/use-time-ago";
 import { selectWorkspaceBucket } from "@/stores/session-agent-index";
-import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { findPaneById } from "@/stores/workspace-layout-actions";
 import {
   selectFocusedPaneId,
@@ -25,17 +23,12 @@ import { settingsStyles } from "@/styles/settings";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { compactPathTail, listMovableAgents, pickDefaultAgentId } from "./move-agent-candidates";
 
-const ThemedChevronDown = withUnistyles(ChevronDown);
-const chevron = (
-  <ThemedChevronDown size={16} uniProps={(theme) => ({ color: theme.colors.foregroundMuted })} />
-);
-
 export function MoveAgentSheet({
   agentId: fixedAgentId,
   workspace: { serverId, workspaceId: sourceWorkspaceId },
   onClose,
 }: {
-  /** Set when opened from a tab. Without it, the sheet offers the workspace's conversations. */
+  /** Set when opened from a tab. Without it, the sheet moves the workspace's open conversation. */
   agentId?: string;
   workspace: WorkspaceRef;
   onClose: () => void;
@@ -56,14 +49,12 @@ export function MoveAgentSheet({
     );
   }, [fixedAgentId, agents, agentIndex, sourceWorkspaceId]);
   // Chosen once, so live activity cannot move the selection under the user.
-  const [agentId, setAgentId] = useState(
+  const [agentId] = useState(
     () =>
       fixedAgentId ??
       pickDefaultAgentId(candidates, focusedAgentId(`${serverId}:${sourceWorkspaceId}`)),
   );
   const source = candidates.find((agent) => agent.id === agentId);
-  const [expanded, setExpanded] = useState(false);
-  const expand = useStableEvent(() => setExpanded(true));
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<string>();
   const [phase, setPhase] = useState<"select" | "waiting" | "moving">("select");
@@ -123,11 +114,6 @@ export function MoveAgentSheet({
       setPhase("select");
     }
   });
-  const selectAgent = useStableEvent((id: string) => {
-    setAgentId(id);
-    setExpanded(false);
-    setError(undefined);
-  });
   const select = useStableEvent((id: string) => {
     setSelected(id);
     setError(undefined);
@@ -173,38 +159,15 @@ export function MoveAgentSheet({
       <Text style={styles.hint}>
         {phase === "waiting"
           ? t("workspace.tabs.menu.moveWaiting")
-          : t("workspace.tabs.menu.moveHint")}
+          : t("workspace.tabs.menu.moveHint", {
+              title: source?.title || t("workspace.tabs.fallback.agent"),
+            })}
       </Text>
       {error ? (
         <Text accessibilityRole="alert" style={styles.error}>
           {error}
         </Text>
       ) : null}
-      <Text style={styles.section}>{t("workspace.tabs.menu.moveSource")}</Text>
-      <View style={styles.sources}>
-        <View style={settingsStyles.card} accessibilityRole={expanded ? "radiogroup" : undefined}>
-          {expanded
-            ? candidates.map((agent, i) => (
-                <AgentRow
-                  key={agent.id}
-                  agent={agent}
-                  first={i === 0}
-                  checked={agent.id === agentId}
-                  disabled={phase !== "select"}
-                  select={selectAgent}
-                />
-              ))
-            : null}
-          {!expanded && source ? (
-            <SelectedAgentRow
-              agent={source}
-              onExpand={candidates.length > 1 ? expand : undefined}
-              disabled={phase !== "select"}
-            />
-          ) : null}
-        </View>
-      </View>
-      <Text style={styles.section}>{t("workspace.tabs.menu.moveDestination")}</Text>
       {matches.length === 0 ? (
         <Text style={styles.name}>
           {destinations.length ? t("common.empty.noResults") : t("workspace.tabs.menu.moveEmpty")}
@@ -237,78 +200,6 @@ function focusedAgentId(workspaceKey: string): string | null {
   return target?.kind === "agent" ? target.agentId : null;
 }
 
-function useAgentRowText(agent: Agent) {
-  const { t } = useTranslation();
-  const lastActive = useTimeAgo(agent.lastActivityAt);
-  return { label: agent.title || t("workspace.tabs.fallback.agent"), detail: lastActive };
-}
-
-/** The conversation being moved. Pressing it offers the others, when there are any. */
-function SelectedAgentRow({
-  agent,
-  onExpand,
-  disabled,
-}: {
-  agent: Agent;
-  onExpand?: () => void;
-  disabled: boolean;
-}) {
-  const { label, detail } = useAgentRowText(agent);
-  const text = <RowText label={label} detail={detail} />;
-  if (!onExpand) {
-    return (
-      <View style={styles.row} testID="move-agent-source">
-        {text}
-      </View>
-    );
-  }
-  return (
-    <PressHighlight
-      style={styles.row}
-      accessibilityRole="button"
-      accessibilityState={collapsedState}
-      aria-expanded={false}
-      accessibilityLabel={`${label}, ${detail}`}
-      disabled={disabled}
-      onPress={onExpand}
-      testID="move-agent-source"
-    >
-      {text}
-      {chevron}
-    </PressHighlight>
-  );
-}
-
-const collapsedState = { expanded: false };
-
-function AgentRow({
-  agent,
-  first,
-  checked,
-  disabled,
-  select,
-}: {
-  agent: Agent;
-  first: boolean;
-  checked: boolean;
-  disabled: boolean;
-  select: (id: string) => void;
-}) {
-  const { label, detail } = useAgentRowText(agent);
-  return (
-    <ChoiceRow
-      id={agent.id}
-      label={label}
-      detail={detail}
-      first={first}
-      checked={checked}
-      disabled={disabled}
-      select={select}
-      testID={`move-agent-source-${agent.id}`}
-    />
-  );
-}
-
 function WorkspaceRow({
   workspace: w,
   first,
@@ -322,71 +213,33 @@ function WorkspaceRow({
   disabled: boolean;
   select: (id: string) => void;
 }) {
+  const state = useMemo(() => ({ checked }), [checked]);
+  const press = useStableEvent(() => select(w.id));
+  const rowStyle = useMemo(() => [styles.row, first ? null : settingsStyles.rowBorder], [first]);
   const label = [w.projectCustomName || w.projectDisplayName, w.title || w.name]
     .filter((s, j, all) => s && all.indexOf(s) === j)
     .join(" / ");
-  return (
-    <ChoiceRow
-      id={w.id}
-      label={label}
-      detail={compactPathTail(shortenPath(w.workspaceDirectory))}
-      first={first}
-      checked={checked}
-      disabled={disabled}
-      select={select}
-      testID={`move-agent-destination-${w.id}`}
-    />
-  );
-}
-
-function RowText({ label, detail }: { label: string; detail: string }) {
-  return (
-    <View style={styles.detail}>
-      <Text style={styles.name} numberOfLines={1}>
-        {label}
-      </Text>
-      <Text style={styles.path} numberOfLines={1}>
-        {detail}
-      </Text>
-    </View>
-  );
-}
-
-function ChoiceRow({
-  id,
-  label,
-  detail,
-  first,
-  checked,
-  disabled,
-  select,
-  testID,
-}: {
-  id: string;
-  label: string;
-  detail: string;
-  first: boolean;
-  checked: boolean;
-  disabled: boolean;
-  select: (id: string) => void;
-  testID: string;
-}) {
-  const state = useMemo(() => ({ checked }), [checked]);
-  const press = useStableEvent(() => select(id));
-  const rowStyle = useMemo(() => [styles.row, first ? null : settingsStyles.rowBorder], [first]);
+  const path = compactPathTail(shortenPath(w.workspaceDirectory));
   return (
     <PressHighlight
       style={rowStyle}
       accessibilityRole="radio"
       accessibilityState={state}
       aria-checked={checked}
-      accessibilityLabel={`${label}, ${detail}`}
+      accessibilityLabel={`${label}, ${path}`}
       disabled={disabled}
       onPress={press}
-      testID={testID}
+      testID={`move-agent-destination-${w.id}`}
     >
       <View style={styles.radio}>{checked ? <View style={styles.dot} /> : null}</View>
-      <RowText label={label} detail={detail} />
+      <View style={styles.detail}>
+        <Text style={styles.name} numberOfLines={1}>
+          {label}
+        </Text>
+        <Text style={styles.path} numberOfLines={1}>
+          {path}
+        </Text>
+      </View>
     </PressHighlight>
   );
 }
@@ -411,12 +264,6 @@ const styles = StyleSheet.create((theme) => ({
   detail: { flex: 1 },
   name: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   path: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
-  section: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    marginBottom: theme.spacing[2],
-  },
-  sources: { marginBottom: theme.spacing[4] },
   hint: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,

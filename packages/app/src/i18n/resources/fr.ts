@@ -913,11 +913,9 @@ export const fr: TranslationResources = {
         moveAgent: "Déplacer vers un espace de travail",
         moveConfirm: "Déplacer la conversation",
         moveHint:
-          "Poursuivez la conversation dans cet espace de travail. Les fichiers restent à leur emplacement.",
+          "Continuez « {{title}} » dans l’espace de travail sélectionné. Les fichiers restent à leur place.",
         moveWaiting: "En attente de la fin de la réponse…",
         moveBusy: "Terminez les tâches en cours et réessayez.",
-        moveSource: "Conversation",
-        moveDestination: "Déplacer vers",
         moveEmpty: "Aucun autre espace de travail sur cet hôte.",
         reloadAgent: "Recharger l’agent",
         reloadAgentTooltip:
