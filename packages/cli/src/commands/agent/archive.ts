@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import { DaemonRpcError } from "@getpaseo/client/internal/daemon-client-core";
 import { connectToDaemon } from "../../utils/client.js";
 import { resolveAgentEntry, type AgentLookupClient } from "../../utils/agent-directory.js";
 import type {
@@ -40,8 +41,20 @@ export interface AgentArchiveOptions extends CommandOptions {
 export type AgentArchiveCommandResult = SingleResult<AgentArchiveResult>;
 
 export interface AgentArchiveClient extends AgentLookupClient {
-  archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
+  archiveAgent(
+    agentId: string,
+    options?: { refuseIfRunning?: boolean },
+  ): Promise<{ archivedAt: string }>;
   close(): Promise<void>;
+}
+
+function agentRunningError(agentId: string): CommandError {
+  return {
+    code: "AGENT_RUNNING",
+    message: `Agent ${agentId.slice(0, 7)} is currently running`,
+    details:
+      "Use --force to archive a running agent (it will interrupt the active run), or stop it first with: paseo agent stop. Use paseo agent delete to hard-delete it.",
+  };
 }
 
 export async function runArchiveCommand(
@@ -70,6 +83,7 @@ export async function archiveAgent(
   }
 
   const client = await connect({ target: options.daemonTarget });
+  let agentId: string | undefined;
 
   try {
     const agent = await resolveAgentEntry(client, agentIdArg);
@@ -81,7 +95,7 @@ export async function archiveAgent(
       };
       throw error;
     }
-    const agentId = agent.id;
+    agentId = agent.id;
 
     // Check if agent is already archived
     if (agent.archivedAt) {
@@ -93,19 +107,14 @@ export async function archiveAgent(
       throw error;
     }
 
-    // Check if agent is running and reject unless --force is set
+    // Check if agent is running and reject unless --force is set. The daemon repeats the
+    // check atomically on arrival so a run that starts after this read is not interrupted.
     if (agent.status === "running" && !options.force) {
-      const error: CommandError = {
-        code: "AGENT_RUNNING",
-        message: `Agent ${agentId.slice(0, 7)} is currently running`,
-        details:
-          "Use --force to archive a running agent (it will interrupt the active run), or stop it first with: paseo agent stop. Use paseo agent delete to hard-delete it.",
-      };
-      throw error;
+      throw agentRunningError(agentId);
     }
 
     // Archive the agent
-    const result = await client.archiveAgent(agentId);
+    const result = await client.archiveAgent(agentId, { refuseIfRunning: !options.force });
 
     await client.close();
 
@@ -120,6 +129,10 @@ export async function archiveAgent(
     };
   } catch (err) {
     await client.close().catch(() => {});
+
+    if (err instanceof DaemonRpcError && err.code === "agent_running" && agentId) {
+      throw agentRunningError(agentId);
+    }
 
     // Re-throw CommandError as-is
     if (err && typeof err === "object" && "code" in err) {

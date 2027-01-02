@@ -17,7 +17,7 @@ export interface LifecycleAgentManager {
   stopPendingResume(agentId: string): Promise<void>;
   archiveAgentForClient(
     agentId: string,
-    options?: { actorAgentId?: string; caller?: DaemonCaller },
+    options?: { actorAgentId?: string; refuseIfRunning?: boolean; caller?: DaemonCaller },
   ): Promise<{ archivedAt: string }>;
   closeAgent(agentId: string, options?: { caller?: DaemonCaller }): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
@@ -104,13 +104,17 @@ export interface ArchiveAgentResult {
 export async function archiveAgentCommand(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
-  options?: { actorAgentId?: string; caller?: DaemonCaller },
+  options?: { actorAgentId?: string; refuseIfRunning?: boolean; caller?: DaemonCaller },
 ): Promise<ArchiveAgentResult> {
-  const archiveOptions =
-    options?.actorAgentId !== undefined || options?.caller !== undefined ? options : undefined;
-  const { archivedAt } = archiveOptions
-    ? await dependencies.agentManager.archiveAgentForClient(agentId, archiveOptions)
-    : await dependencies.agentManager.archiveAgentForClient(agentId);
+  const managerOptions = {
+    ...(options?.actorAgentId ? { actorAgentId: options.actorAgentId } : {}),
+    ...(options?.refuseIfRunning !== undefined ? { refuseIfRunning: options.refuseIfRunning } : {}),
+    ...(options?.caller !== undefined ? { caller: options.caller } : {}),
+  };
+  const { archivedAt } =
+    Object.keys(managerOptions).length > 0
+      ? await dependencies.agentManager.archiveAgentForClient(agentId, managerOptions)
+      : await dependencies.agentManager.archiveAgentForClient(agentId);
   const record = await dependencies.agentStorage.get(agentId);
   return { agentId, archivedAt, record };
 }

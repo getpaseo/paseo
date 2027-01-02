@@ -3951,6 +3951,8 @@ export class VoiceAssistantWebSocketServer {
         syncErrorCodes: true,
         // COMPAT(liveHeartbeats): added in v0.23.0, remove gate after 2027-06-26.
         liveHeartbeats: true,
+        // COMPAT(archiveAgentRefuseIfRunning): added in v0.23.0, remove gate after 2027-06-16.
+        archiveAgentRefuseIfRunning: true,
         // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
         providerSubagentArchive: true,
         daemonAccounts: true,

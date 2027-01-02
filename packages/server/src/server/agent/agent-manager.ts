@@ -345,6 +345,13 @@ export class AgentRunCancellationError extends Error {
   }
 }
 
+export class AgentArchiveRunningError extends Error {
+  constructor(readonly agentId: string) {
+    super(`Agent ${agentId} is currently running`);
+    this.name = "AgentArchiveRunningError";
+  }
+}
+
 export type AgentRunCancellationResult =
   | { status: "not_running" }
   | { status: "settled" }
@@ -792,7 +799,11 @@ export interface ArchivedQueueBoundary {
 
 interface LifecycleMutationTail {
   settled: Promise<void>;
-  archive?: { requestedArchivedAt?: string; result: Promise<{ archivedAt: string }> };
+  archive?: {
+    requestedArchivedAt?: string;
+    refuseIfRunning: boolean;
+    result: Promise<{ archivedAt: string }>;
+  };
 }
 
 interface NativeArchiveTarget {
@@ -1735,6 +1746,8 @@ export class AgentManager {
     { readonly openedAt: number }
   >();
   private readonly collectingRuntimes = new Set<string>();
+  /** Non-forced archives in progress: foreground-run admission is blocked until they finish. */
+  private readonly archiveAdmissions = new Set<string>();
   /** Every provider switch in progress, from the call until it settles. */
   private readonly activeProviderSwitches = new Map<string, Set<Promise<void>>>();
   /** Agents whose session a switch is replacing. No turn, rewind or cancel may start on them. */
@@ -4704,34 +4717,71 @@ export class AgentManager {
 
   async archiveAgentForClient(
     agentId: string,
-    options?: { actorAgentId?: string; caller?: DaemonCaller },
+    options?: { actorAgentId?: string; refuseIfRunning?: boolean; caller?: DaemonCaller },
   ): Promise<{ archivedAt: string }> {
-    return this.runAgentArchive(agentId, undefined, () =>
-      this.withTeardownGuard(agentId, async (preClosure) => {
-        if (this.getAgent(agentId)) {
-          if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
-          await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+    const refuseIfRunning = options?.refuseIfRunning === true;
+    return this.runAgentArchive(
+      agentId,
+      undefined,
+      async () => {
+        // A non-forced archive must not interrupt a run admitted while it runs. Hold
+        // foreground-run admission for the whole archive instead of checking once in the
+        // lifecycle lane: a prompt past ensureAgentLoaded() can still reach streamAgent()
+        // while the archive awaits storage, and closing the runtime would cancel that run.
+        const releaseArchiveAdmission = refuseIfRunning
+          ? this.reserveArchiveAdmission(agentId)
+          : undefined;
+        try {
+          if (refuseIfRunning && this.hasInFlightRun(agentId)) {
+            throw new AgentArchiveRunningError(agentId);
+          }
+          return await this.withTeardownGuard(agentId, async (preClosure) => {
+            if (this.getAgent(agentId)) {
+              if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
+              await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+            }
+            return await this.archiveAgentUnlocked(agentId, undefined, {
+              ...options,
+              preClosure,
+            });
+          });
+        } finally {
+          releaseArchiveAdmission?.();
         }
-        return await this.archiveAgentUnlocked(agentId, undefined, {
-          ...options,
-          preClosure,
-        });
-      }),
+      },
+      refuseIfRunning,
     );
+  }
+
+  /** Blocks foreground-run admission until the returned release runs. */
+  private reserveArchiveAdmission(agentId: string): () => void {
+    this.archiveAdmissions.add(agentId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.archiveAdmissions.delete(agentId);
+    };
   }
 
   private async runAgentArchive(
     agentId: string,
     requestedArchivedAt: string | undefined,
     archive: () => Promise<{ archivedAt: string }>,
+    refuseIfRunning = false,
   ): Promise<{ archivedAt: string }> {
     const current = this.lifecycleMutationTails.get(agentId)?.archive;
-    if (current && current.requestedArchivedAt === requestedArchivedAt) return current.result;
+    if (
+      current &&
+      current.requestedArchivedAt === requestedArchivedAt &&
+      current.refuseIfRunning === refuseIfRunning
+    )
+      return current.result;
 
     // Only consecutive archives share a result. The timestamp is visible before
     // the child cascade finishes, so duplicates must also wait for that outcome.
     const { result, tail } = this.enqueueLifecycleMutation(agentId, archive);
-    tail.archive = { requestedArchivedAt, result };
+    tail.archive = { requestedArchivedAt, refuseIfRunning, result };
     return result;
   }
 
@@ -6346,6 +6396,9 @@ export class AgentManager {
     options?: AgentPromptSubmissionOptions,
     promptStart?: ForegroundPromptStart,
   ): AsyncGenerator<AgentStreamEvent> {
+    if (this.archiveAdmissions.has(agentId)) {
+      throw new Error(`Agent is being archived: ${agentId}`);
+    }
     if (!this.hasUsableResidentRuntime(agentId) && this.registry)
       return this.streamAfterRuntimeCollection(agentId, prompt, options, promptStart);
     const existingAgent = this.requireSessionAgent(agentId);
