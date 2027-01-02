@@ -120,8 +120,16 @@ function activityHeader(pane: HTMLElement): HTMLElement {
   return header;
 }
 
-function checksRegionBottom(pane: HTMLElement): number {
-  return within(pane).getByRole("separator").getBoundingClientRect().top;
+function checksRegionBottom(): number {
+  return separator().getBoundingClientRect().top;
+}
+
+function separator(): HTMLElement {
+  const element = document.querySelector<HTMLElement>(
+    '[data-testid="pr-pane-split-handle-separator"]',
+  );
+  if (!element) throw new Error("The pull request pane separator did not render");
+  return element;
 }
 
 /** Whether a user sees the element: no scroll container clips it out of view. */
@@ -139,14 +147,16 @@ async function settleLayout() {
 }
 
 /** Drags the separator through each offset from where it starts, releasing at the last one. */
-function dragSeparator(pane: HTMLElement, ...deltasY: number[]) {
-  const separator = within(pane).getByRole("separator");
-  const rect = separator.getBoundingClientRect();
+function dragSeparator(...deltasY: number[]) {
+  const separatorElement = separator();
+  const rect = separatorElement.getBoundingClientRect();
   const x = rect.left + rect.width / 2;
   const startY = rect.top + rect.height / 2;
   const pointer = { pointerId: 1, bubbles: true, cancelable: true, clientX: x, button: 0 };
   act(() => {
-    separator.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, clientY: startY }));
+    separatorElement.dispatchEvent(
+      new PointerEvent("pointerdown", { ...pointer, clientY: startY }),
+    );
   });
   for (const deltaY of deltasY) {
     act(() => {
@@ -198,7 +208,7 @@ describe("pull request pane layout", () => {
   it("keeps the Activity header inside the pane when a dragged pane gets short", async () => {
     const pane = mountPane(pullRequest(successfulChecks(30)));
     await settleLayout();
-    dragSeparator(pane, PANE_HEIGHT);
+    dragSeparator(PANE_HEIGHT);
     await settleLayout();
 
     act(() => {
@@ -219,11 +229,11 @@ describe("pull request pane layout", () => {
   ])("gives the checks their earlier share when they grow after a drag %s", async (_name, path) => {
     const pane = mountPane(pullRequest(successfulChecks(2)));
     await settleLayout();
-    const drawn = checksRegionBottom(pane);
+    const drawn = checksRegionBottom();
 
-    dragSeparator(pane, ...path);
+    dragSeparator(...path);
     await settleLayout();
-    expect(checksRegionBottom(pane)).toBeCloseTo(drawn, 0);
+    expect(checksRegionBottom()).toBeCloseTo(drawn, 0);
 
     renderPane(pullRequest(successfulChecks(30)));
     await settleLayout();
@@ -234,37 +244,39 @@ describe("pull request pane layout", () => {
   it("resizes the checks against Activity by dragging the separator between them", async () => {
     const pane = mountPane(pullRequest(successfulChecks(30)));
     await settleLayout();
-    const before = checksRegionBottom(pane);
+    const before = checksRegionBottom();
 
-    dragSeparator(pane, 120);
+    dragSeparator(120);
 
-    await expect.poll(() => Math.round(checksRegionBottom(pane) - before)).toBe(120);
+    await expect.poll(() => Math.round(checksRegionBottom() - before)).toBe(120);
     expect(activityHeader(pane).getBoundingClientRect().top).toBeGreaterThan(before + 100);
   });
 
   it("keeps the separator under the pointer when the pane clears a bottom inset", async () => {
-    const pane = mountPane(pullRequest(successfulChecks(30)), HOME_INDICATOR_INSETS);
+    mountPane(pullRequest(successfulChecks(30)), HOME_INDICATOR_INSETS);
     await settleLayout();
-    const before = checksRegionBottom(pane);
+    const before = checksRegionBottom();
 
-    dragSeparator(pane, 120);
+    dragSeparator(120);
 
-    await expect.poll(() => Math.round(checksRegionBottom(pane) - before)).toBe(120);
+    await expect.poll(() => Math.round(checksRegionBottom() - before)).toBe(120);
   });
 
   it("follows a vertical separator drag with zero React commits during moves", async () => {
     const onCommit = vi.fn();
-    const pane = mountPane(pullRequest(successfulChecks(30)), NO_INSETS, onCommit);
+    mountPane(pullRequest(successfulChecks(30)), NO_INSETS, onCommit);
     await settleLayout();
-    const before = checksRegionBottom(pane);
-    const separator = within(pane).getByRole("separator");
-    const rect = separator.getBoundingClientRect();
+    const before = checksRegionBottom();
+    const separatorElement = separator();
+    const rect = separatorElement.getBoundingClientRect();
     const x = rect.left + rect.width / 2;
     const startY = rect.top + rect.height / 2;
     const pointer = { pointerId: 1, bubbles: true, cancelable: true, clientX: x, button: 0 };
 
     act(() => {
-      separator.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, clientY: startY }));
+      separatorElement.dispatchEvent(
+        new PointerEvent("pointerdown", { ...pointer, clientY: startY }),
+      );
     });
     onCommit.mockClear();
 
@@ -274,31 +286,33 @@ describe("pull request pane layout", () => {
           new PointerEvent("pointermove", { ...pointer, clientY: startY + deltaY }),
         );
       });
-      await expect.poll(() => Math.round(checksRegionBottom(pane) - before)).toBe(deltaY);
+      await expect.poll(() => Math.round(checksRegionBottom() - before)).toBe(deltaY);
     }
     expect(onCommit).not.toHaveBeenCalled();
 
     act(() => {
       window.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientY: startY + 100 }));
     });
-    await expect.poll(() => Math.round(checksRegionBottom(pane) - before)).toBe(100);
+    await expect.poll(() => Math.round(checksRegionBottom() - before)).toBe(100);
   });
 
   it("restores the settled share if Activity collapses while the separator is being dragged", async () => {
     const pane = mountPane(pullRequest(successfulChecks(30)));
     await settleLayout();
-    const settled = checksRegionBottom(pane);
-    const separator = within(pane).getByRole("separator");
-    const rect = separator.getBoundingClientRect();
+    const settled = checksRegionBottom();
+    const separatorElement = separator();
+    const rect = separatorElement.getBoundingClientRect();
     const x = rect.left + rect.width / 2;
     const startY = rect.top + rect.height / 2;
     const pointer = { pointerId: 1, bubbles: true, cancelable: true, clientX: x, button: 0 };
 
     act(() => {
-      separator.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, clientY: startY }));
+      separatorElement.dispatchEvent(
+        new PointerEvent("pointerdown", { ...pointer, clientY: startY }),
+      );
       window.dispatchEvent(new PointerEvent("pointermove", { ...pointer, clientY: startY + 120 }));
     });
-    await expect.poll(() => Math.round(checksRegionBottom(pane) - settled)).toBe(120);
+    await expect.poll(() => Math.round(checksRegionBottom() - settled)).toBe(120);
 
     // Collapse Activity while pointer is still held (e.g. keyboard toggle), then release and reopen.
     act(() => activityHeader(pane).click());
@@ -308,28 +322,28 @@ describe("pull request pane layout", () => {
     act(() => activityHeader(pane).click());
     await settleLayout();
 
-    await expect.poll(() => Math.round(checksRegionBottom(pane))).toBe(Math.round(settled));
+    await expect.poll(() => Math.round(checksRegionBottom())).toBe(Math.round(settled));
   });
 
   it("tracks an upward drag from short overview content and stays aligned after container resize", async () => {
-    const pane = mountPane(pullRequest(successfulChecks(1)));
+    mountPane(pullRequest(successfulChecks(1)));
     await settleLayout();
-    const initialBottom = checksRegionBottom(pane);
+    const initialBottom = checksRegionBottom();
     // Short content stops above the 50% default (300px).
     expect(initialBottom).toBeLessThan(PANE_HEIGHT / 2 - 20);
 
     // Dragging upward by 40px must start from the drawn separator position, not 50%.
-    dragSeparator(pane, -40);
-    await expect.poll(() => Math.round(checksRegionBottom(pane) - initialBottom)).toBe(-40);
+    dragSeparator(-40);
+    await expect.poll(() => Math.round(checksRegionBottom() - initialBottom)).toBe(-40);
 
     // Resize container vertically from 600px to 400px, then drag down 30px from the new separator.
     act(() => {
       if (container) container.style.height = "400px";
     });
     await settleLayout();
-    const resizedBottom = checksRegionBottom(pane);
-    dragSeparator(pane, 30);
-    await expect.poll(() => Math.round(checksRegionBottom(pane) - resizedBottom)).toBe(30);
+    const resizedBottom = checksRegionBottom();
+    dragSeparator(30);
+    await expect.poll(() => Math.round(checksRegionBottom() - resizedBottom)).toBe(30);
   });
 });
 

@@ -19,6 +19,7 @@ export function SplitResizeHandle({ testID, ...splitInput }: SplitResizeHandlePr
       <ResizeHandle
         placement={splitInput.axis === "horizontal" ? "column-divider" : "row-divider"}
         pressed={resize.pressed}
+        testID={testID && `${testID}-separator`}
         highlightTestID={testID && `${testID}-highlight`}
         drag={resize.drag}
       />

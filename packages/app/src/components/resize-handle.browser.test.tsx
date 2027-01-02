@@ -127,7 +127,8 @@ const SURFACES: Surface[] = [
   {
     name: "split divider",
     node: SPLIT,
-    handle: "workspace-split-resize-handle",
+    // The split divider's web hit area lives in the overlay plane, named after the divider.
+    handle: "workspace-split-resize-handle-separator",
     highlight: "workspace-split-resize-handle-highlight",
   },
   {
@@ -149,7 +150,8 @@ async function mount(node: React.ReactElement) {
 }
 
 function find(testId: string): HTMLElement {
-  const element = host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+  // Web pointer strips render in the overlay plane, above browser surfaces, so look past the host.
+  const element = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
   if (!element) throw new Error(`Nothing rendered as ${testId}`);
   return element;
 }

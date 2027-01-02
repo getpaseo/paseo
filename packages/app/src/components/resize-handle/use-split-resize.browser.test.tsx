@@ -60,9 +60,10 @@ function paneWidth(paneId: string): number {
 }
 
 function dividerSeparators(): HTMLElement[] {
+  // The web pointer strip sits in the overlay plane, above the app host.
   return Array.from(
-    host.querySelectorAll<HTMLElement>(
-      '[data-testid="workspace-split-resize-handle"] [role="separator"]',
+    document.querySelectorAll<HTMLElement>(
+      '[data-testid="workspace-split-resize-handle-separator"]',
     ),
   );
 }
