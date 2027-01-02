@@ -5025,6 +5025,12 @@ describe("ACPAgentSession", () => {
       }),
     );
     const session = createSession();
+    const failDisconnectedTurnSpy = vi.spyOn(
+      asInternals<{
+        failDisconnectedTurn(turnId: string, child: ChildProcess | null): Promise<void>;
+      }>(session),
+      "failDisconnectedTurn",
+    );
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
     asInternals<ACPSessionInternals>(session).sessionId = agent.sessionId;
@@ -5046,6 +5052,7 @@ describe("ACPAgentSession", () => {
       { timeout: 1_000 },
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(failDisconnectedTurnSpy).toHaveBeenCalledTimes(1);
     expect(terminalEvents(events)).toHaveLength(1);
     expect(asInternals<ACPSessionInternals>(session).activeForegroundTurnId).toBeNull();
   }, 3_000);
@@ -7868,6 +7875,91 @@ describe("ACP SDK 2.16.1 parity", () => {
       expect(consoleErrorSpy).not.toHaveBeenCalled();
     } finally {
       consoleErrorSpy.mockRestore();
+      await session.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  test("ignores malformed legacy models and usage fields at the wire boundary", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-sdk2-malformed-"));
+    const scriptPath = path.join(dir, "agent.mjs");
+    await writeFile(
+      scriptPath,
+      `
+import { createInterface } from "node:readline";
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+let promptCount = 0;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    send({
+      id: msg.id,
+      result: {
+        sessionId: "s-malformed",
+        models: { currentModelId: "m-a", availableModels: "not-an-array" },
+        configOptions: [],
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    promptCount += 1;
+    send({
+      id: msg.id,
+      result: {
+        stopReason: "end_turn",
+        usage:
+          promptCount === 1
+            ? { inputTokens: "12", outputTokens: null, cachedReadTokens: "bad" }
+            : { inputTokens: "12", outputTokens: 34, cachedReadTokens: "bad" },
+      },
+    });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const session = new ACPAgentSession(
+      { provider: "sdk2-malformed", cwd: dir },
+      {
+        provider: "sdk2-malformed",
+        logger: createTestLogger(),
+        defaultCommand: [process.execPath, scriptPath],
+        defaultModes: [],
+        capabilities: {
+          supportsStreaming: true,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: true,
+          supportsMcpServers: true,
+          supportsReasoningStream: true,
+          supportsToolInvocations: true,
+        },
+      },
+    );
+
+    try {
+      await session.initializeNewSession();
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({ model: null });
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+
+      await session.run("first");
+      expect(terminalEvents(events)).toEqual([
+        expect.objectContaining({ type: "turn_completed", usage: undefined }),
+      ]);
+
+      await session.run("second");
+      expect(terminalEvents(events)[1]).toMatchObject({
+        type: "turn_completed",
+        usage: { outputTokens: 34 },
+      });
+    } finally {
       await session.close();
       await rm(dir, { recursive: true, force: true });
     }

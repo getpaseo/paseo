@@ -1,9 +1,10 @@
-import { ClientContext, methods } from "@agentclientprotocol/sdk";
+import { methods } from "@agentclientprotocol/sdk";
 import type { Logger } from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import type { AgentCapabilityFlags, AgentStreamEvent } from "../agent-sdk-types.js";
 import { ACPAgentSession } from "./acp-agent.js";
+import { interceptACPRequests } from "./test-utils/intercept-acp-requests.js";
 
 const runCursorACPSmoke = process.env.CURSOR_ACP_SMOKE === "1" ? describe : describe.skip;
 const cursorClaudeModel = "claude-opus-4-7[thinking=true,thinking_budget=20000]";
@@ -190,18 +191,12 @@ runCursorACPSmoke("real cursor-acp@0.1.0 smoke", () => {
     };
     let session: ACPAgentSession | null = null;
 
-    const originalRequest = ClientContext.prototype.request;
-    vi.spyOn(ClientContext.prototype, "request").mockImplementation(async function (
-      this: ClientContext,
-      method: string,
-      params?: unknown,
-      options?: unknown,
-    ) {
+    interceptACPRequests(async (method, params, forward) => {
       if (method === methods.agent.session.setMode) {
         const modeParams = params as { modeId: string };
         evidence.setModeRpc.push({ modeId: modeParams.modeId, direction: "out", payload: params });
         try {
-          const response = await originalRequest.call(this, method, params, options as never);
+          const response = await forward();
           evidence.setModeRpc.push({
             modeId: modeParams.modeId,
             direction: "in",
@@ -225,7 +220,7 @@ runCursorACPSmoke("real cursor-acp@0.1.0 smoke", () => {
           direction: "out",
         });
         try {
-          const response = await originalRequest.call(this, method, params, options as never);
+          const response = await forward();
           evidence.setConfigRpc.push({
             configId: configParams.configId,
             value: configParams.value,
@@ -245,7 +240,7 @@ runCursorACPSmoke("real cursor-acp@0.1.0 smoke", () => {
         const modelParams = params as { modelId: string };
         evidence.setModelRpc.push({ modelId: modelParams.modelId, direction: "out" });
         try {
-          const response = await originalRequest.call(this, method, params, options as never);
+          const response = await forward();
           evidence.setModelRpc.push({ modelId: modelParams.modelId, direction: "in" });
           return response;
         } catch (error) {
@@ -253,8 +248,8 @@ runCursorACPSmoke("real cursor-acp@0.1.0 smoke", () => {
           throw error;
         }
       }
-      return originalRequest.call(this, method, params, options as never);
-    } as typeof ClientContext.prototype.request);
+      return forward();
+    });
 
     try {
       session = createCursorSessionWithPersistedClaudeValues({

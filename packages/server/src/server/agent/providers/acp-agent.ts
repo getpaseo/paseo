@@ -334,10 +334,42 @@ function connectACPClient(stream: ACPStream, handlers: ACPClientHandlers): Clien
   return app.connect(bypassUnknownSessionUpdates(stream));
 }
 
+const LegacySessionModelSchema = z.object({
+  modelId: z.string(),
+  name: z.string(),
+  description: z.string().nullish(),
+  _meta: z.record(z.string(), z.unknown()).nullish(),
+});
+
+const LegacySessionModelStateSchema = z.object({
+  currentModelId: z.string(),
+  availableModels: z.array(LegacySessionModelSchema),
+  _meta: z.record(z.string(), z.unknown()).nullish(),
+});
+
+function readFiniteTokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
 function readPromptUsage(response: PromptResponse): Usage | undefined {
   const usage = (response as { usage?: unknown }).usage;
   if (!isRecord(usage)) return undefined;
-  return usage as Usage;
+  const inputTokens = readFiniteTokenCount(usage.inputTokens);
+  const outputTokens = readFiniteTokenCount(usage.outputTokens);
+  const cachedReadTokens = readFiniteTokenCount(usage.cachedReadTokens);
+  if (inputTokens === undefined && outputTokens === undefined && cachedReadTokens === undefined) {
+    return undefined;
+  }
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
+  };
+}
+
+function readSessionModels(models: unknown): SessionModelState | null {
+  const parsed = LegacySessionModelStateSchema.safeParse(models);
+  return parsed.success ? parsed.data : null;
 }
 
 function assertChildWithPipes(
@@ -372,12 +404,17 @@ function rejectOnProcessFailure(child: ChildProcess, stderrChunks: string[]): Pr
   });
 }
 
-function awaitInitializeResponse(
-  initialize: Promise<InitializeResponse>,
-  signal: AbortSignal,
-  processError: Promise<never>,
-  timeout?: Promise<never> | null,
-): Promise<InitializeResponse> {
+function awaitInitializeResponse({
+  initialize,
+  signal,
+  processError,
+  timeout,
+}: {
+  initialize: Promise<InitializeResponse>;
+  signal: AbortSignal;
+  processError: Promise<never>;
+  timeout?: Promise<never> | null;
+}): Promise<InitializeResponse> {
   const initializeOrProcessError = initialize.catch((error: unknown) => {
     if (signal.aborted && !isACPError(error)) {
       return processError;
@@ -2110,12 +2147,12 @@ export class ACPAgentClient implements AgentClient {
         clientInfo: resolveAcpClientInfo(),
       };
       return await this.runACPRequest(() =>
-        awaitInitializeResponse(
-          transport.connection.agent.request(methods.agent.initialize, initRequest),
-          transport.connection.signal,
-          transport.processError,
-          initializeTimeoutPromise,
-        ),
+        awaitInitializeResponse({
+          initialize: transport.connection.agent.request(methods.agent.initialize, initRequest),
+          signal: transport.connection.signal,
+          processError: transport.processError,
+          timeout: initializeTimeoutPromise,
+        }),
       );
     } finally {
       if (timeout) {
@@ -2335,9 +2372,13 @@ export class ACPAgentClient implements AgentClient {
   }
 
   protected transformSessionResponse(response: SessionStateResponse): SessionStateResponse {
+    const normalized: SessionStateResponse = {
+      ...response,
+      models: readSessionModels(response.models),
+    };
     const transformed = this.sessionResponseTransformer
-      ? this.sessionResponseTransformer(response)
-      : response;
+      ? this.sessionResponseTransformer(normalized)
+      : normalized;
     if (!this.configOptionsTransformer || !transformed.configOptions) {
       return transformed;
     }
@@ -2695,7 +2736,12 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
 
     const connection = this.connection;
     const child = this.child;
-    const failOnDisconnect = () => void this.failDisconnectedTurn(turnId, child);
+    let disconnectHandled = false;
+    const failOnDisconnect = () => {
+      if (disconnectHandled) return;
+      disconnectHandled = true;
+      void this.failDisconnectedTurn(turnId, child);
+    };
     connection.signal.addEventListener("abort", failOnDisconnect, { once: true });
     const promptRequest: PromptRequest & { messageId: string } = {
       sessionId: this.sessionId,
@@ -2716,9 +2762,9 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
           return;
         }
         // SDK 2.x rejects pending prompts on transport close before the child exit
-        // event fires; let failDisconnectedTurn report exit status and cancel tools.
+        // event fires; let failDisconnectedTurn own exit status and tool cancellation.
         if (connection.signal.aborted && !isACPError(error)) {
-          void this.failDisconnectedTurn(turnId, child);
+          failOnDisconnect();
           return;
         }
         const summary = summarizeACPRequestError(error);
@@ -3973,11 +4019,11 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
       clientInfo: resolveAcpClientInfo(),
     };
     const initialize = await this.runACPRequest(() =>
-      awaitInitializeResponse(
-        connection.agent.request(methods.agent.initialize, initRequest),
-        connection.signal,
+      awaitInitializeResponse({
+        initialize: connection.agent.request(methods.agent.initialize, initRequest),
+        signal: connection.signal,
         processError,
-      ),
+      }),
     );
 
     return { child, connection, initialize };
@@ -4031,9 +4077,13 @@ export class ACPAgentSession implements AgentSession, ACPClientHandlers {
   }
 
   private applySessionState(response: SessionStateResponse): void {
+    const normalized: SessionStateResponse = {
+      ...response,
+      models: readSessionModels(response.models),
+    };
     const transformed = this.sessionResponseTransformer
-      ? this.sessionResponseTransformer(response)
-      : response;
+      ? this.sessionResponseTransformer(normalized)
+      : normalized;
 
     this.configOptions = this.transformConfigOptions(transformed.configOptions ?? []);
     this.sessionModeState = transformed.modes ?? null;
