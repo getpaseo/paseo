@@ -15,15 +15,17 @@ type ElicitReply =
     }
   | { outcome: "decline" | "cancel" };
 
+const DECLINED: ElicitReply = { outcome: "decline" };
+
 /** Bridges Grok's `_x.ai/mcp/elicit` request onto Paseo's form-elicitation card. */
-export async function elicitGrokMcpForm(
+async function elicitGrokMcpForm(
   params: unknown,
   context: AcpRequestContext,
 ): Promise<ElicitReply> {
   const parsed = elicitRequestSchema.safeParse(params);
-  if (!parsed.success) return { outcome: "decline" };
+  if (!parsed.success) return DECLINED;
   const { serverName, message, mode, requestedSchema } = parsed.data;
-  if (mode !== "form" || !requestedSchema) return { outcome: "decline" };
+  if (mode !== "form" || !requestedSchema) return DECLINED;
   const response = await context.promptFormElicitation({
     title: serverName,
     message,
@@ -34,3 +36,5 @@ export async function elicitGrokMcpForm(
   }
   return { outcome: response.action };
 }
+
+export const grokElicitRequest = { answer: elicitGrokMcpForm, refusal: DECLINED };

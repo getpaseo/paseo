@@ -15,6 +15,8 @@ const requestSchema = z.object({
   planContent: z.string().nullish(),
 });
 
+const ABANDONED = { outcome: "abandoned" };
+
 type PlanOutcome = "approved" | "rejected" | "canceled";
 
 // Grok keeps the plan file's YAML header in `planContent`.
@@ -65,11 +67,11 @@ function decide(response: ProviderPermissionResponse): Decision {
   }
   // A stopped turn or closed session denies without naming an action or a message.
   const withdrawn = response.selectedActionId === undefined && response.message === undefined;
-  return { outcome: withdrawn ? "canceled" : "rejected", reply: { outcome: "abandoned" } };
+  return { outcome: withdrawn ? "canceled" : "rejected", reply: ABANDONED };
 }
 
 /** Shows Grok's plan on the plan card and leaves the answered card in the timeline. */
-export async function approveGrokPlan(params: unknown, context: AcpRequestContext) {
+async function approveGrokPlan(params: unknown, context: AcpRequestContext) {
   const { toolCallId, planContent } = requestSchema.parse(params);
   const plan = planMarkdown(planContent ?? "");
   const response = await context.promptPermission({
@@ -93,6 +95,8 @@ export async function approveGrokPlan(params: unknown, context: AcpRequestContex
   context.emit({ type: "timeline", item: planRow({ toolCallId, text: plan, outcome }) });
   return reply;
 }
+
+export const grokPlanRequest = { answer: approveGrokPlan, refusal: ABANDONED };
 
 /**
  * Grok's `CreatePlan` call is the same plan as the card, so it never gets a row of its own. Once it

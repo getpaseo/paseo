@@ -15,7 +15,7 @@ import type {
 import { z } from "zod";
 import { selectGrokAuthMethod } from "./auth.js";
 import { grokEnv } from "./cli.js";
-import { elicitGrokMcpForm } from "./elicit.js";
+import { grokElicitRequest } from "./elicit.js";
 import { mapGrokError } from "./errors.js";
 import { createGrokInstallation } from "./installation.js";
 import {
@@ -26,8 +26,8 @@ import {
   resolveGrokContextWindow,
   resolveGrokModelSelection,
 } from "./models.js";
-import { approveGrokPlan, grokPlanTimeline } from "./plan.js";
-import { askGrokQuestions } from "./questions.js";
+import { grokPlanRequest, grokPlanTimeline } from "./plan.js";
+import { grokQuestionRequest } from "./questions.js";
 import { checkGrokStatus } from "./status.js";
 import { steerGrokPrompt } from "./steer.js";
 import { createGrokSubagentObserver } from "./subagents.js";
@@ -78,38 +78,22 @@ const fullAccessMode = {
   permissionTier: "dangerous",
 } as const;
 
-type ExtensionAnswer = (
-  params: unknown,
-  context: AcpRequestContext,
-) => Promise<Extract<AcpRequestResult, { handled: true }>["result"]>;
+type ExtensionReply = Extract<AcpRequestResult, { handled: true }>["result"];
 
 interface ExtensionRequest {
-  answer: ExtensionAnswer;
+  answer(params: unknown, context: AcpRequestContext): Promise<ExtensionReply>;
   /** The reply when the request names another session. */
-  refusal: { outcome: string };
+  refusal: ExtensionReply;
 }
-
-const question: ExtensionRequest = {
-  answer: askGrokQuestions,
-  refusal: { outcome: "cancelled" },
-};
-const planApproval: ExtensionRequest = {
-  answer: approveGrokPlan,
-  refusal: { outcome: "abandoned" },
-};
-const elicitation: ExtensionRequest = {
-  answer: elicitGrokMcpForm,
-  refusal: { outcome: "decline" },
-};
 
 // What Grok asks the client, under either spelling of its extension prefix.
 const extensionRequests = new Map<string, ExtensionRequest>([
-  ["_x.ai/ask_user_question", question],
-  ["x.ai/ask_user_question", question],
-  ["_x.ai/exit_plan_mode", planApproval],
-  ["x.ai/exit_plan_mode", planApproval],
-  ["_x.ai/mcp/elicit", elicitation],
-  ["x.ai/mcp/elicit", elicitation],
+  ["_x.ai/ask_user_question", grokQuestionRequest],
+  ["x.ai/ask_user_question", grokQuestionRequest],
+  ["_x.ai/exit_plan_mode", grokPlanRequest],
+  ["x.ai/exit_plan_mode", grokPlanRequest],
+  ["_x.ai/mcp/elicit", grokElicitRequest],
+  ["x.ai/mcp/elicit", grokElicitRequest],
 ]);
 
 const requestOwnerSchema = z.object({ sessionId: z.string().optional() });

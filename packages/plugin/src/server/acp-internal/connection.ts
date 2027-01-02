@@ -724,6 +724,14 @@ interface StartRuntimeOptions {
 
 type InterruptResult = { retired: false } | { retired: true; error?: ProviderError };
 
+/** The turn an agent request arrived in. */
+interface RequestArrival {
+  /** Absent when no turn was running. */
+  turnId: string | undefined;
+  /** The user has pressed Stop since, or that turn has ended. */
+  isExpired(): boolean;
+}
+
 interface PendingPermissionBase {
   ownerSessionId: string;
   turnId: string | undefined;
@@ -1922,15 +1930,20 @@ class AcpRuntime {
    * Binds questions to the moment their agent request arrived. A handler can still be working when
    * that turn ends or the user presses Stop, and must not ask the user afterwards.
    */
-  private promptPermissionForRequest(captured: {
-    turn: ActivePrompt | null;
-    stops: number;
-  }): AcpRequestContext["promptPermission"] {
+  private captureArrival(): RequestArrival {
+    const turn = this.activePrompt;
+    const stops = this.stopCount;
+    return {
+      turnId: turn?.turnId,
+      isExpired: () => this.stopCount !== stops || (turn !== null && this.activePrompt !== turn),
+    };
+  }
+
+  private promptPermissionForRequest(
+    arrival: RequestArrival,
+  ): AcpRequestContext["promptPermission"] {
     return (request) => {
-      const wasStopped = this.stopCount !== captured.stops;
-      const turnEnded = captured.turn !== null && this.activePrompt !== captured.turn;
-      const expired = wasStopped || turnEnded;
-      if (expired || !this.canAskUser()) {
+      if (arrival.isExpired() || !this.canAskUser()) {
         return Promise.resolve({ behavior: "deny" });
       }
       const id = `prompt:${++this.promptSequence}`;
@@ -1939,7 +1952,7 @@ class AcpRuntime {
           {
             kind: "prompt",
             ownerSessionId: this.nativeSessionId,
-            turnId: captured.turn?.turnId,
+            turnId: arrival.turnId,
             resolve,
             cancel: () => resolve({ behavior: "deny" }),
           },
@@ -1949,18 +1962,14 @@ class AcpRuntime {
     };
   }
 
-  private promptFormElicitationForRequest(captured: {
-    turn: ActivePrompt | null;
-    stops: number;
-  }): AcpRequestContext["promptFormElicitation"] {
+  private promptFormElicitationForRequest(
+    arrival: RequestArrival,
+  ): AcpRequestContext["promptFormElicitation"] {
     return (request) => {
-      const wasStopped = this.stopCount !== captured.stops;
-      const turnEnded = captured.turn !== null && this.activePrompt !== captured.turn;
-      const expired = wasStopped || turnEnded;
-      if (expired || this.isInteractionClosed() || this.activePrompt?.cancelling) {
+      if (arrival.isExpired() || this.isInteractionClosed() || this.activePrompt?.cancelling) {
         return Promise.resolve({ action: "cancel" });
       }
-      if (!this.isOpen || !captured.turn) {
+      if (!this.isOpen || arrival.turnId === undefined) {
         return Promise.resolve({ action: "decline" });
       }
       return this.promptForm(
@@ -1972,16 +1981,16 @@ class AcpRuntime {
         {
           ownerSessionId: this.nativeSessionId,
           title: request.title,
-          turnId: captured.turn.turnId,
+          turnId: arrival.turnId,
         },
       );
     };
   }
 
   private async incomingRequest(method: string, params: unknown): Promise<Record<string, unknown>> {
-    const capturedTurn = { turn: this.activePrompt, stops: this.stopCount };
-    const promptPermission = this.promptPermissionForRequest(capturedTurn);
-    const promptFormElicitation = this.promptFormElicitationForRequest(capturedTurn);
+    const arrival = this.captureArrival();
+    const promptPermission = this.promptPermissionForRequest(arrival);
+    const promptFormElicitation = this.promptFormElicitationForRequest(arrival);
     await this.notificationLane;
     const request = { method, params: jsonValue(params ?? null) };
     const context: AcpRequestContext = {

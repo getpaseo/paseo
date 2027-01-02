@@ -15,6 +15,8 @@ const answersSchema = z.record(z.string(), z.unknown()).catch({});
 
 type AskedQuestion = z.infer<typeof requestSchema>["questions"][number];
 
+const CANCELLED = { outcome: "cancelled" };
+
 // Grok's name for an answer the user typed; the text itself goes in the question's notes.
 const OTHER = "Other";
 
@@ -69,7 +71,7 @@ function readAnswer({ multiSelect, labels }: CardQuestion, answer: string): Answ
 }
 
 /** Shows Grok's questions on the question card and replies with what the user chose. */
-export async function askGrokQuestions(params: unknown, context: AcpRequestContext) {
+async function askGrokQuestions(params: unknown, context: AcpRequestContext) {
   const { questions } = requestSchema.parse(params);
   const cards = questions.map((asked, index) =>
     toCardQuestion(asked, questions.length === 1 ? "Question" : `Question ${index + 1}`),
@@ -87,7 +89,7 @@ export async function askGrokQuestions(params: unknown, context: AcpRequestConte
       })),
     },
   });
-  if (response.behavior === "deny") return { outcome: "cancelled" };
+  if (response.behavior === "deny") return CANCELLED;
 
   const submitted = answersSchema.parse(response.updatedInput?.answers);
   const answered = cards.flatMap((card) => {
@@ -96,7 +98,7 @@ export async function askGrokQuestions(params: unknown, context: AcpRequestConte
     return [{ question: card.question, ...readAnswer(card, answer) }];
   });
   // An allow from the CLI or another agent can carry no answers, which chooses nothing.
-  if (answered.length === 0) return { outcome: "cancelled" };
+  if (answered.length === 0) return CANCELLED;
   // Grok reads both maps by the question's text.
   const answers = Object.fromEntries(answered.map(({ question, value }) => [question, value]));
   const noted = answered.flatMap(({ question, notes }) => (notes ? [{ question, notes }] : []));
@@ -104,3 +106,5 @@ export async function askGrokQuestions(params: unknown, context: AcpRequestConte
   const reply = { outcome: "accepted", answers };
   return noted.length > 0 ? { ...reply, annotations } : reply;
 }
+
+export const grokQuestionRequest = { answer: askGrokQuestions, refusal: CANCELLED };
