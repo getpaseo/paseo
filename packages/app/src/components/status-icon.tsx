@@ -17,6 +17,8 @@ import type { Theme } from "@/styles/theme";
 interface StatusIconProps {
   children: ReactNode;
   statusBucket: SidebarStateBucket | null;
+  /** Still waiting on something. With `attention` the ring surrounds the unread dot. */
+  waiting?: boolean;
   size?: number;
   statusDotBorderColor?: string;
   backdrop: SurfaceBackdrop;
@@ -32,16 +34,20 @@ const needsInputAlertMapping = (theme: Theme) => ({
 export function StatusIcon({
   children,
   statusBucket,
+  waiting = false,
   size = 14,
   statusDotBorderColor,
   backdrop,
 }: StatusIconProps): ReactElement {
   const bucket = statusBucket;
   const isRunning = bucket === "running";
-  const isWaiting = bucket === "waiting";
+  const isUnreadWaiting = bucket === "attention" && waiting;
+  const isWaiting = bucket === "waiting" || isUnreadWaiting;
   let statusDotColor: string | undefined;
   if (bucket === "failed") statusDotColor = styles.statusDotFailed.color;
-  else if (bucket === "attention") statusDotColor = styles.statusDotAttention.color;
+  else if (bucket === "attention" && !isUnreadWaiting) {
+    statusDotColor = styles.statusDotAttention.color;
+  }
   const showNeedsInputAlert = bucket === "needs_input";
   const agentIconWrapperStyle = useMemo(
     () => [styles.agentIconWrapper, { width: size, height: size }],
@@ -72,7 +78,7 @@ export function StatusIcon({
       ) : null}
       {isWaiting ? (
         <View style={styles.statusRing} accessibilityLabel="Agent waiting">
-          <StatusWaitingRing backdrop={backdrop} />
+          <StatusWaitingRing backdrop={backdrop} attention={isUnreadWaiting} />
         </View>
       ) : null}
       {statusDotColor ? <View style={statusDotStyle} /> : null}

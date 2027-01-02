@@ -143,6 +143,24 @@ describe("shared agent descriptor", () => {
     );
   });
 
+  it("keeps an unread finish as attention while background work runs", () => {
+    expect(
+      describeAgent({
+        backgroundWork: { count: 1 },
+        requiresAttention: true,
+        attentionReason: "finished",
+      }),
+    ).toMatchObject({
+      statusBucket: "attention",
+      waiting: true,
+      subtitle: "Background work running",
+    });
+    expect(describeAgent({ requiresAttention: true, attentionReason: "finished" }).waiting).toBe(
+      false,
+    );
+    expect(describeAgent({ backgroundWork: { count: 1 }, isTurnActive: true }).waiting).toBe(false);
+  });
+
   it("localizes the background work detail", async () => {
     await i18n.changeLanguage("zh-CN");
     expect(describeAgent({ backgroundWork: { count: 1 } }).subtitle).toBe("后台任务运行中");

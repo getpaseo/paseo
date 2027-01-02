@@ -63,8 +63,8 @@ const WORKSPACE_STATE_BUCKET_PRIORITY = {
   needs_input: 0,
   failed: 1,
   running: 2,
-  waiting: 3,
-  attention: 4,
+  attention: 3,
+  waiting: 4,
   done: 5,
 } as const satisfies Record<WorkspaceStateBucket, number>;
 
@@ -84,11 +84,13 @@ export function deriveAgentStateBucket(input: AgentStateBucketInput): WorkspaceS
   if (isAgentTurnRunning(input)) {
     return "running";
   }
-  if (isWaitingOnAnything(input)) {
-    return "waiting";
-  }
+  // An unread finish outranks waiting: clients draw the waiting ring around the attention dot
+  // when the agent still waits, so neither fact hides the other.
   if (input.requiresAttention) {
     return "attention";
+  }
+  if (isWaitingOnAnything(input)) {
+    return "waiting";
   }
   return "done";
 }

@@ -20,6 +20,8 @@ export interface PanelDescriptor {
   titleState: "ready" | "loading";
   icon: ComponentType<PanelIconProps>;
   statusBucket: SidebarStateBucket | null;
+  /** No turn running and still waiting on something; true with `attention` for an unread finish. */
+  waiting?: boolean;
 }
 
 export interface PanelDescriptorContext {

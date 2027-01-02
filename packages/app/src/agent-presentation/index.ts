@@ -5,7 +5,11 @@ import { useProviderIcon } from "@/components/provider-icons";
 import type { PanelDescriptor } from "@/panels/panel-registry";
 import { resolveAgentLabel } from "@/panels/tab-labels";
 import { useSessionStore, selectAgentTurnPresentation, type Agent } from "@/stores/session-store";
-import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
+import {
+  countedBackgroundWork,
+  getAgentWaitingOn,
+  isAgentTurnRunning,
+} from "@getpaseo/protocol/agent-state-bucket";
 import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
 
 export { resolveAgentLabel };
@@ -88,15 +92,20 @@ export function buildAgentDescriptor(input: {
       })
     : null;
 
+  const waiting =
+    input.status !== null &&
+    !isAgentTurnRunning({ status: input.isTurnActive ? "running" : input.status }) &&
+    getAgentWaitingOn(input) > 0;
+
   return {
     label: label ?? "",
-    subtitle:
-      statusBucket === "waiting"
-        ? describeWaiting(input.backgroundWork)
-        : `${formatProviderLabel(provider)} agent`,
+    subtitle: waiting
+      ? describeWaiting(input.backgroundWork)
+      : `${formatProviderLabel(provider)} agent`,
     tooltip: label ?? `${formatProviderLabel(provider)} agent`,
     titleState: label ? "ready" : "loading",
     icon: input.icon,
     statusBucket,
+    waiting,
   };
 }
