@@ -436,6 +436,7 @@ export interface DaemonServerInfo {
   hostname: string | null;
   version: string | null;
   machineKind?: string | null;
+  machineModelKind?: string | null;
   desktopManaged?: boolean;
   passwordConfigured?: boolean;
   passwordManagedByEnv?: boolean;
@@ -455,6 +456,9 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
     hostname: serverInfo.hostname ?? null,
     version: serverInfo.version ?? null,
     ...(serverInfo.machineKind !== undefined ? { machineKind: serverInfo.machineKind } : {}),
+    ...(serverInfo.machineModelKind !== undefined
+      ? { machineModelKind: serverInfo.machineModelKind }
+      : {}),
     ...(serverInfo.desktopManaged !== undefined
       ? { desktopManaged: serverInfo.desktopManaged }
       : {}),
@@ -1163,6 +1167,7 @@ function isSessionServerInfoUnchanged(input: {
   nextHostname: string | null;
   nextVersion: string | null;
   nextMachineKind: string | null;
+  nextMachineModelKind: string | null;
   nextDesktopManaged: boolean | undefined;
   nextPasswordConfigured: boolean | undefined;
   nextPasswordManagedByEnv: boolean | undefined;
@@ -1181,11 +1186,13 @@ function isSessionServerInfoUnchanged(input: {
   const prevHostname = currentServerInfo.hostname?.trim() || null;
   const prevVersion = currentServerInfo.version?.trim() || null;
   const prevMachineKind = currentServerInfo.machineKind?.trim() || null;
+  const prevMachineModelKind = currentServerInfo.machineModelKind?.trim() || null;
   return (
     currentServerInfo.serverId === input.nextServerId &&
     prevHostname === input.nextHostname &&
     prevVersion === input.nextVersion &&
     prevMachineKind === input.nextMachineKind &&
+    prevMachineModelKind === input.nextMachineModelKind &&
     currentServerInfo.desktopManaged === input.nextDesktopManaged &&
     areServerInfoAuthFieldsEqual(currentServerInfo, input) &&
     areServerCapabilitiesEqual(currentServerInfo.capabilities, input.nextCapabilities) &&
@@ -1338,6 +1345,7 @@ export const useSessionStore = create<SessionStore>()(
           const nextHostname = info.hostname?.trim() || null;
           const nextVersion = info.version?.trim() || null;
           const nextMachineKind = info.machineKind?.trim() || null;
+          const nextMachineModelKind = info.machineModelKind?.trim() || null;
           const nextDesktopManaged = info.desktopManaged;
           const nextPasswordConfigured = info.passwordConfigured;
           const nextPasswordManagedByEnv = info.passwordManagedByEnv;
@@ -1354,6 +1362,7 @@ export const useSessionStore = create<SessionStore>()(
               nextHostname,
               nextVersion,
               nextMachineKind,
+              nextMachineModelKind,
               nextDesktopManaged,
               nextPasswordConfigured,
               nextPasswordManagedByEnv,
@@ -1369,7 +1378,7 @@ export const useSessionStore = create<SessionStore>()(
             return prev;
           }
 
-          const { machineKind: _untrimmed, ...converted } = info;
+          const { machineKind: _untrimmed, machineModelKind: _untrimmedModel, ...converted } = info;
           return {
             ...prev,
             sessions: {
@@ -1381,6 +1390,9 @@ export const useSessionStore = create<SessionStore>()(
                   hostname: nextHostname,
                   version: nextVersion,
                   ...(nextMachineKind !== null ? { machineKind: nextMachineKind } : {}),
+                  ...(nextMachineModelKind !== null
+                    ? { machineModelKind: nextMachineModelKind }
+                    : {}),
                 },
               },
             },

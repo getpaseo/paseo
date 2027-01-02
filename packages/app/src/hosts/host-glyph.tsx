@@ -1,5 +1,9 @@
 import { useMemo, type ReactElement } from "react";
-import { defaultHostAppearance, resolveHostIcon } from "@/hosts/appearance";
+import {
+  defaultHostAppearance,
+  resolveHostIcon,
+  selectDetectedMachineIcon,
+} from "@/hosts/appearance";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -21,8 +25,8 @@ export function HostGlyph({
   strokeWidth?: number;
 }): ReactElement {
   const hosts = useHosts();
-  const detectedMachineKind = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.machineKind ?? null,
+  const detectedMachineKind = useSessionStore((state) =>
+    selectDetectedMachineIcon(state.sessions[serverId]?.serverInfo),
   );
   const appearance = useMemo(
     () =>

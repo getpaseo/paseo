@@ -36,6 +36,7 @@ import { constants } from "fs";
 import { mkdir, open, rm, stat } from "fs/promises";
 import {
   getCachedHostMachineKind,
+  getCachedHostMachineModelKind,
   primeHostMachineKind,
   type HostMachineKind,
 } from "./host-machine-kind.js";
@@ -1080,6 +1081,7 @@ async function assemblePaseoDaemon({
 
   app.get("/api/status", (_req, res) => {
     const machineKind = getCachedHostMachineKind();
+    const machineModelKind = getCachedHostMachineModelKind();
     const passwordStatus = passwordStore.getStatus();
     res.json({
       status: "server_info",
@@ -1087,6 +1089,7 @@ async function assemblePaseoDaemon({
       hostname: getHostName(),
       version: daemonVersion,
       ...(machineKind ? { machineKind } : {}),
+      ...(machineModelKind ? { machineModelKind } : {}),
       listen: formatListenTarget(boundListenTarget ?? listenTarget),
       passwordConfigured: passwordStatus.configured,
       passwordManagedByEnv: passwordStatus.managedByEnv,

@@ -2,7 +2,11 @@ import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useHosts } from "@/runtime/host-runtime";
 import { useLocalDaemonServerId, useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
-import { selectHostBadges, type HostBadgeModel } from "@/hosts/appearance";
+import {
+  selectDetectedMachineIcon,
+  selectHostBadges,
+  type HostBadgeModel,
+} from "@/hosts/appearance";
 import { useSessionStore } from "@/stores/session-store";
 
 /**
@@ -23,7 +27,9 @@ export function useHostBadges({
     useShallow((state) => {
       const result: Record<string, string | null> = {};
       for (const host of hosts) {
-        result[host.serverId] = state.sessions[host.serverId]?.serverInfo?.machineKind ?? null;
+        result[host.serverId] = selectDetectedMachineIcon(
+          state.sessions[host.serverId]?.serverInfo,
+        );
       }
       return result;
     }),

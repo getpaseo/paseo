@@ -8,6 +8,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
@@ -16,12 +17,14 @@ import { WorkspaceMetaRow } from "@/components/sidebar/workspace-meta-row";
 import { useToast } from "@/contexts/toast-context";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import {
+  GENERAL_HOST_ICONS,
   HOST_BADGE_DISPLAYS,
   HOST_COLORS,
-  HOST_ICONS,
+  MAC_HOST_ICONS,
   normalizeDetectedHostIcon,
   resolveHostBadgeDisplay,
   resolveHostIcon,
+  selectDetectedMachineIcon,
   type HostBadgeDisplay,
   type HostColor,
   type HostIcon,
@@ -174,7 +177,19 @@ function IconRow({
             {autoLabel}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          {HOST_ICONS.map((option) => (
+          <DropdownMenuLabel>{t("settings.host.appearance.icon.groups.mac")}</DropdownMenuLabel>
+          {MAC_HOST_ICONS.map((option) => (
+            <IconMenuItem
+              key={option}
+              icon={option}
+              color={color}
+              selected={option === icon}
+              onChange={onChange}
+            />
+          ))}
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel>{t("settings.host.appearance.icon.groups.general")}</DropdownMenuLabel>
+          {GENERAL_HOST_ICONS.map((option) => (
             <IconMenuItem
               key={option}
               icon={option}
@@ -351,8 +366,8 @@ export function HostAppearanceSection({ host }: { host: HostProfile }) {
   const toast = useToast();
   const { setHostColor, setHostIcon, setHostBadgeDisplay } = useHostMutations();
   const localDaemon = useLocalDaemonServerIdState();
-  const detectedMachineKind = useSessionStore(
-    (state) => state.sessions[host.serverId]?.serverInfo?.machineKind ?? null,
+  const detectedMachineKind = useSessionStore((state) =>
+    selectDetectedMachineIcon(state.sessions[host.serverId]?.serverInfo),
   );
   const detectedIcon = normalizeDetectedHostIcon(detectedMachineKind);
   const selectedIcon = normalizeDetectedHostIcon(host.appearance.icon);
