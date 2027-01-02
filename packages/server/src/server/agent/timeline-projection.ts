@@ -273,36 +273,123 @@ function mergeReasoningChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
   return output;
 }
 
+/** A source-sequence range paired with the active projected row covering it, if any. */
+export interface TimelineSourceRangeRow extends TimelineSeqRange {
+  row: WorkingEntry | undefined;
+}
+
+function isAllowedReplyInterruptionRow(
+  row: WorkingEntry | undefined,
+  previous: WorkingEntry,
+): boolean {
+  if (!row) return false;
+  if (row.seqStart > previous.seqStart) {
+    return isAssistantStreamInterruption(row.item);
+  }
+  return (
+    row.seqStart < previous.seqStart &&
+    row.item.type === "tool_call" &&
+    row.item.detail.type === "sub_agent"
+  );
+}
+
+function* sourceRangesInSpan(
+  rows: readonly WorkingEntry[],
+  sourceRanges: readonly { startSeq: number; endSeq: number; rowIndex: number }[] | undefined,
+  startSeq: number,
+  endSeq: number,
+): Iterable<TimelineSourceRangeRow> {
+  if (sourceRanges?.length) {
+    const start = lowerBound(sourceRanges, (range) => range.endSeq, startSeq);
+    for (let index = start; index < sourceRanges.length; index += 1) {
+      const range = sourceRanges[index];
+      if (range.startSeq > endSeq) break;
+      yield {
+        startSeq: range.startSeq,
+        endSeq: range.endSeq,
+        row: range.rowIndex >= 0 ? rows[range.rowIndex] : undefined,
+      };
+    }
+    return;
+  }
+  // Batch projection and initial projection construction have no source-range index yet.
+  const overlapping: TimelineSourceRangeRow[] = [];
+  for (const row of rows) {
+    if (row.seqEnd < startSeq || row.seqStart > endSeq) continue;
+    for (const range of row.sourceSeqRanges) {
+      if (range.endSeq < startSeq || range.startSeq > endSeq) continue;
+      overlapping.push({ startSeq: range.startSeq, endSeq: range.endSeq, row });
+    }
+  }
+  overlapping.sort((left, right) => left.startSeq - right.startSeq);
+  yield* overlapping;
+}
+
 /**
  * The index of the row in `rows` that `entry` continues, or null when `entry` starts a new
  * row. A chunk continues the assistant message right before it. A chunk that carries a
- * provider message id also continues its message across notification/plugin rows that land
- * between chunks, but never crosses a user_message or tool_call boundary.
+ * provider message id can also continue across notices, plugins, and folded updates to earlier
+ * subagents. A new tool row, regular tool update, user message, or rewind still starts a boundary.
  */
 function assistantContinuationIndex(
   rows: readonly WorkingEntry[],
   entry: WorkingEntry,
+  sourceRanges?: readonly { startSeq: number; endSeq: number; rowIndex: number }[],
 ): number | null {
   if (entry.item.type !== "assistant_message") return null;
   let index = rows.length - 1;
-  let coveredThrough = rows[index]?.seqEnd ?? Number.NEGATIVE_INFINITY;
   while (index >= 0 && isAssistantStreamInterruption(rows[index].item)) {
     index -= 1;
-    coveredThrough = Math.max(coveredThrough, rows[index]?.seqEnd ?? coveredThrough);
   }
   const previous = rows[index];
-  if (!previous || !continuesAssistantMessage(previous, entry)) return null;
-  const skipsRow = index < rows.length - 1;
-  // A notice can interrupt a stream, but only the same provider message can join across it.
-  if (
-    skipsRow &&
-    (entry.item.messageId === undefined ||
-      previous.item.type !== "assistant_message" ||
-      previous.item.messageId !== entry.item.messageId)
-  ) {
-    return null;
+  if (!previous) return null;
+  if (index === rows.length - 1 && previous.seqEnd + 1 === entry.seqStart) {
+    return continuesAssistantMessage(previous, entry) ? index : null;
   }
-  return coveredThrough + 1 === entry.seqStart ? index : null;
+  const canContinue = continuesInterruptedReply(previous, entry, (startSeq, endSeq) =>
+    sourceRangesInSpan(rows, sourceRanges, startSeq, endSeq),
+  );
+  return canContinue ? index : null;
+}
+
+/** Whether an assistant chunk carries a provider message ID eligible to cross an interruption. */
+export function canContinueInterruptedReply(item: AgentTimelineItem): boolean {
+  return item.type === "assistant_message" && Boolean(item.messageId?.trim());
+}
+
+/**
+ * Whether `entry` continues `previous` across notices, plugins, or folded updates to earlier
+ * subagent rows. `interveningRanges` receives the inclusive gap `[startSeq, endSeq]` and must
+ * yield every source range covering it in ascending `startSeq` order.
+ */
+export function continuesInterruptedReply(
+  previous: WorkingEntry,
+  entry: WorkingEntry,
+  interveningRanges: (startSeq: number, endSeq: number) => Iterable<TimelineSourceRangeRow>,
+): boolean {
+  if (
+    previous.item.type !== "assistant_message" ||
+    entry.item.type !== "assistant_message" ||
+    !canContinueInterruptedReply(entry.item) ||
+    !continuesAssistantMessage(previous, entry) ||
+    previous.item.messageId !== entry.item.messageId ||
+    previous.seqEnd >= entry.seqStart
+  ) {
+    return false;
+  }
+  const gapStart = previous.seqEnd + 1;
+  const gapEnd = entry.seqStart - 1;
+  if (gapStart > gapEnd) return true;
+  // Account for every sequence in the gap so a regular tool update or rewind still splits the reply.
+  let expected = gapStart;
+  for (const range of interveningRanges(gapStart, gapEnd)) {
+    if (range.endSeq < expected) continue;
+    if (range.startSeq > expected) return false;
+    if (!isAllowedReplyInterruptionRow(range.row, previous)) return false;
+    expected = range.endSeq + 1;
+    if (expected > gapEnd) return true;
+  }
+  return expected > gapEnd;
 }
 
 export function isAssistantStreamInterruption(item: AgentTimelineItem): boolean {
@@ -497,7 +584,7 @@ export class TimelineProjection {
       return this.rows.length - 1;
     }
     const entry = fold.row;
-    const continued = assistantContinuationIndex(this.rows, entry);
+    const continued = assistantContinuationIndex(this.rows, entry, this.sourceRanges);
     if (continued !== null) {
       const previous = this.rows[continued];
       const mergedText = mergeAssistantEntries(

@@ -16,14 +16,17 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
-import { continuesAssistantMessage, readLastAssistantMessage } from "../../assistant-message.js";
+import { readLastAssistantMessage } from "../../assistant-message.js";
 import {
   TimelineProjection,
+  canContinueInterruptedReply,
+  continuesInterruptedReply,
   foldTimelineRow,
   mergeAssistantEntries,
   type ProjectedTimelineRow,
   type TimelineRetirement,
   type TimelineSeqRange,
+  type TimelineSourceRangeRow,
 } from "../../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 import type { DaemonDatabase, ReadSql, SchemaModule, WriteSql } from "../../../database/index.js";
@@ -916,10 +919,9 @@ function foldSourceRow(
     coverSourceSeq(sql, record, row.seq, fold.row);
     return fold.row.seqStart;
   }
-  const continuingAssistant =
-    fold.row.item.type === "assistant_message" && fold.row.item.messageId !== undefined
-      ? findContinuingAssistantRow(sql, record.id, fold.row)
-      : undefined;
+  const continuingAssistant = canContinueInterruptedReply(fold.row.item)
+    ? findContinuingAssistantRow(sql, record.id, fold.row)
+    : undefined;
   if (continuingAssistant) {
     const merged = mergeAssistantEntries(continuingAssistant, fold.row);
     const updated: ProjectedTimelineRow = { ...merged, seq: merged.seqEnd };
@@ -1245,19 +1247,44 @@ function lastActiveTextRow(sql: ReadSql, scopeId: number): ProjectedTimelineRow 
   return last?.row ? parseRow({ row: last.row }) : undefined;
 }
 
+const INTERVENING_SOURCE_RANGES_SQL =
+  "SELECT s.start_seq, s.end_seq, r.row " +
+  "FROM timeline_source_ranges s " +
+  "LEFT JOIN timeline_rows r " +
+  "  ON r.scope_id = s.scope_id AND r.seq_start = s.row_seq_start AND r.retired_by IS NULL " +
+  "WHERE s.scope_id = ? AND s.start_seq >= ? AND s.start_seq <= ? " +
+  "ORDER BY s.start_seq";
+
+function* interveningSourceRanges(
+  sql: ReadSql,
+  scopeId: number,
+  startSeq: number,
+  endSeq: number,
+): Iterable<TimelineSourceRangeRow> {
+  const records = sql.iterate<{ start_seq: number; end_seq: number; row: string | null }>(
+    INTERVENING_SOURCE_RANGES_SQL,
+    scopeId,
+    startSeq,
+    endSeq,
+  );
+  for (const record of records) {
+    yield {
+      startSeq: record.start_seq,
+      endSeq: record.end_seq,
+      row: record.row === null ? undefined : parseRow({ row: record.row }),
+    };
+  }
+}
+
 /**
- * Finds an active assistant message immediately preceding a trailing run of `notification`
- * or `plugin` rows recorded mid-stream (never crossing a `user_message`), mirroring
- * `assistantContinuationIndex` in `TimelineProjection`.
+ * Finds a reply interrupted by notices, plugins, or folded updates to earlier subagents,
+ * mirroring `assistantContinuationIndex` in `TimelineProjection`.
  */
 function findContinuingAssistantRow(
   sql: ReadSql,
   scopeId: number,
   entry: ProjectedTimelineRow,
 ): ProjectedTimelineRow | undefined {
-  if (entry.item.type !== "assistant_message" || entry.item.messageId === undefined) {
-    return undefined;
-  }
   const candidate = sql.get<{ seq_start: number; item_type: string; row: string }>(
     "SELECT seq_start, item_type, row " +
       `FROM timeline_rows WHERE ${ACTIVE} AND item_type NOT IN ('notification', 'plugin') ` +
@@ -1265,21 +1292,11 @@ function findContinuingAssistantRow(
     scopeId,
   );
   if (!candidate || candidate.item_type !== "assistant_message") return undefined;
-  const coverage = sql.get<{ max_end: number }>(
-    `SELECT MAX(seq_end) AS max_end FROM timeline_rows WHERE ${ACTIVE} AND seq_start >= ?`,
-    scopeId,
-    candidate.seq_start,
+  const previous = parseRow(candidate);
+  const canContinue = continuesInterruptedReply(previous, entry, (startSeq, endSeq) =>
+    interveningSourceRanges(sql, scopeId, startSeq, endSeq),
   );
-  if (!coverage || coverage.max_end + 1 !== entry.seqStart) return undefined;
-  const previous = parseRow({ row: candidate.row });
-  if (!continuesAssistantMessage(previous, entry)) return undefined;
-  if (
-    previous.item.type !== "assistant_message" ||
-    previous.item.messageId !== entry.item.messageId
-  ) {
-    return undefined;
-  }
-  return previous;
+  return canContinue ? previous : undefined;
 }
 
 function findIdentityRow(sql: ReadSql, scopeId: number, identity: string): RowRecord | undefined {
