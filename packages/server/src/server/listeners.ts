@@ -14,7 +14,7 @@ export type ListenTarget =
 // Matches a Windows drive-letter path like C:\ or D:\
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:\\/;
 
-function parseSocketTarget(listen: string): ListenTarget | undefined {
+function parseSocketTarget(listen: string): Exclude<ListenTarget, { type: "tcp" }> | undefined {
   // Windows named pipes: \\.\pipe\... or pipe://...
   if (listen.startsWith("\\\\.\\pipe\\") || listen.startsWith("pipe://")) {
     return {
@@ -32,16 +32,27 @@ function parseSocketTarget(listen: string): ListenTarget | undefined {
   }
 }
 
+function parseListenPort(value: string, listen: string): number {
+  const port = Number(value);
+  if (!/^\d+$/.test(value.trim()) || port > 65535) {
+    throw new Error(`Invalid port in listen string: ${listen}`);
+  }
+  return port;
+}
+
 export function parseListenString(listen: string): ListenTarget {
   const socket = parseSocketTarget(listen);
-  if (socket) return socket;
+  if (socket) {
+    if (!socket.path) throw new Error(`Invalid listen string: ${listen}`);
+    return socket;
+  }
   if (WINDOWS_DRIVE_RE.test(listen)) {
     throw new Error(`Invalid listen string (Windows path is not a valid listen target): ${listen}`);
   }
   // Pure numeric — TCP port on 127.0.0.1
   const trimmed = listen.trim();
   if (/^\d+$/.test(trimmed)) {
-    const port = parseInt(trimmed, 10);
+    const port = parseListenPort(trimmed, listen);
     return { type: "tcp", host: "127.0.0.1", port };
   }
   // host:port — TCP
@@ -49,10 +60,7 @@ export function parseListenString(listen: string): ListenTarget {
     const lastColonIdx = listen.lastIndexOf(":");
     const host = listen.slice(0, lastColonIdx);
     const portStr = listen.slice(lastColonIdx + 1);
-    const parsedPort = parseInt(portStr, 10);
-    if (!Number.isFinite(parsedPort)) {
-      throw new Error(`Invalid port in listen string: ${listen}`);
-    }
+    const parsedPort = parseListenPort(portStr, listen);
     const cleanHost = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
     return { type: "tcp", host: cleanHost || "127.0.0.1", port: parsedPort };
   }
@@ -86,12 +94,7 @@ export function getMainListenAddress(listen: string): string {
 
 function parseExtra(address: string) {
   const target = parseListenString(address);
-  if (
-    target.type !== "tcp" ||
-    target.port < 1 ||
-    target.port > 65535 ||
-    !/^.+:\d+$/.test(address)
-  ) {
+  if (target.type !== "tcp" || target.port < 1 || !/^.+:\d+$/.test(address)) {
     throw new Error(`Invalid extra TCP listen address: ${address}`);
   }
   return target;

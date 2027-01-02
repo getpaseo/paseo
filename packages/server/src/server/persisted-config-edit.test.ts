@@ -65,3 +65,20 @@ test("configuration paths edit fields inside speech provider variants", async ()
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test.each(["127.0.0.1:65536", "127.0.0.1:-1", "65536", "localhost:80oops", "unix://", "pipe://"])(
+  "rejects %s without replacing the working listener",
+  async (listen) => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-listen-"));
+    try {
+      editPersistedConfig(home, "daemon.listen", { value: "127.0.0.1:0" });
+      expect(() => editPersistedConfig(home, "daemon.listen", { value: listen })).toThrow(
+        /Invalid/,
+      );
+      expect(() => editPersistedConfig(home, "daemon", { value: { listen } })).toThrow(/Invalid/);
+      expect(readPersistedConfig(home).daemon?.listen).toBe("127.0.0.1:0");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
