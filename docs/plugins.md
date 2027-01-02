@@ -31,6 +31,7 @@ When an author-facing import changes, update the public reference, migration gui
 - History replay must not fire live hooks.
 - Never await a notification inside an agent mutation. The handler can prompt that agent or answer its permission, which deadlocks.
 - The same applies inside an agent's lifecycle lane. An `agent.open.before` hook that awaits a write to the agent being opened waits on itself.
+- A plugin process takes no Node or V8 argument from its manifest, only the bounded numbers in `serverHeap`. A free-form field would let `--inspect` or `--require` through.
 
 ## Built-in plugins
 
