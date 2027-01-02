@@ -7,7 +7,7 @@ import type { ChildProcess } from "node:child_process";
 import type { Query } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeAgentClient } from "./agent/providers/claude/agent.js";
 import http from "node:http";
-import { createServer as createNetServer, type Server as NetServer } from "node:net";
+import { createServer as createNetServer } from "node:net";
 import path from "node:path";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import pino from "pino";
@@ -30,6 +30,7 @@ import { generateLocalPairingOffer } from "./pairing-offer.js";
 import { ownerRequest } from "./test-utils/owner-request.js";
 import { createSpeechService, type SpeechService } from "./speech/speech-runtime.js";
 import { gate } from "./test-utils/gate.js";
+import { listenOnIpv6LoopbackOnly } from "./test-utils/loopback-listener.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { createTestAgentClient, createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
@@ -67,42 +68,6 @@ interface BlockedDaemonShutdown {
 type WebSocketProbeResult =
   | { status: "connected" }
   | { status: "rejected"; statusCode: number | null };
-
-function listenOn(server: NetServer, port: number, host: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
-}
-
-/**
- * Listens on ::1 at a port nothing holds on 127.0.0.1. The daemon probes 127.0.0.1 first, so
- * another test listening there on the same port would be picked instead. The port sits below the
- * ephemeral range, where other tests' port 0 listeners never land.
- */
-async function listenOnIpv6LoopbackOnly(): Promise<{ server: NetServer; port: number }> {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    const port = 20_000 + Math.floor(Math.random() * 12_000);
-    const ipv4 = createNetServer();
-    try {
-      await listenOn(ipv4, port, "127.0.0.1");
-    } catch {
-      continue;
-    }
-    await new Promise<void>((resolve) => ipv4.close(() => resolve()));
-    const server = createNetServer((socket) => socket.destroy());
-    try {
-      await listenOn(server, port, "::1");
-      return { server, port };
-    } catch {
-      server.close();
-    }
-  }
-  throw new Error("No port is free on both loopback addresses");
-}
 
 /** Leaves a Hub enrollment for startup to finish. The Hub replies once `answered` resolves. */
 async function leavePendingHubEnrollment(
@@ -894,7 +859,8 @@ describe("paseo daemon bootstrap", () => {
     const closedExposureIds: string[] = [];
     const openedTargets: Array<{ host: string; port: number }> = [];
     // An IPv6-only service: the daemon must target ::1, not a fixed 127.0.0.1.
-    const { server: service, port: servicePort } = await listenOnIpv6LoopbackOnly();
+    const service = await listenOnIpv6LoopbackOnly();
+    const servicePort = service.port;
 
     daemonHandle.daemon.tunnelManager.registerProvider({
       id: "cloudflared",
@@ -1014,7 +980,7 @@ describe("paseo daemon bootstrap", () => {
       unsubscribeScripts?.();
       await client.close().catch(() => undefined);
       await daemonHandle.close();
-      await new Promise<void>((resolve) => service.close(() => resolve()));
+      await service.close();
       await rm(workspaceDir, { recursive: true, force: true });
     }
   });

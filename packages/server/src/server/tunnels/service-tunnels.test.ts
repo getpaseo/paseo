@@ -2,6 +2,7 @@ import net from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import type { TunnelTarget } from "@getpaseo/plugin/server";
 import { TunnelManager } from "./manager.js";
+import { listenOnIpv6LoopbackOnly } from "../test-utils/loopback-listener.js";
 import {
   buildServiceTunnelExposureId,
   buildServiceTunnelSlug,
@@ -36,14 +37,19 @@ function createRecordingManager(): { manager: TunnelManager; targets: TunnelTarg
   return { manager, targets };
 }
 
-const servers: net.Server[] = [];
+const closeListeners: Array<() => Promise<void>> = [];
 
-function listenOn(host: string): Promise<number> {
+async function listenOn(host: "127.0.0.1" | "::1"): Promise<number> {
+  if (host === "::1") {
+    const listener = await listenOnIpv6LoopbackOnly();
+    closeListeners.push(listener.close);
+    return listener.port;
+  }
   return new Promise((resolve, reject) => {
     const server = net.createServer((socket) => socket.destroy());
-    servers.push(server);
     server.once("error", reject);
     server.listen(0, host, () => {
+      closeListeners.push(() => new Promise<void>((done) => server.close(() => done())));
       const address = server.address();
       if (address === null || typeof address === "string") {
         reject(new Error("Server has no TCP address"));
@@ -55,11 +61,7 @@ function listenOn(host: string): Promise<number> {
 }
 
 afterEach(async () => {
-  await Promise.all(
-    servers
-      .splice(0)
-      .map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
-  );
+  await Promise.all(closeListeners.splice(0).map((close) => close()));
 });
 
 describe("service tunnels", () => {
@@ -106,7 +108,7 @@ describe("service tunnels", () => {
     expect(longSlug).toMatch(/^[a-z0-9-]+--[0-9a-f]{8}$/);
   });
 
-  it.each(["127.0.0.1", "::1"])(
+  it.each(["127.0.0.1", "::1"] as const)(
     "targets %s for a service that listens only there",
     async (host) => {
       const port = await listenOn(host);
@@ -130,7 +132,7 @@ describe("service tunnels", () => {
 
   it("does not open a tunnel when nothing listens on the service port", async () => {
     const port = await listenOn("127.0.0.1");
-    await new Promise<void>((resolve) => servers.pop()?.close(() => resolve()));
+    await closeListeners.pop()?.();
     const { manager, targets } = createRecordingManager();
 
     await expect(
