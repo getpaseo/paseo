@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createDeferred } from "@/test-utils/deferred";
 import { createFakeFrames } from "@/test-utils/fake-frames";
 import type { StreamItem } from "@/types/stream";
 import {
@@ -84,16 +85,6 @@ function createTimeline(initialRows: StreamItem[], geometry: Partial<NativeTimel
     runFrame: frames.runNextFrame,
     runToRest: frames.runToRest,
   };
-}
-
-function deferred<T = void>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
 }
 
 describe("native message jump", () => {
@@ -274,7 +265,7 @@ describe("native message jump", () => {
     };
     let scroll = 0;
     const scrollCalls: number[] = [];
-    const pendingScroll = deferred<void>();
+    const pendingScroll = createDeferred<void>();
     const list: NativeTimelineList = {
       getState: () => ({
         scroll,
@@ -324,7 +315,7 @@ describe("native message jump", () => {
     };
     let scroll = 0;
     const scrollCalls: number[] = [];
-    const unsettled = deferred<void>();
+    const unsettled = createDeferred<void>();
     const list: NativeTimelineList = {
       getState: () => ({
         scroll,
@@ -370,8 +361,8 @@ describe("native message jump", () => {
     };
     const scroll = 0;
     const scrollCalls: number[] = [];
-    const first = deferred<void>();
-    const second = deferred<void>();
+    const first = createDeferred<void>();
+    const second = createDeferred<void>();
     const list: NativeTimelineList = {
       getState: () => ({
         scroll,
@@ -427,7 +418,7 @@ describe("native message jump", () => {
     // Position the list so m10 is already 8 px from the top.
     const alignedScroll = HEADER + 10 * ROW - 8;
     const scroll = alignedScroll;
-    const queued: Array<{ offset: number; promise: ReturnType<typeof deferred<void>> }> = [];
+    const queued: Array<{ offset: number; promise: ReturnType<typeof createDeferred<void>> }> = [];
     let cancelled = 0;
     const list: NativeTimelineList = {
       getState: () => ({
@@ -437,7 +428,10 @@ describe("native message jump", () => {
         positionAtIndex: (index) => (index < data.length ? index * ROW : undefined),
       }),
       scrollToIndex: ({ index, viewOffset }) => {
-        const entry = { offset: HEADER + index * ROW - viewOffset, promise: deferred<void>() };
+        const entry = {
+          offset: HEADER + index * ROW - viewOffset,
+          promise: createDeferred<void>(),
+        };
         queued.push(entry);
         return entry.promise.promise;
       },

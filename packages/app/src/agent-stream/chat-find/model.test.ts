@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { createDeferred } from "@/test-utils/deferred";
 import { hydrateStreamState, type StreamItem } from "@/types/stream";
 import { ChatFindModel, isFindJumpTargetLoaded, type ChatFindOperations } from "./model";
 
@@ -449,13 +450,7 @@ it("counts one match per message from a host that reports no counts", async () =
 });
 
 it("tracks pendingJump only while navigating to an unloaded match and clears it once ready", async () => {
-  const fetch = (() => {
-    let resolve!: () => void;
-    const promise = new Promise<void>((res) => {
-      resolve = res;
-    });
-    return { promise, resolve };
-  })();
+  const fetch = createDeferred<void>();
   const model = new ChatFindModel({
     async search() {
       return response([{ seq: 10, role: "assistant" }]);
@@ -535,13 +530,7 @@ it("keeps isFindJumpTargetLoaded false when only newer rows exist and true for e
     isFindJumpTargetLoaded([mergedAssistant], { epoch: "epoch", seq: 3, role: "assistant" }),
   ).toBe(true);
 
-  const delayedFetch = (() => {
-    let resolve!: () => void;
-    const promise = new Promise<void>((res) => {
-      resolve = res;
-    });
-    return { promise, resolve };
-  })();
+  const delayedFetch = createDeferred<void>();
   const model = new ChatFindModel({
     async search() {
       return response([{ seq: 10, role: "user" }]);
