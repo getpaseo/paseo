@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+import { checkServerIdentity } from "node:tls";
 import type { Agent } from "node:http";
 import { EnvHttpProxyAgent, Pool, setGlobalDispatcher } from "undici";
 import { HttpsProxyAgent } from "https-proxy-agent";
@@ -112,5 +114,19 @@ export function webSocketProxyAgent(address: string): Agent | undefined {
   )
     return undefined;
   const proxy = url.protocol === "wss:" ? environment.httpsProxy : environment.httpProxy;
-  return proxy ? new HttpsProxyAgent(proxy) : undefined;
+  return proxy ? new WebSocketProxyAgent(proxy) : undefined;
+}
+
+class WebSocketProxyAgent extends HttpsProxyAgent<string> {
+  override connect(...[request, options]: Parameters<HttpsProxyAgent<string>["connect"]>) {
+    const host = options.host;
+    // The tunnel drops host and IP literals have no SNI, so Node otherwise checks localhost.
+    if (options.secureEndpoint && host && isIP(host)) {
+      return super.connect(request, {
+        ...options,
+        checkServerIdentity: (_, certificate) => checkServerIdentity(host, certificate),
+      });
+    }
+    return super.connect(request, options);
+  }
 }

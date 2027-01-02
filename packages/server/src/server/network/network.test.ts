@@ -1,3 +1,4 @@
+import { createServer as createHttpsServer } from "node:https";
 import { fork } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -291,6 +292,22 @@ test("POSIX mixed-case names do not override standard proxy names", async () => 
   expect(recorder.tunnels).toEqual(["vendor.invalid:443"]);
 });
 
+function tunnel(destination: URL) {
+  const server = createServer();
+  server.on("connect", (_, socket, head) => {
+    const upstream = connect(Number(destination.port), "127.0.0.1", () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) upstream.write(head);
+      socket.pipe(upstream).pipe(socket);
+    });
+    socket.on("error", () => upstream.destroy());
+    upstream.on("error", () => socket.destroy());
+    upstream.on("close", () => socket.destroy());
+    socket.on("close", () => upstream.destroy());
+  });
+  return server;
+}
+
 test("proxy credentials stay on CONNECT and do not reach the HTTP origin", async () => {
   let originAuthorization: string | undefined;
   const origin = createServer((request, response) => {
@@ -299,17 +316,9 @@ test("proxy credentials stay on CONNECT and do not reach the HTTP origin", async
   });
   const originAddress = new URL(`http://${await listen(origin)}`);
   const authorizations: (string | undefined)[] = [];
-  const server = createServer();
-  server.on("connect", (request, socket, head) => {
+  const server = tunnel(originAddress);
+  server.on("connect", (request) => {
     authorizations.push(request.headers["proxy-authorization"]);
-    const upstream = connect(Number(originAddress.port), "127.0.0.1", () => {
-      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head.length) upstream.write(head);
-      socket.pipe(upstream).pipe(socket);
-    });
-    socket.on("error", () => upstream.destroy());
-    upstream.on("error", () => socket.destroy());
-    socket.on("close", () => upstream.destroy());
   });
   initializeEnvironmentProxy({ HTTP_PROXY: `http://user:@${await listen(server)}` });
   const response = await fetch("http://vendor.invalid", { signal: AbortSignal.timeout(3000) });
@@ -339,3 +348,31 @@ test.each(["user:@", ":secret@", "user:secret@"])(
     expect(authorizations).toEqual([expected, expected]);
   },
 );
+
+test("proxied secure WebSockets verify the destination IP", async () => {
+  // Self-signed test key and certificate with a single IP SAN, 192.0.2.1.
+  const pem = await readFile(new URL("./relay.test.pem", import.meta.url));
+  const relay = createHttpsServer({ key: pem, cert: pem });
+  const sockets = new WebSocketServer({ server: relay });
+  const address = new URL(`https://${await listen(relay)}`);
+  const server = tunnel(address);
+  initializeEnvironmentProxy({ HTTPS_PROXY: `http://${await listen(server)}` });
+  async function open(ip: string) {
+    const url = `wss://${ip}`;
+    const client = new WebSocket(url, { agent: webSocketProxyAgent(url), ca: pem });
+    try {
+      await once(client, "open");
+    } finally {
+      client.terminate();
+    }
+  }
+  try {
+    await open("192.0.2.1");
+    await expect(open("192.0.2.2")).rejects.toMatchObject({
+      code: "ERR_TLS_CERT_ALTNAME_INVALID",
+      host: "192.0.2.2",
+    });
+  } finally {
+    sockets.close();
+  }
+});
