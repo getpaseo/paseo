@@ -3422,6 +3422,13 @@ export const es: TranslationResources = {
       saveError: "No se pudo actualizar la generación de metadatos",
     },
     voice: {
+      device: {
+        label: "Dispositivo de cómputo",
+        hint: "Dónde ejecuta transcribe.cpp el modelo.",
+        auto: "Automático",
+        gpu: "GPU",
+        cpu: "CPU",
+      },
       offline: "Conéctate a este host para configurar la voz.",
       updateHost: "Actualiza el host para configurar la voz.",
       saveError: "No se pudo actualizar la configuración de voz",

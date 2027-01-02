@@ -1,3 +1,7 @@
+import {
+  LocalSpeechDeviceSchema,
+  type LocalSpeechDevice,
+} from "@getpaseo/protocol/speech/rpc-schemas";
 import path from "node:path";
 
 import { z } from "zod";
@@ -16,7 +20,9 @@ import {
 
 export interface LocalSpeechModelConfig {
   dictationStt: LocalSttModelId;
+  dictationSttDevice?: LocalSpeechDevice;
   voiceStt: LocalSttModelId;
+  voiceSttDevice?: LocalSpeechDevice;
   voiceTts: LocalTtsModelId;
   voiceTtsSpeakerId?: number;
   voiceTtsSpeed?: number;
@@ -56,11 +62,20 @@ const OptionalIntegerSchema = NumberLikeSchema.pipe(
   z.coerce.number<string | number>().int(),
 ).optional();
 
+const DeviceOverrideSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .pipe(LocalSpeechDeviceSchema)
+  .optional();
+
 const LocalSpeechResolutionSchema = z.object({
   includeProviderConfig: z.boolean(),
   modelsDir: z.string().trim().min(1),
   dictationLocalSttModel: LocalSttModelIdSchema.default(DEFAULT_LOCAL_STT_MODEL),
+  dictationLocalSttDevice: DeviceOverrideSchema,
   voiceLocalSttModel: LocalSttModelIdSchema.default(DEFAULT_LOCAL_STT_MODEL),
+  voiceLocalSttDevice: DeviceOverrideSchema,
   voiceLocalTtsModel: LocalTtsModelIdSchema.default(DEFAULT_LOCAL_TTS_MODEL),
   dictationLanguage: z.string().trim().min(1).optional(),
   voiceLanguage: LanguageSchema,
@@ -77,6 +92,17 @@ function persistedLocalFeatureModel(
     return undefined;
   }
   return site?.provider === "local" ? site.model : undefined;
+}
+
+function persistedLocalFeatureDevice(
+  provider: RequestedSpeechProviders[keyof RequestedSpeechProviders]["provider"],
+  enabled: boolean | undefined,
+  site: { provider: string; device?: string } | undefined,
+): string | undefined {
+  if (provider !== "local" || enabled === false) {
+    return undefined;
+  }
+  return site?.provider === "local" ? site.device : undefined;
 }
 
 function shouldIncludeLocalProviderConfig(params: {
@@ -168,6 +194,14 @@ function buildLocalSpeechResolutionInput(params: {
       ),
       DEFAULT_LOCAL_STT_MODEL,
     ]),
+    dictationLocalSttDevice: firstDefinedValue<string>([
+      env.PASEO_DICTATION_LOCAL_STT_DEVICE,
+      persistedLocalFeatureDevice(
+        providers.dictationStt.provider,
+        providers.dictationStt.enabled,
+        persisted.features?.dictation?.stt,
+      ),
+    ]),
     voiceLocalSttModel: firstDefinedValue<string>([
       env.PASEO_VOICE_LOCAL_STT_MODEL,
       persistedLocalFeatureModel(
@@ -176,6 +210,14 @@ function buildLocalSpeechResolutionInput(params: {
         persisted.features?.voiceMode?.stt,
       ),
       DEFAULT_LOCAL_STT_MODEL,
+    ]),
+    voiceLocalSttDevice: firstDefinedValue<string>([
+      env.PASEO_VOICE_LOCAL_STT_DEVICE,
+      persistedLocalFeatureDevice(
+        providers.voiceStt.provider,
+        providers.voiceStt.enabled,
+        persisted.features?.voiceMode?.stt,
+      ),
     ]),
     voiceLocalTtsModel: firstDefinedValue<string>([
       env.PASEO_VOICE_LOCAL_TTS_MODEL,
@@ -222,7 +264,11 @@ export function resolveLocalSpeechConfig(params: {
           modelsDir: parsed.modelsDir,
           models: {
             dictationStt: parsed.dictationLocalSttModel,
+            ...(parsed.dictationLocalSttDevice
+              ? { dictationSttDevice: parsed.dictationLocalSttDevice }
+              : {}),
             voiceStt: parsed.voiceLocalSttModel,
+            ...(parsed.voiceLocalSttDevice ? { voiceSttDevice: parsed.voiceLocalSttDevice } : {}),
             voiceTts: parsed.voiceLocalTtsModel,
             ...(resolvedVoiceTtsSpeakerId !== undefined
               ? { voiceTtsSpeakerId: resolvedVoiceTtsSpeakerId }

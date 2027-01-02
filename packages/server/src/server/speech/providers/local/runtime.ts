@@ -133,6 +133,28 @@ function initializeLocalVoiceTts(params: {
   return new WorkerBackedTextToSpeechProvider(client);
 }
 
+function createWorkerClient(
+  speechConfig: PaseoSpeechConfig | null,
+  localModels: ReturnType<typeof resolveConfiguredLocalModels>,
+  logger: Logger,
+): LocalSpeechWorkerClient | null {
+  const local = speechConfig?.local;
+  if (!local) return null;
+  return new LocalSpeechWorkerClient({
+    logger,
+    config: {
+      modelsDir: local.modelsDir,
+      voiceSttModel: localModels.voiceLocalSttModel,
+      voiceSttDevice: local.models.voiceSttDevice,
+      dictationSttModel: localModels.dictationLocalSttModel,
+      dictationSttDevice: local.models.dictationSttDevice,
+      voiceTtsModel: localModels.voiceLocalTtsModel,
+      voiceTtsSpeakerId: local.models.voiceTtsSpeakerId,
+      voiceTtsSpeed: local.models.voiceTtsSpeed,
+    },
+  });
+}
+
 export async function initializeLocalSpeechServices(params: {
   providers: RequestedSpeechProviders;
   speechConfig: PaseoSpeechConfig | null;
@@ -152,19 +174,7 @@ export async function initializeLocalSpeechServices(params: {
     models: localModels,
   });
 
-  const workerClient = localConfig
-    ? new LocalSpeechWorkerClient({
-        logger,
-        config: {
-          modelsDir: localConfig.modelsDir,
-          voiceSttModel: localModels.voiceLocalSttModel,
-          dictationSttModel: localModels.dictationLocalSttModel,
-          voiceTtsModel: localModels.voiceLocalTtsModel,
-          voiceTtsSpeakerId: speechConfig?.local?.models.voiceTtsSpeakerId,
-          voiceTtsSpeed: speechConfig?.local?.models.voiceTtsSpeed,
-        },
-      })
-    : null;
+  const workerClient = createWorkerClient(speechConfig, localModels, logger);
 
   if (isLocalProviderEnabled(providers.voiceTurnDetection)) {
     if (workerClient) {

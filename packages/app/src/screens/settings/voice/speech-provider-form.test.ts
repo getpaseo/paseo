@@ -292,6 +292,22 @@ describe("speech provider form", () => {
     });
   });
 
+  it("saves a changed compute device and leaves an env-controlled one alone", async () => {
+    const form = open({ site: { provider: "local" } });
+    expect(form.getState()).toMatchObject({ localDevice: "auto", canSave: false });
+    form.setLocalDevice("cpu");
+    expect(await savedPatch(form)).toEqual({
+      voiceMode: { stt: { provider: "local", device: "cpu" } },
+    });
+
+    const locked = open({
+      site: { provider: "local", device: "gpu" },
+      envOverrides: { "features.voiceMode.stt.device": "PASEO_VOICE_LOCAL_STT_DEVICE" },
+    });
+    locked.setLocalDevice("cpu");
+    expect(locked.getState()).toMatchObject({ localDevice: "gpu", canSave: false });
+  });
+
   it("locks fields an env var decides and keeps fallback fields editable", async () => {
     const form = open({
       site: { provider: "openai", hasApiKey: false },

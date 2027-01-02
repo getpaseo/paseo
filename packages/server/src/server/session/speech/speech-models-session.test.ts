@@ -53,6 +53,7 @@ describe("SpeechModelsSession", () => {
             {
               id: firstModel.id,
               kind: "stt",
+              runtime: firstModel.runtime,
               label: firstModel.label,
               description: firstModel.description,
               languages: [...firstModel.languages],

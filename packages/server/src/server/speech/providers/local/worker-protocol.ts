@@ -1,3 +1,4 @@
+import type { LocalSpeechDevice } from "@getpaseo/protocol/speech/rpc-schemas";
 import type {
   StreamingTranscriptionCommittedEvent,
   StreamingTranscriptionEvent,
@@ -8,7 +9,9 @@ import type { LocalSpeechWorkerBytes } from "./worker-bytes.js";
 export interface LocalSpeechWorkerConfig {
   modelsDir: string;
   voiceSttModel: string;
+  voiceSttDevice?: LocalSpeechDevice;
   dictationSttModel: string;
+  dictationSttDevice?: LocalSpeechDevice;
   voiceTtsModel: string;
   voiceTtsSpeakerId?: number;
   voiceTtsSpeed?: number;

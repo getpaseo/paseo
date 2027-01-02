@@ -193,6 +193,14 @@ export async function ensureSherpaOnnxModel(
       await rm(archivePath, { force: true });
       throw new Error(`Model archive sha256 mismatch for ${path.basename(archivePath)}`);
     }
+    if (spec.format === "gguf") {
+      const targetFile = path.join(modelDir, spec.requiredFiles[0]!);
+      await mkdir(modelDir, { recursive: true });
+      await rename(archivePath, targetFile);
+      logger.info({ modelDir }, "Model download completed");
+      return modelDir;
+    }
+
     options.onProgress?.({ phase: "extracting" });
 
     logger.info(

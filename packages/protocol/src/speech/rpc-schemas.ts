@@ -15,9 +15,18 @@ const SttReadFields = {
 };
 const LocalTtsFields = { speakerId: z.number().int().optional(), speed: z.number().optional() };
 
+export const LocalSpeechDeviceSchema = z.enum(["auto", "gpu", "cpu"]);
+export type LocalSpeechDevice = z.infer<typeof LocalSpeechDeviceSchema>;
+
 export const SpeechSttSettingsSchema = z.union([
   z
-    .object({ provider: z.literal("local"), ...ModelFields, language: z.string().optional() })
+    .object({
+      provider: z.literal("local"),
+      ...ModelFields,
+      language: z.string().optional(),
+      // A plain string on read, so a device added later does not drop an older app's local branch.
+      device: z.string().optional(),
+    })
     .passthrough(),
   z.object({ provider: z.literal("openai"), ...OpenAiReadFields, ...SttReadFields }).passthrough(),
   z.object({ provider: z.string(), ...ModelFields }).passthrough(),
@@ -72,6 +81,7 @@ const SpeechSttSettingsPatchSchema = z.union([
       provider: z.literal("local"),
       ...ModelPatchFields,
       language: z.string().nullable().optional(),
+      device: LocalSpeechDeviceSchema.nullable().optional(),
     })
     .passthrough(),
   z
@@ -146,6 +156,8 @@ export const LocalSpeechModelSchema = z
     id: z.string(),
     // "stt" or "tts".
     kind: z.string(),
+    // "sherpa-onnx" or "transcribe-cpp". Absent from daemons without transcribe.cpp.
+    runtime: z.string().optional(),
     label: z.string(),
     description: z.string(),
     languages: z.array(z.string()),

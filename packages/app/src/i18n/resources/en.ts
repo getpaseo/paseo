@@ -3523,6 +3523,13 @@ export const en = {
       saveError: "Unable to update metadata generation",
     },
     voice: {
+      device: {
+        label: "Compute device",
+        hint: "Where transcribe.cpp runs the model.",
+        auto: "Auto",
+        gpu: "GPU",
+        cpu: "CPU",
+      },
       offline: "Connect to this host to configure voice.",
       updateHost: "Update the host to configure voice.",
       saveError: "Unable to update voice settings",

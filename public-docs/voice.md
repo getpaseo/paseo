@@ -1,6 +1,6 @@
 ---
 title: Voice
-description: Configure local-first ONNX or OpenAI speech models for dictation and hands-free voice mode in Paseo.
+description: Configure local-first ONNX, GGUF or OpenAI speech models for dictation and hands-free voice mode in Paseo.
 nav: Voice
 order: 16
 category: Features
@@ -15,7 +15,7 @@ Voice is local-first. You can run speech recognition and synthesis completely on
 ## How voice works
 
 - **Speech I/O:** dictation speech-to-text (`features.dictation.stt`), voice mode listening (`features.voiceMode.stt`), and voice mode speaking (`features.voiceMode.tts`) each choose `local` or `openai` independently.
-- **Local speech runtime:** ONNX models executed on CPU by default.
+- **Local speech runtimes:** `sherpa-onnx` runs ONNX models on the CPU. `transcribe.cpp` runs GGUF speech-to-text models on a GPU (Vulkan or Metal) or the CPU.
 - **Voice LLM orchestration:** a hidden agent session backed by your configured provider (`features.voiceMode.llm.provider` or `PASEO_VOICE_LLM_PROVIDER`), which accepts any valid configured provider ID on the host.
 - **Voice output tool:** agents can also speak responses through the [`speak`](/docs/reference/mcp#speak) MCP tool.
 
@@ -34,6 +34,10 @@ Missing models for enabled features download automatically at daemon startup int
 | `parakeet-tdt-0.6b-v2-int8` | English only (default).                    |
 | `parakeet-tdt-0.6b-v3-int8` | 25 European languages, automatic detection |
 | `whisper-base`              | 99 languages                               |
+
+`transcribe.cpp` models: `gguf-parakeet-tdt-0.6b-v2-q8` (English), `gguf-parakeet-tdt-0.6b-v3-q8` (25 European languages), `gguf-cohere-transcribe-2.0-nano-q8` (14 languages), `gguf-moonshine-streaming-medium-q8` (English, smallest) and `gguf-nemotron-3.5-asr-streaming-0.6b-q8` (40 locales).
+
+For these models, `device` on a local speech-to-text site is `auto` (default), `gpu` or `cpu`. `PASEO_DICTATION_LOCAL_STT_DEVICE` and `PASEO_VOICE_LOCAL_STT_DEVICE` override it. The npm packages of `transcribe.cpp` have no CUDA build, so NVIDIA cards use Vulkan.
 
 The `language` field is passed to speech-to-text sessions for both providers. Local recognizers currently detect the spoken language themselves, so setting `language` does not expand a model's supported languages. Leave `features.dictation.stt.language` unset for automatic detection. When `features.voiceMode.stt.language` is omitted, Paseo uses the dictation language before falling back to `en`.
 
@@ -110,7 +114,7 @@ Set `provider` to `openai` and configure credentials inline at each site that us
 
 | Provider | Speech-to-text fields                                           | Text-to-speech fields                 |
 | -------- | --------------------------------------------------------------- | ------------------------------------- |
-| `local`  | `model`, `language`                                             | `model`, `speakerId`, `speed`         |
+| `local`  | `model`, `device`, `language`                                   | `model`, `speakerId`, `speed`         |
 | `openai` | `apiKey`, `baseUrl`, `model`, `language`, `confidenceThreshold` | `apiKey`, `baseUrl`, `model`, `voice` |
 
 Fields other than `provider` are optional; omit `model` to use the provider's default. OpenAI `model` and `voice` fields accept custom IDs for OpenAI-compatible servers. Saved API keys are write-only in the app.

@@ -3470,6 +3470,13 @@ export const ar: TranslationResources = {
       saveError: "تعذر تحديث إنشاء البيانات الوصفية",
     },
     voice: {
+      device: {
+        label: "جهاز المعالجة",
+        hint: "المكان الذي يشغّل فيه transcribe.cpp النموذج.",
+        auto: "تلقائي",
+        gpu: "GPU",
+        cpu: "CPU",
+      },
       offline: "اتصل بهذا المضيف لضبط الصوت.",
       updateHost: "حدّث المضيف لضبط الصوت.",
       saveError: "تعذّر تحديث إعدادات الصوت",

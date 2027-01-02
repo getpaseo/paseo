@@ -50,6 +50,7 @@ import {
   type SpeechProviderFormState,
 } from "./speech-provider-form";
 import {
+  LOCAL_SPEECH_DEVICES,
   SPEECH_PROVIDERS,
   buildOpenAiModelOptions,
   buildOpenAiVoiceOptions,
@@ -58,6 +59,7 @@ import {
   getLocalModelState,
   resolveLocalModel,
   type LocalModelState,
+  type LocalSpeechDevice,
   type SpeechProvider,
 } from "./voice-settings";
 
@@ -170,6 +172,19 @@ interface FormProps {
   model: SpeechProviderFormModel;
 }
 
+/** The compute device only applies to transcribe.cpp models. */
+function usesTranscribeCpp(
+  state: SpeechProviderFormState,
+  localModels: LocalSpeechModels,
+): boolean {
+  const selected = resolveLocalModel({
+    kind: "stt",
+    model: state.localModel ?? state.savedLocalModel,
+    localModels: localModels.models,
+  });
+  return selected?.runtime === "transcribe-cpp";
+}
+
 function ProviderFields({
   state,
   model,
@@ -182,6 +197,9 @@ function ProviderFields({
       <>
         {state.kind === "stt" ? (
           <SettingsCard>
+            {usesTranscribeCpp(state, localModels) ? (
+              <LocalDeviceRow state={state} model={model} />
+            ) : null}
             <LanguageField state={state} model={model} />
           </SettingsCard>
         ) : null}
@@ -235,6 +253,33 @@ function ProviderRow({ state, model }: FormProps) {
         value={state.provider === "unknown" ? null : state.provider}
         onValueChange={model.setProvider}
         testID="voice-provider-picker"
+      />
+    </SettingsRow>
+  );
+}
+
+function LocalDeviceRow({ state, model }: FormProps) {
+  const { t } = useTranslation();
+  const source = state.fields.device;
+  const options = useMemo(
+    () =>
+      LOCAL_SPEECH_DEVICES.map((device) => ({
+        value: device,
+        label: t(`settings.voice.device.${device}`),
+        disabled: source.readOnly,
+      })),
+    [source.readOnly, t],
+  );
+  return (
+    <SettingsRow
+      label={t("settings.voice.device.label")}
+      hint={setByHint(t, source) ?? t("settings.voice.device.hint")}
+    >
+      <SegmentedControl<LocalSpeechDevice>
+        options={options}
+        value={state.localDevice}
+        onValueChange={model.setLocalDevice}
+        testID="voice-local-device-picker"
       />
     </SettingsRow>
   );

@@ -105,6 +105,7 @@ function toWireModel(model: LocalSpeechModelStatus): LocalSpeechModel {
   return {
     id: spec.id,
     kind: spec.kind === "tts" ? "tts" : "stt",
+    runtime: spec.runtime,
     label: spec.label,
     description: spec.description,
     languages: [...spec.languages],

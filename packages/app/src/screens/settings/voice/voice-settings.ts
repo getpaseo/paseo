@@ -1,3 +1,4 @@
+import type { LocalSpeechDevice } from "@getpaseo/protocol/speech/rpc-schemas";
 import {
   DEFAULT_CUSTOM_STT_MODEL,
   DEFAULT_OPENAI_STT_MODEL,
@@ -16,8 +17,10 @@ import type {
 
 export type SpeechProvider = "local" | "openai";
 export type SpeechModelKind = "stt" | "tts";
+export type { LocalSpeechDevice };
 
 export const SPEECH_PROVIDERS: readonly SpeechProvider[] = ["local", "openai"];
+export const LOCAL_SPEECH_DEVICES: readonly LocalSpeechDevice[] = ["auto", "gpu", "cpu"];
 
 // The three places that use speech. Each carries its own provider settings in config.json
 // under `features.<site>`.
@@ -36,7 +39,7 @@ export function speechSiteFieldPath(siteId: SpeechSiteId, field: string): string
 
 /** One site's settings as the daemon reports them, narrowed to what the app can edit. */
 export type SpeechSite =
-  | { provider: "local"; model?: string; language?: string }
+  | { provider: "local"; model?: string; language?: string; device?: LocalSpeechDevice }
   | {
       provider: "openai";
       hasApiKey: boolean;
@@ -61,10 +64,19 @@ export function getSpeechSite(features: SpeechSettings, siteId: SpeechSiteId): S
   }
 }
 
+function toLocalDevice(value: unknown): LocalSpeechDevice | undefined {
+  return value === "auto" || value === "gpu" || value === "cpu" ? value : undefined;
+}
+
 function toSpeechSite(settings: SpeechSiteSettings): SpeechSite {
   const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
   if (settings.provider === "local")
-    return { provider: "local", model: text(settings.model), language: text(settings.language) };
+    return {
+      provider: "local",
+      model: text(settings.model),
+      language: text(settings.language),
+      device: toLocalDevice("device" in settings ? settings.device : undefined),
+    };
   if (settings.provider === "openai") {
     return {
       provider: "openai",
