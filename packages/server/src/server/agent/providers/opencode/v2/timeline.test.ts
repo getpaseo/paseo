@@ -188,9 +188,7 @@ test("SVG data URI attachments are rejected from tool_call.images without breaki
     status: "completed",
     detail: { output: "Vector output\n[image]" },
   });
-  if (item?.type === "tool_call") {
-    expect(item.images).toBeUndefined();
-  }
+  expect(item).not.toHaveProperty("images");
 });
 
 test("a completed websearch is a web search with its results", async () => {

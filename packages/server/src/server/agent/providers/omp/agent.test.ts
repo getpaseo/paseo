@@ -1730,16 +1730,6 @@ describe("OMP agent client and session", () => {
     const omp = new OmpHarness();
     await omp.start();
     onTestFinished(() => omp.close());
-    const orderedEvents: Array<AgentTimelineItem | { type: "turn_completed" }> = [];
-    const completed = Promise.withResolvers<void>();
-    omp.requireSession().subscribe((event) => {
-      if (event.type === "timeline") {
-        orderedEvents.push(event.item);
-      } else if (event.type === "turn_completed") {
-        orderedEvents.push({ type: "turn_completed" });
-        completed.resolve();
-      }
-    });
     await omp.startTurn("capture failing screenshot");
     omp.emit({ type: "agent_start" });
     omp.emit(
@@ -1759,8 +1749,10 @@ describe("OMP agent client and session", () => {
     omp.runtime().streamAssistantText("Captured before error.");
     omp.runtime().finishTurn();
 
-    await completed.promise;
-    expect(orderedEvents.slice(-3)).toMatchObject([
+    await expect
+      .poll(() => omp.eventTypes().slice(-3), { timeout: 500 })
+      .toEqual(["timeline", "timeline", "turn_completed"]);
+    expect(omp.timeline().slice(-2)).toMatchObject([
       {
         type: "tool_call",
         callId: "shot-failed",
@@ -1779,7 +1771,6 @@ describe("OMP agent client and session", () => {
         ],
       },
       { type: "assistant_message", text: "Captured before error." },
-      { type: "turn_completed" },
     ]);
   });
 

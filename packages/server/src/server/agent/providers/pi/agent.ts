@@ -2701,9 +2701,14 @@ export class PiRpcAgentSession implements AgentSession {
           callId: call.callId,
         },
       });
+      const detail = this.selectToolCallDetail(prepared.mapping, call.toolCall, effectiveResult);
+      if (!detail) {
+        return [];
+      }
       return this.buildToolCallEvents({
         ...prepared,
         result: effectiveResult,
+        detail,
         images: attachedImages,
       });
     });
@@ -2945,21 +2950,25 @@ export class PiRpcAgentSession implements AgentSession {
     return { call, status, turnId, mapping };
   }
 
+  private selectToolCallDetail(
+    mapping: ReturnType<ReturnType<typeof createPiExtensionHost>["mapToolCall"]>,
+    toolCall: ActivePiToolCall["toolCall"],
+    result: PiToolResult,
+  ): ToolCallDetail | null {
+    return mapping?.detail ?? mapToolDetail(toolCall, result);
+  }
+
   private buildToolCallEvents(input: {
     call: ActivePiToolCall;
     status: "running" | "completed" | "failed";
     result: PiToolResult;
     mapping: ReturnType<ReturnType<typeof createPiExtensionHost>["mapToolCall"]>;
     turnId: string | undefined;
-    detail?: ToolCallDetail;
+    detail: ToolCallDetail;
     images?: ToolCallImage[];
   }): AgentStreamEvent[] {
-    const { call, status, result, mapping, turnId, images } = input;
+    const { call, status, result, mapping, turnId, detail, images } = input;
     const { toolCall } = call;
-    const detail = input.detail ?? mapping?.detail ?? mapToolDetail(toolCall, result);
-    if (!detail) {
-      return [];
-    }
     const mcp = resolvePiToolMcpIdentity({
       toolName: toolCall.toolName,
       result,
@@ -3001,7 +3010,7 @@ export class PiRpcAgentSession implements AgentSession {
     result: PiToolResult,
   ): boolean {
     const prepared = this.prepareToolCallEmission({ call, status, result });
-    const detail = prepared.mapping?.detail ?? mapToolDetail(call.toolCall, result);
+    const detail = this.selectToolCallDetail(prepared.mapping, call.toolCall, result);
     if (!detail) {
       return false;
     }
