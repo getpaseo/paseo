@@ -53,10 +53,18 @@ export interface ProviderSelectionState {
   modeOptions: AgentMode[];
 }
 
-export interface ProviderSelectionReadiness {
-  ok: boolean;
-  reason?: string;
-}
+export type SubmissionReadinessBlocker =
+  | "initial_prompt_required"
+  | "host_disconnected"
+  | "no_providers"
+  | "select_model"
+  | "model_defaults_loading"
+  | "no_model_available"
+  | "workspace_directory_not_found";
+
+export type ProviderSelectionReadiness =
+  | { ok: true }
+  | { ok: false; code: SubmissionReadinessBlocker; reason: string };
 
 function buildModelRows(
   provider: string,
@@ -399,26 +407,54 @@ export function resolveSubmissionReadiness(input: {
   isConnected: boolean;
 }): ProviderSelectionReadiness {
   if (!input.allowsEmptyAutoSubmit && !input.text.trim()) {
-    return { ok: false, reason: i18n.t("providerSelection.readiness.initialPromptRequired") };
+    return {
+      ok: false,
+      code: "initial_prompt_required",
+      reason: i18n.t("providerSelection.readiness.initialPromptRequired"),
+    };
   }
   if (!input.isConnected) {
-    return { ok: false, reason: i18n.t("providerSelection.readiness.hostDisconnected") };
+    return {
+      ok: false,
+      code: "host_disconnected",
+      reason: i18n.t("providerSelection.readiness.hostDisconnected"),
+    };
   }
   if (input.providerCount === 0) {
-    return { ok: false, reason: i18n.t("providerSelection.readiness.noProviders") };
+    return {
+      ok: false,
+      code: "no_providers",
+      reason: i18n.t("providerSelection.readiness.noProviders"),
+    };
   }
   if (!(input.autoSubmitConfig?.provider ?? input.selection.provider)) {
-    return { ok: false, reason: i18n.t("providerSelection.selectModel") };
+    return {
+      ok: false,
+      code: "select_model",
+      reason: i18n.t("providerSelection.selectModel"),
+    };
   }
   if (input.selection.isModelLoading) {
-    return { ok: false, reason: i18n.t("providerSelection.readiness.modelDefaultsLoading") };
+    return {
+      ok: false,
+      code: "model_defaults_loading",
+      reason: i18n.t("providerSelection.readiness.modelDefaultsLoading"),
+    };
   }
   const hasSelectedModel = Boolean(input.autoSubmitConfig?.model ?? input.selection.modelId);
   if (!hasSelectedModel && input.selection.availableModels.length > 0) {
-    return { ok: false, reason: i18n.t("providerSelection.readiness.noModelAvailable") };
+    return {
+      ok: false,
+      code: "no_model_available",
+      reason: i18n.t("providerSelection.readiness.noModelAvailable"),
+    };
   }
   if (!input.workspaceDirectory) {
-    return { ok: false, reason: i18n.t("providerSelection.readiness.workspaceDirectoryNotFound") };
+    return {
+      ok: false,
+      code: "workspace_directory_not_found",
+      reason: i18n.t("providerSelection.readiness.workspaceDirectoryNotFound"),
+    };
   }
   return { ok: true };
 }

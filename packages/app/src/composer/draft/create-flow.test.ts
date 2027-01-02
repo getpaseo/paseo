@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import { SubmitErrorShownByCaller } from "@/composer/submit";
 import { useDraftAgentCreateFlow, type DraftCreateAttempt } from "./create-flow";
 
 describe("useDraftAgentCreateFlow", () => {
@@ -300,24 +301,36 @@ describe("useDraftAgentCreateFlow", () => {
     expect(onCreateSuccess).toHaveBeenCalledTimes(1);
   });
 
-  it("clears a validation error once the input that blocked it recovers", async () => {
+  it("clears a validation error once the blocking condition resolves without resurrecting on a later disconnect", async () => {
     const createRequest = vi.fn(async () => ({
       agentId: "agent-1",
       result: { id: "agent-1" },
     }));
     const { result, rerender } = renderHook(
-      ({ isConnected }: { isConnected: boolean }) =>
+      ({ isConnected, isModelLoading }: { isConnected: boolean; isModelLoading: boolean }) =>
         useDraftAgentCreateFlow({
           draftId: "draft-disconnected",
           getPendingServerId: () => "server-1",
           buildDraftAgent: (attempt) => ({ attempt }),
           createRequest,
           onCreateSuccess: () => undefined,
-          validateBeforeSubmit: () => (isConnected ? null : "Host is not connected"),
+          validateBeforeSubmit: () => {
+            if (!isConnected) {
+              return { code: "host_disconnected", message: "Host is not connected" };
+            }
+            if (isModelLoading) {
+              return {
+                code: "model_defaults_loading",
+                message: "Model defaults are still loading",
+              };
+            }
+            return null;
+          },
         }),
-      { initialProps: { isConnected: false } },
+      { initialProps: { isConnected: false, isModelLoading: false } },
     );
 
+    let caught: unknown;
     await act(async () => {
       try {
         await result.current.handleCreateFromInput({
@@ -325,14 +338,158 @@ describe("useDraftAgentCreateFlow", () => {
           attachments: [],
           cwd: "/repo",
         });
-      } catch {
-        // The draft keeps its text; the message shown is asserted below.
+      } catch (error) {
+        caught = error;
       }
     });
+    expect(caught).toBeInstanceOf(SubmitErrorShownByCaller);
     expect(result.current.formErrorMessage).toBe("Host is not connected");
     expect(createRequest).not.toHaveBeenCalled();
 
-    rerender({ isConnected: true });
+    // Reconnecting clears the stale connection error immediately instead of morphing into
+    // an intermediate loading validation error.
+    rerender({ isConnected: true, isModelLoading: true });
     expect(result.current.formErrorMessage).toBe("");
+
+    // Disconnecting again later does not resurrect the already-resolved error.
+    rerender({ isConnected: false, isModelLoading: false });
+    expect(result.current.formErrorMessage).toBe("");
+  });
+
+  it("lets the user dismiss a validation error while still offline and shows it again on retry", async () => {
+    const { result } = renderHook(() =>
+      useDraftAgentCreateFlow({
+        draftId: "draft-dismiss-validation",
+        getPendingServerId: () => "server-1",
+        buildDraftAgent: (attempt) => ({ attempt }),
+        createRequest: async () => ({ agentId: "agent-1", result: { id: "agent-1" } }),
+        onCreateSuccess: () => undefined,
+        validateBeforeSubmit: () => ({
+          code: "host_disconnected",
+          message: "Host is not connected",
+        }),
+      }),
+    );
+
+    await act(async () => {
+      await expect(
+        result.current.handleCreateFromInput({ text: "hello", attachments: [], cwd: "/repo" }),
+      ).rejects.toBeInstanceOf(SubmitErrorShownByCaller);
+    });
+    expect(result.current.formErrorMessage).toBe("Host is not connected");
+
+    act(() => result.current.dismissFormError());
+    expect(result.current.formErrorMessage).toBe("");
+
+    await act(async () => {
+      await expect(
+        result.current.handleCreateFromInput({ text: "hello", attachments: [], cwd: "/repo" }),
+      ).rejects.toBeInstanceOf(SubmitErrorShownByCaller);
+    });
+    expect(result.current.formErrorMessage).toBe("Host is not connected");
+  });
+
+  it("matches validation blockers by code rather than translated message text", async () => {
+    const { result, rerender } = renderHook(
+      ({ isConnected, message }: { isConnected: boolean; message: string }) =>
+        useDraftAgentCreateFlow({
+          draftId: "draft-i18n-validation",
+          getPendingServerId: () => "server-1",
+          buildDraftAgent: (attempt) => ({ attempt }),
+          createRequest: async () => ({ agentId: "agent-1", result: { id: "agent-1" } }),
+          onCreateSuccess: () => undefined,
+          validateBeforeSubmit: () => (isConnected ? null : { code: "host_disconnected", message }),
+        }),
+      { initialProps: { isConnected: false, message: "Host is not connected" } },
+    );
+
+    await act(async () => {
+      await expect(
+        result.current.handleCreateFromInput({ text: "hello", attachments: [], cwd: "/repo" }),
+      ).rejects.toBeInstanceOf(SubmitErrorShownByCaller);
+    });
+    expect(result.current.formErrorMessage).toBe("Host is not connected");
+
+    rerender({ isConnected: false, message: "主机未连接" });
+    expect(result.current.formErrorMessage).toBe("主机未连接");
+
+    rerender({ isConnected: true, message: "主机未连接" });
+    expect(result.current.formErrorMessage).toBe("");
+  });
+
+  it("keeps unrelated create-request errors visible across host disconnect and reconnect", async () => {
+    const { result, rerender } = renderHook(
+      ({ isConnected }: { isConnected: boolean }) =>
+        useDraftAgentCreateFlow({
+          draftId: "draft-provider-error",
+          getPendingServerId: () => "server-1",
+          buildDraftAgent: (attempt) => ({ attempt }),
+          createRequest: async () => {
+            throw new Error("Permission denied");
+          },
+          onCreateSuccess: () => undefined,
+          validateBeforeSubmit: () =>
+            isConnected ? null : { code: "host_disconnected", message: "Host is not connected" },
+        }),
+      { initialProps: { isConnected: true } },
+    );
+
+    await act(async () => {
+      await expect(
+        result.current.handleCreateFromInput({ text: "hello", attachments: [], cwd: "/repo" }),
+      ).rejects.toBeInstanceOf(SubmitErrorShownByCaller);
+    });
+    expect(result.current.formErrorMessage).toBe("Permission denied");
+
+    rerender({ isConnected: false });
+    rerender({ isConnected: true });
+    expect(result.current.formErrorMessage).toBe("Permission denied");
+  });
+
+  it("surfaces a double-submit guard error to the composer instead of marking it caller-shown", async () => {
+    let resolveRequest!: (value: { agentId: string; result: { id: string } }) => void;
+    const { result } = renderHook(() =>
+      useDraftAgentCreateFlow({
+        draftId: "draft-double-submit",
+        getPendingServerId: () => "server-1",
+        buildDraftAgent: (attempt) => ({ attempt }),
+        createRequest: () =>
+          new Promise<{ agentId: string; result: { id: string } }>((resolve) => {
+            resolveRequest = resolve;
+          }),
+        onCreateSuccess: () => undefined,
+      }),
+    );
+
+    let firstSubmit!: Promise<void>;
+    await act(async () => {
+      firstSubmit = result.current.handleCreateFromInput({
+        text: "first",
+        attachments: [],
+        cwd: "/repo",
+      });
+    });
+    expect(result.current.isSubmitting).toBe(true);
+
+    let secondError: unknown;
+    await act(async () => {
+      try {
+        await result.current.handleCreateFromInput({
+          text: "second",
+          attachments: [],
+          cwd: "/repo",
+        });
+      } catch (error) {
+        secondError = error;
+      }
+    });
+    expect(secondError).toBeInstanceOf(Error);
+    expect(secondError).not.toBeInstanceOf(SubmitErrorShownByCaller);
+    expect(result.current.formErrorMessage).toBe("");
+
+    await act(async () => {
+      resolveRequest({ agentId: "agent-1", result: { id: "agent-1" } });
+      await firstSubmit;
+    });
   });
 });
