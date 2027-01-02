@@ -25,10 +25,6 @@ function joinPromptLines(argument: string): string {
   return argument.replace(/\r\n|\r|\n/g, " ");
 }
 
-function getPathEnvKey(env: Record<string, string | undefined>): string | undefined {
-  return Object.keys(env).find((key) => key.toLowerCase() === "path");
-}
-
 function isExecutableFile(filePath: string): boolean {
   try {
     if (!statSync(filePath).isFile()) {
@@ -72,14 +68,12 @@ export function assertPosixCommandExecutable(
     throw createSpawnEnoentError(command);
   }
 
-  const pathKey = getPathEnvKey(env);
-  const rawPath = pathKey !== undefined ? env[pathKey] : "/bin:/usr/bin";
-  if (rawPath !== undefined) {
-    // On POSIX, an empty PATH entry (e.g. `:/usr/bin`, `/usr/bin:`, or `""`) refers to cwd.
-    for (const entry of rawPath.split(delimiter)) {
-      if (isExecutableFile(resolvePath(cwd, entry, command))) {
-        return;
-      }
+  // On POSIX, execvp reads the case-sensitive `PATH` variable (falling back to `/bin:/usr/bin`
+  // when unset). An empty entry (e.g. `:/usr/bin`, `/usr/bin:`, or `""`) refers to cwd.
+  const rawPath = Object.hasOwn(env, "PATH") ? env.PATH : "/bin:/usr/bin";
+  for (const entry of rawPath.split(delimiter)) {
+    if (isExecutableFile(resolvePath(cwd, entry, command))) {
+      return;
     }
   }
 

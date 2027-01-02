@@ -420,6 +420,10 @@ describe.runIf(isPlatform("linux", "darwin"))("assertPosixCommandExecutable", ()
       assertPosixCommandExecutable("cwd-tool", dir, { PATH: `${delimiter}/usr/bin` }),
     ).not.toThrow();
     expect(() => assertPosixCommandExecutable("cwd-tool", dir, { PATH: "" })).not.toThrow();
+    // POSIX PATH lookup is case-sensitive: a lowercase/mixed-case `Path` must not shadow `PATH`.
+    expect(() =>
+      assertPosixCommandExecutable("cwd-tool", dir, { Path: "", PATH: "/paseo-empty" }),
+    ).toThrow(/ENOENT/);
   });
 });
 
