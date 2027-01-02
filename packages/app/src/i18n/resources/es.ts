@@ -3271,8 +3271,11 @@ export const es: TranslationResources = {
     },
     clientHosts: {
       routesTitle: "Cómo se conecta este dispositivo",
-      routesInfo:
-        "Rutas guardadas que usa este dispositivo para llegar a este host. Paseo elige la más rápida disponible.",
+      routesInfo: "Rutas guardadas que este dispositivo puede usar para acceder a este host.",
+      routeSelection: "Conexión",
+      automaticRoute: "Automática",
+      switchingRoute: "Cambiando de conexión…",
+      switchRouteError: "No se pudo cambiar de conexión. {{error}}",
       addRoute: "Añadir ruta",
       activeRoute: "Activa",
     },

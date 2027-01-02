@@ -3322,8 +3322,11 @@ export const ar: TranslationResources = {
     },
     clientHosts: {
       routesTitle: "كيف يتصل هذا الجهاز",
-      routesInfo:
-        "المسارات المحفوظة التي يستخدمها هذا الجهاز للوصول إلى هذا المضيف. يختار Paseo أسرع مسار متاح.",
+      routesInfo: "المسارات المحفوظة التي يمكن لهذا الجهاز استخدامها للوصول إلى هذا المضيف.",
+      routeSelection: "الاتصال",
+      automaticRoute: "تلقائي",
+      switchingRoute: "جارٍ تبديل الاتصال…",
+      switchRouteError: "تعذر تبديل الاتصال. {{error}}",
       addRoute: "إضافة مسار",
       activeRoute: "نشط",
     },

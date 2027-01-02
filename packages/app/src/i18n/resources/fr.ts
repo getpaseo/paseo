@@ -3301,8 +3301,11 @@ export const fr: TranslationResources = {
     },
     clientHosts: {
       routesTitle: "Comment cet appareil se connecte",
-      routesInfo:
-        "Routes enregistrées utilisées par cet appareil pour joindre cet hôte. Paseo choisit la plus rapide disponible.",
+      routesInfo: "Routes enregistrées que cet appareil peut utiliser pour joindre cet hôte.",
+      routeSelection: "Connexion",
+      automaticRoute: "Automatique",
+      switchingRoute: "Changement de connexion…",
+      switchRouteError: "Impossible de changer de connexion. {{error}}",
       addRoute: "Ajouter une route",
       activeRoute: "Active",
     },
