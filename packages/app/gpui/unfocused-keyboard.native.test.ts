@@ -19,7 +19,7 @@ beforeAll(async () => {
 
 afterEach(async () => {
   if (!enabled || !driver) return;
-  const overlay = await readText("active-overlay").catch(() => "none");
+  const overlay = await readText("active-overlay");
   if (overlay !== "none") {
     await driver.pressKey("escape");
     await expect.poll(() => readText("active-overlay"), { timeout: 5_000 }).toBe("none");
@@ -190,6 +190,11 @@ test.skipIf(!enabled)(
   30_000,
 );
 
+async function tabTo(testID: string): Promise<void> {
+  await driver.pressKey("tab");
+  await expectFocusedTestID(testID);
+}
+
 test.skipIf(!enabled)(
   "View role=dialog aria-modal isolates Tab traversal from background controls",
   async () => {
@@ -200,18 +205,13 @@ test.skipIf(!enabled)(
     await waitForDrawn("aria-modal-close-btn");
     const modalInputTag = await expectFocusedTestID("aria-modal-input");
 
-    let current = "aria-modal-input";
-    const seen = new Set<string>([current]);
-    for (let step = 0; step < 5; step += 1) {
-      const expectedNext =
-        current === "aria-modal-input" ? "aria-modal-close-btn" : "aria-modal-input";
-      await driver.pressKey("tab");
-      await expectFocusedTestID(expectedNext);
-      current = expectedNext;
-      seen.add(current);
-    }
-    expect(seen.has("aria-modal-input")).toBe(true);
-    expect(seen.has("aria-modal-close-btn")).toBe(true);
+    // Cycle past the end of the dialog twice to prove Tab wraps inside aria-modal
+    // instead of escaping to background controls.
+    await tabTo("aria-modal-close-btn");
+    await tabTo("aria-modal-input");
+    await tabTo("aria-modal-close-btn");
+    await tabTo("aria-modal-input");
+    await tabTo("aria-modal-close-btn");
 
     // Also verify Tab stays trapped inside the aria-modal dialog after Enter blurs to null.
     await driver.click(modalInputTag);
