@@ -2,6 +2,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { PluginCleanup } from "@getpaseo/plugin";
 import type { PluginSidebarViewController } from "@getpaseo/plugin/client";
+import { sidebarViewId } from "./catalog";
 
 const key = "sidebar.view";
 
@@ -220,6 +221,7 @@ export function useSidebarViewSelection(storage: SidebarViewStorage = AsyncStora
 }
 
 export function createPluginSidebarViewController({
+  serverId,
   pluginId,
   isOwnedViewId,
   isStopped,
@@ -227,6 +229,7 @@ export function createPluginSidebarViewController({
   store = defaultSidebarViewSelectionStore,
   trackCleanup,
 }: {
+  serverId: string;
   pluginId: string;
   isOwnedViewId: (viewId: string) => boolean;
   isStopped: () => boolean;
@@ -239,7 +242,7 @@ export function createPluginSidebarViewController({
     const normalized = viewId.trim();
     if (normalized === "default") return "default";
     if (!normalized || !isOwnedViewId(normalized)) return null;
-    return `${pluginId}/${normalized}`;
+    return sidebarViewId(serverId, pluginId, normalized);
   }
 
   function resolveTarget(viewId: string): string {
