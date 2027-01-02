@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import type { TypeScriptLoaderMode } from "./ts-loader.js";
+import type { TypeScriptLoaderMode } from "../ts-loader.js";
 
 export type InternalWorkerRole =
   | "plugin-process"

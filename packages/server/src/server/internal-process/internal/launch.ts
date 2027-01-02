@@ -15,7 +15,7 @@ import {
   type InternalWorkerRole,
   type InternalWorkerRolePolicy,
 } from "./roles.js";
-import { tsLoaderExecArgv } from "./ts-loader.js";
+import { tsLoaderExecArgv } from "../ts-loader.js";
 
 const ELECTRON_RUN_AS_NODE = "ELECTRON_RUN_AS_NODE";
 const DEFAULT_EXTERNAL_JS_RUNTIMES = new Set(["node", "bun"]);

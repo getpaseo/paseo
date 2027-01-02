@@ -14,7 +14,7 @@ function resolveTsxImportUrl(): string {
 }
 
 function buildStripTypesExecArgv(): string[] {
-  const loaderUrl = new URL("./ts-extension-loader.mjs", import.meta.url).href;
+  const loaderUrl = new URL("./internal/ts-extension-loader.mjs", import.meta.url).href;
   const importSource = [
     'import { register } from "node:module";',
     'import { pathToFileURL } from "node:url";',

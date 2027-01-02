@@ -19,7 +19,7 @@ const CODE_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", "
 export const DEV_ONLY_EXCEPTIONS = [
   {
     packageName: "@getpaseo/server",
-    file: "packages/server/src/server/internal-process/internal/ts-loader.ts",
+    file: "packages/server/src/server/internal-process/ts-loader.ts",
     dependency: "tsx",
     guardPattern: /\.endsWith\(["']\.ts["']\)/,
     reason: "Only resolved when launching .ts source entrypoints in dev; built dist/ uses .js.",
@@ -32,7 +32,7 @@ export const DEV_ONLY_EXCEPTIONS = [
 export const PACKED_TARBALL_EXCEPTIONS = [
   {
     packageName: "@getpaseo/server",
-    filePattern: /^dist\/(?:server|src)\/server\/internal-process\/internal\/ts-loader\.js$/,
+    filePattern: /^dist\/(?:server|src)\/server\/internal-process\/ts-loader\.js$/,
     dependency: "tsx",
     guardPattern: /\.endsWith\(["']\.ts["']\)/,
     reason: "Only resolved when launching .ts source entrypoints in dev; built dist/ uses .js.",
