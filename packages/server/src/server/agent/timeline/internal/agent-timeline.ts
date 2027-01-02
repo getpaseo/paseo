@@ -30,6 +30,7 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  DeleteAgentRecord,
   DeliveryEvidence,
   DeliveryKeys,
   TimelineChild,
@@ -54,6 +55,7 @@ import {
 export type { TimelineSearchLocation } from "./search.js";
 
 export type {
+  DeleteAgentRecord,
   DeliveryEvidence,
   DeliveryKeys,
   TimelineChild,
@@ -450,15 +452,19 @@ export class AgentTimeline {
   }
 
   /** Deleting an agent's root history deletes all of its children's too. */
-  delete(scope: TimelineScope): Promise<void> {
+  delete(scope: TimelineScope, deleteRecord?: DeleteAgentRecord): Promise<void> {
     return this.run(scope, async () => {
-      await this.backendFor(scope).delete(scope);
-      this.deliveries.delete(sizeKey(scope));
+      if (deleteRecord && scope.subagentId !== undefined) {
+        throw new Error("Cannot delete an agent record with a child timeline");
+      }
+      await this.backendFor(scope).delete(scope, deleteRecord);
       if (scope.subagentId !== undefined) {
+        this.deliveries.delete(sizeKey(scope));
         this.sizes.delete(sizeKey(scope));
         return;
       }
       this.memoryAgents.delete(scope.agentId);
+      this.forgetAgentScopes(this.deliveries, scope.agentId);
       this.forgetResidentSizes(scope.agentId);
     });
   }
@@ -941,10 +947,14 @@ export class AgentTimeline {
 
   /** Stops reporting sizes for an agent and its children, such as when the agent closes. */
   forgetResidentSizes(agentId: string): void {
-    this.sizes.delete(sizeKey({ agentId }));
+    this.forgetAgentScopes(this.sizes, agentId);
+  }
+
+  private forgetAgentScopes<T>(entries: Map<string, T>, agentId: string): void {
+    entries.delete(sizeKey({ agentId }));
     const childPrefix = sizeKey({ agentId, subagentId: "" });
-    for (const key of this.sizes.keys()) {
-      if (key.startsWith(childPrefix)) this.sizes.delete(key);
+    for (const key of entries.keys()) {
+      if (key.startsWith(childPrefix)) entries.delete(key);
     }
   }
 

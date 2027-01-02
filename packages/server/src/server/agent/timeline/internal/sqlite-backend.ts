@@ -33,6 +33,7 @@ import type { DaemonDatabase, ReadSql, SchemaModule, WriteSql } from "../../../d
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  DeleteAgentRecord,
   CommittedTimelineEntry,
   DeliveryEvidence,
   DeliveryKeys,
@@ -298,13 +299,14 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     return head;
   }
 
-  delete(scope: TimelineScope): void {
+  delete(scope: TimelineScope, deleteRecord?: DeleteAgentRecord): void {
     const deletedIds = this.database.write((sql) => {
       if (scope.subagentId === undefined) {
         const ids = sql
           .all<{ id: number }>("SELECT id FROM timeline_scopes WHERE agent_id = ?", scope.agentId)
           .map((row) => row.id);
         sql.run("DELETE FROM timeline_scopes WHERE agent_id = ?", scope.agentId);
+        deleteRecord?.(this.database);
         return ids;
       }
       const existing = findScope(sql, scope);

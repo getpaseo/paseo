@@ -6,6 +6,7 @@ import type {
   ConversationRewindCut,
   ProviderSwitchContextSummary,
 } from "../../agent-sdk-types.js";
+import type { DaemonDatabase } from "../../../database/index.js";
 import type { SerializableAgentConfig } from "../../agent-storage.js";
 import type {
   AgentTimelineFetchOptions,
@@ -195,6 +196,9 @@ export interface TimelineBackendCommitProviderSwitchResult {
 
 export type MaybePromise<T> = T | Promise<T>;
 
+/** Runs synchronously in the history transaction, or before discarding in-memory history. */
+export type DeleteAgentRecord = (database: DaemonDatabase | null) => undefined;
+
 /**
  * Storage for the timeline owner. Each mutating call is one atomic commit: it either applies
  * fully and returns, or throws having changed nothing. The owner serializes calls per agent, so
@@ -204,7 +208,7 @@ export type MaybePromise<T> = T | Promise<T>;
 export interface AgentTimelineBackend {
   create(scope: TimelineScope, seed: TimelineSeed): MaybePromise<TimelineHead>;
   /** Deleting a root scope deletes every child scope of the agent too, retired ones included. */
-  delete(scope: TimelineScope): MaybePromise<void>;
+  delete(scope: TimelineScope, deleteRecord?: DeleteAgentRecord): MaybePromise<void>;
   head(scope: TimelineScope): MaybePromise<TimelineHead | null>;
   /** Allocates the next sequence numbers and folds the entries into the projection. */
   append(

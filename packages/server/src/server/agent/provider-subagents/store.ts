@@ -4,7 +4,7 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../agent-timeline-store-types.js";
-import type { AgentTimeline, TimelineScope } from "../timeline/index.js";
+import type { AgentTimeline, DeleteAgentRecord, TimelineScope } from "../timeline/index.js";
 
 export type ProviderSubagentStatus = "running" | "completed" | "failed" | "canceled";
 
@@ -297,9 +297,12 @@ export class ProviderSubagentStore {
   }
 
   /** Deletes the parent's history and every child's, retired children included. */
-  async deleteParent(parentAgentId: string): Promise<ProviderSubagentStoreEvent[]> {
+  async deleteParent(
+    parentAgentId: string,
+    deleteRecord?: DeleteAgentRecord,
+  ): Promise<ProviderSubagentStoreEvent[]> {
     const listed = await this.list(parentAgentId, { includeArchived: true });
-    await this.timeline.delete({ agentId: parentAgentId });
+    await this.timeline.delete({ agentId: parentAgentId }, deleteRecord);
     return listed.map((child) => ({ type: "remove", parentAgentId, subagentId: child.id }));
   }
 }
