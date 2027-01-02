@@ -20,8 +20,8 @@ use gpui::{
     Element, ElementId, Font, FontId, GlobalElementId, Hsla, IndentAdjustment,
     InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, LineFragment,
     LineWrapperHandle, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Style, Styled as _, TextAlign, TextRun, TextSystem, Window,
-    WindowTextSystem, div, point, px, rgba, size,
+    StatefulInteractiveElement as _, Style, Styled as _, TextAlign, TextRun, TextSystem,
+    UnderlineStyle, Window, WindowTextSystem, div, point, px, rgba, size,
 };
 use react_native_gpui::extensions::input::{
     ButtonSet, ContextMenuItem, ContextMenuTrigger, DragPhase, EditCommand, InputContext,
@@ -516,12 +516,23 @@ fn shape_with_wts(
     color: Hsla,
     text: &str,
 ) -> gpui::ShapedLine {
+    shape_with_wts_styled(wts, font, font_size, color, None, text)
+}
+
+fn shape_with_wts_styled(
+    wts: &WindowTextSystem,
+    font: &Font,
+    font_size: Pixels,
+    color: Hsla,
+    underline: Option<UnderlineStyle>,
+    text: &str,
+) -> gpui::ShapedLine {
     let run = TextRun {
         len: text.len(),
         font: font.clone(),
         color,
         background_color: None,
-        underline: None,
+        underline,
         strikethrough: None,
     };
     wts.shape_line(SharedString::from(text.to_string()), font_size, &[run], None)
@@ -875,6 +886,7 @@ pub(crate) fn build_pill_content(
     let tok = doc.tokens.get(token_index)?;
     let lh = style.effective_line_height();
     let font_size = style.effective_font_size();
+    let font = resolve_font(&style.font_family, &effective_default_font_family());
     let clamped_max_w = clamp_pill_max_width(max_width);
     let highlight = match selection.pill_highlight(tag, doc, token_index) {
         RunHighlight::None => PillHighlight::None,
@@ -900,7 +912,7 @@ pub(crate) fn build_pill_content(
         div()
             .id(id)
             .h(pill_height(px(lh)))
-            .font_family(style.font_family.clone())
+            .font(font)
             .text_size(px(font_size))
             .line_height(px(lh))
             .child(pill_el)
@@ -919,7 +931,7 @@ pub(crate) fn build_pill_content(
     )
 }
 
-/// Wraps [`build_pill_content`] to the exact width computed by `layout_prompt_text` so
+/// Wraps pill content to the exact width computed by `layout_prompt_text` so
 /// hit targets and tooltips stay flush with adjacent text runs.
 fn build_pill_wrapper(
     tag: i32,
@@ -944,7 +956,6 @@ fn paint_prompt_text_runs(
     style: &PromptTextStyle,
     selection: &SelectionState,
     registry: &PromptTextRegistry,
-    text_system: &Arc<TextSystem>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -970,10 +981,7 @@ fn paint_prompt_text_runs(
     let font_size_px = px(font_size);
     let font = resolve_font(&style.font_family, &effective_default_font_family());
     let wts = window.text_system().clone();
-    let font_id = text_system.resolve_font(&font);
-    let ascent = f32::from(text_system.ascent(font_id, font_size_px));
-    let descent = f32::from(text_system.descent(font_id, font_size_px)).abs();
-    let text_offset_y = ((lh - (ascent + descent)) * 0.5).max(0.0);
+    let underline = window.text_style().underline;
     let selected_range = selection.selected_range(tag, doc);
     let paint_measurer = (!doc.highlights.is_empty() || selected_range.is_some()).then_some(
         WindowTextMeasurer {
@@ -1025,9 +1033,14 @@ fn paint_prompt_text_runs(
             if slice_str.is_empty() {
                 continue;
             }
-            let shaped = shape_with_wts(&wts, &font, font_size_px, style.text_color, slice_str);
+            let shaped =
+                shape_with_wts_styled(&wts, &font, font_size_px, style.text_color, underline, slice_str);
+            // `ShapedLine::paint` already adds half-leading `(line_height - ascent - descent) / 2`
+            // from `origin.y`. Pass `row_y` (line-box top) so plain text shares the exact same
+            // baseline as inline pills (`row_y + (lh - pill_h) / 2` with `line_height = pill_h`)
+            // and `PaseoPromptEditorView`.
             let _ = shaped.paint(
-                point(px(run_x), px(row_y + text_offset_y)),
+                point(px(run_x), px(row_y)),
                 px(lh),
                 TextAlign::Left,
                 None,
@@ -1402,7 +1415,6 @@ impl Element for PromptTextElement {
             &self.style,
             self.registry.selection(),
             &self.registry,
-            &self.text_system,
             bounds,
             window,
             cx,

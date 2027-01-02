@@ -19,6 +19,7 @@ use gpui::{
 use gpui_base::input::{
     InlineToken, InputAccessibility, InputEditorStyle, InputEvent, Textarea, TextareaState, Undo,
 };
+use react_native_gpui::host_component::resolve_font;
 
 use crate::core::{
     DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, DEFAULT_PAD_X, DEFAULT_PAD_Y, KeyInput,
@@ -33,6 +34,7 @@ use crate::pills::{
     PillTheme, build_input_content, hsla_from_css, render_inline_token_context,
     resolved_tokens_from_spans,
 };
+use crate::prompt_text::effective_default_font_family;
 
 /// Outbound events emitted by `PromptEditorSurface` to the host component (or test harness).
 #[derive(Clone, Debug, PartialEq)]
@@ -1015,7 +1017,7 @@ impl Render for PromptEditorSurface {
             self.sync_wrap_rows(cx);
         }
         let pill_theme = self.config.pill_theme;
-        let font_family = self.config.font_family.clone();
+        let font = resolve_font(&self.config.font_family, &effective_default_font_family());
         let font_size = self.config.effective_font_size();
         let line_height = self.config.effective_line_height();
         let text_color = self.config.text_color;
@@ -1023,7 +1025,7 @@ impl Render for PromptEditorSurface {
         div()
             .size_full()
             .text_color(text_color)
-            .font_family(font_family)
+            .font(font)
             .text_size(px(font_size))
             .line_height(px(line_height))
             .child(
