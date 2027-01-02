@@ -201,8 +201,11 @@ export function scoreMatch(
   options: MatchOptions = {},
 ): MatchScore | null {
   if (!query) return { tier: TIER_EXACT, offset: 0 };
-  const q = query.toLowerCase();
-  const t = text.toLowerCase();
+  return scoreMatchLower(query.toLowerCase(), text.toLowerCase(), options);
+}
+
+/** `scoreMatch` for callers that already hold lowercased strings. */
+function scoreMatchLower(q: string, t: string, options: MatchOptions): MatchScore | null {
   if (t === q) return { tier: TIER_EXACT, offset: 0 };
 
   const substring = scoreSubstringMatch(q, t);
@@ -218,32 +221,281 @@ interface CompactText {
   offsets: number[];
 }
 
-function compactText(value: string): CompactText {
+const UNICODE_LETTER_OR_NUMBER = /[\p{L}\p{N}]/u;
+
+/**
+ * Reduce text to its letters and digits for a separator-insensitive match.
+ * ASCII-only keeps the historical `[a-z0-9]` behavior, where a non-Latin
+ * letter acts as a separator; the Unicode form keeps those letters.
+ */
+function compactText(value: string, asciiOnly: boolean): CompactText {
   let compact = "";
   const offsets: number[] = [];
-  for (let index = 0; index < value.length; index += 1) {
-    if (!/[a-z0-9]/i.test(value[index])) continue;
-    compact += value[index].toLowerCase();
-    offsets.push(index);
+  let index = 0;
+  while (index < value.length) {
+    const code = value.charCodeAt(index);
+    if (code < 0x80) {
+      const isWord =
+        (code >= 0x30 && code <= 0x39) ||
+        (code >= 0x41 && code <= 0x5a) ||
+        (code >= 0x61 && code <= 0x7a);
+      if (isWord) {
+        const lowered = value[index].toLowerCase();
+        compact += lowered;
+        for (let unit = 0; unit < lowered.length; unit += 1) offsets.push(index);
+      }
+      index += 1;
+      continue;
+    }
+    if (asciiOnly) {
+      index += 1;
+      continue;
+    }
+    const character = String.fromCodePoint(value.codePointAt(index) ?? 0);
+    if (UNICODE_LETTER_OR_NUMBER.test(character)) {
+      const lowered = character.toLowerCase();
+      compact += lowered;
+      // A few letters lowercase to more than one code unit (U+0130 -> i + combining dot);
+      // every produced unit maps back to the same source offset.
+      for (let unit = 0; unit < lowered.length; unit += 1) offsets.push(index);
+    }
+    index += character.length;
   }
   return { value: compact, offsets };
+}
+
+interface ScriptSegment {
+  script: string;
+  text: string;
+}
+
+interface MixedScriptSegment extends ScriptSegment {
+  lower: string;
+  compact: string;
+}
+
+const UNICODE_MARK = /\p{M}/u;
+const UNICODE_NUMBER = /\p{N}/u;
+const UNICODE_LETTER = /\p{L}/u;
+const COMMON_SCRIPT = /\p{Script=Common}/u;
+
+const SCRIPT_PATTERNS: readonly { script: string; pattern: RegExp }[] = [
+  { script: "latin", pattern: /\p{Script=Latin}/u },
+  { script: "han", pattern: /\p{Script=Han}/u },
+  { script: "hiragana", pattern: /\p{Script=Hiragana}/u },
+  { script: "katakana", pattern: /\p{Script=Katakana}/u },
+  { script: "hangul", pattern: /\p{Script=Hangul}/u },
+  { script: "cyrillic", pattern: /\p{Script=Cyrillic}/u },
+  { script: "greek", pattern: /\p{Script=Greek}/u },
+  { script: "arabic", pattern: /\p{Script=Arabic}/u },
+  { script: "hebrew", pattern: /\p{Script=Hebrew}/u },
+  { script: "devanagari", pattern: /\p{Script=Devanagari}/u },
+  { script: "thai", pattern: /\p{Script=Thai}/u },
+];
+
+const scriptByCharacter = new Map<string, string | null>();
+const MAX_CACHED_SCRIPT_CHARACTERS = 4096;
+
+function scriptOf(character: string): string | null {
+  const cached = scriptByCharacter.get(character);
+  if (cached !== undefined) return cached;
+  let script: string | null = null;
+  if (!UNICODE_NUMBER.test(character) && !UNICODE_MARK.test(character)) {
+    for (const candidate of SCRIPT_PATTERNS) {
+      if (candidate.pattern.test(character)) {
+        script = candidate.script;
+        break;
+      }
+    }
+    if (script === null && UNICODE_LETTER.test(character)) {
+      // Common-script letters such as the katakana length mark stay with the
+      // run they extend; any other letter still separates from Latin and CJK.
+      script = COMMON_SCRIPT.test(character) ? "common" : "other";
+    }
+  }
+  if (scriptByCharacter.size >= MAX_CACHED_SCRIPT_CHARACTERS) scriptByCharacter.clear();
+  scriptByCharacter.set(character, script);
+  return script;
+}
+
+function trailingDigitStart(text: string): number {
+  const characters = Array.from(text);
+  let start = characters.length;
+  while (start > 0 && UNICODE_NUMBER.test(characters[start - 1] ?? "")) start -= 1;
+  if (start === characters.length) return text.length;
+  return characters.slice(0, start).join("").length;
+}
+
+/**
+ * Digits that trail a non-Latin run (`价格2024`) are a separate term, so they
+ * can match on the other side of the other run. Latin tokens keep their digits
+ * (`v2`), because they read as one word.
+ */
+function splitTrailingDigits(segments: ScriptSegment[]): ScriptSegment[] {
+  const split: ScriptSegment[] = [];
+  for (const segment of segments) {
+    if (segment.script === "number" || segment.script === "latin") {
+      split.push(segment);
+      continue;
+    }
+    const digitStart = trailingDigitStart(segment.text);
+    if (digitStart === 0 || digitStart === segment.text.length) {
+      split.push(segment);
+      continue;
+    }
+    split.push({ script: segment.script, text: segment.text.slice(0, digitStart) });
+    split.push({ script: "number", text: segment.text.slice(digitStart) });
+  }
+  return split;
+}
+
+function segmentQueryByScript(query: string): ScriptSegment[] {
+  const segments: ScriptSegment[] = [];
+  let current: ScriptSegment | null = null;
+  for (const character of query) {
+    if (UNICODE_MARK.test(character)) {
+      if (current) current.text += character;
+      continue;
+    }
+    const script = scriptOf(character);
+    if (script === null) {
+      if (UNICODE_NUMBER.test(character)) {
+        if (current) {
+          current.text += character;
+        } else {
+          current = { script: "number", text: character };
+          segments.push(current);
+        }
+      }
+      continue;
+    }
+    if (script === "common") {
+      if (current) current.text += character;
+      continue;
+    }
+    if (current && current.script === script) {
+      current.text += character;
+      continue;
+    }
+    current = { script, text: character };
+    segments.push(current);
+  }
+  return splitTrailingDigits(segments);
+}
+
+function scoreMixedSegment(
+  segment: MixedScriptSegment,
+  lowerPath: string,
+  compactPath: CompactText,
+): MatchScore | null {
+  const direct = scoreMatchLower(segment.lower, lowerPath, {});
+  if (direct && direct.tier <= TIER_SUBSTRING) return direct;
+
+  if (!segment.compact || !compactPath.value) return null;
+  const compactScore = scoreMatchLower(segment.compact, compactPath.value, {});
+  if (!compactScore || compactScore.tier > TIER_SUBSTRING) return null;
+  return {
+    ...compactScore,
+    offset: compactPath.offsets[compactScore.offset] ?? compactScore.offset,
+  };
+}
+
+const NON_ASCII = /[^\p{ASCII}]/u;
+const mixedSegmentsByQuery = new Map<string, MixedScriptSegment[]>();
+const MAX_CACHED_MIXED_QUERIES = 64;
+
+/**
+ * The script runs of a query that combines at least two writing systems, or an
+ * empty list otherwise. A non-Latin run next to digits stays single-script:
+ * `价格2024` keeps the historical behavior instead of becoming an unordered
+ * pair of terms.
+ */
+function queryMixedSegments(query: string): MixedScriptSegment[] {
+  const cached = mixedSegmentsByQuery.get(query);
+  if (cached) return cached;
+  let segments: MixedScriptSegment[] = [];
+  if (NON_ASCII.test(query) && !query.includes("/") && !query.includes("\\")) {
+    const split = segmentQueryByScript(query);
+    const letterScripts = new Set(
+      split.filter((segment) => segment.script !== "number").map((segment) => segment.script),
+    );
+    if (split.length >= 2 && letterScripts.size >= 2) {
+      for (const segment of split) {
+        segments.push({
+          script: segment.script,
+          text: segment.text,
+          lower: segment.text.toLowerCase(),
+          compact: compactText(segment.text, false).value,
+        });
+      }
+    }
+  }
+  if (mixedSegmentsByQuery.size >= MAX_CACHED_MIXED_QUERIES) mixedSegmentsByQuery.clear();
+  mixedSegmentsByQuery.set(query, segments);
+  return segments;
+}
+
+/**
+ * A query that switches writing system (`claude价格`) is two terms typed
+ * without a separator. Each run must appear in the path on its own (a literal
+ * substring, not a scattered subsequence), in either order.
+ */
+function scoreMixedScriptPath(
+  segments: MixedScriptSegment[],
+  path: string,
+  compactPath: CompactText,
+): MatchScore | null {
+  const lowerPath = path.toLowerCase();
+  let worstTier = TIER_EXACT;
+  let earliestOffset = Number.POSITIVE_INFINITY;
+  for (const segment of segments) {
+    const score = scoreMixedSegment(segment, lowerPath, compactPath);
+    if (!score) return null;
+    worstTier = Math.max(worstTier, score.tier);
+    earliestOffset = Math.min(earliestOffset, score.offset);
+  }
+  return { tier: worstTier, offset: earliestOffset };
+}
+
+function scoreCompactPath(query: string, path: string, asciiOnly: boolean): MatchScore | null {
+  const compactQuery = compactText(query, asciiOnly);
+  if (!compactQuery.value) return null;
+  const compactPath = compactText(path, asciiOnly);
+  if (!compactPath.value) return null;
+  const score = scoreMatchLower(compactQuery.value, compactPath.value, {});
+  if (!score) return null;
+  return {
+    ...score,
+    offset: compactPath.offsets[score.offset] ?? score.offset,
+  };
 }
 
 /** Match a query against a complete displayed path, including its separators. */
 export function scorePathMatch(query: string, path: string): MatchScore | null {
   const direct = scoreMatch(query, path);
-  if (direct) return direct;
+  const mixedSegments = queryMixedSegments(query);
+  if (mixedSegments.length === 0) {
+    return direct ?? scoreCompactPath(query, path, true);
+  }
 
-  const compactQuery = compactText(query);
-  const compactPath = compactText(path);
-  if (!compactQuery.value || !compactPath.value) return null;
-
-  const compactScore = scoreMatch(compactQuery.value, compactPath.value);
-  if (!compactScore) return null;
-  return {
-    ...compactScore,
-    offset: compactPath.offsets[compactScore.offset] ?? compactScore.offset,
-  };
+  const compactPath = compactText(path, false);
+  let best = direct ?? null;
+  if (compactPath.value) {
+    const compactQuery = compactText(query, false);
+    if (compactQuery.value) {
+      const compactMatch = scoreMatchLower(compactQuery.value, compactPath.value, {});
+      if (compactMatch) {
+        const compactScore = {
+          ...compactMatch,
+          offset: compactPath.offsets[compactMatch.offset] ?? compactMatch.offset,
+        };
+        if (!best || compareMatchScores(compactScore, best) < 0) best = compactScore;
+      }
+    }
+  }
+  const mixed = scoreMixedScriptPath(mixedSegments, path, compactPath);
+  if (mixed && (!best || compareMatchScores(mixed, best) < 0)) best = mixed;
+  return best;
 }
 
 export interface MatchRange {
