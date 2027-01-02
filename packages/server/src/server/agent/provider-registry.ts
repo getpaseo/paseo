@@ -45,6 +45,7 @@ import type {
   ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
+import { codexSessionAlias } from "./providers/codex/custom-provider-config.js";
 import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js";
 import { CopilotACPAgentClient } from "./providers/copilot-acp-agent.js";
 import { CursorACPAgentClient } from "./providers/cursor-acp-agent.js";
@@ -105,6 +106,8 @@ export interface ProviderRuntimeConfig {
 export interface ProviderDefinition extends AgentProviderDefinition {
   /** Allows ownership checks even when the profile has no active client. */
   nativeSessionStoreKey?: AgentClient["nativeSessionStoreKey"];
+  /** Legacy native provider key claimed by this profile in its session store. */
+  sessionAlias?: string;
   /** Presentation fields whose edits update snapshots without reloading runtime or catalogs. */
   presentation: ProviderPresentationConfig;
   /** Runtime inputs after overrides and inheritance; plugin registrations are owned separately. */
@@ -848,6 +851,10 @@ function createRegistryEntry(
     ...resolved.definition,
     ...(resolved.instancePort ? { instancePort: resolved.instancePort } : {}),
     nativeSessionStoreKey: modelClient.nativeSessionStoreKey,
+    sessionAlias:
+      resolved.derivedFromProviderId === "codex"
+        ? codexSessionAlias(provider, resolved)
+        : undefined,
     catalogRefresh:
       resolved.definition.catalogRefresh ?? modelClient.catalogRefresh ?? "background",
     presentation,

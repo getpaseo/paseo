@@ -14,7 +14,9 @@ import { randomUUID } from "node:crypto";
 
 import pino from "pino";
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
+import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import { countRecordWrites } from "../test-utils/record-writes.js";
 import {
   AgentManager,
@@ -101,10 +103,14 @@ import type {
   AgentTimelineItem,
   ImportProviderSessionInput,
   ImportProviderSessionContext,
+  ListImportableSessionsOptions,
   ResolveAgentDefaultModeInput,
 } from "./agent-sdk-types.js";
 import type { PaseoToolCatalog } from "./tools/types.js";
+import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { buildProviderRegistry, type ProviderDefinition } from "./provider-registry.js";
+import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
+import { codexInstanceHooks } from "./providers/codex/instance-hooks.js";
 import { mergeProviderOptions } from "./provider-options.js";
 
 import { OpenCodeV2AgentClient } from "./providers/opencode/v2/agent.js";
@@ -16062,7 +16068,11 @@ test("replaceAgentRun succeeds when foreground turn terminal event is never deli
 
 class RecordingPersistedAgentsClient implements AgentClient {
   readonly capabilities = TEST_CAPABILITIES;
-  calls = 0;
+  readonly options: ListImportableSessionsOptions[] = [];
+
+  get calls(): number {
+    return this.options.length;
+  }
 
   constructor(public readonly provider: AgentProvider) {}
 
@@ -16082,8 +16092,8 @@ class RecordingPersistedAgentsClient implements AgentClient {
     return { models: [], modes: [] };
   }
 
-  async listImportableSessions() {
-    this.calls += 1;
+  async listImportableSessions(options: ListImportableSessionsOptions = {}) {
+    this.options.push(options);
     return [
       {
         providerHandleId: `${this.provider}-session`,
@@ -16143,6 +16153,63 @@ test("listImportableSessions includes derived providers that list persisted agen
   expect(claudeClient.calls).toBe(1);
   expect(ompClient.calls).toBe(1);
   expect(result.sessions.map((d) => d.provider).sort()).toEqual(["claude", "omp"]);
+});
+
+test("listImportableSessions passes only the other profiles' session aliases", async () => {
+  const codex = new RecordingPersistedAgentsClient("codex");
+  const nativeSessionStoreKey = () => "shared";
+  const manager = new AgentManager({
+    clients: { codex },
+    logger,
+    providerDefinitions: {
+      codex: { enabled: true, nativeSessionStoreKey, sessionAlias: "own" },
+      peer: { enabled: false, nativeSessionStoreKey, sessionAlias: "legacy" },
+    },
+  });
+
+  await manager.listImportableSessions();
+
+  expect(codex.options).toMatchObject([{ reservedSessionAliases: ["legacy"] }]);
+});
+
+test("listImportableSessions reserves disabled Codex endpoint aliases only in the same home", async () => {
+  const codex = new RecordingPersistedAgentsClient("codex");
+  const endpoint = {
+    extends: "codex",
+    label: "Endpoint",
+    enabled: false,
+    instanceSettings: { baseUrl: "https://gateway.test" },
+  };
+  const snapshots = new ProviderSnapshotManager({
+    logger,
+    extraClients: { codex },
+    builtinInstanceHooks: { codex: codexInstanceHooks },
+    instanceStorage: createProviderInstanceStorage({
+      paseoHome: await createTempDir("codex-import-aliases-"),
+      database: openProviderInstanceTestDatabase(),
+    }),
+    providerOverrides: {
+      endpoint,
+      openai: { ...endpoint, label: "OpenAI" },
+      blank: { ...endpoint, label: "Blank", env: { OPENAI_BASE_URL: "  " } },
+      separate: {
+        ...endpoint,
+        label: "Separate",
+        instanceSettings: { ...endpoint.instanceSettings, codexHome: { mode: "managed" } },
+      },
+    },
+  });
+  try {
+    const state = snapshots.getAgentManagerProviderState();
+    expect(state.providerDefinitions.separate?.sessionAlias).toBe("separate");
+    const manager = new AgentManager({ logger, ...state });
+
+    await manager.listImportableSessions({ providerFilter: new Set(["codex"]) });
+
+    expect(codex.options).toMatchObject([{ reservedSessionAliases: ["endpoint"] }]);
+  } finally {
+    snapshots.destroy();
+  }
 });
 
 test("listImportableSessions narrows to the providerFilter when supplied", async () => {

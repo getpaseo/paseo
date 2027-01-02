@@ -80,7 +80,10 @@ import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-prompt.js";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 import { codexInstanceHome, resolveCodexHomeDir } from "./codex/home.js";
-import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./codex/model-provider.js";
+import {
+  buildCodexCustomProviderConfig,
+  type CodexCustomProviderConfig,
+} from "./codex/custom-provider-config.js";
 import { CodexAsyncQuestions, codexAsyncQuestionToTimeline } from "./codex/async-questions.js";
 import {
   commandExitMessage,
@@ -234,16 +237,6 @@ const ownedProcessGroupChildren = new WeakSet<ChildProcessWithoutNullStreams>();
 // Turns whose commands are remembered; older turns are forgotten first.
 const INTERRUPTED_TURN_TRACKED_TURNS = 16;
 const CODEX_PROVIDER = "codex" as const;
-// These native provider identities belong to Codex, not to an older custom
-// Paseo provider. Never include them in a custom provider's legacy import scan.
-const CODEX_BUILTIN_MODEL_PROVIDER_IDS = new Set([
-  "openai",
-  "ollama",
-  "lmstudio",
-  "amazon-bedrock",
-  "amazon-bedrock-runtime",
-  "gcp",
-]);
 // Codex treats most app-server client names as the model-request originator.
 // This reserved Codex name is non-originating, so requests keep Codex's default
 // CLI identity instead of showing up as Paseo in provider usage logs.
@@ -4024,44 +4017,6 @@ function buildCodexAppServerInitializeParams(): {
   };
 }
 
-interface CodexCustomProviderConfig {
-  model_provider: string;
-  model_providers: Record<string, Record<string, unknown>>;
-}
-
-function buildCodexCustomProviderConfig(
-  runtimeSettings: ProviderRuntimeSettings | undefined,
-  providerInstance: CodexAppServerAgentDeps["providerInstance"],
-): CodexCustomProviderConfig | null {
-  if (providerInstance?.extends !== CODEX_PROVIDER) {
-    return null;
-  }
-  const baseUrl = runtimeSettings?.env?.OPENAI_BASE_URL;
-  if (typeof baseUrl !== "string") {
-    return null;
-  }
-  const normalizedBaseUrl = normalizeOpenAICompatibleBaseUrl(baseUrl);
-  if (!normalizedBaseUrl) {
-    return null;
-  }
-  const { key: providerKey, config: providerConfig } = codexModelProvider({
-    providerId: providerInstance.id,
-    name: providerInstance.label,
-    baseUrl: normalizedBaseUrl,
-    usesEnvironmentKey: Boolean(runtimeSettings?.env?.OPENAI_API_KEY?.trim()),
-  });
-  return {
-    model_provider: providerKey,
-    model_providers: {
-      [providerKey]: providerConfig,
-      // Codex resolves existing threads using the provider key saved on the thread.
-      ...(!CODEX_BUILTIN_MODEL_PROVIDER_IDS.has(providerInstance.id)
-        ? { [providerInstance.id]: providerConfig }
-        : {}),
-    },
-  };
-}
-
 interface CodexSubAgentCallState {
   callId: string;
   toolCall: ToolCallTimelineItem;
@@ -4119,6 +4074,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   // The thread the current connection started, resumed, or forked. Codex sends a thread's
   // events only to those connections, even when another one already loaded the thread.
   private attachedThreadId: string | null = null;
+  private resumedModelProvider: string | null = null;
   private acceptedTurnId: string | null = null;
   private foregroundSettlementCount = 0;
   private currentTurnId: string | null = null;
@@ -5045,6 +5001,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   ): Promise<void> {
     const settlements = this.foregroundSettlementCount;
     const response = await client.request("thread/resume", params);
+    const provider = toObjectRecord(response)?.modelProvider;
+    this.resumedModelProvider = typeof provider === "string" && provider ? provider : null;
     this.attachedThreadId = threadId;
     this.rememberResolvedSandboxPolicy(response);
     this.rememberRestoredCollaborationMode(response);
@@ -6186,7 +6144,11 @@ export class CodexAppServerAgentSession implements AgentSession {
         cwd: this.config.cwd ?? null,
         model: this.config.model ?? null,
         serviceTier: this.serviceTier,
-        config: this.buildCodexInnerConfig(),
+        // A fork otherwise sends retained history to the current Codex default.
+        config:
+          this.resumedModelProvider && !this.deps.customCodexConfig
+            ? { ...this.buildCodexInnerConfig(), model_provider: this.resumedModelProvider }
+            : this.buildCodexInnerConfig(),
         developerInstructions: this.threadDeveloperInstructions(),
         userMessageTurns: this.codexUserMessageTurns(),
         threadRollbackAvailable: this.threadRollbackAvailable,
@@ -6634,6 +6596,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.pendingForegroundTurnIdentification = null;
     await this.disposeClient();
     this.currentThreadId = null;
+    this.resumedModelProvider = null;
   }
 
   private clearPendingPermissions(options?: { preservePlanApprovals?: boolean }): void {
@@ -9489,6 +9452,50 @@ export class CodexAppServerAgentClient implements AgentClient {
     return session;
   }
 
+  private async importModelProviders(
+    client: CodexAppServerClientLike,
+    reservedSessionAliases: readonly string[] = [],
+  ): Promise<string[] | undefined> {
+    const custom = this.customProviderConfig();
+    if (custom) return Object.keys(custom.model_providers);
+    if (this.deps.providerInstance?.extends) return undefined;
+
+    // An empty filter means every provider. Only widen the native default to
+    // providers declared in this home, never project or Paseo overrides.
+    try {
+      const response = toObjectRecord(
+        await client.request("config/read", { includeLayers: true }, 3000),
+      );
+      const config = toObjectRecord(response?.config);
+      const current = config?.model_provider;
+      const effective = toObjectRecord(config?.model_providers);
+      if (
+        typeof current !== "string" ||
+        !current.trim() ||
+        current.startsWith("paseo:") ||
+        !effective ||
+        !Array.isArray(response?.layers)
+      )
+        return undefined;
+      const user = response.layers.find((layer) => layer?.name?.type === "user");
+      const declared = toObjectRecord(user?.config?.model_providers);
+      if (!declared || user.disabledReason) return undefined;
+      const others = Object.keys(declared).filter(
+        (id) =>
+          id !== current &&
+          id.trim() &&
+          !id.startsWith("paseo:") &&
+          !reservedSessionAliases.includes(id) &&
+          isRecord(declared[id]) &&
+          isRecord(effective[id]),
+      );
+      return others.length ? [current, ...others] : undefined;
+    } catch {
+      this.logger.debug("Codex provider configuration unavailable; using the default import scope");
+      return undefined;
+    }
+  }
+
   async listImportableSessions(
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]> {
@@ -9511,13 +9518,10 @@ export class CodexAppServerAgentClient implements AgentClient {
       // filtering since most threads will be from other cwds, then keep the
       // local realpath-aware filter for symlink-equivalent workspace paths.
       const listLimit = options?.cwd ? Math.max(scanLimit, 50) : scanLimit;
-      // Codex records each thread under the model provider that ran it and,
-      // unless told otherwise, lists only the provider its own config selects.
-      // Include legacy custom ids, but keep Codex built-in sessions separate.
-      const customProviderConfig = this.customProviderConfig();
-      const modelProviders = customProviderConfig
-        ? Object.keys(customProviderConfig.model_providers)
-        : undefined;
+      const modelProviders = await this.importModelProviders(
+        client,
+        options?.reservedSessionAliases,
+      );
       const allThreads = await readCodexThreadWindow(client, this.logger, {
         limit: listLimit,
         cwd: options?.cwd,

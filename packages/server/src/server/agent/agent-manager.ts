@@ -796,6 +796,7 @@ interface AgentManagerRescueTimeouts {
 
 interface ProviderEnabledFlag {
   nativeSessionStoreKey?: AgentClient["nativeSessionStoreKey"];
+  sessionAlias?: string;
   enabled: boolean;
   derivedFromProviderId?: string | null;
 }
@@ -2405,6 +2406,10 @@ export class AgentManager {
         try {
           const sessions = await withTimeout(
             client.listImportableSessions!({
+              reservedSessionAliases: this.getSessionStoreProviders(provider).flatMap((id) => {
+                const alias = this.providerDefinitions.get(id)?.sessionAlias;
+                return id !== provider && alias !== undefined ? [alias] : [];
+              }),
               signal: cancellation.signal,
               limit: options?.limit,
               query: options?.query,

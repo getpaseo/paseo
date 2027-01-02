@@ -316,6 +316,8 @@ export interface AgentSlashCommand {
 }
 
 export interface ListImportableSessionsOptions {
+  /** Legacy IDs claimed by other profiles in the same native session store. */
+  reservedSessionAliases?: readonly string[];
   /** Aborts provider work when the caller stops waiting for a listing. */
   signal?: AbortSignal;
   providerOptions?: ProviderOptions;

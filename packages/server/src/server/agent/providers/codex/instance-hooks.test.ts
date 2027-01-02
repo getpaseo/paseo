@@ -119,16 +119,20 @@ describe("Codex instance hooks", () => {
     await expect(port.signInCommand()).resolves.toBeUndefined();
   });
 
-  test("the gateway in the instance's own env wins over the setting", async () => {
+  test.each([
+    ["https://env.test/v1", "https://env.test/v1"],
+    ["  ", "https://api.openai.com/v1"],
+  ])("the instance's OPENAI_BASE_URL %j wins over the setting", async (endpoint, expected) => {
     const port = instance({
       instanceSettings: { credentialSource: "api_key", baseUrl: "https://setting.test/v1" },
-      env: { OPENAI_BASE_URL: "https://env.test/v1" },
+      env: { OPENAI_BASE_URL: endpoint },
     });
     await port.setSecrets({ apiKey: "sk" });
 
     const runtime = await launch(port);
 
-    expect(overrides(runtime.args)).toEqual(apiKeyProvider("https://env.test/v1"));
+    expect(runtime.env.OPENAI_BASE_URL).toBe(endpoint);
+    expect(overrides(runtime.args)).toEqual(apiKeyProvider(expected));
   });
 
   test("an API key instance without its key does not launch", async () => {
