@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
@@ -24,6 +24,7 @@ import {
 let tempHome: string | null = null;
 
 afterEach(async () => {
+  vi.useRealTimers();
   if (tempHome) {
     await rm(tempHome, { recursive: true, force: true });
     tempHome = null;
@@ -273,7 +274,168 @@ describe("managed process termination", () => {
     expect(result).toBe("terminated");
     expect(forced).toBe(false);
   });
+
+  test("stops polling once all exit listeners are removed from createPidTarget", () => {
+    vi.useFakeTimers();
+    let polls = 0;
+    let alive = true;
+    const target = createPidTarget(4242, {
+      isProcessAlive: () => {
+        polls += 1;
+        return alive;
+      },
+    });
+    const firstListener = vi.fn();
+    const secondListener = vi.fn();
+
+    target.once?.("exit", firstListener);
+    target.once?.("exit", secondListener);
+    vi.advanceTimersByTime(100);
+    expect(polls).toBe(2);
+    expect(firstListener).not.toHaveBeenCalled();
+    expect(secondListener).not.toHaveBeenCalled();
+
+    // Removing one listener keeps polling for the remaining listener.
+    target.off?.("exit", firstListener);
+    vi.advanceTimersByTime(50);
+    expect(polls).toBe(3);
+
+    // Removing the last listener stops polling completely.
+    target.off?.("exit", secondListener);
+    vi.advanceTimersByTime(250);
+    expect(polls).toBe(3);
+
+    // A later exit does not notify removed listeners.
+    alive = false;
+    vi.advanceTimersByTime(100);
+    expect(firstListener).not.toHaveBeenCalled();
+    expect(secondListener).not.toHaveBeenCalled();
+  });
+
+  test("notifies exit listeners once and stops polling when the pid exits", () => {
+    vi.useFakeTimers();
+    let polls = 0;
+    let alive = true;
+    const target = createPidTarget(4242, {
+      isProcessAlive: () => {
+        polls += 1;
+        return alive;
+      },
+    });
+    const onExit = vi.fn();
+
+    target.once?.("exit", onExit);
+    vi.advanceTimersByTime(50);
+    expect(polls).toBe(1);
+    expect(onExit).not.toHaveBeenCalled();
+
+    alive = false;
+    vi.advanceTimersByTime(50);
+    expect(polls).toBe(2);
+    expect(onExit).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(250);
+    expect(polls).toBe(2);
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  test.runIf(process.platform !== "win32")(
+    "stops polling a stubborn pid after terminateWithTreeKill returns kill-timeout",
+    async () => {
+      const child = spawnProcess(
+        process.execPath,
+        [
+          "-e",
+          'process.on("SIGTERM", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);',
+        ],
+        { stdio: ["ignore", "pipe", "ignore"] },
+      );
+      const pid = child.pid;
+      if (!pid) {
+        throw new Error("Failed to spawn test process");
+      }
+
+      try {
+        await waitForStdoutSignal(child, "ready");
+
+        let polls = 0;
+        const target = createPidTarget(pid, {
+          isProcessAlive: (targetPid) => {
+            polls += 1;
+            try {
+              process.kill(targetPid, 0);
+              return true;
+            } catch {
+              return false;
+            }
+          },
+        });
+
+        const result = await terminateWithTreeKill(target, {
+          gracefulSignal: "SIGTERM",
+          forceSignal: "SIGTERM",
+          gracefulTimeoutMs: 80,
+          forceTimeoutMs: 80,
+        });
+
+        expect(result).toBe("kill-timeout");
+        expect(polls).toBeGreaterThan(0);
+        const pollsAtReturn = polls;
+
+        // Allow multiple 50 ms poll intervals to elapse to prove polling stopped.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        expect(polls).toBe(pollsAtReturn);
+      } finally {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Already exited.
+        }
+      }
+    },
+  );
 });
+
+function waitForStdoutSignal(
+  child: ReturnType<typeof spawnProcess>,
+  expected: string,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stdout = child.stdout;
+    if (!stdout) {
+      reject(new Error("Child process has no stdout stream"));
+      return;
+    }
+    let output = "";
+    const cleanup = (): void => {
+      stdout.off("data", onData);
+      child.off("exit", onExit);
+      child.off("error", onError);
+    };
+    const onData = (chunk: Buffer | string): void => {
+      output += chunk.toString();
+      if (output.includes(expected)) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      cleanup();
+      reject(
+        new Error(
+          `Child exited before signaling ready (code=${String(code)}, signal=${String(signal)})`,
+        ),
+      );
+    };
+    const onError = (error: Error): void => {
+      cleanup();
+      reject(error);
+    };
+    stdout.on("data", onData);
+    child.once("exit", onExit);
+    child.once("error", onError);
+  });
+}
 
 describe("system managed process table", () => {
   test("reads POSIX process identity from ps", async () => {
