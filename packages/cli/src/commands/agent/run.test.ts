@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
+import * as daemonConnection from "../../utils/client.js";
 import { resolveCallerAgentId as resolveRunCallerAgentId } from "../../utils/caller-agent.js";
 import {
   resolveExistingRunWorkspace,
@@ -62,6 +63,36 @@ describe("managed agent caller context", () => {
       ).rejects.toBeInstanceOf(DaemonConnectionError);
     },
   );
+
+  it("rejects a --cwd that would be ignored by caller workspace inheritance", async () => {
+    vi.stubEnv("PASEO_AGENT_ID", "parent-agent");
+    const client = {
+      ...daemonWithAgents("parent-agent"),
+      createAgent: vi.fn().mockRejectedValue(new Error("attempted to create an agent")),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    const connect = vi
+      .spyOn(daemonConnection, "connectToDaemon")
+      .mockResolvedValue(
+        client as unknown as Awaited<ReturnType<typeof daemonConnection.connectToDaemon>>,
+      );
+    try {
+      await expect(
+        runRunCommand(
+          "hello",
+          { provider: "claude", cwd: "/requested", daemonTarget },
+          {} as never,
+        ),
+      ).rejects.toMatchObject({
+        code: "INVALID_OPTIONS",
+        details: expect.stringContaining("--new-workspace local"),
+      });
+      expect(client.createAgent).not.toHaveBeenCalled();
+    } finally {
+      connect.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("omits blank caller ids", async () => {
     await expect(
