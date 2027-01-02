@@ -44,39 +44,117 @@ const CopilotUsageResponseSchema = z.object({
     .nullish(),
 });
 
-function ghConfigDirs(env: NodeJS.ProcessEnv, home: string): string[] {
-  if (env.GH_CONFIG_DIR) return [resolve(env.GH_CONFIG_DIR)];
-  const dirs = [join(home, ".config", "gh")];
-  if (env.APPDATA) dirs.unshift(join(env.APPDATA, "GitHub CLI"));
-  return dirs;
-}
+const execFileAsync = promisify(execFile);
+const GH_TOKEN_TIMEOUT_MS = 10_000;
+const GH_SCRUBBED_ENV_KEYS = new Set([
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "GH_HOST",
+  "GH_CONFIG_DIR",
+  "GH_PROMPT_DISABLED",
+  "GH_NO_UPDATE_NOTIFIER",
+]);
 
-async function readLogin(input: UsageInput): Promise<GithubLogin | undefined> {
-  if (input.store === "env") {
-    const token = process.env[input.locator];
-    return token ? { token } : undefined;
-  }
+export type GhTokenReader = (
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+) => Promise<string | undefined>;
+
+async function runGhAuthToken(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
   try {
-    const raw = await fs.readFile(input.locator, "utf8");
-    const login = extractGithubComLogin(raw);
-    // Only the host's own configuration may select a login from its system keyring.
-    if (
-      login &&
-      "keyringUser" in login &&
-      !ghConfigDirs(process.env, homedir()).includes(dirname(input.locator))
-    )
-      return undefined;
-    return login;
+    const { stdout } = await execFileAsync("gh", [...args], {
+      env,
+      timeout: GH_TOKEN_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    return stdout.trim() || undefined;
   } catch {
     return undefined;
   }
+}
+
+function normalizePath(pathValue: string): string {
+  const resolved = resolve(pathValue);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function samePath(a: string, b: string): boolean {
+  return normalizePath(a) === normalizePath(b);
+}
+
+function ghConfigDirs(env: NodeJS.ProcessEnv, home: string): string[] {
+  if (env.GH_CONFIG_DIR) return [resolve(env.GH_CONFIG_DIR)];
+  if (env.XDG_CONFIG_HOME) return [resolve(join(env.XDG_CONFIG_HOME, "gh"))];
+  const dirs = [resolve(join(home, ".config", "gh"))];
+  const appData = env.APPDATA || env.AppData;
+  if (appData) dirs.unshift(resolve(join(appData, "GitHub CLI")));
+  return dirs;
+}
+
+function isHostGhConfigDir(configDir: string): boolean {
+  const normalized = normalizePath(configDir);
+  return ghConfigDirs(process.env, homedir()).some((dir) => normalizePath(dir) === normalized);
+}
+
+function ghChildEnv(configDir: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !GH_SCRUBBED_ENV_KEYS.has(key.toUpperCase())) {
+      env[key] = value;
+    }
+  }
+  env.GH_CONFIG_DIR = configDir;
+  env.GH_PROMPT_DISABLED = "1";
+  env.GH_NO_UPDATE_NOTIFIER = "1";
+  return env;
+}
+
+async function readGhKeyringToken(
+  configDir: string,
+  login: Extract<GithubLogin, { keyringUser: string }>,
+  readGhToken: GhTokenReader,
+): Promise<string | undefined> {
+  const args = ["auth", "token", "--hostname", "github.com"];
+  if (login.multiAccount) args.push("--user", login.keyringUser);
+  const raw = await readGhToken(args, ghChildEnv(configDir));
+  const token = raw?.trim();
+  return token && /^[!-~]+$/.test(token) ? token : undefined;
+}
+
+async function readToken(
+  input: UsageInput,
+  {
+    allowHostKeyring = true,
+    readGhToken = runGhAuthToken,
+  }: { allowHostKeyring?: boolean; readGhToken?: GhTokenReader } = {},
+): Promise<string | undefined> {
+  if (input.store === "env") return process.env[input.locator];
+  let raw: string;
+  try {
+    raw = await fs.readFile(input.locator, "utf8");
+  } catch {
+    return undefined;
+  }
+  const login = extractGithubComLogin(raw);
+  if (!login) return undefined;
+  if ("token" in login) return login.token;
+  const configDir = resolve(dirname(input.locator));
+  // Only the host's own configuration may read credentials from the system keyring.
+  if (!allowHostKeyring || !isHostGhConfigDir(configDir)) return undefined;
+  return readGhKeyringToken(configDir, login, readGhToken);
 }
 
 const OPENCODE_COPILOT_PROVIDERS = new Set(["github-copilot", "github-copilot-enterprise"]);
 
 async function discoverFromEnv(
   env: NodeJS.ProcessEnv,
-  { matchHostEnv = false }: { matchHostEnv?: boolean } = {},
+  {
+    matchHostEnv = false,
+    readGhToken = runGhAuthToken,
+  }: { matchHostEnv?: boolean; readGhToken?: GhTokenReader } = {},
 ): Promise<UsageAccount[]> {
   for (const locator of ["COPILOT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT"]) {
     const value = env[locator];
@@ -86,74 +164,46 @@ async function discoverFromEnv(
     return [{ key: "default", input: { store: "env", locator } }];
   }
   const home = matchHostEnv ? env.HOME || env.USERPROFILE || homedir() : homedir();
+  const allowHostKeyring = !matchHostEnv || samePath(home, homedir());
   for (const dir of ghConfigDirs(env, home)) {
     const input = { store: "file" as const, locator: join(dir, "hosts.yml") };
-    const login = await readLogin(input);
-    if (!login || ("keyringUser" in login && home !== homedir())) continue;
-    return [{ key: "default", input }];
+    if (await readToken(input, { allowHostKeyring, readGhToken })) {
+      return [{ key: "default", input }];
+    }
   }
   return [];
 }
 
-export async function discover(): Promise<UsageAccount[]> {
-  return discoverFromEnv(process.env);
+export async function discover(
+  readGhToken: GhTokenReader = runGhAuthToken,
+): Promise<UsageAccount[]> {
+  return discoverFromEnv(process.env, { readGhToken });
 }
 
 export async function discoverSession(
   scope: Extract<UsageScope, { kind: "session" }>,
+  readGhToken: GhTokenReader = runGhAuthToken,
 ): Promise<UsageAccount[]> {
   const modelProvider = scope.model?.includes("/") ? scope.model.split("/", 1)[0] : undefined;
   const matches =
     scope.provider === "copilot" ||
     (scope.provider === "opencode" && OPENCODE_COPILOT_PROVIDERS.has(modelProvider ?? ""));
   if (!matches) return [];
-  return discoverFromEnv(scope.env, { matchHostEnv: true });
-}
-
-const execFileAsync = promisify(execFile);
-
-async function fetchWithGh(locator: string, user: string): Promise<UsageReport> {
-  // Keep keyring credentials inside gh. Pin it to the store we discovered.
-  let data: unknown;
-  try {
-    const { stdout } = await execFileAsync(
-      "gh",
-      ["api", "--hostname", "github.com", "copilot_internal/user"],
-      {
-        env: {
-          ...process.env,
-          GH_CONFIG_DIR: dirname(locator),
-          GH_TOKEN: "",
-          GITHUB_TOKEN: "",
-          GH_PROMPT_DISABLED: "1",
-        },
-        timeout: 15_000,
-        windowsHide: true,
-      },
-    );
-    data = JSON.parse(stdout);
-  } catch {
-    // Child process errors can include private diagnostics and response bodies.
-    throw new Error("GitHub CLI could not fetch Copilot usage");
-  }
-  const account = z.object({ login: z.string() }).parse(data);
-  if (account.login.toLowerCase() !== user.toLowerCase())
-    throw new Error("GitHub CLI account changed");
-  return usageReport(data);
+  return discoverFromEnv(scope.env, { matchHostEnv: true, readGhToken });
 }
 
 export async function fetchUsage(
   input: UsageInput,
   fetchApi: typeof fetch = fetch,
+  readGhToken: GhTokenReader = runGhAuthToken,
 ): Promise<UsageReport> {
-  const login = await readLogin(input);
-  if (!login) throw new Error("Copilot login store no longer exists");
-  if ("keyringUser" in login) return fetchWithGh(input.locator, login.keyringUser);
+  const token = await readToken(input, { readGhToken });
+  if (!token) throw new Error("Copilot login store no longer exists");
 
   const res = await fetchApi("https://api.github.com/copilot_internal/user", {
     signal: AbortSignal.timeout(15_000),
     headers: {
-      Authorization: `token ${login.token}`,
+      Authorization: `token ${token}`,
       Accept: "application/json",
       "Editor-Version": "vscode/1.96.2",
       "Editor-Plugin-Version": "copilot-chat/0.26.7",
