@@ -896,6 +896,8 @@ export const vendorExtensions: AcpTransformer = {
   accepted it. Implementing the hook advertises `prompt.steer`.
 - `notification` can return `usage` and `metrics` updates as well as commands, config, timeline
   items, and notices.
+- `notification` can also return `session_state` when the agent works without a prompt, such as when
+  a finished background process wakes it. See [Report work the agent starts](#report-work-the-agent-starts).
 - `error` rewrites every failure before Paseo shows it. When the agent answered with a JSON-RPC
   error, `context.code` and `context.data` carry its code and data. Both are absent for other
   failures, such as the agent process exiting.
@@ -911,6 +913,48 @@ subagent support: by default Paseo advertises `subagents: {}` when the host nego
 to opt in alongside an observer, or `false` to disable ACP v1 subagent advertisement. For an agent
 that requires `authenticate`, set `acpOptions.selectAuthMethod`. Paseo asks it after `initialize`
 and again when the agent refuses a session with `auth_required`, then retries that request once.
+
+### Report work the agent starts
+
+ACP has no message for a turn that no prompt asked for. When your agent announces one through its own
+notifications, return `session_state` updates so that Paseo shows it as running and the user can
+stop it, steer it, and answer its questions:
+
+```ts
+import type { AcpTransformer } from "@getpaseo/plugin/server/acp";
+import { z } from "zod";
+
+const work = z.object({
+  phase: z.enum(["started", "finished", "cancelled"]),
+  backgroundProcesses: z.number(),
+});
+
+export const vendorWakes: AcpTransformer = {
+  notification({ method, params }) {
+    if (method !== "_vendor/work") return null;
+    const { phase, backgroundProcesses } = work.parse(params);
+    return {
+      type: "session_state",
+      state: phase === "started" ? "running" : "idle",
+      ...(phase === "cancelled" ? { stopReason: "cancelled" } : {}),
+      backgroundActive: backgroundProcesses > 0,
+    };
+  },
+};
+```
+
+- `state: "running"` opens a turn, and `state: "idle"` ends it. Repeating a state changes nothing.
+- `stopReason` is `"end_turn"`, `"cancelled"`, or `"error"`, and says how the turn ended. Add `error`
+  to give the reason for a failure. `turnEnd` does not run for these turns.
+- A turn the user's prompt opened ends only with the response to that prompt, so you can report every
+  state the agent sends.
+- `backgroundActive: true` tells Paseo not to stop an idle agent process, because work is still
+  running in it. It lasts until you send `false`. Leave it out to keep the last value.
+- Paseo applies these updates in the order the agent sent them, along with its messages and tool calls.
+  It ignores them while a loaded session replays its history.
+
+The [Grok transformer](https://github.com/getpaseo/paseo/blob/main/plugins/grok-provider/server/session-state.ts)
+reports background shells and the turns they wake this way.
 
 ### Shape sessions and replies
 
