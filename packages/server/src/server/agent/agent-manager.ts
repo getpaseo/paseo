@@ -4464,14 +4464,13 @@ export class AgentManager {
     return this.runLifecycleMutation(agentId, async () => {
       const agent = this.requireSessionAgent(agentId);
       const session = agent.session;
-      // Held children keep their stored history on reconciliation, so skip buffering them up front.
-      const heldSubagentIds = new Set(
-        (await this.timeline.listChildren(agentId)).map((child) => child.subagentId),
-      );
+      // Defer child writes until parent reconciliation succeeds, using the store's own filter so
+      // already-held child timelines are dropped before buffering while commit still re-checks state.
+      const shouldRetainSubagentEvent = await this.providerSubagents.createHistoryFilter(agentId);
       const unseenSubagents: ProviderSubagentStreamEvent[] = [];
       const history = await this.readProviderHistory(session.streamHistory(), {
         onSubagentEvent: (event) => {
-          if (!heldSubagentIds.has(event.event.id)) {
+          if (shouldRetainSubagentEvent(event)) {
             unseenSubagents.push(event);
           }
         },

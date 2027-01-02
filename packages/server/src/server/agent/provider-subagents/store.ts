@@ -4,7 +4,12 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../agent-timeline-store-types.js";
-import type { AgentTimeline, DeleteAgentRecord, TimelineScope } from "../timeline/index.js";
+import type {
+  AgentTimeline,
+  DeleteAgentRecord,
+  TimelineChild,
+  TimelineScope,
+} from "../timeline/index.js";
 
 export type ProviderSubagentStatus = "running" | "completed" | "failed" | "canceled";
 
@@ -77,8 +82,36 @@ function stickyField<T>(next: T | undefined, previous: T | null | undefined): T 
 
 const TIMELINE_BATCH_CHUNK_SIZE = 64;
 
+interface ProviderSubagentHistoryEntry {
+  provider: AgentProvider;
+  event: ProviderSubagentInputEvent;
+}
+
+type HistoryEventDecision =
+  | { kind: "apply"; entry: ProviderSubagentHistoryEntry }
+  | { kind: "settle"; id: string; entry: ProviderSubagentHistoryEntry }
+  | { kind: "ignore" };
+
+function classifyHistoryEvent(
+  entry: ProviderSubagentHistoryEntry,
+  held: ReadonlyMap<string, TimelineChild>,
+  settleRunning: boolean,
+): HistoryEventDecision {
+  const { provider, event } = entry;
+  const child = held.get(event.id);
+  if (!child) return { kind: "apply", entry };
+  if (!settleRunning || child.descriptor?.status !== "running") return { kind: "ignore" };
+  if (event.type !== "upsert" || !event.status) return { kind: "ignore" };
+  const { id, status, subtitle } = event;
+  return {
+    kind: "settle",
+    id,
+    entry: { provider, event: { type: "upsert", id, status, subtitle } },
+  };
+}
+
 export interface ProviderSubagentHistoryIngestor {
-  push(entry: { provider: AgentProvider; event: ProviderSubagentInputEvent }): Promise<void>;
+  push(entry: ProviderSubagentHistoryEntry): Promise<void>;
   flush(): Promise<ProviderSubagentStoreEvent[]>;
 }
 
@@ -261,6 +294,22 @@ export class ProviderSubagentStore {
   }
 
   /**
+   * Returns a predicate backed by the store's held-child rule so callers that must defer writes
+   * (such as reconciliation) can drop already-held child history before buffering it. Callers
+   * still apply retained events through `applyHistory` so commit-time state is re-checked.
+   */
+  async createHistoryFilter(
+    parentAgentId: string,
+    options?: { settleRunning?: boolean },
+  ): Promise<(entry: ProviderSubagentHistoryEntry) => boolean> {
+    const held = new Map(
+      (await this.timeline.listChildren(parentAgentId)).map((child) => [child.subagentId, child]),
+    );
+    const settleRunning = options?.settleRunning === true;
+    return (entry) => classifyHistoryEvent(entry, held, settleRunning).kind !== "ignore";
+  }
+
+  /**
    * Streams child events from a provider history read into the timeline in bounded chunks so large
    * child transcripts never buffer their full history or committed rows in memory.
    */
@@ -269,13 +318,11 @@ export class ProviderSubagentStore {
     options?: { settleRunning?: boolean; collectUpdates?: boolean },
   ): Promise<ProviderSubagentHistoryIngestor> {
     const collectUpdates = options?.collectUpdates !== false;
+    const settleRunning = options?.settleRunning === true;
     const held = new Map(
       (await this.timeline.listChildren(parentAgentId)).map((child) => [child.subagentId, child]),
     );
-    const settlements = new Map<
-      string,
-      { provider: AgentProvider; event: ProviderSubagentInputEvent }
-    >();
+    const settlements = new Map<string, ProviderSubagentHistoryEntry>();
     const writer = this.createBatchWriter(parentAgentId, {
       collectUpdates,
       maxTimelineChunkSize: TIMELINE_BATCH_CHUNK_SIZE,
@@ -283,16 +330,13 @@ export class ProviderSubagentStore {
 
     return {
       push: async (entry) => {
-        const { provider, event } = entry;
-        const child = held.get(event.id);
-        if (child) {
-          if (!options?.settleRunning || child.descriptor?.status !== "running") return;
-          if (event.type !== "upsert" || !event.status) return;
-          const { id, status, subtitle } = event;
-          settlements.set(id, { provider, event: { type: "upsert", id, status, subtitle } });
+        const decision = classifyHistoryEvent(entry, held, settleRunning);
+        if (decision.kind === "ignore") return;
+        if (decision.kind === "settle") {
+          settlements.set(decision.id, decision.entry);
           return;
         }
-        await writer.push(entry);
+        await writer.push(decision.entry);
       },
       flush: async () => {
         for (const entry of settlements.values()) {
