@@ -342,6 +342,12 @@ export const PersistedConfigSchema = z
     daemon: z
       .object({
         listen: z.string().optional(),
+        restartUnresponsiveWorker: z
+          .boolean()
+          .optional()
+          .describe(
+            "Restart a previously responsive daemon worker after 60 unanswered heartbeats. Off by default. A forced restart can interrupt active work.",
+          ),
         hostnames: z.union([z.literal(true), z.array(z.string())]).optional(),
         allowedHosts: z.union([z.literal(true), z.array(z.string())]).optional(),
         trustedProxies: z

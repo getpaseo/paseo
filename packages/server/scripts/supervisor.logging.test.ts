@@ -320,6 +320,9 @@ describe("supervisor durable logging", () => {
         import { existsSync, writeFileSync } from "node:fs";
 
         process.on("message", (message) => {
+          if (message?.type === "paseo:supervisor-heartbeat" && message.requestAck) {
+            throw new Error("Heartbeat replies were requested without opting in");
+          }
           if (message?.type === "paseo:graceful-shutdown") process.exit(0);
         });
         const marker = process.argv[1] + ".started";

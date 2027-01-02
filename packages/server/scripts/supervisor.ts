@@ -5,8 +5,8 @@ import {
   type RotatingFileStream,
 } from "rotating-file-stream";
 import { signalProcessTree } from "../src/utils/tree-kill.js";
+import { WorkerLiveness, WORKER_HEARTBEAT_INTERVAL_MS } from "./worker-liveness.js";
 
-const WORKER_HEARTBEAT_INTERVAL_MS = 1_000;
 const WORKER_TERMINATION_GRACE_MS = 10_000;
 
 interface SupervisorLogFileOptions {
@@ -18,6 +18,7 @@ interface SupervisorLogFileOptions {
 }
 
 type WorkerLifecycleMessage =
+  | { type: "paseo:worker-heartbeat" }
   | {
       type: "paseo:shutdown";
       reason?: string;
@@ -28,6 +29,7 @@ type WorkerLifecycleMessage =
       listen: string;
       serverId: string;
       ownerEndpoint?: string;
+      restartUnresponsiveWorker: boolean;
     }
   | {
       type: "paseo:restart";
@@ -42,6 +44,7 @@ type WorkerLifecycleMessage =
 
 interface SupervisorHeartbeatMessage {
   type: "paseo:supervisor-heartbeat";
+  requestAck?: boolean;
 }
 
 interface SupervisorGracefulShutdownMessage {
@@ -110,6 +113,7 @@ function parseReadyLifecycleMessage(
     type: "paseo:ready",
     listen,
     serverId,
+    restartUnresponsiveWorker: msg.restartUnresponsiveWorker === true,
     ...(ownerEndpoint ? { ownerEndpoint } : {}),
   };
 }
@@ -122,6 +126,9 @@ function parseLifecycleMessage(msg: unknown): WorkerLifecycleMessage | null {
   const type = record.type;
   if (type === "paseo:ready") {
     return parseReadyLifecycleMessage(record);
+  }
+  if (type === "paseo:worker-heartbeat") {
+    return { type };
   }
   const reason = nonEmptyString(record.reason);
   if (type === "paseo:shutdown") {
@@ -232,6 +239,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
 
   let child: ChildProcess | null = null;
   let restarting = false;
+  let awaitingHealthyWorker = false;
   let shuttingDown = false;
   let shutdownExitCode = 0;
   // The resolved terminal decision of the pending restart or stop. It survives the force-kill
@@ -380,10 +388,23 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
 
     const currentChild = child;
     let reachedReady = false;
-    // Serialize endpoint writes with exit/clear before allowing another worker to spawn.
+    let liveness: WorkerLiveness | undefined;
     const heartbeat = setInterval(() => {
       const message: SupervisorHeartbeatMessage = { type: "paseo:supervisor-heartbeat" };
       if (currentChild.connected) {
+        if (liveness && !restarting && !shuttingDown) {
+          const status = liveness.beforeHeartbeat(Date.now());
+          if (status === "unresponsive") {
+            awaitingHealthyWorker = true;
+            requestRestart("worker_unresponsive", true);
+            return;
+          }
+          if (status === "armed") {
+            awaitingHealthyWorker = false;
+            writeLifecycleLog("Worker liveness monitoring armed", { workerPid: currentChild.pid });
+          }
+          message.requestAck = true;
+        }
         currentChild.send?.(message, (error) => {
           if (error) {
             writeLifecycleLog("Worker heartbeat IPC send failed", {
@@ -417,9 +438,18 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
         return;
       }
 
+      if (lifecycleMessage.type === "paseo:worker-heartbeat") {
+        liveness?.acknowledge();
+        return;
+      }
+
       if (lifecycleMessage.type === "paseo:ready") {
+        if (!reachedReady && lifecycleMessage.restartUnresponsiveWorker) {
+          liveness = new WorkerLiveness(awaitingHealthyWorker);
+        }
         reachedReady = true;
         writeLifecycleLog("Worker ready", { listen: lifecycleMessage.listen });
+        // Serialize endpoint writes with exit/clear before allowing another worker to spawn.
         publication = publication
           .then(() =>
             options.onWorkerReady?.({
