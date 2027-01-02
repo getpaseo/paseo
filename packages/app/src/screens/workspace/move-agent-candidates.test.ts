@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { Agent } from "@/stores/session-store";
-import { compactPathTail, listMovableAgents, pickDefaultAgentId } from "./move-agent-candidates";
+import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
+import {
+  compareNewestFirst,
+  destinationPath,
+  listMovableAgents,
+  pickDefaultAgentId,
+} from "./move-agent-candidates";
 
 function agent(id: string, minute: number, overrides: Partial<Agent> = {}): Agent {
   return {
@@ -35,9 +40,22 @@ describe("move conversation candidates", () => {
     expect(pickDefaultAgentId([], null)).toBeUndefined();
   });
 
-  it("keeps the distinguishing end of a long path", () => {
-    expect(compactPathTail("~/Projects/app/.dev/workspaces/wks_1")).toBe("…/workspaces/wks_1");
-    expect(compactPathTail("~/Projects/app")).toBe("~/Projects/app");
-    expect(compactPathTail("C:\\Users\\me\\code\\app\\wks_1")).toBe("…/app/wks_1");
+  it("lists destinations newest first", () => {
+    const workspaces = [1, 3, 2].map(
+      (day) => ({ id: `wks_${day}`, createdAt: new Date(2027, 0, day) }) as WorkspaceDescriptor,
+    );
+
+    expect(workspaces.sort(compareNewestFirst).map((w) => w.id)).toEqual([
+      "wks_3",
+      "wks_2",
+      "wks_1",
+    ]);
+  });
+
+  it("shows a folder only when it says something, keeping its end", () => {
+    expect(destinationPath("wks_1", "~/.paseo/workspaces/wks_1")).toBeNull();
+    expect(destinationPath("wks_1", "~/Projects/app")).toBe("~/Projects/app");
+    expect(destinationPath("wks_1", "~/Projects/app/packages/server")).toBe("…/packages/server");
+    expect(destinationPath("wks_1", "C:\\Users\\me\\code\\app")).toBe("…/code/app");
   });
 });

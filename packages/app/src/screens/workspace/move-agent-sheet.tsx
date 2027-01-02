@@ -21,7 +21,12 @@ import {
 import { shortenPath } from "@/utils/shorten-path";
 import { settingsStyles } from "@/styles/settings";
 import type { WorkspaceRef } from "@/workspace/ref";
-import { compactPathTail, listMovableAgents, pickDefaultAgentId } from "./move-agent-candidates";
+import {
+  compareNewestFirst,
+  destinationPath,
+  listMovableAgents,
+  pickDefaultAgentId,
+} from "./move-agent-candidates";
 
 export function MoveAgentSheet({
   agentId: fixedAgentId,
@@ -66,9 +71,11 @@ export function MoveAgentSheet({
       cancelled.current = true;
     };
   }, []);
-  const destinations = Array.from(workspaces?.values() ?? []).filter(
-    (w) => w.id !== sourceWorkspaceId && !w.archivingAt && !w.background && w.workspaceDirectory,
-  );
+  const destinations = Array.from(workspaces?.values() ?? [])
+    .filter(
+      (w) => w.id !== sourceWorkspaceId && !w.archivingAt && !w.background && w.workspaceDirectory,
+    )
+    .sort(compareNewestFirst);
   const matches = destinations.filter((w) =>
     [w.title, w.name, w.projectDisplayName, w.workspaceDirectory].some((field) =>
       field?.toLowerCase().includes(search.trim().toLowerCase()),
@@ -219,14 +226,14 @@ function WorkspaceRow({
   const label = [w.projectCustomName || w.projectDisplayName, w.title || w.name]
     .filter((s, j, all) => s && all.indexOf(s) === j)
     .join(" / ");
-  const path = compactPathTail(shortenPath(w.workspaceDirectory));
+  const path = destinationPath(w.id, shortenPath(w.workspaceDirectory));
   return (
     <PressHighlight
       style={rowStyle}
       accessibilityRole="radio"
       accessibilityState={state}
       aria-checked={checked}
-      accessibilityLabel={`${label}, ${path}`}
+      accessibilityLabel={path ? `${label}, ${path}` : label}
       disabled={disabled}
       onPress={press}
       testID={`move-agent-destination-${w.id}`}
@@ -236,9 +243,11 @@ function WorkspaceRow({
         <Text style={styles.name} numberOfLines={1}>
           {label}
         </Text>
-        <Text style={styles.path} numberOfLines={1}>
-          {path}
-        </Text>
+        {path ? (
+          <Text style={styles.path} numberOfLines={1}>
+            {path}
+          </Text>
+        ) : null}
       </View>
     </PressHighlight>
   );

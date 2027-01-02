@@ -1,4 +1,4 @@
-import type { Agent } from "@/stores/session-store";
+import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 
 export function canMoveAgent(agent: Agent | null | undefined): boolean {
   return (
@@ -24,8 +24,17 @@ export function pickDefaultAgentId(
   return (candidates.find((agent) => agent.id === focusedAgentId) ?? candidates[0])?.id;
 }
 
-/** Keeps the end of a long path, which is what tells sibling workspaces apart. */
-export function compactPathTail(path: string): string {
+/** Newest first, as the sidebar lists them by default. */
+export function compareNewestFirst(a: WorkspaceDescriptor, b: WorkspaceDescriptor): number {
+  return (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0);
+}
+
+/**
+ * The folder line under a destination, or null for a folder Paseo made: it is named after the
+ * workspace id, which tells the user nothing. A long path keeps its end.
+ */
+export function destinationPath(workspaceId: string, path: string): string | null {
   const segments = path.split(/[\\/]/);
+  if (segments.at(-1) === workspaceId) return null;
   return segments.length > 4 ? `…/${segments.slice(-2).join("/")}` : path;
 }
