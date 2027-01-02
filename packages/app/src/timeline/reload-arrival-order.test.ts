@@ -133,13 +133,16 @@ class Device {
       options?: TimelineResponseApplyOptions,
     ): Promise<TimelinePageResult> => {
       const owner = this.owner;
+      const submissionsAtRead = useSessionStore
+        .getState()
+        .sessions[SERVER_ID]?.messageSubmissions.get(AGENT_ID);
       return new Promise<TimelinePageResult>((resolve, reject) => {
         this.readCount += 1;
         const pending: PendingRead = {
           request,
           deliver: (page) => {
             this.unanswered.delete(pending);
-            const outcome = owner.applyTimelineResponse(page, options);
+            const outcome = owner.applyTimelineResponse(page, { ...options, submissionsAtRead });
             if (outcome === "stale") throw new Error("Unexpected stale page");
             resolve({ hasNewer: page.hasNewer, endCursor: page.endCursor, outcome });
           },
@@ -476,6 +479,40 @@ describe("a rewind that arrives while live rows wait", () => {
 });
 
 describe("a long absence", () => {
+  it("releases only sends accepted before a replacement tail skipped their echo", async () => {
+    const daemon = new DaemonHistory();
+    await openCurrentChat(daemon);
+    const store = useSessionStore.getState();
+    for (const id of ["accepted", "during", "pending"]) {
+      store.beginAgentMessageSubmission(SERVER_ID, AGENT_ID, {
+        kind: "user_message",
+        id,
+        clientMessageId: id,
+        text: id,
+        timestamp: at(1),
+      });
+    }
+    store.acceptAgentMessageSubmission(SERVER_ID, AGENT_ID, "accepted");
+    daemon.record(prompt("accepted"), reply("one", "m1"));
+    daemon.startTurn("turn-2");
+    daemon.record(prompt("later"), reply("two", "m2"));
+    device.reconnect();
+    const latest = await device.nextRead();
+    store.acceptAgentMessageSubmission(SERVER_ID, AGENT_ID, "during");
+    const page = daemon.page(latest.request, 2);
+    expect(page.hasOlder).toBe(true);
+    latest.deliver(page);
+    await device.settle(daemon);
+    expect(
+      useSessionStore
+        .getState()
+        .sessions[SERVER_ID]?.messageSubmissions.get(AGENT_ID)
+        ?.map((s) => s.clientMessageId),
+    ).toEqual(["during", "pending"]);
+    expect(device.shown()).not.toContain("prompt: accepted");
+    expect(device.shown()).toContain("prompt: pending");
+  });
+
   it("offers the older turns when the chat was empty before the connection dropped", async () => {
     const daemon = new DaemonHistory();
     await openCurrentChat(daemon);

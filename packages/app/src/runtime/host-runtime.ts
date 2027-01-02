@@ -4049,11 +4049,17 @@ export class HostRuntimeStore {
     // A page served before a rewind this client applied is asked for again. Seqs only grow within
     // an epoch, so the next page includes the rewind unless another one landed meanwhile.
     for (let attempt = 1; ; attempt += 1) {
+      const submissionsAtRead = useSessionStore
+        .getState()
+        .sessions[serverId]?.messageSubmissions.get(agentId);
       const page = await directory.fetchTimeline(agentId, request, options);
       if (!owner || useSessionStore.getState().sessions[serverId]?.viewedTimelineSync !== owner) {
         return { page, outcome: "discarded" };
       }
-      const outcome = owner.applyTimelineResponse(page, options);
+      const outcome = owner.applyTimelineResponse(
+        page,
+        submissionsAtRead ? { ...options, submissionsAtRead } : options,
+      );
       if (outcome !== "stale") return { page, outcome };
       if (attempt === MAX_STALE_TIMELINE_PAGE_ATTEMPTS) {
         throw new Error(`Timeline page for ${agentId} stayed behind a rewind`);

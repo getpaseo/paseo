@@ -19,6 +19,7 @@ import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import {
+  type MessageSubmissionRecord,
   getSendingClientMessageIds,
   hasActiveMessageSubmission,
 } from "@/composer/submission/model";
@@ -40,7 +41,11 @@ import {
 } from "./session-stream-reducers";
 import { isTimelineResumeSnapshotAuthoritative } from "./timeline-sync-plan";
 import type { AfterPaintScheduler } from "@/utils/after-paint-scheduler";
-import { flushHeadToTail, replaceWithCanonicalStream } from "@/types/stream";
+import {
+  flushHeadToTail,
+  removeSubmittedUserMessage,
+  replaceWithCanonicalStream,
+} from "@/types/stream";
 import type { TimelineReadOptions } from "./fetch-agent-timeline-once";
 import type { TurnLivenessTransition } from "./turn-liveness";
 
@@ -240,6 +245,8 @@ export interface TimelinePageResult {
 }
 
 export interface TimelineResponseApplyOptions {
+  /** Immutable snapshot taken before the host read, never populated by cache restoration. */
+  submissionsAtRead?: readonly MessageSubmissionRecord[];
   /**
    * Discard an overflowing `after` page instead of committing it, returning `"overflow"` so the
    * caller immediately supersedes it with a fresh tail fetch.
@@ -366,7 +373,47 @@ function streamingTurnId(
   return agent.turn.turnId;
 }
 
+function settleSkippedSubmissions(
+  session: SessionState | undefined,
+  payload: TimelineResponsePayload,
+  result: ProcessTimelineResponseOutput,
+  synchronized: boolean,
+  submissionsAtRead?: readonly MessageSubmissionRecord[],
+) {
+  // A bounded replacement can omit the canonical echo of an already accepted send.
+  // Only retire the exact records accepted before this read. Receipts arriving while
+  // the page was in flight and retries with a reused ID belong to a later read.
+  if (
+    submissionsAtRead &&
+    synchronized &&
+    payload.direction === "tail" &&
+    payload.hasOlder &&
+    !payload.hasNewer &&
+    result.commit === "apply" &&
+    !result.sideEffects.some((effect) => effect.type === "catch_up")
+  ) {
+    const current = session?.messageSubmissions.get(payload.agentId);
+    for (const record of submissionsAtRead) {
+      if (
+        !record.rpcSettled ||
+        !current?.includes(record) ||
+        result.acknowledgedClientMessageIds.includes(record.clientMessageId)
+      )
+        continue;
+      const { tail, head } = removeSubmittedUserMessage({
+        tail: result.tail,
+        head: result.head,
+        clientMessageId: record.clientMessageId,
+      });
+      result.tail = tail;
+      result.head = head;
+      result.acknowledgedClientMessageIds.push(record.clientMessageId);
+    }
+  }
+}
+
 function applyAuthoritativeTimelineResponse(input: {
+  submissionsAtRead?: readonly MessageSubmissionRecord[];
   serverId: string;
   payload: TimelineResponsePayload;
   recoverGap: (agentId: string, cursor: { epoch: string; endSeq: number }) => void;
@@ -401,6 +448,7 @@ function applyAuthoritativeTimelineResponse(input: {
     hasNewer: payload.hasNewer,
     error: payload.error,
   });
+  settleSkippedSubmissions(session, payload, result, synchronized, input.submissionsAtRead);
   const settledResult = settleRecoveredTurn({ session, payload, result, synchronized });
   const changed = commitProcessedTimeline({
     serverId,
@@ -794,6 +842,7 @@ export function createViewedTimelineOwner(input: {
       const { changed } = applyAuthoritativeTimelineResponse({
         serverId: input.serverId,
         payload,
+        submissionsAtRead: options?.submissionsAtRead,
         recoverGap: (agentId, cursor) => sync.recoverGap(agentId, cursor),
       });
       if (changed) input.replica.timelineUpdated(payload.agentId);
