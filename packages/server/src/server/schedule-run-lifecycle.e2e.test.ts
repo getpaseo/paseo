@@ -10,6 +10,7 @@ import {
   type DaemonClient,
   type DaemonTestContext,
 } from "./test-utils/index.js";
+import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import type { SessionOutboundMessage } from "./messages.js";
 import { getPaseoWorktreesRoot } from "../utils/worktree.js";
 import { createTempDirSync } from "../test-utils/temp-dir.js";
@@ -573,6 +574,162 @@ test("update_schedule patches thinking, archive behavior, and isolation for the 
   expect(agent.cwd).not.toBe(repoDir);
   expect(await activeAgentIds()).toContain(agentId);
   expect(existsSync(agent.cwd)).toBe(true);
+});
+
+interface Deferred {
+  promise: Promise<void>;
+  resolve: () => void;
+}
+
+function createDeferred(): Deferred {
+  let resolve: () => void = () => {};
+  const promise = new Promise<void>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+interface GatedDaemonContext {
+  client: DaemonClient;
+  waitForTurn(index: number): Promise<void>;
+  release(): void;
+  cleanup(): Promise<void>;
+}
+
+async function createGatedDaemonContext(): Promise<GatedDaemonContext> {
+  const reached = new Map<number, Deferred>();
+  const released = createDeferred();
+  let turnCount = 0;
+  const daemonContext = await createDaemonTestContext({
+    agentClients: createTestAgentClients({
+      beforeTurnComplete: async () => {
+        const turn = turnCount;
+        turnCount += 1;
+        let signal = reached.get(turn);
+        if (!signal) {
+          signal = createDeferred();
+          reached.set(turn, signal);
+        }
+        signal.resolve();
+        await released.promise;
+      },
+    }),
+  });
+  return {
+    client: daemonContext.client,
+    waitForTurn: (index) => {
+      let signal = reached.get(index);
+      if (!signal) {
+        signal = createDeferred();
+        reached.set(index, signal);
+      }
+      return signal.promise;
+    },
+    release: () => released.resolve(),
+    cleanup: async () => {
+      released.resolve();
+      await daemonContext.cleanup();
+    },
+  };
+}
+
+async function createLocalSchedule(client: DaemonClient, cwd: string): Promise<ScheduleSummary> {
+  const response = await client.scheduleCreate({
+    prompt: "Say done.",
+    cadence: { type: "every", everyMs: 60_000 },
+    target: {
+      type: "new-agent",
+      config: {
+        ...getFullAccessConfig("codex"),
+        cwd,
+        archiveOnFinish: false,
+        isolation: "local",
+      },
+    },
+    runOnCreate: false,
+  });
+  if (response.error || !response.schedule) {
+    throw new Error(response.error ?? "schedule/create returned no schedule");
+  }
+  return response.schedule;
+}
+
+test("schedule start replies with a run id while a slow run is still running", async () => {
+  const slow = await createGatedDaemonContext();
+  try {
+    const cwd = createTempDirSync("schedule-run-start-");
+    const slowSchedule = await createLocalSchedule(slow.client, cwd);
+
+    // The reported symptom on the existing operation: the daemon replies only after the
+    // run finishes, so a bounded caller gives up while the run keeps going.
+    await expect(
+      slow.client.scheduleRunOnce({ id: slowSchedule.id, timeout: 400 }),
+    ).rejects.toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
+    await slow.waitForTurn(0);
+    const stillRunning = await slow.client.scheduleLogs({ id: slowSchedule.id });
+    expect(stillRunning.runs.at(-1)?.status).toBe("running");
+
+    // The start operation answers with the run id while the run is still in flight.
+    expect(slow.client.scheduleStartSupported()).toBe(true);
+    const startedSchedule = await createLocalSchedule(slow.client, cwd);
+    const started = await slow.client
+      .scheduleStart({ id: startedSchedule.id, timeout: 4_000 })
+      .catch((error: unknown) => {
+        const code = (error as { code?: unknown }).code;
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          `${typeof code === "string" ? code : "schedule.start.request failed"}: ${message}`,
+        );
+      });
+    expect(started.error).toBeNull();
+    expect(started.scheduleId).toBe(startedSchedule.id);
+    expect(started.runId).toBeTruthy();
+    await slow.waitForTurn(1);
+    const duringRun = await slow.client.scheduleLogs({ id: startedSchedule.id });
+    expect(duringRun.runs.find((run) => run.id === started.runId)?.status).toBe("running");
+
+    // A retry cannot begin a second run for the same schedule.
+    await expect(slow.client.scheduleStart({ id: startedSchedule.id })).rejects.toThrow(
+      "already running",
+    );
+
+    slow.release();
+    await expect
+      .poll(
+        async () => {
+          const logs = await slow.client.scheduleLogs({ id: startedSchedule.id });
+          return logs.runs.find((run) => run.id === started.runId)?.status;
+        },
+        { timeout: 15_000, interval: 100 },
+      )
+      .toBe("succeeded");
+    const inspected = await slow.client.scheduleInspect({ id: startedSchedule.id });
+    expect(inspected.schedule?.runs.find((run) => run.id === started.runId)?.status).toBe(
+      "succeeded",
+    );
+  } finally {
+    slow.release();
+    await slow.cleanup();
+  }
+});
+
+test("run-once still replies only after the run finishes", async () => {
+  const slow = await createGatedDaemonContext();
+  try {
+    const cwd = createTempDirSync("schedule-run-once-wait-");
+    const schedule = await createLocalSchedule(slow.client, cwd);
+    const responsePromise = slow.client.scheduleRunOnce({ id: schedule.id });
+    await slow.waitForTurn(0);
+    slow.release();
+    const response = await responsePromise;
+    const run = response.schedule?.runs[0];
+    expect(run?.status).toBe("succeeded");
+    expect(run?.endedAt).not.toBeNull();
+    expect(run?.agentId).toBeTruthy();
+  } finally {
+    slow.release();
+    await slow.cleanup();
+  }
 });
 
 test("archiveOnFinish=true leaves a dirty run worktree active and preserves uncommitted files", async () => {

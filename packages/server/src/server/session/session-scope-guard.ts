@@ -358,6 +358,7 @@ async function checkScheduleMessage(
     | "schedule/resume"
     | "schedule/delete"
     | "schedule/run-once"
+    | "schedule.start.request"
     | "schedule/update"
   >,
   ctx: SessionScopeResolver,
@@ -706,6 +707,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "schedule/pause": checkScheduleMessage,
   "schedule/resume": checkScheduleMessage,
   "schedule/run-once": checkScheduleMessage,
+  "schedule.start.request": checkScheduleMessage,
   "schedule/update": checkScheduleMessage,
   send_agent_message_request: loc,
   set_agent_feature_request: loc,
@@ -1244,6 +1246,7 @@ const OUTBOUND_FILTERS: {
   "schedule/pause/response": "unrestricted",
   "schedule/resume/response": "unrestricted",
   "schedule/run-once/response": "unrestricted",
+  "schedule.start.response": "unrestricted",
   "schedule/update/response": "unrestricted",
   script_status_update: (msg, ctx) => (ctx.allowsWorkspaceId(msg.payload.workspaceId) ? msg : null),
   send_agent_message_response: "unrestricted",
