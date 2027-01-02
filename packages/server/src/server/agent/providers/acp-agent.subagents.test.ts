@@ -1418,4 +1418,128 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
       },
     ]);
   });
+
+  test("reconcileProviderHistory restores unseen child timeline even when a bare post-load idle update cleared subtitle", async () => {
+    const logger = createTestLogger();
+    const peer = await setupPeer({
+      loadSession: true,
+      onLoad: [
+        {
+          kind: "update",
+          sessionId: "root-1",
+          update: {
+            sessionUpdate: "user_message_chunk",
+            messageId: "u-new-idle",
+            content: { type: "text", text: "External prompt" },
+          },
+        },
+        {
+          kind: "update",
+          sessionId: "root-1",
+          update: {
+            sessionUpdate: "subagent_update",
+            sessionId: "c-idle-unseen",
+            title: "External child",
+            description: "general-purpose",
+            state: { state: "running" },
+          },
+        },
+        {
+          kind: "update",
+          sessionId: "c-idle-unseen",
+          update: {
+            sessionUpdate: "session_message",
+            messageId: "m-idle-unseen",
+            senderSessionId: "c-idle-unseen",
+            recipientSessionId: "root-1",
+            content: [{ type: "text", text: "Completed before subscribe" }],
+          },
+        },
+      ],
+    });
+
+    // Wrap resumeSession so the bare post-load idle update runs before AgentManager subscribes.
+    const origResume = peer.client.resumeSession.bind(peer.client);
+    const resumeSpy = vi
+      .spyOn(peer.client, "resumeSession")
+      .mockImplementationOnce(async (...args) => {
+        const session = await origResume(...args);
+        await session.sessionUpdate({
+          sessionId: "root-1",
+          update: {
+            sessionUpdate: "subagent_update",
+            sessionId: "c-idle-unseen",
+            state: { state: "idle", stopReason: "end_turn" },
+          } as never,
+        });
+        return session;
+      });
+
+    const storage = new AgentStorage(path.join(peer.dir, "agents"), logger);
+    const backend = new DeferredTimelineBackend();
+    const firstManager = new AgentManager({
+      clients: { "acp-subagent-peer": peer.client },
+      registry: storage,
+      logger,
+      timeline: new AgentTimeline(backend),
+    });
+    const nextManager = new AgentManager({
+      clients: { "acp-subagent-peer": peer.client },
+      registry: storage,
+      logger,
+      timeline: new AgentTimeline(backend),
+    });
+    const closeAll = async () => {
+      const closures: Promise<void>[] = [];
+      for (const a of firstManager.listAgents()) closures.push(firstManager.closeAgent(a.id));
+      for (const a of nextManager.listAgents()) closures.push(nextManager.closeAgent(a.id));
+      await Promise.allSettled(closures);
+      await storage.flush().catch(() => undefined);
+      resumeSpy.mockRestore();
+    };
+    cleanups.push(closeAll);
+
+    const firstSession = await firstManager.createAgent(
+      { provider: "acp-subagent-peer", cwd: peer.dir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await firstManager.flush();
+    await storage.flush();
+
+    await ensureAgentLoaded(firstSession.id, {
+      agentManager: nextManager,
+      agentStorage: storage,
+      logger,
+    });
+    await nextManager.flush();
+    expect(await nextManager.getProviderSubagent(firstSession.id, "c-idle-unseen")).toMatchObject({
+      status: "completed",
+      subtitle: null,
+    });
+
+    expect(await nextManager.reconcileProviderHistory(firstSession.id)).toEqual({
+      kind: "appended",
+    });
+    await nextManager.flush();
+
+    expect(await nextManager.getProviderSubagent(firstSession.id, "c-idle-unseen")).toMatchObject({
+      id: "c-idle-unseen",
+      title: "External child",
+      description: "general-purpose",
+      status: "completed",
+      subtitle: null,
+    });
+    const childPage = await nextManager.fetchProviderSubagentTimeline(
+      firstSession.id,
+      "c-idle-unseen",
+    );
+    expect(childPage.rows.map((row) => row.item)).toEqual([
+      {
+        type: "assistant_message",
+        messageId: "m-idle-unseen",
+        text: "Completed before subscribe",
+      },
+    ]);
+  });
 });

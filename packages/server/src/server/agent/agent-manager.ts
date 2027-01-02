@@ -8362,13 +8362,24 @@ export class AgentManager {
 
     for (const subagentId of candidateIds) {
       const descriptor = await this.providerSubagents.get(agentId, subagentId);
-      if (!descriptor || descriptor.subtitle !== "State unknown") continue;
+      if (!descriptor) continue;
       const page = await this.timeline.fetch(
         { agentId, subagentId },
         { direction: "tail", limit: 1 },
       );
       if (page.rows.length > 0) continue;
-      const childEvents = events.filter((entry) => entry.event.id === subagentId);
+      // Preserve the newer live status/subtitle already recorded on the seeded
+      // descriptor while backfilling missing metadata and replayed timeline rows.
+      const childEvents: ProviderSubagentStreamEvent[] = [];
+      for (const entry of events) {
+        if (entry.event.id !== subagentId) continue;
+        if (entry.event.type !== "upsert") {
+          childEvents.push(entry);
+          continue;
+        }
+        const { status: _status, subtitle: _subtitle, ...metadata } = entry.event;
+        childEvents.push({ type: entry.type, provider: entry.provider, event: metadata });
+      }
       for (const update of await this.providerSubagents.applyBatch(agentId, childEvents)) {
         if (options.dispatch) this.dispatch({ type: "provider_subagent", event: update });
       }
