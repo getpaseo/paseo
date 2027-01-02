@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -10,7 +9,6 @@ import {
   resolveSherpaLoaderEnv,
   sherpaLoaderEnvKey,
 } from "../src/server/speech/providers/local/sherpa/sherpa-runtime-env.js";
-import { createIsolatedTestDaemonEnv } from "../src/test-utils/isolated-daemon-env.mjs";
 import { spawnIsolatedSupervisor } from "../src/test-utils/isolated-supervisor.js";
 import { createTempDir } from "../src/test-utils/temp-dir.js";
 
@@ -23,9 +21,15 @@ const loaderEnv = resolveSherpaLoaderEnv();
 async function reportFromDaemonWorker({
   workerModule,
   env,
+  entry,
+  execArgv,
+  args,
 }: {
   workerModule: string;
   env: NodeJS.ProcessEnv;
+  entry?: string;
+  execArgv?: string[];
+  args?: string[];
 }): Promise<unknown> {
   const root = await createTempDir("paseo-supervisor-env-");
   const reportPath = path.join(root, "worker-report.json");
@@ -58,6 +62,9 @@ async function reportFromDaemonWorker({
   const supervisor = spawnIsolatedSupervisor({
     home: root,
     env: { ...env, NODE_OPTIONS: `--import=${pathToFileURL(preloadPath).href}` },
+    ...(entry ? { entry } : {}),
+    ...(execArgv ? { execArgv } : {}),
+    ...(args ? { args } : {}),
   });
   const child = supervisor.process;
   let hasClosed = false;
@@ -187,18 +194,13 @@ test("daemon worker and its children keep the user's threadpool size", async () 
 }, 60_000);
 
 test("supervisor forks daemon-worker directly under ELECTRON_RUN_AS_NODE=1 without using a packaged desktop runner", async () => {
-  const root = await createTempDir("paseo-supervisor-packaged-");
-  const home = path.join(root, "home");
-  const appRoot = path.join(root, "app");
+  const appRoot = await createTempDir("paseo-supervisor-packaged-");
   const runnerDir = path.join(appRoot, "dist", "daemon");
   const scopeDir = path.join(appRoot, "node_modules", "@getpaseo");
   const linkedServerDir = path.join(scopeDir, "server");
   const serverRoot = fileURLToPath(new URL("../", import.meta.url));
-  const reportPath = path.join(root, "worker-report.json");
-  const runnerSentinelPath = path.join(root, "decoy-runner-called.json");
-  const preloadPath = path.join(root, "worker-preload.mjs");
+  const runnerSentinelPath = path.join(appRoot, "decoy-runner-called.json");
 
-  await mkdir(home, { recursive: true });
   await mkdir(runnerDir, { recursive: true });
   await mkdir(scopeDir, { recursive: true });
   await symlink(serverRoot, linkedServerDir, "junction");
@@ -210,81 +212,33 @@ test("supervisor forks daemon-worker directly under ELECTRON_RUN_AS_NODE=1 witho
       process.exit(42);
     `,
   );
-  await writeFile(
-    preloadPath,
-    `
-      import { renameSync, writeFileSync } from "node:fs";
-      if (/daemon-worker\\.(ts|js)$/.test(process.argv[1] ?? "")) {
-        writeFileSync(
-          ${JSON.stringify(`${reportPath}.tmp`)},
-          JSON.stringify({
+
+  try {
+    const report = (await reportFromDaemonWorker({
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      entry: path.join(linkedServerDir, "scripts", "supervisor-main.ts"),
+      execArgv: ["--preserve-symlinks-main", "--import", "tsx"],
+      args: ["--no-relay"],
+      workerModule: `
+        void daemonReady().then(() => {
+          report({
             argv1: process.argv[1],
             args: process.argv.slice(2),
             electronRunAsNode: process.env.ELECTRON_RUN_AS_NODE ?? null,
-          }),
-        );
-        renameSync(${JSON.stringify(`${reportPath}.tmp`)}, ${JSON.stringify(reportPath)});
-        process.exit(0);
-      }
-    `,
-  );
-
-  const withoutPaseo = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
-  );
-  const supervisorEntry = path.join(linkedServerDir, "scripts", "supervisor-main.ts");
-  const child = spawn(
-    process.execPath,
-    ["--preserve-symlinks-main", "--import", "tsx", supervisorEntry, "--no-relay"],
-    {
-      cwd: serverRoot,
-      env: {
-        ...createIsolatedTestDaemonEnv(withoutPaseo, home),
-        PASEO_HOME: home,
-        PASEO_LISTEN: "127.0.0.1:0",
-        PASEO_RELAY_ENABLED: "false",
-        PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0",
-        PASEO_DICTATION_ENABLED: "0",
-        PASEO_VOICE_MODE_ENABLED: "0",
-        CI: "true",
-        ELECTRON_RUN_AS_NODE: "1",
-        NODE_OPTIONS: `--import=${pathToFileURL(preloadPath).href}`,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-  let output = "";
-  child.stdout.on("data", (chunk: Buffer) => {
-    output += String(chunk);
-  });
-  child.stderr.on("data", (chunk: Buffer) => {
-    output += String(chunk);
-  });
-  let hasClosed = false;
-  const closed = new Promise<void>((resolve) => {
-    child.once("close", () => {
-      hasClosed = true;
-      resolve();
-    });
-  });
-
-  try {
-    await expect.poll(() => hasClosed || existsSync(reportPath), { timeout: 30_000 }).toBe(true);
-    expect(existsSync(runnerSentinelPath), output).toBe(false);
-    expect(existsSync(reportPath), output).toBe(true);
-    const report = JSON.parse(await readFile(reportPath, "utf8")) as {
+          });
+        });
+      `,
+    })) as {
       argv1: string;
       args: string[];
       electronRunAsNode: string | null;
     };
+
+    expect(existsSync(runnerSentinelPath)).toBe(false);
     expect(report.argv1).toMatch(/daemon-worker\.(ts|js)$/);
     expect(report.args).toEqual(["--no-relay"]);
     expect(report.electronRunAsNode).toBe("1");
   } finally {
-    if (!hasClosed) {
-      child.kill("SIGTERM");
-    }
-    await closed;
     await rm(linkedServerDir, { force: true }).catch(() => undefined);
   }
-}, 45_000);
+}, 60_000);
