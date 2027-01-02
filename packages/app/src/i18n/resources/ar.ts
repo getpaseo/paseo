@@ -1,6 +1,5 @@
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
-import { paseoToolActions } from "./paseo-tool-actions";
 import { pluginSettings } from "./plugin-settings";
 
 export const ar: TranslationResources = {
@@ -3152,7 +3151,92 @@ export const ar: TranslationResources = {
       one: "استدعى Paseo {{count}} مرة",
       other: "استدعى Paseo {{count}} مرات",
     },
-    paseoActions: paseoToolActions.ar,
+    paseoActions: {
+      // Agents
+      create_agent: "أنشأ وكيلًا",
+      send_agent_prompt: "أرسل رسالة",
+      subscribe_agent: "اشترك في الوكيل",
+      unsubscribe_agent: "ألغى الاشتراك في الوكيل",
+      list_agent_subscriptions: "عرض اشتراكات الوكلاء",
+      get_agent_status: "تحقق من الوكيل",
+      get_agent_activity: "قرأ نشاط الوكيل",
+      list_agents: "عرض الوكلاء",
+      update_agent: "حدّث الوكيل",
+      set_agent_mode: "غيّر وضع الوكيل",
+      cancel_agent: "ألغى الوكيل",
+      archive_agent: "أرشف الوكيل",
+      kill_agent: "أنهى الوكيل",
+      list_pending_permissions: "عرض الأذونات",
+      respond_to_permission: "استجاب للإذن",
+
+      // Workspaces and scripts
+      create_workspace: "أنشأ مساحة عمل",
+      list_hosts: "عرض المضيفين",
+      list_workspaces: "عرض مساحات العمل",
+      inspect_workspace: "فحص مساحة العمل",
+      rename_workspace: "أعاد تسمية مساحة العمل",
+      update_workspace: "حدّث مساحة العمل",
+      archive_workspace: "أرشف مساحة العمل",
+      list_workspace_scripts: "عرض البرامج النصية",
+      start_workspace_script: "شغّل البرنامج النصي",
+      stop_workspace_script: "أوقف البرنامج النصي",
+
+      // Terminals
+      create_terminal: "أنشأ طرفية",
+      list_terminals: "عرض الطرفيات",
+      capture_terminal: "قرأ الطرفية",
+      send_terminal_keys: "أرسل مفاتيح",
+      kill_terminal: "أنهى الطرفية",
+
+      // Change requests
+      subscribe_change_request: "يتابع طلب التغيير",
+      unsubscribe_change_request: "أوقف متابعة طلب التغيير",
+      change_request_update: "تحديث طلب التغيير",
+
+      // Schedules and heartbeats
+      create_schedule: "أنشأ جدولًا",
+      create_heartbeat: "أنشأ نبضة",
+      update_schedule: "حدّث الجدول",
+      list_schedules: "عرض الجداول",
+      inspect_schedule: "فحص الجدول",
+      schedule_logs: "قرأ سجلات الجدول",
+      run_schedule_once: "شغّل الجدول",
+      pause_schedule: "أوقف الجدول مؤقتًا",
+      resume_schedule: "استأنف الجدول",
+      delete_schedule: "حذف الجدول",
+      delete_heartbeat: "حذف النبضة",
+
+      // Providers
+      list_providers: "عرض المزوّدين",
+      list_models: "عرض النماذج",
+      list_profiles: "عرض الملفات التعريفية",
+      inspect_provider: "فحص المزوّد",
+
+      // Browser
+      browser_list_hosts: "عرض مضيفي المتصفح",
+      browser_list_tabs: "عرض علامات تبويب المتصفح",
+      browser_new_tab: "فتح علامة تبويب في المتصفح",
+      browser_close_tab: "أغلق علامة تبويب في المتصفح",
+      browser_navigate: "انتقل إلى صفحة",
+      browser_back: "رجع للخلف",
+      browser_forward: "تقدّم للأمام",
+      browser_reload: "أعاد تحميل الصفحة",
+      browser_snapshot: "التقط بنية الصفحة",
+      browser_screenshot: "التقط لقطة شاشة",
+      browser_click: "نقر على عنصر",
+      browser_hover: "مرّر المؤشر على عنصر",
+      browser_drag: "سحب عنصرًا",
+      browser_fill: "ملأ حقلًا",
+      browser_select: "اختار خيارًا",
+      browser_type: "كتب نصًا",
+      browser_keypress: "ضغط مفتاحًا",
+      browser_upload: "رفع ملفات",
+      browser_wait: "انتظر الصفحة",
+      browser_scroll: "مرّر الصفحة",
+      browser_resize: "غيّر حجم المتصفح",
+      browser_logs: "قرأ سجلات المتصفح",
+      browser_evaluate: "شغّل JavaScript",
+    },
     and: "و",
   },
   renameModal: {

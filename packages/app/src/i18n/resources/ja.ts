@@ -1,6 +1,5 @@
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
-import { paseoToolActions } from "./paseo-tool-actions";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
@@ -3120,7 +3119,92 @@ export const ja: TranslationResources = {
       one: "Paseoを{{count}}回呼び出し",
       other: "Paseoを{{count}}回呼び出し",
     },
-    paseoActions: paseoToolActions.ja,
+    paseoActions: {
+      // Agents
+      create_agent: "エージェントを作成",
+      send_agent_prompt: "メッセージを送信",
+      subscribe_agent: "エージェントを購読",
+      unsubscribe_agent: "エージェントの購読を解除",
+      list_agent_subscriptions: "エージェントの購読一覧を取得",
+      get_agent_status: "エージェントを確認",
+      get_agent_activity: "エージェントのアクティビティを読み取り",
+      list_agents: "エージェント一覧を取得",
+      update_agent: "エージェントを更新",
+      set_agent_mode: "エージェントのモードを変更",
+      cancel_agent: "エージェントをキャンセル",
+      archive_agent: "エージェントをアーカイブ",
+      kill_agent: "エージェントを終了",
+      list_pending_permissions: "承認待ち一覧を取得",
+      respond_to_permission: "承認リクエストに応答",
+
+      // Workspaces and scripts
+      create_workspace: "ワークスペースを作成",
+      list_hosts: "ホスト一覧を取得",
+      list_workspaces: "ワークスペース一覧を取得",
+      inspect_workspace: "ワークスペースを確認",
+      rename_workspace: "ワークスペース名を変更",
+      update_workspace: "ワークスペースを更新",
+      archive_workspace: "ワークスペースをアーカイブ",
+      list_workspace_scripts: "スクリプト一覧を取得",
+      start_workspace_script: "スクリプトを開始",
+      stop_workspace_script: "スクリプトを停止",
+
+      // Terminals
+      create_terminal: "ターミナルを作成",
+      list_terminals: "ターミナル一覧を取得",
+      capture_terminal: "ターミナルを読み取り",
+      send_terminal_keys: "キー入力を送信",
+      kill_terminal: "ターミナルを終了",
+
+      // Change requests
+      subscribe_change_request: "変更リクエストを監視",
+      unsubscribe_change_request: "変更リクエストの監視を停止",
+      change_request_update: "変更リクエストの更新",
+
+      // Schedules and heartbeats
+      create_schedule: "スケジュールを作成",
+      create_heartbeat: "ハートビートを作成",
+      update_schedule: "スケジュールを更新",
+      list_schedules: "スケジュール一覧を取得",
+      inspect_schedule: "スケジュールを確認",
+      schedule_logs: "スケジュールログを読み取り",
+      run_schedule_once: "スケジュールを実行",
+      pause_schedule: "スケジュールを一時停止",
+      resume_schedule: "スケジュールを再開",
+      delete_schedule: "スケジュールを削除",
+      delete_heartbeat: "ハートビートを削除",
+
+      // Providers
+      list_providers: "プロバイダー一覧を取得",
+      list_models: "モデル一覧を取得",
+      list_profiles: "プロファイル一覧を取得",
+      inspect_provider: "プロバイダーを確認",
+
+      // Browser
+      browser_list_hosts: "ブラウザホスト一覧を取得",
+      browser_list_tabs: "ブラウザタブ一覧を取得",
+      browser_new_tab: "ブラウザタブを開く",
+      browser_close_tab: "ブラウザタブを閉じる",
+      browser_navigate: "ページへ移動",
+      browser_back: "前のページへ戻る",
+      browser_forward: "次のページへ進む",
+      browser_reload: "ページを再読み込み",
+      browser_snapshot: "ページのスナップショットを取得",
+      browser_screenshot: "スクリーンショットを撮影",
+      browser_click: "要素をクリック",
+      browser_hover: "要素にホバー",
+      browser_drag: "要素をドラッグ",
+      browser_fill: "入力欄に入力",
+      browser_select: "選択肢を選択",
+      browser_type: "テキストを入力",
+      browser_keypress: "キーを押下",
+      browser_upload: "ファイルをアップロード",
+      browser_wait: "ページを待機",
+      browser_scroll: "ページをスクロール",
+      browser_resize: "ブラウザサイズを変更",
+      browser_logs: "ブラウザログを読み取り",
+      browser_evaluate: "JavaScriptを実行",
+    },
     and: "および",
   },
   renameModal: {

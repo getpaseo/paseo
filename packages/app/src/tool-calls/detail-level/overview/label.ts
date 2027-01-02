@@ -1,19 +1,7 @@
-import {
-  getPaseoToolActionLabel,
-  PASEO_TOOL_NAMES,
-  type PaseoToolName,
-} from "@getpaseo/protocol/paseo-tool-presentation/index";
 import type { TFunction } from "i18next";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { OverviewSummary } from "./model";
-
-const COMPLETED_LABEL_TO_TOOL_NAME = new Map<string, PaseoToolName>(
-  PASEO_TOOL_NAMES.flatMap((toolName) => {
-    const label = getPaseoToolActionLabel(`paseo.${toolName}`);
-    return label ? [[label, toolName]] : [];
-  }),
-);
 
 function joinSummaryParts(parts: string[], conjunction: string): string {
   if (parts.length === 0) {
@@ -47,12 +35,12 @@ export function formatOverviewSummaryLabel(
       parts.push(t(`${key}.${count === 1 ? "one" : "other"}`, { count }));
     }
   }
-  for (const [action, count] of Object.entries(summary.paseoActions)) {
-    const toolName = COMPLETED_LABEL_TO_TOOL_NAME.get(action);
-    const localized = toolName
-      ? t(`toolCallGroup.paseoActions.${toolName}`)
-      : action.toLocaleLowerCase();
-    parts.push(count === 1 ? localized : `${localized} ×${count}`);
+  for (const action of summary.paseoActions) {
+    const localized =
+      action.kind === "known"
+        ? t(`toolCallGroup.paseoActions.${action.toolName}`)
+        : action.label.toLocaleLowerCase();
+    parts.push(action.count === 1 ? localized : `${localized} ×${action.count}`);
   }
   // Reasoning stays in the details; it is not an action in a work summary.
   // Keep a label for a group containing only reasoning.

@@ -251,7 +251,7 @@ describe("tool call detail-level projection", () => {
         readFileCount: 2,
         searchCount: 0,
         otherToolCount: 0,
-        paseoActions: {},
+        paseoActions: [],
       },
     });
   });
@@ -319,7 +319,13 @@ describe("tool call detail-level projection", () => {
     const result = project({ level: "overview", head: calls });
 
     expect(result.groupsByHostId.get("1")).toMatchObject({
-      summary: { otherToolCount: 2, paseoActions: { "Listed agents": 1, "List worktrees": 1 } },
+      summary: {
+        otherToolCount: 2,
+        paseoActions: [
+          { kind: "known", toolName: "list_agents", count: 1 },
+          { kind: "unknown", label: "List worktrees", count: 1 },
+        ],
+      },
     });
   });
 
@@ -340,7 +346,10 @@ describe("tool call detail-level projection", () => {
       summary: {
         searchCount: 3,
         otherToolCount: 0,
-        paseoActions: { "Listed providers": 1, "List worktrees": 2 },
+        paseoActions: [
+          { kind: "known", toolName: "list_providers", count: 1 },
+          { kind: "unknown", label: "List worktrees", count: 2 },
+        ],
       },
     });
   });

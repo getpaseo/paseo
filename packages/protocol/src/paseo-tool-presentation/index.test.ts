@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   legacyAgentNotificationToolCall,
   buildPaseoToolDisplay,
+  getPaseoToolAction,
+  getPaseoToolActionLabel,
+  getPaseoToolCompletedLabel,
   getPaseoToolCreatedAgentModel,
   getPaseoToolTargetAgentId,
   MAX_SUMMARY_CHARS,
@@ -114,6 +117,26 @@ describe("Paseo tool display", () => {
     for (const name of PASEO_TOOL_NAMES) {
       expect(name).toMatch(/^[a-z_]+$/);
     }
+  });
+
+  it("resolves known and unknown Paseo tool actions cleanly", () => {
+    expect(getPaseoToolAction("mcp__paseo__get_agent_status")).toEqual({
+      kind: "known",
+      toolName: "get_agent_status",
+      label: "Checked agent",
+    });
+    expect(getPaseoToolAction("paseo_list_providers")).toEqual({
+      kind: "known",
+      toolName: "list_providers",
+      label: "Listed providers",
+    });
+    expect(getPaseoToolAction("mcp__paseo__list_worktrees")).toEqual({
+      kind: "unknown",
+      label: "List worktrees",
+    });
+    expect(getPaseoToolAction("Bash")).toBeNull();
+    expect(getPaseoToolActionLabel("mcp__paseo__get_agent_status")).toBe("Checked agent");
+    expect(getPaseoToolCompletedLabel("get_agent_status")).toBe("Checked agent");
   });
 });
 

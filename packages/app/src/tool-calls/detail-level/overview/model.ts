@@ -1,9 +1,16 @@
-import { getPaseoToolActionLabel } from "@getpaseo/protocol/paseo-tool-presentation/index";
+import {
+  getPaseoToolAction,
+  type PaseoToolName,
+} from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { isTurnTrigger } from "@/agent-stream/turn-membership";
 
 import { describeToolCall, type GroupableItem, type ToolCallRun } from "../grouping";
 
 const DIRECT_SEARCH_TOOL_SUFFIX_PATTERN = /(?:^|[_.:/])(?:web_search|llm_context)$/;
+
+export type OverviewPaseoAction =
+  | { kind: "known"; toolName: PaseoToolName; count: number }
+  | { kind: "unknown"; label: string; count: number };
 
 export interface OverviewSummary {
   thoughtCount: number;
@@ -12,7 +19,7 @@ export interface OverviewSummary {
   readFileCount: number;
   searchCount: number;
   otherToolCount: number;
-  paseoActions: Record<string, number>;
+  paseoActions: readonly OverviewPaseoAction[];
 }
 
 export interface OverviewToolCallGroup {
@@ -34,7 +41,7 @@ export function summarizeToolCalls(calls: readonly GroupableItem[]): OverviewSum
   let commandCount = 0;
   let searchCount = 0;
   let otherToolCount = 0;
-  const paseoActions: Record<string, number> = {};
+  const paseoActionMap = new Map<string, OverviewPaseoAction>();
 
   for (const call of calls) {
     if (call.kind === "thought") {
@@ -44,9 +51,17 @@ export function summarizeToolCalls(calls: readonly GroupableItem[]): OverviewSum
     if (isTurnTrigger(call)) continue;
     const descriptor = describeToolCall(call);
     const normalizedName = descriptor.name.trim().toLowerCase();
-    const action = getPaseoToolActionLabel(descriptor.name, descriptor.mcp);
+    const action = getPaseoToolAction(descriptor.name, descriptor.mcp);
     if (action) {
-      paseoActions[action] = (paseoActions[action] ?? 0) + 1;
+      const key = action.kind === "known" ? `known:${action.toolName}` : `unknown:${action.label}`;
+      const existing = paseoActionMap.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else if (action.kind === "known") {
+        paseoActionMap.set(key, { kind: "known", toolName: action.toolName, count: 1 });
+      } else {
+        paseoActionMap.set(key, { kind: "unknown", label: action.label, count: 1 });
+      }
     } else if (descriptor.detail.type === "edit" || descriptor.detail.type === "write") {
       editedFiles.add(descriptor.detail.filePath);
     } else if (descriptor.detail.type === "shell") {
@@ -67,7 +82,7 @@ export function summarizeToolCalls(calls: readonly GroupableItem[]): OverviewSum
     readFileCount: readFiles.size,
     searchCount,
     otherToolCount,
-    paseoActions,
+    paseoActions: [...paseoActionMap.values()],
   };
 }
 

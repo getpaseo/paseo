@@ -298,12 +298,12 @@ describe("collapseTurns", () => {
     expect(result.summaryRowsByHostId.get("turn:same-run:finished")?.tools).toMatchObject({
       commandCount: 0,
       otherToolCount: 0,
-      paseoActions: { "Created agent": 1 },
+      paseoActions: [{ kind: "known", toolName: "create_agent", count: 1 }],
     });
     expect(result.summaryRowsByHostId.get("turn:same-run")?.tools).toMatchObject({
       commandCount: 1,
       otherToolCount: 0,
-      paseoActions: {},
+      paseoActions: [],
     });
   });
 

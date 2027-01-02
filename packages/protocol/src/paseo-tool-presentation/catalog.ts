@@ -469,8 +469,10 @@ export const PASEO_TOOL_CATALOG = {
 
 export type PaseoToolName = keyof typeof PASEO_TOOL_CATALOG;
 
+export function isKnownPaseoToolName(leafName: string): leafName is PaseoToolName {
+  return Object.prototype.hasOwnProperty.call(PASEO_TOOL_CATALOG, leafName);
+}
+
 export function getPaseoToolEntry(leafName: string): PaseoToolEntry | undefined {
-  return Object.prototype.hasOwnProperty.call(PASEO_TOOL_CATALOG, leafName)
-    ? PASEO_TOOL_CATALOG[leafName as PaseoToolName]
-    : undefined;
+  return isKnownPaseoToolName(leafName) ? PASEO_TOOL_CATALOG[leafName] : undefined;
 }

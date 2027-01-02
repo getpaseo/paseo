@@ -1,6 +1,5 @@
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
-import { paseoToolActions } from "./paseo-tool-actions";
 import { pluginSettings } from "./plugin-settings";
 
 export const es: TranslationResources = {
@@ -3138,7 +3137,92 @@ export const es: TranslationResources = {
       one: "llamó a Paseo {{count}} vez",
       other: "llamó a Paseo {{count}} veces",
     },
-    paseoActions: paseoToolActions.es,
+    paseoActions: {
+      // Agents
+      create_agent: "creó un agente",
+      send_agent_prompt: "envió un mensaje",
+      subscribe_agent: "se suscribió al agente",
+      unsubscribe_agent: "canceló la suscripción al agente",
+      list_agent_subscriptions: "listó las suscripciones de agentes",
+      get_agent_status: "comprobó el agente",
+      get_agent_activity: "leyó la actividad del agente",
+      list_agents: "listó los agentes",
+      update_agent: "actualizó el agente",
+      set_agent_mode: "cambió el modo del agente",
+      cancel_agent: "canceló el agente",
+      archive_agent: "archivó el agente",
+      kill_agent: "detuvo el agente",
+      list_pending_permissions: "listó los permisos",
+      respond_to_permission: "respondió al permiso",
+
+      // Workspaces and scripts
+      create_workspace: "creó un espacio de trabajo",
+      list_hosts: "listó los hosts",
+      list_workspaces: "listó los espacios de trabajo",
+      inspect_workspace: "inspeccionó el espacio de trabajo",
+      rename_workspace: "renombró el espacio de trabajo",
+      update_workspace: "actualizó el espacio de trabajo",
+      archive_workspace: "archivó el espacio de trabajo",
+      list_workspace_scripts: "listó los scripts",
+      start_workspace_script: "inició un script",
+      stop_workspace_script: "detuvo un script",
+
+      // Terminals
+      create_terminal: "creó una terminal",
+      list_terminals: "listó las terminales",
+      capture_terminal: "leyó la terminal",
+      send_terminal_keys: "envió teclas",
+      kill_terminal: "cerró la terminal",
+
+      // Change requests
+      subscribe_change_request: "siguió la solicitud de cambio",
+      unsubscribe_change_request: "dejó de seguir la solicitud de cambio",
+      change_request_update: "actualización de solicitud de cambio",
+
+      // Schedules and heartbeats
+      create_schedule: "creó una programación",
+      create_heartbeat: "creó un latido",
+      update_schedule: "actualizó la programación",
+      list_schedules: "listó las programaciones",
+      inspect_schedule: "inspeccionó la programación",
+      schedule_logs: "leyó los registros de programación",
+      run_schedule_once: "ejecutó la programación",
+      pause_schedule: "pausó la programación",
+      resume_schedule: "reanudó la programación",
+      delete_schedule: "eliminó la programación",
+      delete_heartbeat: "eliminó el latido",
+
+      // Providers
+      list_providers: "listó los proveedores",
+      list_models: "listó los modelos",
+      list_profiles: "listó los perfiles",
+      inspect_provider: "inspeccionó el proveedor",
+
+      // Browser
+      browser_list_hosts: "listó los hosts del navegador",
+      browser_list_tabs: "listó las pestañas del navegador",
+      browser_new_tab: "abrió una pestaña del navegador",
+      browser_close_tab: "cerró una pestaña del navegador",
+      browser_navigate: "navegó",
+      browser_back: "volvió atrás",
+      browser_forward: "avanzó",
+      browser_reload: "recargó la página",
+      browser_snapshot: "capturó el estado de la página",
+      browser_screenshot: "tomó una captura de pantalla",
+      browser_click: "hizo clic en un elemento",
+      browser_hover: "pasó el cursor sobre un elemento",
+      browser_drag: "arrastró un elemento",
+      browser_fill: "rellenó un campo",
+      browser_select: "seleccionó una opción",
+      browser_type: "escribió texto",
+      browser_keypress: "pulsó una tecla",
+      browser_upload: "subió archivos",
+      browser_wait: "esperó la página",
+      browser_scroll: "desplazó la página",
+      browser_resize: "redimensionó el navegador",
+      browser_logs: "leyó los registros del navegador",
+      browser_evaluate: "ejecutó JavaScript",
+    },
     and: "y",
   },
   renameModal: {

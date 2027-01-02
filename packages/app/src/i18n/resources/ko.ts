@@ -1,6 +1,5 @@
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
-import { paseoToolActions } from "./paseo-tool-actions";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
@@ -3111,7 +3110,92 @@ export const ko: TranslationResources = {
       one: "Paseo를 {{count}}회 호출함",
       other: "Paseo를 {{count}}회 호출함",
     },
-    paseoActions: paseoToolActions.ko,
+    paseoActions: {
+      // Agents
+      create_agent: "에이전트 생성",
+      send_agent_prompt: "메시지 전송",
+      subscribe_agent: "에이전트 구독",
+      unsubscribe_agent: "에이전트 구독 해제",
+      list_agent_subscriptions: "에이전트 구독 목록 조회",
+      get_agent_status: "에이전트 확인",
+      get_agent_activity: "에이전트 활동 읽기",
+      list_agents: "에이전트 목록 조회",
+      update_agent: "에이전트 업데이트",
+      set_agent_mode: "에이전트 모드 변경",
+      cancel_agent: "에이전트 취소",
+      archive_agent: "에이전트 보관",
+      kill_agent: "에이전트 종료",
+      list_pending_permissions: "권한 요청 목록 조회",
+      respond_to_permission: "권한 요청 응답",
+
+      // Workspaces and scripts
+      create_workspace: "작업 공간 생성",
+      list_hosts: "호스트 목록 조회",
+      list_workspaces: "작업 공간 목록 조회",
+      inspect_workspace: "작업 공간 확인",
+      rename_workspace: "작업 공간 이름 변경",
+      update_workspace: "작업 공간 업데이트",
+      archive_workspace: "작업 공간 보관",
+      list_workspace_scripts: "스크립트 목록 조회",
+      start_workspace_script: "스크립트 시작",
+      stop_workspace_script: "스크립트 중지",
+
+      // Terminals
+      create_terminal: "터미널 생성",
+      list_terminals: "터미널 목록 조회",
+      capture_terminal: "터미널 읽기",
+      send_terminal_keys: "키 입력 전송",
+      kill_terminal: "터미널 종료",
+
+      // Change requests
+      subscribe_change_request: "변경 요청 추적",
+      unsubscribe_change_request: "변경 요청 추적 중지",
+      change_request_update: "변경 요청 업데이트",
+
+      // Schedules and heartbeats
+      create_schedule: "일정 생성",
+      create_heartbeat: "하트비트 생성",
+      update_schedule: "일정 업데이트",
+      list_schedules: "일정 목록 조회",
+      inspect_schedule: "일정 확인",
+      schedule_logs: "일정 로그 읽기",
+      run_schedule_once: "일정 실행",
+      pause_schedule: "일정 일시 중지",
+      resume_schedule: "일정 재개",
+      delete_schedule: "일정 삭제",
+      delete_heartbeat: "하트비트 삭제",
+
+      // Providers
+      list_providers: "제공자 목록 조회",
+      list_models: "모델 목록 조회",
+      list_profiles: "프로필 목록 조회",
+      inspect_provider: "제공자 확인",
+
+      // Browser
+      browser_list_hosts: "브라우저 호스트 목록 조회",
+      browser_list_tabs: "브라우저 탭 목록 조회",
+      browser_new_tab: "브라우저 탭 열기",
+      browser_close_tab: "브라우저 탭 닫기",
+      browser_navigate: "페이지 이동",
+      browser_back: "뒤로 이동",
+      browser_forward: "앞으로 이동",
+      browser_reload: "페이지 새로고침",
+      browser_snapshot: "페이지 스냅샷 캡처",
+      browser_screenshot: "스크린샷 촬영",
+      browser_click: "요소 클릭",
+      browser_hover: "요소 호버",
+      browser_drag: "요소 드래그",
+      browser_fill: "입력란 채우기",
+      browser_select: "옵션 선택",
+      browser_type: "텍스트 입력",
+      browser_keypress: "키 누르기",
+      browser_upload: "파일 업로드",
+      browser_wait: "페이지 대기",
+      browser_scroll: "페이지 스크롤",
+      browser_resize: "브라우저 크기 조정",
+      browser_logs: "브라우저 로그 읽기",
+      browser_evaluate: "JavaScript 실행",
+    },
     and: "그리고",
   },
   renameModal: {

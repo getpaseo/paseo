@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import { ar } from "@/i18n/resources/ar";
 import { en } from "@/i18n/resources/en";
-import { paseoToolActions } from "@/i18n/resources/paseo-tool-actions";
+import { zhCN } from "@/i18n/resources/zh-CN";
 import type { OverviewSummary } from "@/tool-calls/detail-level/overview/model";
 import type { TurnSummaryItem } from "@/types/stream";
 import { TurnSummaryLine } from "./summary-line";
@@ -28,7 +28,7 @@ function summaryItem(
       searchCount: 0,
       otherToolCount: 0,
       thoughtCount: 0,
-      paseoActions: {},
+      paseoActions: [],
       ...tools,
     },
     ...overrides,
@@ -62,7 +62,10 @@ describe("TurnSummaryLine", () => {
 
     rerender(
       <TurnSummaryLine
-        item={summaryItem({ paseoActions: { "Created agent": 1 } }, { isPartial: true })}
+        item={summaryItem(
+          { paseoActions: [{ kind: "known", toolName: "create_agent", count: 1 }] },
+          { isPartial: true },
+        )}
         onExpandedChange={onExpandedChange}
       />,
     );
@@ -100,7 +103,10 @@ describe("TurnSummaryLine", () => {
       <TurnSummaryLine
         item={summaryItem({
           readFileCount: 1,
-          paseoActions: { "Checked agent": 1, "Read agent activity": 2 },
+          paseoActions: [
+            { kind: "known", toolName: "get_agent_status", count: 1 },
+            { kind: "known", toolName: "get_agent_activity", count: 2 },
+          ],
         })}
         onExpandedChange={noop}
       />,
@@ -109,7 +115,7 @@ describe("TurnSummaryLine", () => {
     const text = getByTestId("turn-summary").textContent ?? "";
     expect(text).not.toContain("checked agent");
     expect(text).not.toContain("read agent activity");
-    expect(text).toContain(paseoToolActions["zh-CN"].get_agent_status);
-    expect(text).toContain(`${paseoToolActions["zh-CN"].get_agent_activity} ×2`);
+    expect(text).toContain(zhCN.toolCallGroup.paseoActions.get_agent_status);
+    expect(text).toContain(`${zhCN.toolCallGroup.paseoActions.get_agent_activity} ×2`);
   });
 });

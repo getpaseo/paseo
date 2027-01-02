@@ -38,7 +38,7 @@ const EMPTY_SUMMARY: OverviewSummary = {
   readFileCount: 0,
   searchCount: 0,
   otherToolCount: 0,
-  paseoActions: {},
+  paseoActions: [],
 };
 
 export interface ToolCallRunRowProps {

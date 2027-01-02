@@ -16,7 +16,11 @@ import {
   type TurnSummaryItem,
 } from "@/types/stream";
 import { describeToolCall } from "@/tool-calls/detail-level/grouping";
-import { summarizeToolCalls, type OverviewSummary } from "@/tool-calls/detail-level/overview/model";
+import {
+  summarizeToolCalls,
+  type OverviewPaseoAction,
+  type OverviewSummary,
+} from "@/tool-calls/detail-level/overview/model";
 
 /** The turn still running, and the ids of the calls the reader could have opened inside it. */
 export interface LiveTurnInfo {
@@ -116,13 +120,27 @@ function summarizeTurn(
 
 function hasWork(tools: OverviewSummary): boolean {
   const { paseoActions, thoughtCount: _thoughtCount, ...counts } = tools;
-  return Object.keys(paseoActions).length > 0 || Object.values(counts).some((count) => count > 0);
+  return paseoActions.length > 0 || Object.values(counts).some((count) => count > 0);
 }
 
 function hasSameWork(a: OverviewSummary, b: OverviewSummary): boolean {
   const { paseoActions: actionsA, ...countsA } = a;
   const { paseoActions: actionsB, ...countsB } = b;
-  return hasSameCounts(countsA, countsB) && hasSameCounts(actionsA, actionsB);
+  return hasSameCounts(countsA, countsB) && hasSamePaseoActions(actionsA, actionsB);
+}
+
+function hasSamePaseoActions(
+  a: readonly OverviewPaseoAction[],
+  b: readonly OverviewPaseoAction[],
+): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((action, index) => {
+    const other = b[index];
+    if (!other || action.kind !== other.kind || action.count !== other.count) return false;
+    return action.kind === "known"
+      ? other.kind === "known" && action.toolName === other.toolName
+      : other.kind === "unknown" && action.label === other.label;
+  });
 }
 
 function hasSamePosition(a: TimelinePosition | undefined, b: TimelinePosition | undefined) {
