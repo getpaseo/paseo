@@ -678,3 +678,77 @@ test("readDirectory yields mid-directory and emits no deletes if the directory b
     await rm(root, { recursive: true, force: true });
   }
 });
+test("directory entries hold child names so each tracked path is stored once", async () => {
+  const root = await mkdtemp(join(tmpdir(), "native-dedupe-"));
+  const nested = join(root, "nested");
+  await mkdir(join(nested, "deep"), { recursive: true });
+  const rootFile = join(root, "root.txt");
+  const nestedFile = join(nested, "nested.txt");
+  await writeFile(rootFile, "root");
+  await writeFile(nestedFile, "nested");
+  const paths = createObserverPaths(process.platform);
+  const events: FileChange[] = [];
+  const notifications = new EventEmitter();
+  const observer = createFileObserver();
+  const backend = createNativeRecursiveBackend(
+    {
+      root,
+      metrics: observer.getDiagnostics(),
+      isActive: () => true,
+      isIgnored: () => false,
+      isIgnoredRoot: () => false,
+      isPathInside: paths.isInside,
+      queueEvent: (type, path) => events.push({ type, path }),
+      fail: (error) => {
+        throw error;
+      },
+    },
+    paths,
+    (_root, listener) => {
+      notifications.on("change", listener);
+      return {
+        close: () => notifications.removeAllListeners(),
+        on: (event, onError) => notifications.on(event, onError),
+      };
+    },
+  );
+  const internals = backend as unknown as {
+    files: Set<string>;
+    entries: Map<string, { directories: Set<string>; files: Set<string> }>;
+  };
+  try {
+    await backend.start();
+    expect(internals.entries.get(root)?.files).toEqual(new Set(["root.txt"]));
+    expect(internals.entries.get(root)?.directories).toEqual(new Set(["nested"]));
+    expect(internals.entries.get(nested)?.files).toEqual(new Set(["nested.txt"]));
+    expect(internals.entries.get(nested)?.directories).toEqual(new Set(["deep"]));
+    expect(internals.files).toEqual(new Set([nestedFile, rootFile]));
+
+    // A file classified from a watcher event is recorded by name only too.
+    const addedFile = join(nested, "added.txt");
+    await writeFile(addedFile, "added");
+    notifications.emit("change", "change", addedFile);
+    const entryFiles = () => [...(internals.entries.get(nested)?.files ?? [])].sort();
+    await expect.poll(entryFiles).toEqual(["added.txt", "nested.txt"]);
+    expect(internals.files).toEqual(new Set([addedFile, nestedFile, rootFile]));
+
+    // Removals and additions still reconcile full paths and events.
+    await rm(nestedFile);
+    await backend.updateIgnore();
+    expect(events).toContainEqual({ type: "delete", path: nestedFile });
+    expect(internals.entries.get(nested)?.files).toEqual(new Set(["added.txt"]));
+    expect(internals.files).toEqual(new Set([addedFile, rootFile]));
+
+    await writeFile(nestedFile, "again");
+    await backend.updateIgnore();
+    expect(events).toContainEqual({ type: "create", path: nestedFile });
+    const afterAdd = new Set(["added.txt", "nested.txt"]);
+    expect(internals.entries.get(nested)?.files).toEqual(afterAdd);
+    expect(internals.files).toEqual(new Set([addedFile, nestedFile, rootFile]));
+  } finally {
+    notifications.removeAllListeners();
+    await backend.close();
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
