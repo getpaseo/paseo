@@ -6,14 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { $ } from "zx";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
-import { getAvailablePort } from "./helpers/network.ts";
 
 $.verbose = false;
 
 console.log("=== Onboarding Command ===\n");
 
 const paseoHome = await mkdtemp(join(tmpdir(), "paseo-onboard-home-"));
-const port = await getAvailablePort();
 
 try {
   const configured = await runLocalPaseo([
@@ -21,7 +19,8 @@ try {
     "config",
     "set",
     "daemon.listen",
-    `127.0.0.1:${port}`,
+    // Let the daemon bind a free port atomically; CLI commands discover it from the PID record.
+    "127.0.0.1:0",
     "--home",
     paseoHome,
   ]);

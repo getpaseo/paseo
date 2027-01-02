@@ -1,32 +1,53 @@
 import { createServer } from "node:net";
 
-/**
- * Reserve and release an ephemeral TCP port, returning the port number.
- * Tests can use this to reduce port collision flakiness when spawning daemons.
- */
-export async function getAvailablePort(host = "127.0.0.1"): Promise<number> {
-  return new Promise<number>((resolve, reject) => {
+// Pick below every OS's ephemeral range (Linux starts at 32768, macOS and
+// Windows at 49152) so the kernel will not hand out a released port to an
+// unrelated port-0 listener or outbound socket before the caller binds it.
+const RESERVED_PORT_FIRST = 20_000;
+const RESERVED_PORT_COUNT = 12_000;
+const MAX_PROBE_ATTEMPTS = 100;
+const claimedPorts = new Set<number>();
+
+function tryBindPort(port: number, host: string): Promise<boolean> {
+  return new Promise<boolean>((resolve, reject) => {
     const server = createServer();
     server.unref();
 
-    server.once("error", reject);
-    server.listen(0, host, () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        server.close(() => {
-          reject(new Error("Failed to resolve an available TCP port"));
-        });
+    server.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "EADDRINUSE" || error.code === "EACCES") {
+        resolve(false);
         return;
       }
+      reject(error);
+    });
 
-      const { port } = address;
-      server.close((error) => {
-        if (error) {
-          reject(error);
+    server.listen(port, host, () => {
+      server.close((closeError) => {
+        if (closeError) {
+          reject(closeError);
           return;
         }
-        resolve(port);
+        resolve(true);
       });
     });
   });
+}
+
+/**
+ * Find a free TCP port outside the OS ephemeral range for tests that must pass
+ * a fixed port before the server starts. Prefer `127.0.0.1:0` when the server
+ * can bind its own port and publish the address.
+ */
+export async function getAvailablePort(host = "127.0.0.1"): Promise<number> {
+  for (let attempt = 0; attempt < MAX_PROBE_ATTEMPTS; attempt++) {
+    const port = RESERVED_PORT_FIRST + Math.floor(Math.random() * RESERVED_PORT_COUNT);
+    if (claimedPorts.has(port)) {
+      continue;
+    }
+    claimedPorts.add(port);
+    if (await tryBindPort(port, host)) {
+      return port;
+    }
+  }
+  throw new Error(`Failed to find an available TCP port on ${host}`);
 }
