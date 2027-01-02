@@ -60,6 +60,7 @@ type ControlMessage =
 const CONTROL_PING_INTERVAL_MS = 10_000;
 const CONTROL_STALE_TIMEOUT_MS = 30_000;
 const CONTROL_READY_TIMEOUT_MS = 8_000;
+const DATA_OPEN_TIMEOUT_MS = 15_000;
 const STOP_CLOSE_GRACE_MS = 1_000;
 const RELAY_WEBSOCKET_OPTIONS = {
   handshakeTimeout: 10_000,
@@ -136,16 +137,31 @@ function describeClose(code: unknown, reason: unknown): string {
 
 async function closeSocket(socket: RelayWebSocketLike): Promise<void> {
   if (socket.readyState === WebSocket.CLOSED) return;
-  const closed = new Promise<void>((resolve) => socket.on("close", () => resolve()));
+  let grace: ReturnType<typeof setTimeout> | null = null;
+  const clearGrace = () => {
+    if (!grace) return;
+    clearTimeout(grace);
+    grace = null;
+  };
+  const closed = new Promise<void>((resolve) => {
+    socket.once("close", () => {
+      clearGrace();
+      resolve();
+    });
+  });
   if (socket.readyState === WebSocket.CONNECTING) {
     socket.terminate();
     await closed;
     return;
   }
-  const grace = setTimeout(() => socket.terminate(), STOP_CLOSE_GRACE_MS);
-  socket.close();
-  await closed;
-  clearTimeout(grace);
+  grace = setTimeout(() => socket.terminate(), STOP_CLOSE_GRACE_MS);
+  grace.unref?.();
+  try {
+    socket.close();
+    await closed;
+  } finally {
+    clearGrace();
+  }
 }
 
 export function startRelayTransport({
@@ -164,6 +180,7 @@ export function startRelayTransport({
   let reconnectAttempt = 0;
   let status: RelayTransportStatus = { state: "connecting", lastError: null };
   const dataSockets = new Map<string, RelayWebSocketLike>(); // connectionId -> ws
+  const dataOpenTimeouts = new Set<ReturnType<typeof setTimeout>>();
   let controlKeepaliveInterval: ReturnType<typeof setInterval> | null = null;
   let controlReadyTimeout: ReturnType<typeof setTimeout> | null = null;
   let controlLastSeenAt = 0;
@@ -183,6 +200,10 @@ export function startRelayTransport({
       clearTimeout(controlReadyTimeout);
       controlReadyTimeout = null;
     }
+    for (const timeout of dataOpenTimeouts) {
+      clearTimeout(timeout);
+    }
+    dataOpenTimeouts.clear();
     const sockets = [...(controlWs ? [controlWs] : []), ...dataSockets.values()];
     controlWs = null;
     dataSockets.clear();
@@ -229,7 +250,10 @@ export function startRelayTransport({
         clearTimeout(controlReadyTimeout);
         controlReadyTimeout = null;
       }
-      controlReadyTimeout = setTimeout(() => {
+      const readyTimeout = setTimeout(() => {
+        if (controlReadyTimeout === readyTimeout) {
+          controlReadyTimeout = null;
+        }
         if (stopped) return;
         if (controlWs !== socket) return;
         if (controlConnected) return;
@@ -244,6 +268,8 @@ export function startRelayTransport({
           // ignore
         }
       }, CONTROL_READY_TIMEOUT_MS);
+      readyTimeout.unref?.();
+      controlReadyTimeout = readyTimeout;
       controlKeepaliveInterval = setInterval(() => {
         if (stopped) return;
         if (controlWs !== socket) return;
@@ -280,6 +306,7 @@ export function startRelayTransport({
           }
         }
       }, CONTROL_PING_INTERVAL_MS);
+      controlKeepaliveInterval.unref?.();
       try {
         socket.ping();
       } catch (error) {
@@ -379,6 +406,7 @@ export function startRelayTransport({
       reconnectTimeout = null;
       connectControl();
     }, delayMs);
+    reconnectTimeout.unref?.();
   };
 
   const ensureClientDataSocket = (connectionId: string): void => {
@@ -397,7 +425,15 @@ export function startRelayTransport({
     dataSockets.set(connectionId, socket);
 
     let attached = false;
-    const openTimeout = setTimeout(() => {
+    let openTimeout: ReturnType<typeof setTimeout> | null = null;
+    const clearOpenTimeout = (): void => {
+      if (!openTimeout) return;
+      clearTimeout(openTimeout);
+      dataOpenTimeouts.delete(openTimeout);
+      openTimeout = null;
+    };
+    openTimeout = setTimeout(() => {
+      clearOpenTimeout();
       if (stopped) return;
       if (socket.readyState === WebSocket.OPEN) return;
       relayLogger.warn({ connectionId }, "relay_data_open_timeout_terminating");
@@ -406,10 +442,12 @@ export function startRelayTransport({
       } catch {
         // ignore
       }
-    }, 15_000);
+    }, DATA_OPEN_TIMEOUT_MS);
+    openTimeout.unref?.();
+    dataOpenTimeouts.add(openTimeout);
 
     socket.on("open", () => {
-      clearTimeout(openTimeout);
+      clearOpenTimeout();
       if (stopped) return;
       relayLogger.info({ connectionId }, "relay_data_connected");
       if (attached) return;
@@ -423,7 +461,7 @@ export function startRelayTransport({
     });
 
     socket.on("close", (code, reason) => {
-      clearTimeout(openTimeout);
+      clearOpenTimeout();
       relayLogger.warn(
         { code, reason: reason?.toString?.(), connectionId },
         "relay_data_disconnected",

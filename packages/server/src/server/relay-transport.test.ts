@@ -33,6 +33,7 @@ class FakeRelayWebSocket {
   terminateCalls = 0;
   pingCalls = 0;
   deferSendCompletion = false;
+  deferTerminateClose = false;
   ignoresClose = false;
   onSend: ((data: string | Uint8Array | ArrayBuffer) => void) | null = null;
   private readonly listeners = new Map<string, Array<(...args: unknown[]) => void>>();
@@ -63,7 +64,13 @@ class FakeRelayWebSocket {
   terminate() {
     this.terminateCalls += 1;
     this.readyState = FakeRelayWebSocket.CLOSED;
+    if (this.deferTerminateClose) return;
     this.emit("close", 1006, "");
+  }
+
+  emitDeferredClose(code = 1006, reason = "") {
+    this.readyState = FakeRelayWebSocket.CLOSED;
+    this.emit("close", code, reason);
   }
 
   send(data: string | Uint8Array | ArrayBuffer, callback?: (error?: Error) => void) {
@@ -398,5 +405,85 @@ describe("relay-transport control lifecycle", () => {
     await stopped;
 
     expect(control.terminateCalls).toBe(1);
+  });
+
+  test("stopping clears pending data-socket open timers immediately without waiting for close", async () => {
+    vi.useFakeTimers();
+    const logger = createMockLogger();
+    const controller = startRelayTransport({
+      logger: logger as unknown as pino.Logger,
+      attachSocket: async (socket) => {
+        attached.push(socket);
+      },
+      relayEndpoint: "relay.example.test:443",
+      relayUseTls: true,
+      serverId: "srv_test",
+      createWebSocket: relay.createWebSocket,
+    });
+    controllers.push(controller);
+
+    const control = relay.sockets[0];
+    control.open();
+    control.message(JSON.stringify({ type: "sync", connectionIds: ["clt_test"] }));
+    const opening = relay.sockets[1];
+    opening.deferTerminateClose = true;
+
+    const stopping = controller.stop();
+
+    expect(opening.terminateCalls).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    vi.advanceTimersByTime(15_000);
+    expect(opening.terminateCalls).toBe(1);
+    expect(hasLogMessage(logger, "warn", "relay_data_open_timeout_terminating")).toBe(false);
+
+    opening.emitDeferredClose();
+    await stopping;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("stopping clears pending data-socket open timers after a client disconnects before opening", async () => {
+    vi.useFakeTimers();
+    const controller = startTransport();
+    const control = relay.sockets[0];
+    control.open();
+    control.message(JSON.stringify({ type: "sync", connectionIds: [] }));
+    control.message(JSON.stringify({ type: "connected", connectionId: "clt_test" }));
+    const opening = relay.sockets[1];
+    opening.ignoresClose = true;
+
+    control.message(JSON.stringify({ type: "disconnected", connectionId: "clt_test" }));
+    await controller.stop();
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("unrefs control ready, keepalive, data open, reconnect, and stop grace timers", async () => {
+    const countRefdTimeouts = () =>
+      process.getActiveResourcesInfo().filter((resource) => resource === "Timeout").length;
+
+    const before = countRefdTimeouts();
+    const controller = startTransport();
+
+    const control = relay.sockets[0];
+    control.open();
+    expect(countRefdTimeouts()).toBe(before);
+
+    control.message(JSON.stringify({ type: "sync", connectionIds: ["clt_opening", "clt_open"] }));
+    expect(countRefdTimeouts()).toBe(before);
+
+    const openDataSocket = relay.sockets[2];
+    openDataSocket.open();
+    openDataSocket.ignoresClose = true;
+
+    control.close(1012, "Restarting");
+    expect(countRefdTimeouts()).toBe(before);
+
+    const stopping = controller.stop();
+    expect(countRefdTimeouts()).toBe(before);
+
+    openDataSocket.terminate();
+    await stopping;
+    expect(countRefdTimeouts()).toBe(before);
   });
 });
