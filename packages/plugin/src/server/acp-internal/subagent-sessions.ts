@@ -184,29 +184,34 @@ export class AcpSubagentSessions {
       const childSessionId = this.registry.isRoot(message.targetSessionId)
         ? null
         : message.targetSessionId;
-      const row = this.rowFor(message, childSessionId === null);
+      const row = this.rowFor(message, childSessionId);
       if (row) this.sink.row(childSessionId, row);
     }
   }
 
-  private rowFor(message: AcpAssembledMessage, isRoot: boolean): AcpSubagentRow | null {
+  private rowFor(
+    message: AcpAssembledMessage,
+    childSessionId: string | null,
+  ): AcpSubagentRow | null {
     const { direction, messageId, text } = message;
     if (direction === "outgoing") {
       const recipient = message.recipientSessionId;
       // The parent's prompt to a child shows on the child, not as the parent's reply.
-      if (isRoot && recipient !== null && this.registry.getChild(recipient)) return null;
+      if (childSessionId === null && recipient !== null && this.registry.getChild(recipient)) {
+        return null;
+      }
       return { type: "assistant_message", messageId, text };
     }
-    if (direction === "incoming" && !isRoot) {
+    if (direction === "incoming" && childSessionId !== null) {
       return { type: "user_message", messageId, text };
     }
-    return { type: "notification", level: "info", message: this.noticeText(message, isRoot) };
+    return { type: "notification", level: "info", message: this.noticeText(message) };
   }
 
   /** What one agent told another. The parent's view of a child's note names the child. */
-  private noticeText(message: AcpAssembledMessage, isRoot: boolean): string {
+  private noticeText(message: AcpAssembledMessage): string {
     const { direction, senderSessionId, text } = message;
-    if (!isRoot || direction !== "incoming" || senderSessionId === null) return text;
+    if (direction !== "incoming" || senderSessionId === null) return text;
     const label = this.registry.getChild(senderSessionId)?.displayLabel ?? senderSessionId;
     return `From ${label}:\n${text}`;
   }

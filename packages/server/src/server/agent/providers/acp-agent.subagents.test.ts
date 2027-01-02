@@ -307,6 +307,17 @@ async function setupDaemon(scenario: PeerScenario) {
         return session;
       });
     },
+    /** Every lifecycle the chat's subscribers are told about from now on. */
+    recordLifecycles(manager: AgentManager, agentId: string) {
+      const lifecycles: string[] = [];
+      manager.subscribe(
+        (event) => {
+          if (event.type === "agent_state") lifecycles.push(event.agent.lifecycle);
+        },
+        { agentId, replayState: false },
+      );
+      return lifecycles;
+    },
     async createChat(manager: AgentManager) {
       const agent = await manager.createAgent(
         { provider: "acp-subagent-peer", cwd: peer.dir },
@@ -1477,13 +1488,7 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     await manager.flush();
     await daemon.replay([childUpsert({ state: "idle", stopReason: "end_turn" }), childResult]);
     daemon.failChildLookupAfterResume();
-    const lifecycles: string[] = [];
-    manager.subscribe(
-      (event) => {
-        if (event.type === "agent_state") lifecycles.push(event.agent.lifecycle);
-      },
-      { agentId, replayState: false },
-    );
+    const lifecycles = daemon.recordLifecycles(manager, agentId);
 
     await expect(manager.reloadAgentSession(agentId)).rejects.toThrow("child lookup failed");
 
