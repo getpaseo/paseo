@@ -14398,8 +14398,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(seen).toEqual(["agent_message_chunk:recovered"]);
   });
 
-  it("keeps post-response tool calls, bypassed updates, and vendor notifications in FIFO order while config is pending", async () => {
+  it("keeps post-response tool calls, bypassed updates, and vendor notifications in FIFO order without blocking vendor requests during config", async () => {
     const observed: string[] = [];
+    let pingReply: unknown;
     const { connection } = await openExtensionSession({
       capabilities: [
         "prompt.message",
@@ -14451,7 +14452,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
             return true;
           }
           if (request.method === "session/set_config_option") {
-            // Send all three post-response notification paths while observerBacklog is still active.
+            // Send all three post-response notification paths while observerBacklog is still active,
+            // then wait for a vendor request before answering config so any lane deadlock fails.
             instance.notify("session/update", {
               sessionId: "connector-session",
               update: {
@@ -14469,8 +14471,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
               sessionId: "connector-session",
               seq: 3,
             });
-            instance.respond(request, {
-              configOptions: [{ ...configOptions[0]!, currentValue: "b" }],
+            void instance.request("_x.ai/ping", {}).then((reply) => {
+              pingReply = reply;
+              instance.respond(request, {
+                configOptions: [{ ...configOptions[0]!, currentValue: "b" }],
+              });
+              return undefined;
             });
             return true;
           }
@@ -14479,6 +14485,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       },
       transformers: [
         {
+          async request(request) {
+            if (request.method !== "_x.ai/ping") return { handled: false };
+            return { handled: true, result: { ok: true } };
+          },
           createSessionObserver: () => ({
             onToolCall(call) {
               observed.push(`toolCall:${call.id}:${call.status}`);
@@ -14498,6 +14508,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     });
     await vi.waitFor(() => expect(observed).toHaveLength(4));
     await connection.close();
+    expect(pingReply).toEqual({ ok: true });
     expect(observed).toEqual([
       "toolCall:call-restore:in_progress",
       "notify:session/update:tool_call:call-restore",

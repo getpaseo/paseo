@@ -817,16 +817,11 @@ interface OrderedLoad {
   requestId?: string | number;
   responseSequence?: number;
   historyLane: Promise<void>;
-  liveReady: Promise<boolean>;
-  releaseLive(ready: boolean): void;
+  pendingLive: Array<() => void>;
 }
 
 function beginOrderedLoad(historyLane: Promise<void>): OrderedLoad {
-  let releaseLive!: OrderedLoad["releaseLive"];
-  const liveReady = new Promise<boolean>((resolve) => {
-    releaseLive = resolve;
-  });
-  return { historyLane, liveReady, releaseLive };
+  return { historyLane, pendingLive: [] };
 }
 
 class AcpRuntime {
@@ -1194,8 +1189,7 @@ class AcpRuntime {
     });
     this.emitConfig();
     this.startSessionObservers(input, sessionCapabilities, isLoadedReplay);
-    this.orderedLoad?.releaseLive(true);
-    this.orderedLoad = null;
+    this.releaseOrderedLoad(true);
     await this.finishSessionOpen(isConnectionClosed);
     await this.settleObservers(isConnectionClosed);
     this.canReopen =
@@ -1998,8 +1992,7 @@ class AcpRuntime {
     killGraceMs?: number;
   }): Promise<void> {
     this.options.signal?.removeEventListener("abort", this.onShutdown);
-    this.orderedLoad?.releaseLive(false);
-    this.orderedLoad = null;
+    this.releaseOrderedLoad(false);
     const closingObservers = this.closeObservers();
     if (closingObservers) await closingObservers;
     this.settlePendingWork();
@@ -2982,6 +2975,17 @@ class AcpRuntime {
     return this.options.options.acpOptions?.includeToolCall?.(snapshot) ?? true;
   }
 
+  private releaseOrderedLoad(ready: boolean): void {
+    const load = this.orderedLoad;
+    this.orderedLoad = null;
+    if (!load) return;
+    const queued = load.pendingLive.splice(0);
+    if (!ready) return;
+    for (const run of queued) {
+      void this.enqueueNotification(run);
+    }
+  }
+
   private enqueueObserverNotification({
     method,
     params,
@@ -3000,9 +3004,9 @@ class AcpRuntime {
       load?.responseSequence !== undefined &&
       (wireSeq === undefined || wireSeq > load.responseSequence);
     if (isPostResponse) {
-      return this.enqueueNotification(async () => {
-        if (await load.liveReady) run();
-      });
+      // Queue outside notificationLane so incoming requests during applyInitialConfig cannot deadlock.
+      load.pendingLive.push(run);
+      return Promise.resolve();
     }
     const result = this.enqueueNotification(run);
     if (load) load.historyLane = this.notificationLane;
