@@ -1,4 +1,4 @@
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { markdownCopyDataSet } from "@/assistant-selection-copy/markup";
@@ -32,6 +32,8 @@ interface BlockCopyButtonProps {
   /** The block's own reveal state. Keyboard focus shows the button regardless. */
   visible: boolean;
   label: string;
+  /** Shown beside the copy button, in the same corner. */
+  controls?: ReactNode;
 }
 
 /**
@@ -42,6 +44,7 @@ export const BlockCopyButton = memo(function BlockCopyButton({
   onCopy,
   visible,
   label,
+  controls,
 }: BlockCopyButtonProps) {
   const compact = useIsCompactFormFactor();
   const [focused, setFocused] = useState(false);
@@ -50,6 +53,7 @@ export const BlockCopyButton = memo(function BlockCopyButton({
   const shown = visible || focused;
   return (
     <View style={styles.corner(compact)} dataSet={markdownCopyDataSet.ignore}>
+      {controls}
       <CopyIconButton
         onCopy={onCopy}
         label={label}
@@ -71,6 +75,9 @@ const styles = StyleSheet.create((theme) => ({
       position: "absolute" as const,
       top: inset,
       right: inset,
+      flexDirection: "row" as const,
+      alignItems: "center" as const,
+      gap: theme.spacing[1],
       pointerEvents: "box-none" as const,
     };
   },

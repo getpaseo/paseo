@@ -9,6 +9,8 @@ import {
   expectFullscreenDiagram,
   expectFullscreenDiagramClosed,
   expectInlineDiagramFitsViewport,
+  expectSourceViewCopiesDiagramSource,
+  expectToolbarCopiesDiagramSource,
   openDiagramFullscreen,
   reloadConversation,
   requestDiagram,
@@ -26,12 +28,12 @@ const SIMPLE_MERMAID = [
   "```",
 ].join("\n");
 
-const TALL_MERMAID = [
-  "```mermaid",
+const TALL_MERMAID_SOURCE = [
   "flowchart TD",
   ...Array.from({ length: 30 }, (_, i) => `N${i} --> N${i + 1}`),
-  "```",
 ].join("\n");
+
+const TALL_MERMAID = ["```mermaid", TALL_MERMAID_SOURCE, "```"].join("\n");
 
 const STREAMED_MERMAID = [
   "```mermaid",
@@ -79,6 +81,15 @@ test.describe("Mermaid diagrams", () => {
 
       await test.step("Source toggles preserve the diagram and exclude hidden controls", async () => {
         await toggleDiagramSourceAndVerifyControls(page);
+      });
+
+      await test.step("The diagram's toolbar copies the source", async () => {
+        await expectToolbarCopiesDiagramSource(page, TALL_MERMAID_SOURCE);
+      });
+
+      await test.step("The source view's Copy and View diagram each take their own clicks", async () => {
+        await expectSourceViewCopiesDiagramSource(page, TALL_MERMAID_SOURCE);
+        await expectCompletedDiagram(page, ["N0", "N30"]);
       });
 
       await test.step("The toolbar opens the diagram fullscreen", async () => {
