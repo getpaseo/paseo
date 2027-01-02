@@ -61,6 +61,7 @@ import { emptyPluginContributions } from "./empty-contributions";
 
 const CONTRIBUTION_ID = /^[a-z][a-z0-9-]*$/;
 const PANEL_LOCATIONS = ["workspace", "explorer"] as const;
+const REPLACEABLE_PILLS: ReadonlySet<string> = new Set(["subagents"]);
 // Exhaustive so that a new item type does not compile until it is marked here.
 const TRANSFORMABLE_ITEM_TYPES: Record<AgentTimelineItem["type"], boolean> = {
   user_message: true,
@@ -490,10 +491,21 @@ export function runPluginClientBundle(
       if (!isComponentType(contribution.Component)) {
         throw new Error(`Composer pill item ${itemId} is not a component`);
       }
+      const replaces = contribution.replaces;
+      if (replaces !== undefined && !REPLACEABLE_PILLS.has(replaces)) {
+        throw new Error(
+          `Composer pill item ${itemId} replaces an unknown pill: ${String(replaces)}`,
+        );
+      }
       composerPillItemIds.add(itemId);
       return register(
         collector.composerPillItems,
-        { id: itemId, title, Component: contribution.Component },
+        {
+          id: itemId,
+          title,
+          Component: contribution.Component,
+          ...(replaces ? { replaces } : {}),
+        },
         () => composerPillItemIds.delete(itemId),
       );
     },

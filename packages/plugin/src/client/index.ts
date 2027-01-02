@@ -24,6 +24,7 @@ export type {
   PluginSidebarItemContribution,
   PluginComposerPillItemProps,
   PluginComposerPillItemContribution,
+  PluginReplaceablePill,
   PluginWorkspaceRowBadgeItemProps,
   PluginWorkspaceRowBadgeItemContribution,
   PluginIcon,

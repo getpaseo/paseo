@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings/storage";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { AgentTracks } from "@/panels/agent-tracks";
 import { PaneProvider } from "@/panels/pane-context";
@@ -316,5 +317,48 @@ describe("AgentTracks", () => {
       );
     });
     expect(byTestId("composer-track-scroll")).not.toBeNull();
+  });
+
+  it("mounts on an empty agent for a plugin's subagents pill only once it is picked", () => {
+    queryClient?.setQueryData(APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS);
+    renderTracks({ agentId: AGENT_PLUGIN_EMPTY, parentAgentId: null });
+    act(() => {
+      pluginExecutionApprovals.setDecision(SERVER_ID, "tree-plugin", "approved");
+      pluginRegistry.installCatalog(
+        SERVER_ID,
+        [
+          catalogFixture({
+            id: "tree-plugin",
+            requirements: { paseo: ">=0.8.0" },
+            clientBundle: `(function() {
+              return { default: function(client) {
+                client.addComposerPillItem({
+                  id: "agents",
+                  title: "Agent tree",
+                  replaces: "subagents",
+                  Component: function() { return null; }
+                });
+                return function() {};
+              } };
+            })`,
+          }),
+        ],
+        { audio: { play: async () => 0 } },
+      );
+    });
+    // Offered but not picked: Paseo's own pill keeps the slot, and it has nothing to show.
+    expect(byTestId("composer-track-scroll")).toBeNull();
+
+    // Picked: the next empty agent gets the bar on its first commit.
+    queryClient?.setQueryData(APP_SETTINGS_QUERY_KEY, {
+      ...DEFAULT_CLIENT_SETTINGS,
+      subagentsPill: "tree-plugin/agents",
+    });
+    renderTracks({ agentId: AGENT_EMPTY, parentAgentId: null });
+    expect(firstCommitByAgent.get(AGENT_EMPTY)).toEqual({
+      agentId: AGENT_EMPTY,
+      hasBar: true,
+      hasSubagentsPill: false,
+    });
   });
 });

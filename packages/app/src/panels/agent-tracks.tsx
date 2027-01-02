@@ -13,6 +13,7 @@ import { usePaneContext } from "@/panels/pane-context";
 import {
   PluginComposerPillItems,
   PluginComposerPills,
+  PluginSubagentsPillSlot,
   useHasPluginComposerPillItems,
   useHasPluginComposerPills,
 } from "@/plugins";
@@ -223,20 +224,28 @@ const AgentTracksContent = memo(function AgentTracksContent({
       <AgentHeartbeatsTrack serverId={serverId} agentId={agentId} />
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
       <AgentTaskList targetKey={trackTargetKey} tasks={tasks} />
-      <SubagentsTrack
-        targetKey={trackTargetKey}
+      {/* A plugin item picked in Settings → Chat takes this slot; Paseo's pill is the fallback. */}
+      <PluginSubagentsPillSlot
         serverId={serverId}
         workspaceId={workspaceId}
-        rows={subagentRows}
-        onOpenSubagent={handleOpenSubagent}
-        onOpenProviderSubagent={handleOpenProviderSubagent}
-        sheetTabFor={sheetTabFor}
-        onArchiveSubagent={archiveSubagent}
-        onArchiveProviderSubagent={archiveProviderSubagent}
-        onArchiveFinished={archiveFinishedSubagents.archiveFinished}
-        archiveFinishedStatus={archiveFinishedSubagents.status}
-        onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
-      />
+        agentId={agentId}
+        fallbackAnchorRef={trackViewportRef}
+      >
+        <SubagentsTrack
+          targetKey={trackTargetKey}
+          serverId={serverId}
+          workspaceId={workspaceId}
+          rows={subagentRows}
+          onOpenSubagent={handleOpenSubagent}
+          onOpenProviderSubagent={handleOpenProviderSubagent}
+          sheetTabFor={sheetTabFor}
+          onArchiveSubagent={archiveSubagent}
+          onArchiveProviderSubagent={archiveProviderSubagent}
+          onArchiveFinished={archiveFinishedSubagents.archiveFinished}
+          archiveFinishedStatus={archiveFinishedSubagents.status}
+          onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
+        />
+      </PluginSubagentsPillSlot>
       <PluginComposerPillItems
         serverId={serverId}
         workspaceId={workspaceId}
