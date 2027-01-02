@@ -105,6 +105,7 @@ import {
   type ResolvedProviderLaunch,
 } from "../provider-launch-config.js";
 import { CODEX_USAGE_SOURCE_ID, readCodexRateLimitUsage } from "./codex/rate-limit-usage.js";
+import { createSessionMetricsReporter } from "./metrics.js";
 import {
   findExecutable,
   probeExecutable,
@@ -4204,6 +4205,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   private warnedInvalidNotificationPayloads = new Set<string>();
   private warnedIncompleteEditToolCallIds = new Set<string>();
   private latestUsage: AgentUsage | undefined;
+  private readonly reportSessionMetrics = createSessionMetricsReporter((metrics) =>
+    this.notifySubscribers({ type: "session_metrics_updated", provider: CODEX_PROVIDER, metrics }),
+  );
   private latestPlanResult: { callId: string; text: string; turnId: string | null } | null = null;
   private readonly userMessageTurnIndexes = new Map<string, number>();
   private readonly userMessageTurnIds: string[] = [];
@@ -8120,6 +8124,14 @@ export class CodexAppServerAgentSession implements AgentSession {
   private handleTokenUsageUpdatedNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "token_usage_updated" }>,
   ): void {
+    const total = toObjectRecord(toObjectRecord(parsed.tokenUsage)?.total);
+    const totalTokens = [total?.totalTokens, total?.total_tokens].find(
+      (count): count is number =>
+        typeof count === "number" && Number.isSafeInteger(count) && count >= 0,
+    );
+    if (totalTokens !== undefined) {
+      this.reportSessionMetrics([{ label: "Total tokens", value: String(totalTokens) }]);
+    }
     this.latestUsage = toAgentUsage(parsed.tokenUsage);
     if (this.latestUsage) {
       this.notifySubscribers({

@@ -11310,6 +11310,35 @@ process.stdin.on("data", (chunk) => {
     });
   });
 
+  test("reports exact cumulative token usage once per changed total", async () => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    for (const total of [
+      undefined,
+      { totalTokens: -1, total_tokens: 2.5 },
+      { totalTokens: 120034 },
+      { total_tokens: 120034 },
+      { total_tokens: 230045 },
+    ]) {
+      await asInternals(session).handleNotification("thread/tokenUsage/updated", {
+        tokenUsage: { last: { totalTokens: 50000 }, total },
+      });
+    }
+
+    expect(events.filter((event) => event.type === "session_metrics_updated")).toMatchObject([
+      {
+        provider: "codex",
+        metrics: [{ label: "Total tokens", value: "120034" }],
+      },
+      {
+        provider: "codex",
+        metrics: [{ label: "Total tokens", value: "230045" }],
+      },
+    ]);
+  });
+
   test("streams Codex assistant message deltas and does not replay completed text", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
