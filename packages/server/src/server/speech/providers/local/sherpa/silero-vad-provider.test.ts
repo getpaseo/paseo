@@ -4,7 +4,7 @@ import path from "node:path";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 import { createTempDir } from "../../../../../test-utils/temp-dir.js";
-import { ensureSileroVadModel } from "./silero-vad-provider.js";
+import { ensureSileroVadModel, materializeSileroVadModel } from "./silero-vad-provider.js";
 import { resolveBundledSileroVadModelPath } from "./silero-vad-session.js";
 
 describe("ensureSileroVadModel", () => {
@@ -17,20 +17,24 @@ describe("ensureSileroVadModel", () => {
 
     // Simulate a partial write failing mid-copy (e.g. EFBIG / ENOSPC after writing a prefix).
     await expect(
-      ensureSileroVadModel(modelsDir, logger, {
-        open: async (tempPath, flags) => {
-          const realHandle = await open(tempPath, flags);
-          return {
-            async writeFile(data) {
-              const prefix =
-                typeof data === "string" ? data.slice(0, 1024) : data.subarray(0, 512 * 1024);
-              await realHandle.writeFile(prefix);
-              const err = Object.assign(new Error("EFBIG: file too large"), { code: "EFBIG" });
-              throw err;
-            },
-            sync: () => realHandle.sync(),
-            close: () => realHandle.close(),
-          };
+      materializeSileroVadModel({
+        modelsDir,
+        logger,
+        atomicWrite: {
+          open: async (tempPath, flags) => {
+            const realHandle = await open(tempPath, flags);
+            return {
+              async writeFile(data) {
+                const prefix =
+                  typeof data === "string" ? data.slice(0, 1024) : data.subarray(0, 512 * 1024);
+                await realHandle.writeFile(prefix);
+                const err = Object.assign(new Error("EFBIG: file too large"), { code: "EFBIG" });
+                throw err;
+              },
+              sync: () => realHandle.sync(),
+              close: () => realHandle.close(),
+            };
+          },
         },
       }),
     ).rejects.toThrow(/EFBIG/);

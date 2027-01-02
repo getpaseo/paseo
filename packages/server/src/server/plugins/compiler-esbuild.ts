@@ -34,11 +34,10 @@ export async function resolveEsbuildBinaryPath(
 ): Promise<string | null> {
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
-  const platformPkgDir = nativePackageDirectory(
-    `@esbuild/${platform}-${arch}`,
-    "esbuild",
-    options.resolveFrom ? { resolveFrom: options.resolveFrom } : undefined,
-  );
+  const platformPkgDir = nativePackageDirectory(`@esbuild/${platform}-${arch}`, {
+    from: "esbuild",
+    resolveFrom: options.resolveFrom,
+  });
   if (!platformPkgDir) {
     return null;
   }

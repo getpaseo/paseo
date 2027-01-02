@@ -27,6 +27,9 @@ export interface RuntimeLayoutOptions {
 }
 
 export interface NativePackageOptions {
+  /** Parent package whose dependency graph owns the target package. */
+  from?: string;
+  /** Module URL or file path to anchor resolution from (defaults to `@getpaseo/server`). */
   resolveFrom?: string;
 }
 
@@ -213,20 +216,21 @@ export function onDiskDirectory(name: OnDiskDirectoryName, options?: RuntimeLayo
 
 /**
  * Root of an installed native package as a real directory on disk (rewriting `app.asar`
- * to `app.asar.unpacked` in Electron). When `from` is provided, resolves `name` through
- * that parent package's manifest so strict package managers and Electron ASAR layouts
- * anchor on the parent's dependency graph while rewriting only the final directory.
+ * to `app.asar.unpacked` in Electron). When `options.from` is provided, resolves `name`
+ * through that parent package's manifest so strict package managers and Electron ASAR
+ * layouts anchor on the parent's dependency graph while rewriting only the final directory.
  * Returns `null` when the package or its on-disk directory is absent.
  */
 export function nativePackageDirectory(
   name: string,
-  from?: string,
   options?: NativePackageOptions,
 ): string | null {
   const baseAnchor = options?.resolveFrom
     ? toFilePath(options.resolveFrom)
     : fileURLToPath(import.meta.url);
-  const resolutionAnchor = from ? resolvePackageManifest(from, baseAnchor) : baseAnchor;
+  const resolutionAnchor = options?.from
+    ? resolvePackageManifest(options.from, baseAnchor)
+    : baseAnchor;
   if (!resolutionAnchor) {
     return null;
   }

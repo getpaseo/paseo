@@ -268,14 +268,13 @@ describe("runtime-assets: nativePackageDirectory", () => {
       process.platform === "win32" ? "junction" : "dir",
     );
 
-    expect(nativePackageDirectory("parent-pkg", undefined, { resolveFrom: entryFile })).toBe(
-      parentPkgDir,
-    );
+    expect(nativePackageDirectory("parent-pkg", { resolveFrom: entryFile })).toBe(parentPkgDir);
     expect(
-      nativePackageDirectory("@scope/child-native", "parent-pkg", { resolveFrom: entryFile }),
+      nativePackageDirectory("@scope/child-native", { from: "parent-pkg", resolveFrom: entryFile }),
     ).toBe(childPkgDir);
     expect(
-      nativePackageDirectory("@scope/child-native", "parent-pkg", {
+      nativePackageDirectory("@scope/child-native", {
+        from: "parent-pkg",
         resolveFrom: pathToFileURL(entryFile).href,
       }),
     ).toBe(childPkgDir);
@@ -309,12 +308,12 @@ describe("runtime-assets: nativePackageDirectory", () => {
     writeFileSync(path.join(unpackedEsbuildPlatformDir, "bin", "esbuild"), "bin", "utf8");
 
     // esbuild has no unpacked directory on disk, so looking it up directly returns null.
-    expect(nativePackageDirectory("esbuild", undefined, { resolveFrom: serverEntry })).toBeNull();
+    expect(nativePackageDirectory("esbuild", { resolveFrom: serverEntry })).toBeNull();
 
     // Resolving the native platform package via esbuild anchors on esbuild's manifest in app.asar
     // and returns the real unpacked directory on disk.
     expect(
-      nativePackageDirectory("@esbuild/linux-x64", "esbuild", { resolveFrom: serverEntry }),
+      nativePackageDirectory("@esbuild/linux-x64", { from: "esbuild", resolveFrom: serverEntry }),
     ).toBe(unpackedEsbuildPlatformDir);
   });
 
@@ -324,12 +323,10 @@ describe("runtime-assets: nativePackageDirectory", () => {
     writeFileSync(entry, "", "utf8");
 
     expect(
-      nativePackageDirectory("definitely-not-installed-paseo-pkg", undefined, {
-        resolveFrom: entry,
-      }),
+      nativePackageDirectory("definitely-not-installed-paseo-pkg", { resolveFrom: entry }),
     ).toBeNull();
     expect(
-      nativePackageDirectory("@esbuild/linux-x64", "esbuild", { resolveFrom: entry }),
+      nativePackageDirectory("@esbuild/linux-x64", { from: "esbuild", resolveFrom: entry }),
     ).toBeNull();
   });
 });

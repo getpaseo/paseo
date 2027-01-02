@@ -60,7 +60,10 @@ export function resolveSherpaLoaderEnv(
   const packageName = sherpaPlatformPackageName(platform, arch);
   // Anchor resolution on sherpa-onnx-node so strict package managers (pnpm, Yarn PnP)
   // resolve its optional platform package from sherpa-onnx-node's own dependency graph.
-  const libDir = nativePackageDirectory(packageName, "sherpa-onnx-node", options);
+  const libDir = nativePackageDirectory(packageName, {
+    from: "sherpa-onnx-node",
+    resolveFrom: options?.resolveFrom,
+  });
   if (!libDir) {
     return null;
   }
