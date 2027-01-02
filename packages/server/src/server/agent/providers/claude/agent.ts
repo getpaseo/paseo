@@ -8253,7 +8253,10 @@ function readSteeredPromptHistoryItem(entry: ClaudeHistoryEntry): AgentTimelineI
   if (attachment?.type !== "queued_command" || attachment.commandMode !== "prompt") return null;
   const text = extractUserMessageText(attachment.prompt);
   if (!text) return null;
-  const messageId = readTrimmedString(attachment.source_uuid);
+  // Claude Code writes some queued_command prompt entries without source_uuid (e.g. peer
+  // messages). Fall back to the transcript entry's own stable uuid so history sync does
+  // not permanently diverge with "A prompt has no provider id" (#12464).
+  const messageId = readTrimmedString(attachment.source_uuid) ?? readTrimmedString(entry.uuid);
   return { type: "user_message", text, ...(messageId ? { messageId } : {}) };
 }
 
