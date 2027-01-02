@@ -527,3 +527,20 @@ describe("filterOutboundScope worktree lists", () => {
     });
   });
 });
+
+test("a scoped session cannot retrieve host-wide ordering records", async () => {
+  const resolver = makeTestResolver(
+    new SessionAuthorization(["workspace.read"], { pathPrefixes: [path.resolve("/srv/allowed")] }),
+  );
+  await resolver.refresh();
+  expect(
+    (await checkInboundScope({ type: "ui.order.list.request", requestId: "orders" }, resolver))
+      .allowed,
+  ).toBe(false);
+  expect(
+    filterOutboundScope(
+      { type: "ui.order.list.response", payload: { records: [], requestId: "orders" } },
+      resolver,
+    ),
+  ).toBeNull();
+});

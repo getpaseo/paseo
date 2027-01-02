@@ -806,11 +806,12 @@ export function TabStrip({
   }, [paneId]);
 
   const handleReorder = useCallback(
-    (nextTabs: TabStripItem[]) => {
+    (nextTabs: TabStripItem[], _key: string, _from: number, to: number) => {
       if (!paneId || !tabDrag) return;
       tabDrag.reorderTabsInPane(
         paneId,
         nextTabs.map((item) => item.tab.tabId),
+        nextTabs[to]!.tab.tabId,
       );
     },
     [paneId, tabDrag],

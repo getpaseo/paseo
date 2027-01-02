@@ -25,11 +25,15 @@ describe("sidebar workspaces actions", () => {
 
     // Dropping visible pins in the same relative order must not write.
     const untouched = useSidebarOrderStore.getState().pinnedWorkspaceOrder;
-    expect(persistRowReorder({ kind: "pins" }, ["s1:a", "s1:b"])).toBe(false);
+    expect(persistRowReorder({ kind: "pins" }, ["s1:a", "s1:b"], "s1:a", ["s1:a", "s1:b"])).toBe(
+      false,
+    );
     expect(useSidebarOrderStore.getState().pinnedWorkspaceOrder).toBe(untouched);
 
     // Reordering visible pins preserves the hidden remainder after the visible prefix.
-    expect(persistRowReorder({ kind: "pins" }, ["s1:b", "s1:a"])).toBe(true);
+    expect(persistRowReorder({ kind: "pins" }, ["s1:b", "s1:a"], "s1:b", ["s1:a", "s1:b"])).toBe(
+      true,
+    );
     expect(useSidebarOrderStore.getState().pinnedWorkspaceOrder).toEqual([
       "s1:b",
       "s1:a",
@@ -48,12 +52,22 @@ describe("sidebar workspaces actions", () => {
 
     const untouched = useSidebarOrderStore.getState().workspaceOrderByProject["proj:alpha"];
     expect(
-      persistRowReorder({ kind: "workspaces", viewKey: "proj:alpha" }, ["s1:w1", "s1:w2"]),
+      persistRowReorder(
+        { kind: "workspaces", viewKey: "proj:alpha" },
+        ["s1:w1", "s1:w2"],
+        "s1:w1",
+        ["s1:w1", "s1:w2"],
+      ),
     ).toBe(false);
     expect(useSidebarOrderStore.getState().workspaceOrderByProject["proj:alpha"]).toBe(untouched);
 
     expect(
-      persistRowReorder({ kind: "workspaces", viewKey: "proj:alpha" }, ["s1:w2", "s1:w1"]),
+      persistRowReorder(
+        { kind: "workspaces", viewKey: "proj:alpha" },
+        ["s1:w2", "s1:w1"],
+        "s1:w2",
+        ["s1:w1", "s1:w2"],
+      ),
     ).toBe(true);
     expect(useSidebarOrderStore.getState().workspaceOrderByProject["proj:alpha"]).toEqual([
       "s1:w2",

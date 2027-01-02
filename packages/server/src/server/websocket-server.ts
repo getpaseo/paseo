@@ -264,6 +264,7 @@ import {
   type SessionScope,
   type WireSessionScope,
 } from "./authorization/index.js";
+import type { OrderingService } from "./ordering/index.js";
 import type { WorkspaceLabelService } from "./workspace-labels/index.js";
 import {
   APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
@@ -1002,6 +1003,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly workspaceRegistry: WorkspaceRegistry;
   private readonly workspaceBaseBranch: WorkspaceBaseBranchService;
   private readonly workspaceLabelService: WorkspaceLabelService | null;
+  private readonly orderingService: OrderingService | undefined;
   private readonly scheduleService: ScheduleService;
   private readonly checkoutDiffManager: CheckoutDiffManager;
   private readonly github: ForgeService;
@@ -1144,6 +1146,7 @@ export class VoiceAssistantWebSocketServer {
     private readonly mcpServer?: PaseoMcpServer,
     private readonly createWorkspaceArchive?: WorkspaceArchiveFactory,
     projectIconStore?: ProjectIconStore,
+    orderingService?: OrderingService,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceFileObserver = wsConfig.workspaceFileObserver;
@@ -1316,6 +1319,7 @@ export class VoiceAssistantWebSocketServer {
         this.logger.error({ err, resource }, "Failed to emit archive head update"),
     });
     this.workspaceLabelService = workspaceLabelService ?? null;
+    this.orderingService = orderingService;
     const requiredServices = requireWebSocketServices({
       scheduleService,
       checkoutDiffManager,
@@ -1818,6 +1822,8 @@ export class VoiceAssistantWebSocketServer {
         connection.session.setPermissions(
           intersectPermissions(permissions, connection.permissionCeiling),
         );
+        const message = this.createServerInfoMessage(connection);
+        for (const socket of connection.sockets) this.sendToClient(socket, message);
       }
     }
     this.connectedClientsNotifier.notify();
@@ -2560,6 +2566,9 @@ export class VoiceAssistantWebSocketServer {
       workspaceRegistry: this.workspaceRegistry,
       workspaceBaseBranch: this.workspaceBaseBranch,
       workspaceLabelService: this.workspaceLabelService ?? undefined,
+      ordering: this.orderingService
+        ? { service: this.orderingService, principalId: options.principalId }
+        : undefined,
       directorySync: this.directorySync,
       scheduleService: this.scheduleService,
       checkoutDiffManager: this.checkoutDiffManager,
@@ -3626,6 +3635,9 @@ export class VoiceAssistantWebSocketServer {
     );
   }
 
+  private supportsSharedOrdering(session: SessionConnection["session"]): boolean {
+    return this.orderingService !== undefined && session.getScope() === undefined;
+  }
   private buildServerInfoStatusPayload(connection: SessionConnection): ServerInfoStatusPayload {
     const machineKind = getCachedHostMachineKind();
     const session = connection.session;
@@ -3695,6 +3707,9 @@ export class VoiceAssistantWebSocketServer {
         ...(this.workspaceLabelService ? { workspaceLabels: true } : {}),
         // COMPAT(discoveryQuery): added in v0.20.x, remove gate after 2027-06-06.
         discoveryQuery: true,
+        ...(this.supportsSharedOrdering(session)
+          ? { sharedOrdering: true, sharedOrderingTargets: true }
+          : {}),
         terminalCollection: true,
         // COMPAT(workspaceSetupRun): added in v0.7.3, remove gate after 2027-09-02.
         workspaceSetupRun: true,

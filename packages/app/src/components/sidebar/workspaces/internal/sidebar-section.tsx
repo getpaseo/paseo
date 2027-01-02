@@ -78,7 +78,12 @@ function useResolvedSectionRows(rows: SectionRowVisibility | null): ResolvedSect
 export interface SidebarSectionCallbacks {
   onToggleFold: (fold: Fold) => void;
   onToggleMore: (expandKey: string) => void;
-  onReorderRows: (order: RowOrder, reorderedVisibleKeys: string[]) => void;
+  onReorderRows: (
+    order: RowOrder,
+    reorderedVisibleKeys: string[],
+    movedKey: string,
+    beforeVisibleKeys: string[],
+  ) => void;
   onReorderSections: (order: SectionOrder, reorderedVisibleKeys: string[]) => void;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   onBeforeCreateNavigate?: () => void;
@@ -461,8 +466,8 @@ function DraggableRowsBlock({
   );
 
   const handleReorderKeys = useCallback(
-    (keys: string[]) => {
-      onReorderRows(order, keys);
+    (keys: string[], movedKey: string, beforeVisibleKeys: string[]) => {
+      onReorderRows(order, keys, movedKey, beforeVisibleKeys);
     },
     [onReorderRows, order],
   );
