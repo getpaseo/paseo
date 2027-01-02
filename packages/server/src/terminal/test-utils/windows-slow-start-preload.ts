@@ -50,6 +50,7 @@ export function writeWindowsSlowStartGate(options: {
     preloadPath,
     `const fs = require("node:fs");
 const childProcess = require("node:child_process");
+const moduleApi = require("node:module");
 (function () {
   ${guard}const { ConoutConnection } = require(${JSON.stringify(conoutPath)});
   const { WindowsPtyAgent } = require(${JSON.stringify(agentPath)});
@@ -93,34 +94,35 @@ const childProcess = require("node:child_process");
     }
     return originalKill.call(this);
   };
-  const originalExec = childProcess.exec;
-  childProcess.exec = function (command, ...rest) {
+  const originalExecFile = childProcess.execFile;
+  childProcess.execFile = function (file, ...rest) {
     if (
-      typeof command === "string" &&
-      command.startsWith("taskkill ") &&
+      typeof file === "string" &&
+      /(?:^|[\\\\/])taskkill(?:\\.exe)?$/iu.test(file) &&
       fs.existsSync(${JSON.stringify(holdTaskkillFile)})
     ) {
-      fs.writeFileSync(${JSON.stringify(taskkillStartedFile)}, command);
+      fs.writeFileSync(${JSON.stringify(taskkillStartedFile)}, file);
       const maybeCallback = rest[rest.length - 1];
       const hasCallback = typeof maybeCallback === "function";
       const forwardedArgs = hasCallback ? rest.slice(0, -1) : rest;
-      const runRealExec = () => {
+      const runRealExecFile = () => {
         if (!fs.existsSync(${JSON.stringify(releaseTaskkillFile)})) {
-          setTimeout(runRealExec, 20);
+          setTimeout(runRealExecFile, 20);
           return;
         }
-        originalExec.call(childProcess, command, ...forwardedArgs, (...cbArgs) => {
+        originalExecFile.call(childProcess, file, ...forwardedArgs, (...cbArgs) => {
           fs.writeFileSync(${JSON.stringify(taskkillCompletedFile)}, "1");
           if (hasCallback) {
             maybeCallback(...cbArgs);
           }
         });
       };
-      runRealExec();
+      runRealExecFile();
       return null;
     }
-    return originalExec.call(childProcess, command, ...rest);
+    return originalExecFile.call(childProcess, file, ...rest);
   };
+  moduleApi.syncBuiltinESMExports();
 })();
 `,
   );

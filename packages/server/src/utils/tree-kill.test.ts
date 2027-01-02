@@ -297,6 +297,29 @@ describe("killProcessTree on Windows", () => {
     ]);
   });
 
+  test("falls back to C:\\Windows when SystemRoot is unset or blank", async () => {
+    const calls: Parameters<ExecFile>[] = [];
+    const execFile: ExecFile = (...args) => {
+      calls.push(args);
+      args[3](null);
+    };
+
+    await killProcessTree(4242, "SIGKILL", {
+      platform: "win32",
+      env: { SystemRoot: "   ", SYSTEMROOT: "" },
+      execFile,
+    });
+
+    expect(calls).toEqual([
+      [
+        "C:\\Windows\\System32\\taskkill.exe",
+        ["/pid", "4242", "/T", "/F"],
+        { windowsHide: true, timeout: 5_000 },
+        expect.any(Function),
+      ],
+    ]);
+  });
+
   test("treats taskkill exit code 128 as already exited", async () => {
     const notFound = Object.assign(new Error("process not found"), { code: 128 });
     const execFile: ExecFile = (_file, _args, _options, callback) => {
@@ -306,6 +329,17 @@ describe("killProcessTree on Windows", () => {
     await expect(
       killProcessTree(4242, "SIGKILL", { platform: "win32", execFile }),
     ).resolves.toBeUndefined();
+  });
+
+  test("rejects when timed-out taskkill reports code 128 with killed true", async () => {
+    const timedOut = Object.assign(new Error("taskkill timed out"), { code: 128, killed: true });
+    const execFile: ExecFile = (_file, _args, _options, callback) => {
+      callback(timedOut);
+    };
+
+    await expect(killProcessTree(4242, "SIGKILL", { platform: "win32", execFile })).rejects.toBe(
+      timedOut,
+    );
   });
 
   test("rejects when taskkill fails so callers can fall back to the direct child", async () => {
@@ -319,16 +353,42 @@ describe("killProcessTree on Windows", () => {
     );
   });
 
-  test("rejects invalid pid without spawning taskkill", async () => {
-    const calls: Parameters<ExecFile>[] = [];
-    const execFile: ExecFile = (...args) => {
-      calls.push(args);
-      args[3](null);
-    };
+  test.each([Number.NaN, 0, -1, 1.5])(
+    "rejects invalid pid %s without spawning taskkill",
+    async (invalidPid) => {
+      const calls: Parameters<ExecFile>[] = [];
+      const execFile: ExecFile = (...args) => {
+        calls.push(args);
+        args[3](null);
+      };
 
-    await expect(
-      killProcessTree(Number.NaN, "SIGKILL", { platform: "win32", execFile }),
-    ).rejects.toThrow("Invalid pid: NaN");
-    expect(calls).toEqual([]);
-  });
+      await expect(
+        killProcessTree(invalidPid, "SIGKILL", { platform: "win32", execFile }),
+      ).rejects.toThrow(`Invalid pid: ${invalidPid}`);
+      expect(calls).toEqual([]);
+    },
+  );
+});
+
+describe("killProcessTree on POSIX", () => {
+  test.runIf(process.platform !== "win32")(
+    "terminates the target process and its descendants",
+    async () => {
+      tempDir = await mkdtemp(join(tmpdir(), "paseo-server-tree-kill-"));
+      const childPidPath = join(tempDir, "descendant.pid");
+
+      ownerProcess = spawnOwnerWithDescendant({
+        childPidPath,
+        detachedDescendant: false,
+      });
+      expect(ownerProcess.pid).toBeTypeOf("number");
+      await waitForFixtureReady(childPidPath);
+
+      await killProcessTree(ownerProcess.pid as number, "SIGKILL");
+
+      await expectOwnerAndDescendantStopped(
+        "owner or descendant survived killProcessTree on POSIX",
+      );
+    },
+  );
 });

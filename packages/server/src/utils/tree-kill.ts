@@ -16,11 +16,8 @@ export interface KillProcessTreeDeps {
 
 function windowsTaskkillPath(env: NodeJS.ProcessEnv = process.env): string {
   // Resolve by install path so CreateProcessW does not search CWD or depend on caller PATH.
-  return path.win32.join(
-    env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows",
-    "System32",
-    "taskkill.exe",
-  );
+  const systemRoot = env.SystemRoot?.trim() || env.SYSTEMROOT?.trim() || "C:\\Windows";
+  return path.win32.join(systemRoot, "System32", "taskkill.exe");
 }
 
 function isTaskkillAlreadyExited(error: Error): boolean {
