@@ -14,6 +14,14 @@ Semantic permissions are the only authority. RPC names and protocol namespaces g
 - Hub users and roles are opaque to the daemon.
 - Workspace-scoped grants cannot ship until every read and observation enforces the boundary. Start with [file preview](../SECURITY.md#local-daemon-trust-boundary).
 
+## Host instructions
+
+Only an unscoped session with `access.manage` can manage host instructions. Creating a
+conversation grant or approving a prompt also requires prompt authority. Setting or recovering
+a host policy requires both prompt and conversation discovery authority. Removing a host
+policy while retaining conversation grants requires prompt authority because the surviving
+grants can restore unattended delivery.
+
 ## Admission order
 
 A device on the local socket is the Owner. Every other connection, `127.0.0.1` included, is judged once, on everything it brought. The first of these that applies decides:

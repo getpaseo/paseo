@@ -1,3 +1,4 @@
+import type { HostInstructionsRuntime } from "./host-instructions/runtime.js";
 import {
   FrameTransport,
   FrameTransportProtocolError,
@@ -385,6 +386,7 @@ interface WebSocketServerConfig {
   daemonStatusRpc?: boolean;
   relayConfig?: boolean;
   startPaused?: boolean;
+  hostInstructions?: HostInstructionsRuntime;
   monotonicNow?: () => number;
   suspendGapDetector?: SuspendGapDetector;
   workspaceFileObserver: FileObserver;
@@ -1009,6 +1011,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly workspaceAutoName: WorkspaceAutoName;
   private readonly downloadTokenStore: DownloadTokenStore;
   private readonly paseoHome: string;
+  private readonly hostInstructions: HostInstructionsRuntime | undefined;
   private readonly connectedHosts: ConnectedHosts;
   private readonly connectedClientsNotifier = createConnectedClientsNotifier();
 
@@ -1343,6 +1346,7 @@ export class VoiceAssistantWebSocketServer {
     this.workspaceAutoName = workspaceAutoName;
     this.downloadTokenStore = downloadTokenStore;
     this.paseoHome = paseoHome;
+    this.hostInstructions = wsConfig.hostInstructions;
     this.hostLabel = getHostName();
     this.connectedHosts = new ConnectedHosts({
       home: paseoHome,
@@ -2544,6 +2548,7 @@ export class VoiceAssistantWebSocketServer {
         }),
       pushNotifications: options.pushNotifications,
       paseoHome: this.paseoHome,
+      hostInstructions: this.hostInstructions,
       worktreesRoot: this.worktreesRoot,
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
@@ -3650,6 +3655,12 @@ export class VoiceAssistantWebSocketServer {
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
       features: {
         connectedHosts: true,
+        hostInstructions: this.hostInstructions !== undefined,
+        hostInstructionWorkspacePolicies: this.hostInstructions !== undefined,
+        hostInstructionRegistrationRecovery: this.hostInstructions !== undefined,
+        hostActivityActivation: this.hostInstructions !== undefined,
+        hostActivityPolicies: this.hostInstructions !== undefined,
+        hostActivitySummary: this.hostInstructions !== undefined,
         hostMultiplexing: true,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.
         relayProtectedSecurity: true,

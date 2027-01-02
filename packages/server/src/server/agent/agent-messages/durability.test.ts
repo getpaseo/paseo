@@ -379,6 +379,7 @@ const deliveredSources: Array<[string, AgentPromptSource | undefined]> = [
   ["an agent's message", peer],
   ["an agent's notice", { kind: "agent-notification", agentId: "worker", event: "finished" }],
   ["a change request update", { kind: "change-request-update", url: "https://example.com/pull/1" }],
+  ["a host reply", { kind: "host-instruction", serverId: "remote" }],
 ];
 
 test.each(deliveredSources)(

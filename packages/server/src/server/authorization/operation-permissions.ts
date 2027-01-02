@@ -22,6 +22,7 @@ const NON_HUB_CLIENT_PERMISSIONS: readonly DaemonPermission[] = DAEMON_PERMISSIO
 );
 
 const INBOUND_PERMISSION = {
+  "host.instructions.manage.request": "access.manage",
   "access.status.get.request": NON_HUB_CLIENT_PERMISSIONS,
   "access.policy.set.request": "access.manage",
   "access.accounts.list.request": NON_HUB_CLIENT_PERMISSIONS,
@@ -318,6 +319,7 @@ const INBOUND_PERMISSION = {
 } as const satisfies Record<InboundOperation, PermissionRequirement>;
 
 const OUTBOUND_PERMISSION = {
+  "host.instructions.manage.response": "access.manage",
   "access.status.get.response": NON_HUB_CLIENT_PERMISSIONS,
   "access.policy.set.response": "access.manage",
   "access.accounts.list.response": NON_HUB_CLIENT_PERMISSIONS,

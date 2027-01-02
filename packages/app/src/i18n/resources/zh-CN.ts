@@ -1,4 +1,4 @@
-import { type TranslationResources } from "./en";
+import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
@@ -3903,6 +3903,7 @@ export const zhCN: TranslationResources = {
         removeErrorMessage: "无法移除连接",
         timeout: "超时",
       },
+      instructions: en.settings.host.instructions,
       pairDevices: {
         rowTitle: "连接设备",
       },

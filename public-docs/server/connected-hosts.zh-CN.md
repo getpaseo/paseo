@@ -98,3 +98,23 @@ paseo host update hst_... --connection ssh://dev@buildbox --replace-identity
 在跨机器[编排](/docs/orchestration)中，运行在 daemon A 上的 Agent 可以通过 `list_hosts` 发现互联主机，然后将目标 `serverId` 传给 `create_workspace`、`create_agent`、`send_agent_prompt` 等集群工具（省略 `serverId` 时指向调用方所在的 daemon）。完整支持 `serverId` 的工具列表见 [MCP 工具参考](/docs/reference/mcp)。
 
 在远程主机上创建 Agent 会话时，请显式指定目标工作区、Provider 和模型，不要依赖本地文件系统默认值。对远程 Agent 的订阅会持久化在 daemon A 的 SQLite 数据库中，并在重连和 daemon 重启后自动恢复。
+
+## 允许来自另一台主机的指令 {#allow-instructions-from-another-host}
+
+在接收端，打开**设置 → 主机 → 设备 → 允许来自另一台主机的指令**，选择发送主机。可选择每次询问或允许无人值守。每个工作区都可以继承默认设置、要求批准、允许无人值守或屏蔽该发送方。此策略仅适用于已有会话。两台 daemon 均须支持工作区指令策略，接收方须启用中继。
+
+发送方用 `list_instruction_targets` 查找目标，再用 `send_host_instruction` 发送指令。若返回 `nextPages`，逐项传回同一工具继续列出目标。通过回执调用 `get_host_instruction_status` 查看状态或用 `cancel_host_instruction` 取消。接收方离线时，发送方会重试。接收会话忙时，指令会等待当前轮次结束。按下停止后，已排队的指令会暂停，直到接受新提示。
+
+接收方可以用 `reply_host_instruction` 回复一次。即使是单向授权，回复也能回到发起指令的会话。提供方支持时，回复默认加入当前轮次。将 `replyBehavior` 设置为 `queue` 可等待当前轮次结束。在会话外发起请求时，用 `get_host_instruction_status` 读取回复。
+
+接收方可以随时撤销授权，即使发送方已离线。该授权适用于能指挥发送主机上代理的所有人。普通的互联主机注册和只读活动摘要授权需要分别管理。
+
+## 分享只读活动摘要 {#share-read-only-activity-summaries}
+
+在接收端的**设置 → 主机 → 设备 → 分享活动摘要**中选择读取主机和一个工作区，然后确认分享。两端须支持此功能，接收端需启用中继。安装授权时读取方必须在线，撤销时无需在线。读取主机上有权查看工作区的用户均可使用该授权。
+
+读取方调用 `list_host_activity_summaries` 发现已注册的主机和工作区，再传入 `serverId` 和 `workspaceId` 查询。每页最多 100 条，按时间戳和代理 ID 排序。用 `nextCursor` 作为下一页的 `cursor`，最后一页的 `checkpoint` 用作下次轮询的 `since`。按代理 ID 更新本地记录。结果仅包含当前状态，不含中间变化或删除记录。游标失效时，从上次完整的检查点重新读取。
+
+空页也可能代表查询成功。`denied` 表示没有可用的授权。`unknown` 表示无法确认状态，例如接收方离线，此时保留检查点并重试。离线读取不会返回缓存的摘要。
+
+摘要包含代理 ID、生命周期状态、以毫秒计的更新时间和提醒时间，以及最近记录的轮次结果。没有明确结果时为 `unknown`。隐藏或已归档的会话不会出现。读取不会启动代理，也不包含对话内容、标题、路径、错误或工具输出。

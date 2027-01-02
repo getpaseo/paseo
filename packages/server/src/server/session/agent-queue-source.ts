@@ -15,6 +15,8 @@ export type AgentQueueBackend = MemoryCollectionBackend<
 function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): QueuedMessageSender {
   if (!source) return { kind: "user" };
   switch (source.kind) {
+    case "host-instruction":
+      return { kind: "host_instruction", serverId: source.serverId };
     case "agent-message":
       return {
         kind: "agent_message",
@@ -36,6 +38,24 @@ function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): Queued
         url: source.url,
       };
   }
+}
+
+// COMPAT(hostInstructionQueueSender): older clients reject an entire queue
+// entry for an unknown sender. Keep the host label without claiming a user
+// wrote the message or inventing a conversation ID.
+export function projectQueueSender(
+  item: QueuedAgentMessagePayload,
+  supportsHost: boolean,
+): QueuedAgentMessagePayload {
+  if (supportsHost || item.sender.kind !== "host_instruction") return item;
+  const { serverId } = item.sender;
+  return { ...item, sender: { kind: "agent_message", agentId: "", serverId, title: serverId } };
+}
+
+export function projectLegacyQueueEntries<
+  T extends { seq: number; value: QueuedAgentMessagePayload },
+>(items: T[]): T[] {
+  return items.map((item) => ({ ...item, value: projectQueueSender(item.value, false) }));
 }
 
 export function toQueuedAgentMessagePayload(

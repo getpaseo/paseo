@@ -99,7 +99,7 @@ test("opt-out consumes pending recovery and excludes archived, private, owned an
           provider: "codex",
           cwd: root,
           createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          updatedAt: new Date(0).toISOString(),
           ...extra,
         }),
       );
@@ -118,7 +118,11 @@ test("opt-out consumes pending recovery and excludes archived, private, owned an
     await recovery.captureRunningAgents();
     expect((await storage.get("running"))?.resumeOnStartup).toBe(true);
     enabled = false;
+    const checkpoint = Date.now();
     await recovery.prepareStartup();
+    const recovered = await storage.get("running");
+    expect(recovered?.lastStatus).toBe("closed");
+    expect(Date.parse(recovered!.updatedAt)).toBeGreaterThanOrEqual(checkpoint);
     enabled = true;
     recovery.resumePending();
     expect(dispatched).toEqual([]);
@@ -816,12 +820,34 @@ test.each([
   expect(daemon.resumed.sort()).toEqual([daemon.blockerId, daemon.queuedId].sort());
 });
 
-test("a daemon notice does not take a queued agent over from its resume", async () => {
+test("an accepted host instruction supersedes a queued startup resume", async () => {
+  const daemon = await restartWithQueuedAgent();
+  const result = await sendPromptToAgent({
+    ...daemon.dependencies,
+    agentMessages: daemon.agentMessages,
+    agentId: daemon.queuedId,
+    source: { kind: "host-instruction", serverId: "sender" },
+    prompt: "Check the build",
+    idleOnly: true,
+    unarchive: false,
+  });
+  if (result.disposition !== "turn_started") throw new Error("Expected instruction turn");
+  await result.started;
+  await daemon.agentManager.waitForAgentEvent(daemon.queuedId, { waitForActive: true });
+  await daemon.drain();
+  expect(daemon.resumed).toEqual([daemon.blockerId]);
+  expect((await daemon.agentStorage.get(daemon.queuedId))?.resumeOnStartup).toBeFalsy();
+});
+
+test.each([
+  { kind: "agent-notification", agentId: "child", event: "finished" },
+  { kind: "host-instruction", serverId: "receiver" },
+] as const)("a queued $kind notice does not supersede a startup resume", async (source) => {
   const daemon = await restartWithQueuedAgent();
   const notice = await daemon.agentMessages.enqueue({
     recipientId: daemon.queuedId,
-    text: "A child finished",
-    source: { kind: "agent-notification", agentId: daemon.blockerId, event: "finished" },
+    text: "Work finished",
+    source,
   });
   await notice.dispatched;
   await daemon.agentManager.waitForAgentEvent(daemon.queuedId, { waitForActive: true });

@@ -51,6 +51,7 @@ describe("agent message queue protocol", () => {
   test("parses all queued message sender variants and payloads", () => {
     for (const sender of [
       { kind: "user" },
+      { kind: "host_instruction", serverId: "srv-1" },
       { kind: "agent_message", agentId: "agent-1", serverId: "srv-1", title: "Worker" },
       { kind: "agent_notification", agentId: "agent-2", event: "finished" },
       { kind: "change_request_update", url: "https://github.com/org/repo/pull/42" },

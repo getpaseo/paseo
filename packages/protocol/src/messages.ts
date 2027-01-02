@@ -2525,6 +2525,7 @@ export const AgentBackgroundWorkStopRequestMessageSchema = z.object({
 
 export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("user") }),
+  z.object({ kind: z.literal("host_instruction"), serverId: z.string() }),
   z.object({
     kind: z.literal("agent_message"),
     agentId: z.string(),
@@ -4231,6 +4232,154 @@ export const SubscriptionReleaseResponseSchema = z.object({
   payload: z.object({ requestId: z.string(), subscriptionId: z.string() }),
 });
 
+export const HostInstructionWorkspacePolicySchema = z.enum(["ask", "unattended", "blocked"]);
+export const HostInstructionWorkspaceOverridesSchema = z
+  .array(
+    z.object({
+      workspaceId: z.string().min(1).max(256),
+      policy: HostInstructionWorkspacePolicySchema,
+    }),
+  )
+  .max(200);
+export type HostInstructionWorkspaceOverrides = z.infer<
+  typeof HostInstructionWorkspaceOverridesSchema
+>;
+
+export const ActivitySharingPolicySchema = z.object({
+  defaultAccess: z.enum(["off", "all"]),
+  overrides: z
+    .array(
+      z.object({
+        workspaceId: z.string().min(1).max(256),
+        access: z.enum(["allow", "exclude"]),
+      }),
+    )
+    .max(200),
+});
+export type ActivitySharingPolicy = z.infer<typeof ActivitySharingPolicySchema>;
+
+export const HostInstructionsCommandSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("list") }),
+  z.object({
+    action: z.literal("grant_summary"),
+    deferActivation: z.boolean().optional(),
+    sourceId: z.string().min(1).max(256),
+    workspaceId: z.string().min(1).max(256),
+  }),
+  z.object({
+    action: z.literal("grant_summary_policy"),
+    deferActivation: z.boolean().optional(),
+    sourceId: z.string().min(1).max(256),
+    policy: ActivitySharingPolicySchema,
+  }),
+  z.object({ action: z.literal("activate_summary"), id: z.uuid() }),
+  z.object({ action: z.literal("revoke_summary"), id: z.uuid() }),
+  z.object({
+    action: z.literal("set_policy"),
+    sourceId: z.string().min(1).max(256),
+    policy: z.enum(["ask", "unattended"]),
+    workspaceOverrides: HostInstructionWorkspaceOverridesSchema,
+    recoverRegistration: z.boolean().optional(),
+  }),
+  z.object({
+    action: z.literal("has_registration"),
+    destinationId: z.string().min(1).max(256),
+    id: z.uuid(),
+  }),
+  z.object({
+    action: z.literal("grant"),
+    sourceId: z.string().min(1).max(256),
+    agentId: z.string().min(1).max(256),
+    policy: z.enum(["ask", "unattended"]),
+  }),
+  z.object({
+    action: z.literal("register"),
+    destinationId: z.string().min(1).max(256),
+    offer: z.string().max(16_384),
+    token: z.string().max(128),
+    agentId: z.string().min(1).max(256).optional(),
+    workspaceId: z.string().min(1).max(256).optional(),
+    activitySummary: z.literal(true).optional(),
+    summaryPolicy: z.literal(true).optional(),
+    pendingSummary: z.literal(true).optional(),
+  }),
+  z.object({
+    action: z.literal("decide"),
+    sourceId: z.string(),
+    id: z.uuid(),
+    approve: z.boolean(),
+  }),
+  z.object({
+    action: z.literal("revoke"),
+    id: z.uuid(),
+    keepConversationGrants: z.boolean().optional(),
+  }),
+]);
+export type HostInstructionsCommand = z.infer<typeof HostInstructionsCommandSchema>;
+export const HostInstructionsRequestSchema = z.object({
+  type: z.literal("host.instructions.manage.request"),
+  requestId: z.string(),
+  command: HostInstructionsCommandSchema,
+});
+export const HostInstructionsResponseSchema = z.object({
+  type: z.literal("host.instructions.manage.response"),
+  payload: z.object({
+    requestId: z.string(),
+    hasRegistration: z.boolean().optional(),
+    summaryPolicies: z
+      .array(z.object({ id: z.uuid(), sourceId: z.string(), policy: ActivitySharingPolicySchema }))
+      .optional(),
+    summaryGrants: z
+      .array(
+        z.object({
+          id: z.uuid(),
+          sourceId: z.string(),
+          workspaceId: z.string(),
+        }),
+      )
+      .optional(),
+    registration: z
+      .object({
+        id: z.string(),
+        offer: z.string(),
+        token: z.string(),
+        workspaceId: z.string().optional(),
+      })
+      .optional(),
+    hostPolicies: z
+      .array(
+        z.object({
+          id: z.string(),
+          sourceId: z.string(),
+          policy: z.enum(["ask", "unattended"]),
+          workspaceOverrides: HostInstructionWorkspaceOverridesSchema,
+        }),
+      )
+      .optional(),
+    grants: z
+      .array(
+        z.object({
+          id: z.string(),
+          sourceId: z.string(),
+          agentId: z.string(),
+          policy: z.enum(["ask", "unattended"]),
+        }),
+      )
+      .optional(),
+    requests: z
+      .array(
+        z.object({
+          id: z.string(),
+          sourceId: z.string(),
+          agentId: z.string(),
+          agentTitle: z.string().optional(),
+          workspaceId: z.string(),
+          prompt: z.string(),
+        }),
+      )
+      .optional(),
+  }),
+});
 export const AuthenticationListSourcesRequestSchema = z.object({
   type: z.literal("authentication.list_sources.request"),
   requestId: z.string(),
@@ -4320,6 +4469,7 @@ export const AuthenticationAttemptUpdateSchema = z.object({
 });
 
 export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
+  HostInstructionsRequestSchema,
   DaemonClientsListRequestSchema,
   HostsListRequestSchema,
   HostsAddRequestSchema,
@@ -4821,6 +4971,12 @@ export const ServerInfoStatusPayloadSchema = z
         backgroundAgents: z.boolean().optional(),
         providersSnapshot: z.boolean().optional(),
         connectedHosts: z.boolean().optional(),
+        hostInstructions: z.boolean().optional(),
+        hostInstructionWorkspacePolicies: z.boolean().optional(),
+        hostInstructionRegistrationRecovery: z.boolean().optional(),
+        hostActivityActivation: z.boolean().optional(),
+        hostActivityPolicies: z.boolean().optional(),
+        hostActivitySummary: z.boolean().optional(),
         hostMultiplexing: z.boolean().optional(),
         // COMPAT(usageSetting): added in v0.14, remove after 2027-05-01.
         usageSetting: z.boolean().optional(),
@@ -9025,6 +9181,7 @@ export const AgentSkillsImportLegacySelectionResponseSchema = z.object({
 });
 
 export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
+  HostInstructionsResponseSchema,
   DaemonClientsListResponseSchema,
   DaemonClientsChangedSchema,
   HostsListResponseSchema,
@@ -9962,6 +10119,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.providerSnapshotReferences]: z.boolean().optional(),
       [CLIENT_CAPS.timelineReplacementInvalidation]: z.boolean().optional(),
       [CLIENT_CAPS.timelineRewindOperations]: z.boolean().optional(),
+      [CLIENT_CAPS.hostInstructionQueueSender]: z.boolean().optional(),
       [CLIENT_CAPS.boundedTimelinePages]: z.boolean().optional(),
       [CLIENT_CAPS.timelineNotifications]: z.boolean().optional(),
       [CLIENT_CAPS.pluginTimelineItems]: z.boolean().optional(),

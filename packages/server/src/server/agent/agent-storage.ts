@@ -114,6 +114,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   title: z.string().nullable().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
+  lifecycleChangedAt: z.number().int().nonnegative().optional(),
   lastStatus: AgentStatusSchema.default("closed"),
   resumeOnStartup: z.boolean().optional(),
   lastModeId: z.string().nullable().optional(),
@@ -140,6 +141,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   lastError: z.string().nullable().optional(),
   lastSettledTurnId: z.string().nullable().optional(),
+  lastTurnOutcome: z.enum(["completed", "failed", "cancelled"]).optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: z.string().nullable().optional(),
@@ -574,7 +576,21 @@ export class AgentStorage {
 
       const existing = this.read(table, agentId);
       const record = mutate(existing);
-      if (record) this.writeRecord(table, record, existing, onStored);
+      if (!record) {
+        return "applied";
+      }
+      // Runtime collection preserves sidebar activity. Incremental readers also need the
+      // publication time of status transitions, even across later snapshot rewrites.
+      const lifecycleChangedAt =
+        existing && existing.lastStatus !== record.lastStatus
+          ? Date.now()
+          : (existing?.lifecycleChangedAt ?? record.lifecycleChangedAt);
+      this.writeRecord(
+        table,
+        lifecycleChangedAt === undefined ? record : { ...record, lifecycleChangedAt },
+        existing,
+        onStored,
+      );
       return "applied";
     });
 

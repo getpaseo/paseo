@@ -445,6 +445,7 @@ export const INBOUND_SCOPE_CHECKERS: {
 } = {
   "access.status.get.request": "unrestricted",
   "access.policy.set.request": "unrestricted",
+  "host.instructions.manage.request": "deny_scoped",
   "access.accounts.list.request": "unrestricted",
   "access.account.update.request": "unrestricted",
   "access.account.avatar.set.request": "unrestricted",
@@ -902,6 +903,7 @@ const OUTBOUND_FILTERS: {
   "access.invitation.list.response": "unrestricted",
   "access.invitation.revoke.response": "unrestricted",
   "access.policy.set.response": "unrestricted",
+  "host.instructions.manage.response": () => null,
   "access.session.evict.response": "unrestricted",
   "access.session.set_scope.response": "unrestricted",
   "access.status.get.response": "unrestricted",

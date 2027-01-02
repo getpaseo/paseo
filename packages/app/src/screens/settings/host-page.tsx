@@ -49,6 +49,7 @@ import {
 } from "@/runtime/host-runtime";
 import { ProviderList, type AddProvider } from "@/provider-settings";
 import { HostUsageSection } from "@/usage";
+import { HostInstructionsSection } from "./host-instructions-section";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
@@ -354,7 +355,12 @@ export function HostDevicesPage({ serverId }: { serverId: string }) {
     return <HostNotFound />;
   }
 
-  return <ConnectedDevicesView serverId={serverId} renderConnectionAlert={renderConnectionAlert} />;
+  return (
+    <View>
+      <ConnectedDevicesView serverId={serverId} renderConnectionAlert={renderConnectionAlert} />
+      <HostInstructionsSection key={serverId} host={host} />
+    </View>
+  );
 }
 
 export function HostToolsPage({ serverId }: { serverId: string }) {

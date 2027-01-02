@@ -52,6 +52,7 @@ export const CLIENT_CAPS = {
   // COMPAT(timelineRewindOperations): added in v0.18.0, remove after 2027-05-25 once the client
   // floor applies rewinds. Clients without it see a rewound history under a derived epoch.
   timelineRewindOperations: "timeline_rewind_operations",
+  hostInstructionQueueSender: "host_instruction_queue_sender",
   // COMPAT(boundedTimelinePages): added in v0.23.0, remove after 2027-06-27 once client floor >= v0.23.0.
   // Capable clients page through turns and tool calls that span timeline pages. Clients without it
   // get pages with no row or byte budget, where `limit: 0` returns every row and turns stay whole.

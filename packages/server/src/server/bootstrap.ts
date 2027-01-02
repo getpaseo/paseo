@@ -1,3 +1,4 @@
+import { HostInstructionsRuntime } from "./host-instructions/runtime.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery, createResumeDispatch } from "./agent/restart-recovery/index.js";
@@ -1960,6 +1961,16 @@ async function assemblePaseoDaemon({
     idleRuntimeCleanup,
   );
 
+  const hostInstructions = await HostInstructionsRuntime.open({
+    paseoHome: config.paseoHome,
+    serverId,
+    logger,
+    agentManager,
+    agentStorage,
+    workspaceRegistry,
+    relay: () => relayRuntime.getConfig(),
+  });
+
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,
   ): PaseoToolHostDependencies => ({
@@ -1970,6 +1981,7 @@ async function assemblePaseoDaemon({
       return wsServer.agentMessages;
     },
     serverId,
+    hostInstructions,
     hosts: () => {
       if (!wsServer) throw new Error("Daemon is not accepting host operations");
       return wsServer.toolHosts(OWNER_PERMISSIONS);
@@ -2403,6 +2415,7 @@ async function assemblePaseoDaemon({
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
+                hostInstructions,
                 workspaceFileObserver,
                 projectConfigStore,
                 database,
@@ -2488,6 +2501,7 @@ async function assemblePaseoDaemon({
             wsServer.beginAcceptingConnections();
             relayRuntime.start();
             await hubRelationships.start();
+            hostInstructions.start(wsServer.agentMessages, wsServer.messageReceipts);
           };
 
           logAndResolve().then(resolve, reject);
@@ -2518,6 +2532,7 @@ async function assemblePaseoDaemon({
       agentMcpTokens.clear();
       await ownerListener?.close().catch(() => undefined);
       ownerListener = null;
+      await hostInstructions.close().catch(() => undefined);
       unsubscribeAuthenticationProviders();
       unsubscribeInstanceSecrets();
       unsubscribePluginProviders();
@@ -2554,6 +2569,13 @@ async function assemblePaseoDaemon({
       // First, so nothing below starts another resume or releases messages waiting for one.
       restartRecovery.close();
       const keepTerminals = options?.keepTerminals === true;
+      // Quiesce both ingress paths before freezing or closing agent sessions.
+      wsServer?.prepareForShutdown();
+      const instructionShutdown = hostInstructions
+        .close()
+        .catch((error: unknown) =>
+          logger.warn({ err: error }, "Failed to shut down host instructions"),
+        );
       let terminalShutdownError: unknown = null;
       agentMcpTokens.clear();
       // Stop tracking plugin provider registrations before anything tears plugins
@@ -2577,8 +2599,7 @@ async function assemblePaseoDaemon({
       scriptHealthMonitor.stop();
       unsubscribeIdleRuntimeCleanup();
       await idleRuntimeCleanup.close();
-      // Freeze both ingress and registration before taking the agent closure snapshot.
-      wsServer?.prepareForShutdown();
+      await instructionShutdown;
       await changeRequestWatches.close();
       await agentSubscriptions.close();
       // Queued messages stay saved. Only a dispatch already in flight is given time to commit.

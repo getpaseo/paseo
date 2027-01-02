@@ -1,3 +1,4 @@
+import { isCommandPrompt } from "./agent-messages/envelope.js";
 import { isDeepStrictEqual } from "node:util";
 import { setImmediate } from "node:timers/promises";
 import type {
@@ -864,6 +865,7 @@ export type ActiveTurnSteerDispatchResult =
   | { status: "replaced"; iterator: AsyncGenerator<AgentStreamEvent> };
 
 export interface AgentPromptSubmissionOptions extends AgentRunOptions {
+  resumesTurn?: boolean;
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
@@ -875,6 +877,7 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
+  resumesTurn?: boolean;
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
@@ -918,6 +921,7 @@ function formatSubmittedTimelineItem(input: {
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
   if (!options) return undefined;
   const {
+    resumesTurn: _resume,
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
     authorsByMessageId: _authors,
@@ -934,6 +938,7 @@ function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOp
     uploadedImagesByMessageId: _byMsg,
     authorsByMessageId: _authors,
     allowReplace: _allowReplace,
+    resumesTurn: _resume,
     caller: _caller,
     ...providerOptions
   } = options;
@@ -1078,6 +1083,7 @@ interface ManagedAgentBase {
   sessionMetrics?: AgentMetric[];
   lastError?: string;
   lastSettledTurnId?: string | null;
+  lastTurnOutcome?: StoredAgentRecord["lastTurnOutcome"];
   /**
    * Set when a timeline write the run did not wait for failed, so the history is missing items.
    * Kept as `lastError` and an error lifecycle through the turn's end; the next run clears it.
@@ -1515,6 +1521,7 @@ function toResumeOptionsFromStored(storedRecord: StoredAgentRecord) {
     owner: storedRecord.owner,
     background: storedRecord.background,
     lastSettledTurnId: storedRecord.lastSettledTurnId ?? null,
+    lastTurnOutcome: storedRecord.lastTurnOutcome,
     approveProjectResources: !storedRecord.archivedAt,
   };
 }
@@ -1586,6 +1593,7 @@ function extractSwitchSourceFromLive(
     launchEnv: live.launchEnv,
     createdAt: live.createdAt,
     lastUserMessageAt: live.lastUserMessageAt,
+    lastTurnOutcome: live.lastTurnOutcome ?? storedRecord?.lastTurnOutcome,
     baseConfig: live.config as Partial<AgentSessionConfig>,
     internal: Boolean(live.internal || storedRecord?.internal),
     titleCandidate: live.config.title ?? storedRecord?.title ?? undefined,
@@ -1611,6 +1619,7 @@ function extractSwitchSourceFromStored(storedRecord: StoredAgentRecord) {
     lastUserMessageAt: storedRecord.lastUserMessageAt
       ? new Date(storedRecord.lastUserMessageAt)
       : null,
+    lastTurnOutcome: storedRecord.lastTurnOutcome,
     baseConfig: storedRecord.config ?? undefined,
     internal: Boolean(storedRecord.internal),
     titleCandidate: storedRecord.title ?? undefined,
@@ -1662,6 +1671,8 @@ export class AgentManager {
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
   private readonly runs = new AgentRunState();
   private readonly subscribers = new Set<SubscriptionRecord>();
+  private readonly promptAdmissionListeners = new Set<(agentId: string) => void>();
+
   private readonly stopListeners = new Set<(agentId: string) => void>();
   private pendingResumes: PendingResumes | null = null;
   private queuedFollowUpHook: {
@@ -2295,6 +2306,20 @@ export class AgentManager {
   onStop(listener: (agentId: string) => void): () => void {
     this.stopListeners.add(listener);
     return () => this.stopListeners.delete(listener);
+  }
+
+  onPromptAdmission(listener: (agentId: string) => void): () => void {
+    this.promptAdmissionListeners.add(listener);
+    return () => this.promptAdmissionListeners.delete(listener);
+  }
+
+  private notifyPromptAdmission(
+    agentId: string,
+    prompt: AgentPromptInput,
+    options?: Pick<AgentPromptSubmissionOptions, "resumesTurn">,
+  ): void {
+    if (options?.resumesTurn || isCommandPrompt(prompt)) return;
+    for (const listener of this.promptAdmissionListeners) listener(agentId);
   }
 
   /**
@@ -3384,6 +3409,7 @@ export class AgentManager {
         ? {
             metadata: record.metadata,
             attention: extractAttention(record),
+            lastTurnOutcome: record.lastTurnOutcome,
             // Shown until the reopened session reports its own.
             sessionMetrics: record.sessionMetrics,
             storedRuntimeInfo: record.runtimeInfo,
@@ -3955,6 +3981,7 @@ export class AgentManager {
         createdAt: source.createdAt,
         updatedAt: new Date(),
         lastUserMessageAt: source.lastUserMessageAt,
+        lastTurnOutcome: source.lastTurnOutcome,
         initialTitle: source.persistedTitle,
         previousSessions,
         restoring: true,
@@ -4149,6 +4176,7 @@ export class AgentManager {
         sessionMetrics: preservedSessionMetrics,
         lastError: preservedLastError,
         lastSettledTurnId: existing.lastSettledTurnId ?? null,
+        lastTurnOutcome: existing.lastTurnOutcome,
         attention: preservedAttention,
         restoring: true,
       }).then((snapshot) => {
@@ -5478,6 +5506,7 @@ export class AgentManager {
           return;
         }
         agent.attention = { requiresAttention: false };
+        this.touchUpdatedAt(agent);
         await this.persistAndEmitState(agent);
       }
       return;
@@ -5514,6 +5543,7 @@ export class AgentManager {
         attentionReason,
         attentionTimestamp: new Date(),
       };
+      this.touchUpdatedAt(liveAgent);
       await this.persistAndEmitState(liveAgent);
       return;
     }
@@ -6077,6 +6107,7 @@ export class AgentManager {
         this.clearPendingSubmittedPrompt(agentId, options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
+      this.notifyPromptAdmission(agentId, prompt, options);
       return { turnId: result.turnId, effectivePrompt };
     } catch (error) {
       this.clearPendingSubmittedPrompt(agentId, options);
@@ -6309,7 +6340,6 @@ export class AgentManager {
         return;
       }
       const { turnId, effectivePrompt } = startedTurn;
-
       agent.pendingTurnClaim = null;
       const turnStartedAt = new Date();
       agent.activeForegroundTurnId = turnId;
@@ -6640,6 +6670,7 @@ export class AgentManager {
         expectedTurnId,
       });
       if (admission.status === "accepted") {
+        this.notifyPromptAdmission(agentId, prompt, options);
         this.applySteerCaller(agent, expectedTurnId, options?.caller);
         this.runs.noteSteeredNotificationSources(
           agent.id,
@@ -6689,6 +6720,7 @@ export class AgentManager {
             expectedTurnId,
           });
           if (admission.status === "accepted") {
+            this.notifyPromptAdmission(agentId, prompt, options);
             this.applySteerCaller(agent, expectedTurnId, options?.caller);
             this.runs.noteSteeredNotificationSources(
               agent.id,
@@ -7947,6 +7979,7 @@ export class AgentManager {
       sessionMetrics?: AgentMetric[];
       lastError?: string;
       lastSettledTurnId?: string | null;
+      lastTurnOutcome?: StoredAgentRecord["lastTurnOutcome"];
       attention?: AttentionState;
       /**
        * Bringing a known agent back, rather than starting a new one. Its timestamps and
@@ -8292,6 +8325,7 @@ export class AgentManager {
           sessionMetrics?: AgentMetric[];
           lastError?: string;
           lastSettledTurnId?: string | null;
+          lastTurnOutcome?: StoredAgentRecord["lastTurnOutcome"];
           attention?: AttentionState;
           persistence?: AgentPersistenceHandle;
           workspaceId?: string;
@@ -8344,6 +8378,7 @@ export class AgentManager {
       sessionMetrics: options.sessionMetrics,
       lastError: options.lastError,
       lastSettledTurnId: options.lastSettledTurnId ?? null,
+      lastTurnOutcome: options.lastTurnOutcome,
       attention: resolveInitialAttention(options.attention),
       internal: config.internal ?? false,
       background: params.background,
@@ -8972,6 +9007,20 @@ export class AgentManager {
     return event;
   }
 
+  private turnOutcome(
+    agent: ManagedAgent,
+    event: TurnTerminalEvent,
+  ): StoredAgentRecord["lastTurnOutcome"] {
+    switch (event.type) {
+      case "turn_completed":
+        return agent.historySaveError ? "failed" : "completed";
+      case "turn_failed":
+        return "failed";
+      case "turn_canceled":
+        return "cancelled";
+    }
+  }
+
   private finalizeStreamTurn(
     params: Omit<StreamEventDispatch, "flags" | "event"> & { event: TurnTerminalEvent },
   ): boolean {
@@ -8994,6 +9043,8 @@ export class AgentManager {
       terminalDisposition !== "stale" ? (eventTurnId ?? randomUUID()) : undefined;
     if (settledTurnId) {
       agent.lastSettledTurnId = settledTurnId;
+      this.touchUpdatedAt(agent);
+      agent.lastTurnOutcome = this.turnOutcome(agent, event);
     }
     this.runs.settleTerminalRun(agent.id, eventTurnId, settledTurnId);
     const outcome = { type: event.type, turnId: eventTurnId };
@@ -9429,6 +9480,7 @@ export class AgentManager {
 
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
     agent.pendingPermissions.set(event.request.id, event.request);
+    this.touchUpdatedAt(agent);
     this.refreshSessionPersistence(agent);
     if (!hadPendingPermissions && raisesAttention(agent)) {
       this.broadcastAgentAttention(agent, "permission");

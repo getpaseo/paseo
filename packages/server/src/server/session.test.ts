@@ -8300,6 +8300,13 @@ describe("agent.queue RPCs and live updates in Session", () => {
     };
     const agentQueue = createAgentQueueBackend({ agentMessages });
 
+    const replySource = { kind: "host-instruction", serverId: "remote" } as const;
+    const compatibleSender = {
+      kind: "agent_message",
+      agentId: "",
+      title: "remote",
+      serverId: "remote",
+    };
     const legacyMessages: SessionOutboundMessage[] = [];
     const legacyTargeted: Array<{ source: object; message: SessionOutboundMessage }> = [];
     const legacySession = createSessionForTest({
@@ -8327,6 +8334,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
         recipientId: "agent-1",
         messageId: "m-before-sub",
         text: "Early",
+        source: replySource,
         activeTurnBehavior: "queue",
       });
 
@@ -8346,7 +8354,12 @@ describe("agent.queue RPCs and live updates in Session", () => {
         sync: { mode: "snapshot", epoch: expect.any(String), headSeq: 2 },
         snapshot: {
           meta: { held: false },
-          items: [{ seq: 1, value: expect.objectContaining({ id: "m-before-sub" }) }],
+          items: [
+            {
+              seq: 1,
+              value: expect.objectContaining({ id: "m-before-sub", sender: compatibleSender }),
+            },
+          ],
         },
         error: null,
       });
@@ -8386,6 +8399,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
         recipientId: "agent-1",
         messageId: "m-visible",
         text: "Visible",
+        source: replySource,
         activeTurnBehavior: "queue",
       });
       await expect.poll(() => queueUpdates().length).toBe(1);
@@ -8395,12 +8409,62 @@ describe("agent.queue RPCs and live updates in Session", () => {
         prevSeq: 2,
         seq: 3,
         event: {
-          upserts: [{ seq: 3, value: expect.objectContaining({ id: "m-visible" }) }],
+          upserts: [
+            {
+              seq: 3,
+              value: expect.objectContaining({ id: "m-visible", sender: compatibleSender }),
+            },
+          ],
           removals: [],
         },
       });
       const legacyAll = [...legacyMessages, ...legacyTargeted.map((e) => e.message)];
       expect(legacyAll.some((m) => m.type === "agent.queue.update")).toBe(false);
+
+      // An older client catching up and a capable one share the same queue.
+      for (const capable of [false, true]) {
+        const source = {};
+        const messages: SessionOutboundMessage[] = [];
+        const session = createSessionForTest({
+          messages,
+          agentMessages,
+          agentQueue,
+          agentManager,
+          agentStorage,
+        });
+        session.updateClientCapabilities(
+          { owned_subscriptions: true, host_instruction_queue_sender: capable },
+          source,
+        );
+        try {
+          await session.handleMessage(
+            {
+              type: "agent.queue.sync.request",
+              requestId: "catch-up",
+              args: { agentId: "agent-1" },
+              subscribe: {},
+              sync: { epoch, afterSeq: 2 },
+            },
+            source,
+          );
+          expect(findByType(messages, "agent.queue.sync.response")?.payload).toMatchObject({
+            delta: {
+              upserts: [
+                {
+                  value: {
+                    id: "m-visible",
+                    sender: capable
+                      ? { kind: "host_instruction", serverId: "remote" }
+                      : compatibleSender,
+                  },
+                },
+              ],
+            },
+          });
+        } finally {
+          await session.cleanup();
+        }
+      }
 
       // Queue RPCs flush pending updates ahead of their own response so optimistic overlays settle
       // on the same turn without an extra sync round trip.
@@ -8420,6 +8484,9 @@ describe("agent.queue RPCs and live updates in Session", () => {
         afterWithdraw.indexOf("agent.queue.withdraw.response"),
       );
 
+      expect(
+        findByType(subscribedMessages, "agent.queue.withdraw.response")?.payload,
+      ).toMatchObject({ withdrawn: true, item: { id: "m-visible", sender: compatibleSender } });
       // Clearing the queue (archive/delete) pushes tombstones for every item.
       await agentMessages.clearRecipient("agent-1", "archived");
       await expect.poll(() => queueUpdates().length).toBe(3);

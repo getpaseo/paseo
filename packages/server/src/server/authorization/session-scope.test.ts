@@ -292,6 +292,26 @@ describe("usage reports for one agent", () => {
   });
 });
 
+test("a workspace-scoped manager cannot administer daemon-wide instructions", async () => {
+  const request = {
+    type: "host.instructions.manage.request",
+    requestId: "policies",
+    command: { action: "list" },
+  } as const;
+  const response = {
+    type: "host.instructions.manage.response",
+    payload: { requestId: request.requestId },
+  } as const;
+  const manager = new SessionAuthorization(["access.manage"]);
+  const resolver = makeTestResolver(manager);
+  expect(manager.allowsInbound(request)).toBe(true);
+  expect((await checkInboundScope(request, resolver)).allowed).toBe(true);
+  expect(filterOutboundScope(response, resolver)).toBe(response);
+  manager.replaceScope({ pathPrefixes: [path.resolve("/srv/project")] });
+  expect((await checkInboundScope(request, resolver)).allowed).toBe(false);
+  expect(filterOutboundScope(response, resolver)).toBeNull();
+});
+
 describe("ownership of a directory saved twice", () => {
   const cwd = path.resolve("/srv/twice");
   const createdAt = "2026-03-01T00:00:00.000Z";

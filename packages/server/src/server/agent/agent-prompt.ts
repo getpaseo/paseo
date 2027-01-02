@@ -1,3 +1,4 @@
+import { isCommandPrompt as isCommand } from "./agent-messages/envelope.js";
 import { resolveAgentTitle } from "./agent-projections.js";
 import {
   prepareAuthoredMessage,
@@ -49,13 +50,14 @@ export class AgentTurnStartTimeoutError extends Error {
 }
 
 export interface StartAgentRunOptions {
+  allowOutOfBand?: boolean;
   idleOnly?: boolean;
   admit?: () => boolean;
   /** Called after selecting the run, before consuming its events. */
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
   replaceRunning?: boolean;
   activeTurnBehavior?: ActiveTurnBehavior;
-  runOptions?: AgentRunOptions;
+  runOptions?: AgentPromptSubmissionOptions;
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
@@ -103,20 +105,13 @@ function toSubmissionOptions(
 export type PromptDispatchDisposition = AgentMessageDisposition;
 
 /** A dispatched prompt. A started turn carries its sender's start outcome. */
+type PromptTurnOutcome = "completed" | "failed" | "cancelled" | "outcome_unknown";
+
 export type PromptDispatchResult =
-  | { disposition: "turn_started"; started: Promise<void> }
+  | { disposition: "turn_started"; started: Promise<void>; finished: Promise<PromptTurnOutcome> }
   | { disposition: Exclude<PromptDispatchDisposition, "turn_started"> };
 
-/**
- * Providers read a command from the raw start of the prompt: a slash and a name with no
- * second slash in it. A path such as `/tmp/build.log` is plain text.
- */
-export function isCommand(prompt: AgentPromptInput): boolean {
-  const first = typeof prompt === "string" ? prompt : prompt[0];
-  if (typeof first !== "string" && first?.type !== "text") return false;
-  const text = typeof first === "string" ? first : first.text;
-  return /^\/[^\s/]+(\s|$)/.test(text.trim());
-}
+export { isCommand };
 
 interface DispatchedPrompt {
   prompt: AgentPromptInput;
@@ -209,10 +204,30 @@ async function startOrReplaceRun(
 
 async function drainAgentRunIterator(
   iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>,
-): Promise<void> {
-  for await (const _ of iterator) {
-    // Events are broadcast via AgentManager subscribers.
+): Promise<PromptTurnOutcome> {
+  let outcome: PromptTurnOutcome = "outcome_unknown";
+  for await (const event of iterator) {
+    if (event.type === "turn_completed") outcome = "completed";
+    if (event.type === "turn_failed") outcome = "failed";
+    if (event.type === "turn_canceled") outcome = "cancelled";
   }
+  return outcome;
+}
+
+function tryPromptOutOfBand(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  options: StartAgentRunOptions | undefined,
+  admit: (() => void) | undefined,
+): Promise<boolean> {
+  if (options?.allowOutOfBand === false) return Promise.resolve(false);
+  return agentManager.tryRunOutOfBand(
+    agentId,
+    prompt,
+    toSubmissionOptions(options?.runOptions, options ?? {}),
+    admit,
+  );
 }
 
 async function startAgentRunWithPluginRecovery(
@@ -273,14 +288,7 @@ export async function startAgentRun(
         if (!admit()) throw new Error("Queued agent message was withdrawn");
       }
     : undefined;
-  if (
-    await agentManager.tryRunOutOfBand(
-      agentId,
-      prompt,
-      toSubmissionOptions(options?.runOptions, options ?? {}),
-      admitCommand,
-    )
-  ) {
+  if (await tryPromptOutOfBand(agentManager, agentId, prompt, options, admitCommand)) {
     options?.onDispatch?.("out_of_band");
     return { disposition: "out_of_band" };
   }
@@ -332,10 +340,11 @@ async function startAgentRunInner(
     "agent.session.start_stream.iterator_returned",
   );
   options?.onDispatch?.("turn_started");
-  void (async () => {
+  const finished = (async (): Promise<PromptTurnOutcome> => {
     try {
+      let outcome: PromptTurnOutcome;
       try {
-        await drainAgentRunIterator(iterator);
+        outcome = await drainAgentRunIterator(iterator);
       } catch (error) {
         if (!isStaleProviderSessionError(error)) throw error;
         logger.info(
@@ -344,7 +353,7 @@ async function startAgentRunInner(
         );
         await agentManager.reloadAgentSession(agentId);
         const retry = await startOrReplaceRun(agentManager, agentId, prompt, options, promptStart);
-        await drainAgentRunIterator(retry.iterator);
+        outcome = await drainAgentRunIterator(retry.iterator);
       }
       logger.trace(
         {
@@ -354,6 +363,7 @@ async function startAgentRunInner(
         },
         "agent.session.iterator.drained",
       );
+      return outcome;
     } catch (error) {
       logger.trace(
         {
@@ -365,11 +375,12 @@ async function startAgentRunInner(
         "agent.session.iterator.error",
       );
       logger.error({ err: error, agentId }, "Agent stream failed");
+      return "outcome_unknown";
     } finally {
       promptStart.end();
     }
   })();
-  return { disposition: "turn_started", started: promptStart.started };
+  return { disposition: "turn_started", started: promptStart.started, finished };
 }
 
 /**
@@ -391,6 +402,7 @@ export async function unarchiveAgentState(
 
 export interface SendPromptToAgentParams {
   idleOnly?: boolean;
+  allowOutOfBand?: boolean;
   admit?: StartAgentRunOptions["admit"];
   /** Awaited after the agent is loaded and its mode is set, before the prompt is handed to a run. */
   beforeDispatch?: () => Promise<void>;
@@ -413,7 +425,7 @@ export interface SendPromptToAgentParams {
   activeTurnBehavior?: ActiveTurnBehavior;
   /** Override whether an active turn that cannot steer may be interrupted/replaced. */
   replaceRunning?: boolean;
-  runOptions?: AgentRunOptions;
+  runOptions?: AgentPromptSubmissionOptions;
   /** Optional mode to set on the agent before the run starts. */
   sessionMode?: string;
   /**
@@ -422,6 +434,8 @@ export interface SendPromptToAgentParams {
    * schedule fires, notify-on-finish).
    */
   unarchive?: boolean;
+  /** Reject an archived target so any messages joined to this prompt return to the queue. */
+  rejectArchived?: boolean;
   /**
    * Called if loading an unarchived agent fails; returning false leaves it unarchived so an
    * already-acknowledged queued message is not cleared by re-archiving.
@@ -457,7 +471,7 @@ export interface StartCreatedAgentInitialPromptParams {
   author?: UserMessageAuthor;
   /** Initiating caller context for lifecycle hooks. */
   caller?: DaemonCaller;
-  runOptions?: AgentRunOptions;
+  runOptions?: AgentPromptSubmissionOptions;
   logger: Logger;
 }
 
@@ -528,7 +542,7 @@ async function resolvePromptSource(
   manager: Pick<AgentManager, "getAgent">,
   storage: AgentStorage,
 ): Promise<AgentPromptSource | undefined> {
-  if (!source || source.kind === "change-request-update" || source.title) return source;
+  if (!source || !("agentId" in source) || source.title) return source;
   const title = await resolveLocalSenderTitle(source.agentId, manager, storage);
   return title ? { ...source, title } : source;
 }
@@ -575,9 +589,14 @@ export async function sendPromptToAgent(
         caller: identity?.caller,
         sessionMode: joined.sessionMode,
         unarchive: joined.unarchive,
-        runOptions: joined.messageId
-          ? { ...send.runOptions, clientMessageId: joined.messageId }
-          : send.runOptions,
+        runOptions:
+          joined.messageId || resumesTurn
+            ? {
+                ...send.runOptions,
+                ...(resumesTurn && { resumesTurn }),
+                ...(joined.messageId && { clientMessageId: joined.messageId }),
+              }
+            : send.runOptions,
       }),
   );
 }
@@ -592,7 +611,12 @@ export async function sendPreparedPromptToAgent(
   let archivedAtToRestore: string | null = null;
   if (record?.archivedAt) {
     if (!unarchive) {
-      return { disposition: "turn_started", started: Promise.resolve() };
+      if (params.rejectArchived) throw new Error(`Agent ${params.agentId} is archived`);
+      return {
+        disposition: "turn_started",
+        started: Promise.resolve(),
+        finished: Promise.resolve("outcome_unknown"),
+      };
     }
     if (await unarchiveAgentState(params.agentStorage, params.agentManager, params.agentId)) {
       archivedAtToRestore = record.archivedAt;
@@ -630,6 +654,7 @@ export async function sendPreparedPromptToAgent(
   return await startAgentRun(params.agentManager, params.agentId, params.prompt, params.logger, {
     replaceRunning: params.replaceRunning ?? !params.idleOnly,
     idleOnly: params.idleOnly,
+    allowOutOfBand: params.allowOutOfBand,
     admit: params.admit,
     onDispatch: params.onDispatch,
     activeTurnBehavior: params.activeTurnBehavior,
