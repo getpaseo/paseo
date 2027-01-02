@@ -254,7 +254,7 @@ export class FileObserver {
     // existing directory is retried at the fallback cadence instead of staying
     // on polling forever.
     observed.fallback = this.dependencies.setInterval(
-      () => this.restate(target, observed).catch(() => undefined),
+      () => this.restate(target, observed),
       FALLBACK_POLL_MS,
     );
     observed.fallback.unref?.();
@@ -273,7 +273,7 @@ export class FileObserver {
     }
     observed.debounce = this.dependencies.setTimeout(() => {
       observed.debounce = null;
-      return this.restate(target, observed).catch(() => undefined);
+      return this.restate(target, observed);
     }, 50);
     observed.debounce.unref?.();
   }
@@ -294,7 +294,11 @@ export class FileObserver {
       for (;;) {
         observed.restatPending = false;
         if (this.observed.get(target) !== observed) return;
-        await this.restateOnce(target, observed);
+        try {
+          await this.restateOnce(target, observed);
+        } catch {
+          // Background stat/identity failures are transient; timer callbacks must never reject.
+        }
         if (!observed.restatPending || this.observed.get(target) !== observed) return;
       }
     } finally {
@@ -304,12 +308,7 @@ export class FileObserver {
 
   private async restateOnce(target: string, observed: ObservedFile): Promise<void> {
     if (observed.fallback !== null && observed.watcher === null) {
-      let nextIdentity: Exclude<DirectoryIdentity, { status: "unknown" }>;
-      try {
-        nextIdentity = await this.readIdentity(observed.directory);
-      } catch {
-        return;
-      }
+      const nextIdentity = await this.readIdentity(observed.directory);
       if (this.observed.get(target) !== observed) return;
       if (observed.fallback !== null && observed.watcher === null) {
         observed.directoryIdentity = nextIdentity;
@@ -320,12 +319,7 @@ export class FileObserver {
         }
       }
     }
-    let version: FileVersion;
-    try {
-      version = await this.getFileVersion({ cwd: observed.cwd, path: observed.path });
-    } catch {
-      return;
-    }
+    const version = await this.getFileVersion({ cwd: observed.cwd, path: observed.path });
     if (this.observed.get(target) !== observed) return;
     const nextFingerprint = fingerprint(version);
     for (const [listener, subscription] of observed.listeners) {

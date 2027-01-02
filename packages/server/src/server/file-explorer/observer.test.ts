@@ -86,12 +86,6 @@ class ObservationControls implements FileObserverDependencies {
     await timeout?.();
   }
 
-  firePendingChangeUnawaited(): void {
-    const timeout = this.timeout;
-    this.timeout = null;
-    void timeout?.();
-  }
-
   emitWatcherError(index = this.watcherRecords.length - 1): void {
     const record = this.watcherRecords[index];
     if (!record) throw new Error(`No watcher at index ${index}`);
@@ -102,12 +96,6 @@ class ObservationControls implements FileObserverDependencies {
     const interval = this.interval;
     if (!interval) throw new Error("No active interval");
     await interval();
-  }
-
-  fireIntervalUnawaited(): void {
-    const interval = this.interval;
-    if (!interval) throw new Error("No active interval");
-    void interval();
   }
 
   private latestWatcher(): WatcherRecord | undefined {
@@ -484,38 +472,22 @@ describe("FileObserver", () => {
     const controls = new ObservationControls();
     const observer = new FileObserver(controls);
     const updates: FileVersion[] = [];
-    const unhandledRejections: unknown[] = [];
-    const onUnhandledRejection = (reason: unknown) => {
-      unhandledRejections.push(reason);
-    };
-    process.on("unhandledRejection", onUnhandledRejection);
 
     const subscription = await observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
       updates.push(version),
     );
 
     try {
-      const debounceRejected = Promise.withResolvers<void>();
       controls.getFileVersion = async () => {
-        debounceRejected.resolve();
         throw new Error("debounce stat failed");
       };
-      controls.signalFileChange("file.txt");
-      controls.firePendingChangeUnawaited();
-      await debounceRejected.promise;
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await controls.fileChanged("file.txt");
 
       controls.emitWatcherError();
-      const intervalRejected = Promise.withResolvers<void>();
       controls.getFileVersion = async () => {
-        intervalRejected.resolve();
         throw new Error("interval stat failed");
       };
-      controls.fireIntervalUnawaited();
-      await intervalRejected.promise;
-      await new Promise<void>((resolve) => setImmediate(resolve));
-
-      expect(unhandledRejections).toEqual([]);
+      await controls.tickInterval();
 
       // Subsequent updates still publish cleanly after transient stat rejections.
       controls.getFileVersion = undefined;
@@ -524,7 +496,6 @@ describe("FileObserver", () => {
       expect(updates).toHaveLength(1);
       expect(updates[0]).toMatchObject({ status: "ready", size: 9 });
     } finally {
-      process.off("unhandledRejection", onUnhandledRejection);
       subscription.unsubscribe();
       observer.dispose();
     }
