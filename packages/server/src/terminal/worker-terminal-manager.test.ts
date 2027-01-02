@@ -61,6 +61,7 @@ import {
 } from "../test-utils/tcp-test-program.js";
 import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 import { recordAccessError } from "./test-utils/record-access-error.js";
+import { resolveNodePtyRuntimePackage } from "./pty/runtime-package/index.js";
 import {
   prepareTerminalWorkerRuntime,
   resolveTerminalWorkerEntry,
@@ -3621,7 +3622,11 @@ it.runIf(isPlatform("win32"))(
   async () => {
     const paseoHome = createTemporaryHome();
     const gate = writeWindowsSlowStartGate({ dir: paseoHome, onlyInWorker: true });
-    const baseEntry = resolveTerminalWorkerEntry({ paseoHome, paseoVersion: "0.0.0-test" });
+    const baseEntry = resolveTerminalWorkerEntry({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      resolvePackages: () => [resolveNodePtyRuntimePackage()],
+    });
     const launched = await launchTerminalWorker({
       paseoHome,
       paseoVersion: "0.0.0-test",
@@ -3682,7 +3687,11 @@ it.runIf(isPlatform("win32"))(
   async () => {
     const paseoHome = createTemporaryHome();
     const gate = writeWindowsSlowStartGate({ dir: paseoHome, onlyInWorker: true });
-    const baseEntry = resolveTerminalWorkerEntry({ paseoHome, paseoVersion: "0.0.0-test" });
+    const baseEntry = resolveTerminalWorkerEntry({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      resolvePackages: () => [resolveNodePtyRuntimePackage()],
+    });
     const launched = await launchTerminalWorker({
       paseoHome,
       paseoVersion: "0.0.0-test",

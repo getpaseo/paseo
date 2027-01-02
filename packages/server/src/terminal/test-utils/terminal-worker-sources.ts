@@ -1,8 +1,10 @@
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { resolveNodePtyRuntimePackage } from "../pty/runtime-package/index.js";
+import type { WorkerRuntimePackage } from "../terminal-worker-runtime.js";
 
-// A built bundle directory and a node-pty package shaped like the real ones.
-export function makeTerminalWorkerSources({
+// A built bundle directory shaped like dist/server/terminal-worker/.
+export function makeTerminalWorkerBundle({
   makeDir,
   bundleSource = "export {};\n",
   ghosttyVtWasm = "vt wasm",
@@ -11,10 +13,7 @@ export function makeTerminalWorkerSources({
   makeDir: (prefix: string) => string;
   bundleSource?: string;
   ghosttyVtWasm?: string;
-}): {
-  bundleDirectory: string;
-  nodePtyDirectory: string;
-} {
+}): string {
   const bundleDirectory = makeDir("tw-bundle-");
   writeFileSync(path.join(bundleDirectory, "terminal-worker.mjs"), bundleSource);
   mkdirSync(path.join(bundleDirectory, "shell-integration", "zsh"), { recursive: true });
@@ -22,8 +21,29 @@ export function makeTerminalWorkerSources({
   mkdirSync(path.join(bundleDirectory, "wasm"));
   writeFileSync(path.join(bundleDirectory, "wasm", "ghostty-vt.wasm"), ghosttyVtWasm);
   writeFileSync(path.join(bundleDirectory, "wasm", "ghostty-callbacks.wasm"), "callbacks wasm");
+  return bundleDirectory;
+}
+
+// A built bundle directory and a node-pty package shaped like the real ones.
+export function makeTerminalWorkerSources({
+  makeDir,
+  bundleSource = "export {};\n",
+  ghosttyVtWasm = "vt wasm",
+  nodePtyPackageJson = '{"version":"1.2.3"}\n',
+}: {
+  /** Creates a temporary directory the caller cleans up. */
+  makeDir: (prefix: string) => string;
+  bundleSource?: string;
+  ghosttyVtWasm?: string;
+  nodePtyPackageJson?: string;
+}): {
+  bundleDirectory: string;
+  nodePtyDirectory: string;
+  packages: WorkerRuntimePackage[];
+} {
+  const bundleDirectory = makeTerminalWorkerBundle({ makeDir, bundleSource, ghosttyVtWasm });
   const nodePtyDirectory = makeDir("tw-node-pty-");
-  writeFileSync(path.join(nodePtyDirectory, "package.json"), '{"version":"1.2.3"}\n');
+  writeFileSync(path.join(nodePtyDirectory, "package.json"), nodePtyPackageJson);
   mkdirSync(path.join(nodePtyDirectory, "lib"));
   writeFileSync(path.join(nodePtyDirectory, "lib", "index.js"), "module.exports = {};\n");
   const native = path.join(nodePtyDirectory, "prebuilds", `${process.platform}-${process.arch}`);
@@ -33,5 +53,6 @@ export function makeTerminalWorkerSources({
   chmodSync(path.join(native, "spawn-helper"), 0o755);
   // Another platform's build is not copied.
   mkdirSync(path.join(nodePtyDirectory, "prebuilds", "other-platform"));
-  return { bundleDirectory, nodePtyDirectory };
+  const packages = [resolveNodePtyRuntimePackage({ directory: nodePtyDirectory })];
+  return { bundleDirectory, nodePtyDirectory, packages };
 }

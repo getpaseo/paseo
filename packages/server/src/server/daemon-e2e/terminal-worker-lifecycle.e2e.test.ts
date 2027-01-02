@@ -3,7 +3,6 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { DaemonClient } from "../test-utils/daemon-client.js";
@@ -16,6 +15,7 @@ import { identifyTerminalWorker } from "../../terminal/terminal-worker-ownership
 import { createTerminalWorkerProcessInspector } from "../../terminal/terminal-worker-processes.js";
 import { reapTerminalWorkers } from "../../terminal/terminal-worker-reaper.js";
 import { launchTerminalWorker } from "../../terminal/terminal-worker-launch.js";
+import { resolveNodePtyRuntimePackage } from "../../terminal/pty/runtime-package/index.js";
 import { prepareTerminalWorkerRuntime } from "../../terminal/terminal-worker-runtime.js";
 import { createWorkerTerminalManager } from "../../terminal/worker-terminal-manager.js";
 import {
@@ -720,14 +720,11 @@ describe("a worker launched from its own copy", { timeout: 240_000 }, () => {
       buildTerminalWorkerBundle(input: { outDir: string }): Promise<void>;
     };
     await buildTerminalWorkerBundle({ outDir: bundleDirectory });
-    const nodePtyDirectory = path.dirname(
-      createRequire(import.meta.url).resolve("node-pty/package.json"),
-    );
     const entry = prepareTerminalWorkerRuntime({
       paseoHome: home,
       paseoVersion: "0.0.0-copy",
       bundleDirectory,
-      nodePtyDirectory,
+      packages: [resolveNodePtyRuntimePackage()],
     });
 
     const launched = await launchTerminalWorker({
