@@ -1680,9 +1680,10 @@ function createToolCatalog(
       {
         title: "List host activity summaries",
         description:
-          "Discover separately granted read-only activity summaries, or read changed agent status for one receiver and workspace. Continue with nextCursor, or use the final checkpoint as since on the next poll. Unknown coverage means no page was available.",
+          "Discover separately granted read-only activity summaries, or read changed agent status for one receiver and workspace. Continue with nextCursor, or use the final checkpoint as since on the next poll. For truncated discovery, filter by serverId and pass nextWorkspaceId as afterWorkspaceId. Unknown coverage means no page was available.",
         outputSchema: HostActivitySummariesSchema,
         inputSchema: {
+          afterWorkspaceId: z.string().min(1).max(256).optional(),
           serverId: z.string().min(1).max(256).optional(),
           workspaceId: z.string().min(1).max(256).optional(),
           since: z

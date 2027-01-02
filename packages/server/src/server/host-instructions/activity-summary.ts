@@ -1,6 +1,10 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import path from "node:path";
-import { AgentStatusSchema } from "@getpaseo/protocol/messages";
+import {
+  AgentStatusSchema,
+  ActivitySharingPolicySchema,
+  type ActivitySharingPolicy,
+} from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import type { ManagedAgent } from "../agent/agent-manager.js";
 import type { StoredAgentRecord } from "../agent/agent-storage.js";
@@ -87,12 +91,15 @@ export const SummaryPage = z.object({
   nextCursor: z.string().max(4096).optional(),
 });
 
-const Grant = z.object({
+const Credential = z.object({
   id: z.uuid(),
   sourceId: Id,
-  workspaceId: Id,
   digest: z.string().regex(/^[a-f0-9]{64}$/),
 });
+const Grant = z.union([
+  Credential.extend({ workspaceId: Id }),
+  Credential.extend({ policy: ActivitySharingPolicySchema }),
+]);
 type Grant = z.infer<typeof Grant>;
 
 function digest(token: string) {
@@ -118,19 +125,40 @@ export class ActivitySummaryGrants {
   }
 
   list() {
-    return this.writer.readSettled(() =>
-      this.grants.map(({ id, sourceId, workspaceId }) => ({ id, sourceId, workspaceId })),
-    );
+    return this.writer.readSettled(() => {
+      const summaryGrants = [];
+      const summaryPolicies = [];
+      for (const grant of this.grants) {
+        const { id, sourceId } = grant;
+        if ("policy" in grant) summaryPolicies.push({ id, sourceId, policy: grant.policy });
+        else summaryGrants.push({ id, sourceId, workspaceId: grant.workspaceId });
+      }
+      return { summaryGrants, summaryPolicies };
+    });
   }
 
-  async issue(sourceId: string, workspaceId: string) {
+  async issue(
+    sourceId: string,
+    scope: { workspaceId: string } | { policy: ActivitySharingPolicy },
+  ) {
+    // Older clients must never add a grant around a policy exclusion.
+    if (
+      "workspaceId" in scope &&
+      this.grants.some((g) => g.sourceId === sourceId && "policy" in g)
+    ) {
+      throw new Error("Update Paseo to edit activity sharing for this host");
+    }
     const id = randomUUID();
     const token = `${id}.${randomBytes(32).toString("base64url")}`;
     this.grants = [
       ...this.grants.filter(
-        (grant) => grant.sourceId !== sourceId || grant.workspaceId !== workspaceId,
+        (grant) =>
+          grant.sourceId !== sourceId ||
+          ("workspaceId" in scope &&
+            "workspaceId" in grant &&
+            grant.workspaceId !== scope.workspaceId),
       ),
-      { id, sourceId, workspaceId, digest: digest(token) },
+      { id, sourceId, ...scope, digest: digest(token) },
     ];
     await this.writer.persist(this.grants);
     return { id, token };
@@ -141,16 +169,23 @@ export class ActivitySummaryGrants {
     await this.writer.persist(this.grants);
   }
 
-  async authorized(token: string, workspaceId: string): Promise<boolean> {
+  async authenticate(token: string) {
     return this.writer.readSettled(() => {
       const grant = this.grants.find((entry) => entry.id === token.slice(0, 36));
-      return Boolean(
-        grant &&
-        grant.workspaceId === workspaceId &&
-        timingSafeEqual(Buffer.from(grant.digest, "hex"), Buffer.from(digest(token), "hex")),
-      );
+      if (
+        !grant ||
+        !timingSafeEqual(Buffer.from(grant.digest, "hex"), Buffer.from(digest(token), "hex"))
+      )
+        return null;
+      return grant;
     });
   }
+}
+
+export function sharesWorkspace(grant: Grant, workspaceId: string) {
+  if ("workspaceId" in grant) return grant.workspaceId === workspaceId;
+  const rule = grant.policy.overrides.find((entry) => entry.workspaceId === workspaceId);
+  return rule ? rule.access === "allow" : grant.policy.defaultAccess === "all";
 }
 
 const Cursor = z.tuple([Time, Time, Time, Id]);

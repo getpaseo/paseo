@@ -809,6 +809,57 @@ async function waitForCapturedLog(
         });
         expect(await read()).toEqual({ ...target, coverage: "denied" });
 
+        const share = async (defaultAccess: "all" | "off", access: "allow" | "exclude") => {
+          const { registration } = await receiver.manageHostInstructions({
+            action: "grant_summary_policy",
+            sourceId,
+            policy: { defaultAccess, overrides: [{ workspaceId: other.id, access }] },
+          });
+          if (!registration) throw new Error("Missing policy");
+          await reader.manageHostInstructions({
+            action: "register",
+            activitySummary: true,
+            summaryPolicy: true,
+            destinationId: serverId,
+            offer: registration.offer,
+            token: registration.token,
+          });
+          return registration;
+        };
+        await share("all", "exclude");
+        const future = await paseo.workspaces.create({
+          source: {
+            kind: "directory",
+            path: await mkdtemp(path.join(destination.workDir, "future-")),
+          },
+        });
+        const discover = async () =>
+          (await mcp.callTool({ name: "list_host_activity_summaries", arguments: { serverId } }))
+            .structuredContent;
+        const directory = await discover();
+        expect(directory!.registrations).toContainEqual({ serverId, workspaceId: future.id });
+        expect(directory!.registrations).not.toContainEqual({ serverId, workspaceId: other.id });
+        expect(await read({ workspaceId: other.id })).toMatchObject({ coverage: "denied" });
+        expect(await read({ workspaceId: future.id })).toMatchObject({
+          coverage: "available",
+          rows: [],
+        });
+        expect(await read()).toMatchObject({ coverage: "available" });
+        await expect(
+          receiver.manageHostInstructions({
+            action: "grant_summary",
+            sourceId,
+            workspaceId: other.id,
+          }),
+        ).rejects.toThrow();
+        const limited = await share("off", "allow");
+        expect(await discover()).toMatchObject({
+          registrations: [{ serverId, workspaceId: other.id }],
+        });
+        expect(await read()).toMatchObject({ coverage: "denied" });
+        expect(await read({ workspaceId: other.id })).toMatchObject({ coverage: "available" });
+        await receiver.manageHostInstructions({ action: "revoke_summary", id: limited.id });
+        expect(await read({ workspaceId: other.id })).toMatchObject({ coverage: "denied" });
         const online = await receiver.manageHostInstructions({
           action: "grant_summary",
           sourceId,

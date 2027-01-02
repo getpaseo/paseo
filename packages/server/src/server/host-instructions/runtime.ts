@@ -28,6 +28,7 @@ import type { WorkspaceRegistry } from "../workspace-registry.js";
 import { admitSecuredRelaySocket } from "../websocket/secure-relay-ingress.js";
 import {
   projectActivityRow,
+  sharesWorkspace,
   ActivitySummaryGrants,
   paginateSummary,
   SummaryPage,
@@ -53,6 +54,7 @@ const Registration = z.object({
   token: z.string(),
   agentId: z.string().optional(),
   activitySummary: z.literal(true).optional(),
+  summaryPolicy: z.literal(true).optional(),
   workspaceId: z.string().optional(),
 });
 type Registration = z.infer<typeof Registration>;
@@ -71,8 +73,15 @@ interface TargetPage {
   targets: ConversationTarget[];
   nextCursor?: string;
 }
+const SummaryDirectory = z.object({
+  action: z.literal("summary_directory"),
+  receiverId: z.string().min(1).max(256),
+  after: z.string().min(1).max(256).optional(),
+});
+type SummaryDirectory = z.infer<typeof SummaryDirectory>;
 const Request = z.discriminatedUnion("action", [
   ListRequest,
+  SummaryDirectory,
   SummaryRequest,
   z.object({ action: z.literal("submit"), instruction: HostInstructionSchema }),
   z.object({ action: z.literal("cancel"), instruction: HostInstructionSchema }),
@@ -87,9 +96,10 @@ const Reply = z.discriminatedUnion("ok", [
     receipt: HostInstructionReceiptSchema.nullable(),
     targets: z.array(ConversationTarget).optional(),
     activity: SummaryPage.optional(),
+    workspaceIds: z.array(z.string().min(1).max(256)).max(100).optional(),
     nextCursor: z.string().min(1).max(256).optional(),
   }),
-  z.object({ ok: z.literal(false), state: z.enum(["failed", "revoked"]) }),
+  z.object({ ok: z.literal(false), state: z.enum(["failed", "revoked", "denied"]) }),
 ]);
 
 function instructionRelayIdentityFile(paseoHome: string): string {
@@ -200,7 +210,7 @@ export class HostInstructionsRuntime {
     const writer = new InstructionFileWriter(file);
     const deliver = async (
       key: string,
-      request: Exclude<Request, ListRequest | SummaryRequest>,
+      request: Exclude<Request, ListRequest | SummaryRequest | SummaryDirectory>,
     ) => {
       const separator = key.lastIndexOf(":");
       const registration = await writer.readSettled(() =>
@@ -266,7 +276,7 @@ export class HostInstructionsRuntime {
           ),
         );
         return {
-          summaryGrants: await this.summaryGrants.list(),
+          ...(await this.summaryGrants.list()),
           hostPolicies: grants.flatMap(({ id, sourceId, policy, workspaceOverrides }) =>
             workspaceOverrides ? [{ id, sourceId, policy, workspaceOverrides }] : [],
           ),
@@ -288,6 +298,8 @@ export class HostInstructionsRuntime {
           })),
         };
       }
+      case "grant_summary_policy":
+        return this.grantSummaryPolicy(command);
       case "grant_summary": {
         if (command.sourceId === this.options.serverId) throw new Error("Choose another host");
         if (!(await this.isSummaryWorkspace(command.workspaceId))) {
@@ -295,7 +307,9 @@ export class HostInstructionsRuntime {
         }
         const offer = await this.getRelayOffer();
         await this.getCredentialKey();
-        const grant = await this.summaryGrants.issue(command.sourceId, command.workspaceId);
+        const grant = await this.summaryGrants.issue(command.sourceId, {
+          workspaceId: command.workspaceId,
+        });
         return { registration: { ...grant, offer, workspaceId: command.workspaceId } };
       }
       case "revoke_summary":
@@ -374,11 +388,36 @@ export class HostInstructionsRuntime {
     }
   }
 
-  private async registerDestination(
-    command: Extract<HostInstructionsCommand, { action: "register" }>,
-  ): Promise<ManagementResult> {
+  private async grantSummaryPolicy(
+    command: Extract<HostInstructionsCommand, { action: "grant_summary_policy" }>,
+  ) {
+    if (command.sourceId === this.options.serverId) throw new Error("Choose another host");
+    const ids = new Set<string>();
+    for (const rule of command.policy.overrides) {
+      if (
+        ids.has(rule.workspaceId) ||
+        (rule.access === "allow" && !(await this.isSummaryWorkspace(rule.workspaceId)))
+      )
+        throw new Error("Choose distinct active workspaces");
+      ids.add(rule.workspaceId);
+    }
+    const offer = await this.getRelayOffer();
+    await this.getCredentialKey();
+    const grant = await this.summaryGrants.issue(command.sourceId, { policy: command.policy });
+    return { registration: { ...grant, offer } };
+  }
+  private validateRegistration(command: Extract<HostInstructionsCommand, { action: "register" }>) {
     if (command.destinationId === this.options.serverId) throw new Error("Choose another host");
-    if (command.activitySummary && (!command.workspaceId || command.agentId)) {
+    if (
+      command.summaryPolicy &&
+      (!command.activitySummary || command.workspaceId || command.agentId)
+    )
+      throw new Error("Invalid activity policy registration");
+    if (
+      command.activitySummary &&
+      !command.summaryPolicy &&
+      (!command.workspaceId || command.agentId)
+    ) {
       throw new Error("An activity summary registration requires a workspace ID");
     }
     if (!command.activitySummary && Boolean(command.agentId) !== Boolean(command.workspaceId)) {
@@ -386,6 +425,92 @@ export class HostInstructionsRuntime {
         "A conversation registration requires both the conversation and workspace IDs",
       );
     }
+  }
+  private async receiveDirectory(
+    token: string,
+    request: SummaryDirectory,
+  ): Promise<z.infer<typeof Reply>> {
+    if (request.receiverId !== this.options.serverId) return { ok: false, state: "revoked" };
+    const initial = await this.summaryGrants.authenticate(token);
+    if (!initial || !("policy" in initial)) return { ok: false, state: "revoked" };
+    const registry = this.options.workspaceRegistry;
+    const active = await registry.listActive();
+    if ((await this.summaryGrants.authenticate(token)) !== initial)
+      return { ok: false, state: "revoked" };
+    const ids = active
+      .flatMap((record) => {
+        const id = record.workspaceId;
+        const current = registry.peekSync ? registry.peekSync(id) : record;
+        return current &&
+          !current.archivedAt &&
+          !current.background &&
+          (!request.after || id > request.after) &&
+          sharesWorkspace(initial, id)
+          ? [id]
+          : [];
+      })
+      .sort();
+    return {
+      ok: true,
+      receipt: null,
+      workspaceIds: ids.slice(0, 100),
+      nextCursor: ids.length > 100 ? ids[99] : undefined,
+    };
+  }
+  private async discoverSummaries(
+    registrations: Registration[],
+    serverId?: string,
+    afterWorkspaceId?: string,
+  ) {
+    let nextWorkspaceId: string | undefined;
+    const entries: { serverId: string; workspaceId: string }[] = [];
+    const unavailable: string[] = [];
+    let truncated = registrations.length > 100;
+    for (const entry of registrations.slice(0, 100)) {
+      if (entry.workspaceId) {
+        entries.push({ serverId: entry.destinationId, workspaceId: entry.workspaceId });
+      } else if (entry.summaryPolicy) {
+        const result = await exchangeFrame(entry, {
+          action: "summary_directory",
+          receiverId: entry.destinationId,
+          after: afterWorkspaceId,
+        });
+        if (result?.ok === false && result.state === "revoked") {
+          await retireRegistration(this.registrations, this.registrationWriter, entry);
+          continue;
+        }
+        if (
+          !result?.ok ||
+          !result.workspaceIds ||
+          this.registrations.get(registrationKey(entry)) !== entry
+        ) {
+          unavailable.push(entry.destinationId);
+          continue;
+        }
+        for (const workspaceId of result.workspaceIds)
+          entries.push({ serverId: entry.destinationId, workspaceId });
+        if (result.nextCursor) {
+          truncated = true;
+          if (serverId) nextWorkspaceId = result.nextCursor;
+        }
+      }
+      if (entries.length > 100) {
+        truncated = true;
+        break;
+      }
+    }
+    return {
+      registrations: entries.slice(0, 100),
+      truncated,
+      ...(nextWorkspaceId ? { nextWorkspaceId } : {}),
+      ...(unavailable.length ? { unavailable } : {}),
+    };
+  }
+
+  private async registerDestination(
+    command: Extract<HostInstructionsCommand, { action: "register" }>,
+  ): Promise<ManagementResult> {
+    this.validateRegistration(command);
     const registration = Registration.parse(command);
     const receiverKey = deliveryKey(registration);
     const key = registrationKey(registration);
@@ -404,7 +529,9 @@ export class HostInstructionsRuntime {
         if (
           previous.activitySummary &&
           previous.destinationId === registration.destinationId &&
-          previous.workspaceId === registration.workspaceId
+          (registration.summaryPolicy ||
+            previous.summaryPolicy ||
+            previous.workspaceId === registration.workspaceId)
         ) {
           this.registrations.delete(previousKey);
         }
@@ -508,16 +635,20 @@ export class HostInstructionsRuntime {
   }
 
   async listActivitySummaries({
+    afterWorkspaceId,
     serverId,
     workspaceId,
     since,
     cursor,
   }: {
+    afterWorkspaceId?: string;
     serverId?: string;
     workspaceId?: string;
     since?: number;
     cursor?: string;
   }) {
+    if (afterWorkspaceId && (!serverId || workspaceId))
+      throw new Error("Specify only serverId to continue discovery");
     if (cursor && since !== undefined) throw new Error("Continue with the cursor alone");
     if ((!serverId || !workspaceId) && (workspaceId || since !== undefined || cursor)) {
       throw new Error("Specify the receiver and workspace for an activity page");
@@ -528,16 +659,24 @@ export class HostInstructionsRuntime {
       ),
     );
     if (!serverId || !workspaceId) {
-      return {
-        registrations: registrations.slice(0, 100).map((entry) => ({
-          serverId: entry.destinationId,
-          workspaceId: entry.workspaceId,
-        })),
-        truncated: registrations.length > 100,
-      };
+      return this.discoverSummaries(registrations, serverId, afterWorkspaceId);
     }
+    return this.readActivityPage({ serverId, workspaceId, since, cursor }, registrations);
+  }
+
+  private async readActivityPage(
+    {
+      serverId,
+      workspaceId,
+      since,
+      cursor,
+    }: { serverId: string; workspaceId: string; since?: number; cursor?: string },
+    registrations: Registration[],
+  ) {
     const target = { serverId, workspaceId };
-    const registration = registrations.findLast((entry) => entry.workspaceId === workspaceId);
+    const registration =
+      registrations.findLast((entry) => entry.summaryPolicy) ??
+      registrations.findLast((entry) => entry.workspaceId === workspaceId);
     if (!registration) return { ...target, coverage: "denied" as const };
     const result = await exchangeFrame(registration, {
       action: "activity_summary",
@@ -554,6 +693,8 @@ export class HostInstructionsRuntime {
       await retireRegistration(this.registrations, this.registrationWriter, registration);
       return { ...target, coverage: "denied" as const };
     }
+    if (result?.ok === false && result.state === "denied")
+      return { ...target, coverage: "denied" as const };
     if (!result?.ok || !result.activity) return { ...target, coverage: "unknown" as const };
     return { ...target, coverage: "available" as const, ...result.activity };
   }
@@ -767,6 +908,7 @@ export class HostInstructionsRuntime {
       throw new Error("Instruction channel is unavailable");
     }
     const { token, request } = Frame.parse(JSON.parse(value));
+    if (request.action === "summary_directory") return this.receiveDirectory(token, request);
     if (request.action === "activity_summary") return this.receiveSummary(token, request);
     const principal = await this.inbox.authenticate(token);
     if (!principal) return { ok: false, state: "revoked" };
@@ -828,12 +970,11 @@ export class HostInstructionsRuntime {
     request: SummaryRequest,
   ): Promise<z.infer<typeof Reply>> {
     const { workspaceId, receiverId } = request;
-    if (
-      receiverId !== this.options.serverId ||
-      !(await this.summaryGrants.authorized(token, workspaceId))
-    ) {
+    const grant = await this.summaryGrants.authenticate(token);
+    if (receiverId !== this.options.serverId || !grant) {
       return { ok: false, state: "revoked" };
     }
+    if (!sharesWorkspace(grant, workspaceId)) return { ok: false, state: "denied" };
     const window = summaryWindow(request, await this.getCredentialKey(), token);
     if (!window || !(await this.isSummaryWorkspace(workspaceId)))
       return { ok: false, state: "failed" };
@@ -841,7 +982,7 @@ export class HostInstructionsRuntime {
     // The cutoff was captured above. Publish already pending records before reading the page.
     await agentStorage.flush();
     const agents = await agentStorage.listByWorkspaces([workspaceId]);
-    if (!(await this.summaryGrants.authorized(token, workspaceId))) {
+    if ((await this.summaryGrants.authenticate(token)) !== grant) {
       return { ok: false, state: "revoked" };
     }
     const workspace = workspaceRegistry.peekSync?.(workspaceId);
@@ -871,7 +1012,7 @@ export class HostInstructionsRuntime {
     const candidates: ConversationTarget[] = [];
     const agents = agentId
       ? [await this.options.agentStorage.get(agentId)]
-      : (await this.options.agentStorage.listAll()).toSorted((left, right) => {
+      : (await this.options.agentStorage.listActive()).toSorted((left, right) => {
           if (left.id === right.id) return 0;
           return left.id < right.id ? -1 : 1;
         });
@@ -1107,13 +1248,15 @@ async function retireRegistration(
 
 async function exchange(
   registration: Registration | undefined,
-  request: Exclude<Request, ListRequest | SummaryRequest>,
+  request: Exclude<Request, ListRequest | SummaryRequest | SummaryDirectory>,
 ) {
   const id = request.action === "status" ? request.id : request.instruction.id;
   if (!registration) return { id, state: "revoked" as const };
   const result = await exchangeFrame(registration, request);
   if (!result) return null;
-  return result.ok ? result.receipt : { id, state: result.state };
+  return result.ok
+    ? result.receipt
+    : { id, state: result.state === "denied" ? ("failed" as const) : result.state };
 }
 
 function exchangeFrame(registration: Registration, request: Request) {

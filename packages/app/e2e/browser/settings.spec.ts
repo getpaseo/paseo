@@ -704,21 +704,43 @@ test.describe("Settings host page and connections", () => {
       await selectSettingsHost(page, receiver.serverId);
       await openSettingsHost(page, receiver.serverId);
       await openHostSection(page, receiver.serverId, "devices");
+      await expect(page.getByText("Device access", { exact: true })).toBeVisible();
+      await expect(page.getByText("Connectivity", { exact: true }).first()).toBeVisible();
+      await expect(page.getByText("Agent-to-agent permissions", { exact: true })).toBeVisible();
       const panel = page.getByTestId("host-activity-summary-panel");
-      const share = panel.getByRole("button", { name: "Share activity summary", exact: true });
-      await expect(share).toBeDisabled();
+      await panel.scrollIntoViewIfNeeded();
+      const share = panel.getByRole("button", { name: "Save sharing policy", exact: true });
       await panel.getByTestId("host-activity-summary-reader").click();
       await page.getByRole("option", { name: "Build workstation", exact: true }).click();
+      await expect(share).toBeDisabled();
+      await panel.getByTestId("host-summary-default").click();
+      await page.getByRole("option", { name: "All workspaces", exact: true }).click();
+      await panel.scrollIntoViewIfNeeded();
       await panel.getByTestId("host-activity-summary-workspace").click();
       await page.getByRole("option", { name: "Release checks", exact: true }).click();
+      await panel.scrollIntoViewIfNeeded();
+      await panel.getByTestId("host-summary-override").click();
+      await page.getByRole("option", { name: "Exclude", exact: true }).click();
       await expect(share).toBeEnabled();
       await share.click();
       const revoke = panel.getByRole("button", { name: "Revoke", exact: true });
       await expect(revoke).toBeEnabled();
       expect(await client.manageHostInstructions({ action: "list" })).toMatchObject({
         hostPolicies: [],
-        summaryGrants: [{ sourceId: readerId, workspaceId: workspace.id }],
+        summaryGrants: [],
+        summaryPolicies: [
+          {
+            sourceId: readerId,
+            policy: {
+              defaultAccess: "all",
+              overrides: [{ workspaceId: workspace.id, access: "exclude" }],
+            },
+          },
+        ],
       });
+      await page.setViewportSize({ width: 1340, height: 2700 });
+      await expect(panel.getByText("All workspaces · Release checks · Exclude")).toBeVisible();
+      await page.screenshot({ animations: "disabled", path: testInfo.outputPath("devices.png") });
       const screenshot = await panel.screenshot({
         animations: "disabled",
         path: testInfo.outputPath("host-activity-summary.png"),
@@ -729,7 +751,7 @@ test.describe("Settings host page and connections", () => {
       });
       await revoke.click();
       await expect(revoke).toHaveCount(0);
-      expect((await client.manageHostInstructions({ action: "list" })).summaryGrants).toEqual([]);
+      expect((await client.manageHostInstructions({ action: "list" })).summaryPolicies).toEqual([]);
     } finally {
       await client.close();
       await receiver.close();

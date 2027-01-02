@@ -3,7 +3,10 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { HostInstructionWorkspaceOverrides } from "@getpaseo/protocol/messages";
+import type {
+  ActivitySharingPolicy,
+  HostInstructionWorkspaceOverrides,
+} from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { saveHostInstructionPolicy } from "./save-host-instruction-policy";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
@@ -51,7 +54,7 @@ export function HostInstructionsSection({ host }: { host: HostProfile }) {
     );
   }
   return (
-    <SettingsSection title={t("settings.host.instructions.title")}>
+    <SettingsSection title={t("settings.host.instructions.permissions")}>
       <SettingsRow
         hint={t(
           connected ? "settings.host.instructions.update" : "settings.host.instructions.offline",
@@ -262,7 +265,7 @@ function HostInstructionsForm({
 
   return (
     <>
-      <SettingsSection title={t("settings.host.instructions.title")}>
+      <SettingsSection title={t("settings.host.instructions.permissions")}>
         <SettingsCard testID="host-instructions-section">
           <InstructionPolicyHelp errorKey={errorKey} issue={issue} source={selectedSource} />
           <InstructionSourceField
@@ -342,7 +345,7 @@ function HostInstructionsForm({
             destinationId={host.serverId}
             sources={sources}
             workspaces={workspaces}
-            grants={directory?.summaryGrants}
+            directory={directory}
             busy={busy}
             mutate={mutate}
             onCommand={runCommand}
@@ -353,29 +356,106 @@ function HostInstructionsForm({
   );
 }
 
-function ActivitySummaryCard({
-  client,
-  destinationId,
-  sources,
-  workspaces,
-  grants,
-  busy,
-  mutate,
-  onCommand,
-}: {
+interface SummaryCardProps {
   client: DaemonClient;
   destinationId: string;
   sources: InstructionSourceOption[];
   workspaces: Workspace[];
-  grants: Directory["summaryGrants"];
+  directory: Directory | undefined;
   busy: boolean;
   mutate: (operation: () => Promise<unknown>) => void;
   onCommand: RunCommand;
-}) {
+}
+function useSummaryEditor(directory: Directory | undefined, destinationId: string) {
+  const grants = directory?.summaryGrants;
+  const policies = directory?.summaryPolicies;
   const { t } = useTranslation();
   const [sourceId, setSourceId] = useState<string>();
   const [workspaceId, setWorkspaceId] = useState<string>();
   const supported = useHostFeatureAvailability(sourceId, "hostActivitySummary");
+  const receiverPolicies = useHostFeature(destinationId, "hostActivityPolicies");
+  const readerPolicies = useHostFeatureAvailability(sourceId, "hostActivityPolicies");
+  const usePolicy = receiverPolicies && readerPolicies === true;
+  const saved = policies?.find((entry) => entry.sourceId === sourceId);
+  const [draft, setDraft] = useState<{ basis: string; policy: ActivitySharingPolicy }>();
+  const legacy = useMemo(
+    () => grants?.filter((entry) => entry.sourceId === sourceId) ?? [],
+    [grants, sourceId],
+  );
+  const basis = saved?.id ?? legacy.map((entry) => entry.id).join(",");
+  const selectReader = useCallback((id: string) => {
+    setSourceId(id);
+    setDraft(undefined);
+    setWorkspaceId(undefined);
+  }, []);
+  const policy = useMemo<ActivitySharingPolicy>(
+    () =>
+      draft?.basis === basis
+        ? draft.policy
+        : (saved?.policy ?? {
+            defaultAccess: "off",
+            overrides: legacy.map((entry) => ({ workspaceId: entry.workspaceId, access: "allow" })),
+          }),
+    [draft, basis, saved, legacy],
+  );
+  const defaultOptions = [
+    { id: "off", value: "off", label: t("settings.host.instructions.summaryOff") },
+    { id: "all", value: "all", label: t("settings.host.instructions.allWorkspaces") },
+  ] as const;
+  const overrideOptions = [
+    { id: "inherit", value: "inherit", label: t("settings.host.instructions.inherit") },
+    { id: "allow", value: "allow", label: t("settings.host.instructions.summaryAllow") },
+    { id: "exclude", value: "exclude", label: t("settings.host.instructions.summaryExclude") },
+  ] as const;
+  const override: "allow" | "exclude" | "inherit" =
+    policy.overrides.find((entry) => entry.workspaceId === workspaceId)?.access ?? "inherit";
+  const changeDefault = useCallback(
+    (defaultAccess: ActivitySharingPolicy["defaultAccess"]) =>
+      setDraft({ basis, policy: { ...policy, defaultAccess } }),
+    [basis, policy],
+  );
+  const changeOverride = useCallback(
+    (access: "inherit" | "allow" | "exclude") => {
+      if (!workspaceId) return;
+      const others = policy.overrides.filter((entry) => entry.workspaceId !== workspaceId);
+      setDraft({
+        basis,
+        policy: {
+          ...policy,
+          overrides: access === "inherit" ? others : [...others, { workspaceId, access }],
+        },
+      });
+    },
+    [basis, workspaceId, policy],
+  );
+  return {
+    sourceId,
+    workspaceId,
+    setWorkspaceId,
+    supported,
+    usePolicy,
+    saved,
+    selectReader,
+    policy,
+    defaultOptions,
+    overrideOptions,
+    override,
+    changeDefault,
+    changeOverride,
+    grants,
+    policies,
+  };
+}
+
+function useSummarySharing({
+  directory,
+  destinationId,
+  workspaces,
+  sources,
+  busy,
+}: SummaryCardProps) {
+  const editor = useSummaryEditor(directory, destinationId);
+  const { sourceId, workspaceId, supported, usePolicy, policy, grants, policies, saved } = editor;
   const connected = useHostRuntimeIsConnected(sourceId ?? "");
   const options = useMemo(
     () => workspaces.map(({ id, name }) => ({ id, value: id, label: name })),
@@ -387,10 +467,47 @@ function ActivitySummaryCard({
     (entry) => entry.sourceId === sourceId && entry.workspaceId === workspaceId,
   );
   const canShare = Boolean(
-    grants && sourceId && selectedWorkspace && connected && supported && !busy,
+    grants &&
+    sourceId &&
+    connected &&
+    supported &&
+    !busy &&
+    (usePolicy
+      ? policies &&
+        (saved ||
+          policy.defaultAccess === "all" ||
+          policy.overrides.some((rule) => rule.access === "allow"))
+      : selectedWorkspace && !saved),
   );
+  return { ...editor, connected, options, selectedWorkspace, selectedSource, grant, canShare };
+}
+
+function ActivitySummaryCard(props: SummaryCardProps) {
+  const { t } = useTranslation();
+  const { sources, busy, client, destinationId, mutate, onCommand } = props;
+  const editor = useSummarySharing(props);
+  const {
+    sourceId,
+    workspaceId,
+    supported,
+    usePolicy,
+    selectReader,
+    policy,
+    overrideOptions,
+    grants,
+    policies,
+    connected,
+    options,
+    selectedWorkspace,
+    selectedSource,
+    grant,
+    canShare,
+  } = editor;
+  const legacyAction = grant
+    ? "settings.host.instructions.summaryRefresh"
+    : "settings.host.instructions.summaryShare";
   const share = useCallback(() => {
-    if (!sourceId || !workspaceId || !canShare) return;
+    if (!sourceId || !canShare) return;
     mutate(async () => {
       const source = getHostRuntimeStore().getClient(sourceId);
       if (
@@ -399,17 +516,24 @@ function ActivitySummaryCard({
       ) {
         throw new Error("Activity summary reader unavailable");
       }
-      const { registration } = await client.manageHostInstructions({
-        action: "grant_summary",
-        sourceId,
-        workspaceId,
-      });
+      if (usePolicy && !source.getLastServerInfoMessage()?.features?.hostActivityPolicies)
+        throw new Error("Activity summary reader unavailable");
+      if (!usePolicy && !selectedWorkspace) return;
+      const { registration } = await client.manageHostInstructions(
+        usePolicy
+          ? {
+              action: "grant_summary_policy",
+              sourceId,
+              policy,
+            }
+          : { action: "grant_summary", sourceId, workspaceId: selectedWorkspace?.id ?? "" },
+      );
       if (!registration) throw new Error("Activity summary grant unavailable");
       try {
         await source.manageHostInstructions({
           action: "register",
           destinationId,
-          workspaceId,
+          ...(usePolicy ? { summaryPolicy: true as const } : { workspaceId }),
           activitySummary: true,
           offer: registration.offer,
           token: registration.token,
@@ -419,7 +543,17 @@ function ActivitySummaryCard({
         throw error;
       }
     });
-  }, [canShare, client, destinationId, mutate, sourceId, workspaceId]);
+  }, [
+    canShare,
+    client,
+    destinationId,
+    mutate,
+    sourceId,
+    workspaceId,
+    usePolicy,
+    policy,
+    selectedWorkspace,
+  ]);
 
   return (
     <SettingsCard testID="host-activity-summary-section">
@@ -435,10 +569,113 @@ function ActivitySummaryCard({
           selectedDisplay={selectedSource ?? null}
           options={sources}
           disabled={busy}
-          onChange={setSourceId}
+          onChange={selectReader}
         />
       </SettingsRow>
-      <SettingsRow label={t("settings.host.instructions.summaryWorkspace")} controlLayout="fill">
+      <SummaryPolicyFields editor={editor} busy={busy} />
+      {selectedSource && (!connected || supported !== true) && (
+        <SettingsRow
+          hint={t("settings.host.instructions.summaryReaderUnavailable", {
+            host: selectedSource.label,
+          })}
+        />
+      )}
+      <SettingsRow>
+        <Button disabled={!canShare} onPress={share}>
+          {t(usePolicy ? "settings.host.instructions.summarySave" : legacyAction)}
+        </Button>
+      </SettingsRow>
+      {policies?.map((entry) => (
+        <ActivitySummaryGrantRow
+          key={entry.id}
+          id={entry.id}
+          reader={sources.find((item) => item.id === entry.sourceId)?.label ?? entry.sourceId}
+          workspace={[
+            entry.policy.defaultAccess === "all"
+              ? t("settings.host.instructions.allWorkspaces")
+              : t("settings.host.instructions.summaryOff"),
+            ...entry.policy.overrides.map(
+              (rule) =>
+                `${options.find((item) => item.id === rule.workspaceId)?.label ?? rule.workspaceId} · ${overrideOptions.find((item) => item.id === rule.access)?.label}`,
+            ),
+          ].join(" · ")}
+          busy={busy}
+          onCommand={onCommand}
+        />
+      ))}
+      {grants?.map((entry) => (
+        <ActivitySummaryGrantRow
+          key={entry.id}
+          id={entry.id}
+          reader={sources.find(({ id }) => id === entry.sourceId)?.label ?? entry.sourceId}
+          workspace={options.find(({ id }) => id === entry.workspaceId)?.label ?? entry.workspaceId}
+          busy={busy}
+          onCommand={onCommand}
+        />
+      ))}
+    </SettingsCard>
+  );
+}
+
+function SummaryPolicyFields({
+  editor,
+  busy,
+}: {
+  editor: ReturnType<typeof useSummarySharing>;
+  busy: boolean;
+}) {
+  const { t } = useTranslation();
+  const {
+    workspaceId,
+    setWorkspaceId,
+    supported,
+    usePolicy,
+    policy,
+    defaultOptions,
+    overrideOptions,
+    override,
+    changeDefault,
+    changeOverride,
+    policies,
+    options,
+    selectedWorkspace,
+    selectedSource,
+  } = editor;
+  return (
+    <>
+      {usePolicy && (
+        <SettingsRow
+          label={t("settings.host.instructions.summaryDefault")}
+          controlLayout="fill"
+          hint={t("settings.host.instructions.summaryScope")}
+        >
+          <SelectField
+            field={false}
+            triggerTestID="host-summary-default"
+            label={t("settings.host.instructions.summaryDefault")}
+            placeholder={t("settings.host.instructions.summaryOff")}
+            emptyText={t("settings.host.instructions.summaryOff")}
+            value={policy.defaultAccess}
+            selectedDisplay={
+              defaultOptions.find((entry) => entry.id === policy.defaultAccess) ?? null
+            }
+            options={[...defaultOptions]}
+            disabled={busy || !policies}
+            onChange={changeDefault}
+          />
+        </SettingsRow>
+      )}
+      {selectedSource && supported && !usePolicy && (
+        <SettingsRow hint={t("settings.host.instructions.summaryUpdate")} />
+      )}
+      <SettingsRow
+        label={t(
+          usePolicy
+            ? "settings.host.instructions.workspace"
+            : "settings.host.instructions.summaryWorkspace",
+        )}
+        controlLayout="fill"
+      >
         <SelectField
           field={false}
           triggerTestID="host-activity-summary-workspace"
@@ -453,33 +690,30 @@ function ActivitySummaryCard({
           onChange={setWorkspaceId}
         />
       </SettingsRow>
-      {selectedSource && (!connected || supported !== true) && (
-        <SettingsRow
-          hint={t("settings.host.instructions.summaryReaderUnavailable", {
-            host: selectedSource.label,
-          })}
-        />
+      {usePolicy && selectedWorkspace && (
+        <SettingsRow label={t("settings.host.instructions.summaryOverride")} controlLayout="fill">
+          <SelectField
+            field={false}
+            triggerTestID="host-summary-override"
+            label={t("settings.host.instructions.summaryOverride")}
+            placeholder={t("settings.host.instructions.inherit")}
+            emptyText={t("settings.host.instructions.inherit")}
+            value={override}
+            selectedDisplay={overrideOptions.find((entry) => entry.id === override) ?? null}
+            options={[...overrideOptions]}
+            disabled={busy || !policies}
+            onChange={changeOverride}
+          />
+        </SettingsRow>
       )}
-      <SettingsRow>
-        <Button disabled={!canShare} onPress={share}>
-          {t(
-            grant
-              ? "settings.host.instructions.summaryRefresh"
-              : "settings.host.instructions.summaryShare",
-          )}
-        </Button>
-      </SettingsRow>
-      {grants?.map((entry) => (
-        <ActivitySummaryGrantRow
-          key={entry.id}
-          id={entry.id}
-          reader={sources.find(({ id }) => id === entry.sourceId)?.label ?? entry.sourceId}
-          workspace={options.find(({ id }) => id === entry.workspaceId)?.label ?? entry.workspaceId}
-          busy={busy}
-          onCommand={onCommand}
-        />
-      ))}
-    </SettingsCard>
+      {usePolicy &&
+        policy.overrides.map((rule) => (
+          <SettingsRow
+            key={rule.workspaceId}
+            hint={`${options.find((entry) => entry.id === rule.workspaceId)?.label ?? rule.workspaceId} · ${overrideOptions.find((entry) => entry.id === rule.access)?.label}`}
+          />
+        ))}
+    </>
   );
 }
 
@@ -525,6 +759,7 @@ function InstructionPolicyHelp({
   const { t } = useTranslation();
   return (
     <SettingsRow
+      label={t("settings.host.instructions.title")}
       hint={[t("settings.host.instructions.help"), t("settings.host.instructions.trust")].join(
         "\n",
       )}

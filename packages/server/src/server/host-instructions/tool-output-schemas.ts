@@ -18,6 +18,8 @@ export const HostActivitySummariesSchema = z.union([
   z.object({
     registrations: z.array(z.object({ serverId: z.string(), workspaceId: z.string().optional() })),
     truncated: z.boolean(),
+    nextWorkspaceId: z.string().optional(),
+    unavailable: z.array(z.string()).optional(),
   }),
   z.object({
     serverId: z.string(),

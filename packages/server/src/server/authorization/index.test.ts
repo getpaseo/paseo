@@ -78,6 +78,15 @@ describe("SessionAuthorization", () => {
     const grant = { action: "grant", sourceId: "sender", agentId: "agent", policy: "ask" } as const;
     expect(can(admin, grant)).toBe(false);
     expect(can(writer, grant)).toBe(true);
+    const summary = {
+      action: "grant_summary_policy",
+      sourceId: "reader",
+      policy: { defaultAccess: "all", overrides: [] },
+    } satisfies Parameters<typeof can>[1];
+    expect(can(admin, summary)).toBe(false);
+    expect(can(writer, summary)).toBe(false);
+    expect(can(new SessionAuthorization(["workspace.read"]), summary)).toBe(false);
+    expect(can(new SessionAuthorization(["access.manage", "workspace.read"]), summary)).toBe(true);
     const recover = {
       action: "set_policy",
       sourceId: "sender",
