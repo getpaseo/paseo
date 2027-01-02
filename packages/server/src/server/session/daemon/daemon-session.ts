@@ -17,6 +17,7 @@ import {
   collectDaemonDiagnostics,
   type DaemonWebSocketRuntimeDiagnosticSnapshot,
 } from "./diagnostics.js";
+import { collectHostResourcesSnapshot } from "./resources.js";
 import { DaemonSelfUpdateSessionController } from "./daemon-self-update-session-controller.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "../../workspace-registry.js";
@@ -522,6 +523,32 @@ export class DaemonSession {
           diagnostic: `Paseo diagnostics\n  Error: ${
             error instanceof Error ? error.message : String(error)
           }`,
+        },
+      });
+    }
+  }
+
+  async handleResourcesSnapshotRequest(
+    msg: Extract<SessionInboundMessage, { type: "resources.snapshot.request" }>,
+  ): Promise<void> {
+    try {
+      const snapshot = await collectHostResourcesSnapshot(msg.includeFs ?? true);
+      this.host.emit({
+        type: "resources.snapshot.response",
+        payload: {
+          requestId: msg.requestId,
+          ...snapshot,
+        },
+      });
+    } catch (error) {
+      this.logger.error({ err: error }, "Failed to handle resources snapshot request");
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: error instanceof Error ? error.message : String(error),
+          code: "handler_error",
         },
       });
     }
