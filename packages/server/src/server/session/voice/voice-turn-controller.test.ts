@@ -195,6 +195,36 @@ describe("voice turn controller", () => {
     expect(harness.onError).not.toHaveBeenCalled();
   });
 
+  it("gives streaming STT only the recent audio before speech started, not everything since the last turn", async () => {
+    const harness = createControllerHarness();
+    const format = "audio/pcm;rate=16000;bits=16";
+    const chunkBytes = 3200; // 100 ms of 16 kHz mono PCM16
+    const secondsBeforeSpeech = 120;
+
+    await harness.controller.start();
+    for (let index = 0; index < secondsBeforeSpeech * 10; index += 1) {
+      await harness.controller.appendClientChunk({
+        audioBase64: Buffer.alloc(chunkBytes, (index % 250) + 1).toString("base64"),
+        format,
+      });
+    }
+    const lastChunkBeforeSpeech = Buffer.alloc(
+      chunkBytes,
+      ((secondsBeforeSpeech * 10 - 1) % 250) + 1,
+    );
+
+    harness.detector.emit("speech_started");
+    await settleSerialQueue();
+    const speech = Buffer.alloc(chunkBytes, 255);
+    await harness.controller.appendClientChunk({ audioBase64: speech.toString("base64"), format });
+
+    const received = harness.sttSessions[0]?.appendedChunks ?? [];
+    const receivedBytes = received.reduce((total, chunk) => total + chunk.length, 0);
+    expect(receivedBytes).toBeLessThanOrEqual(5 * 32_000);
+    expect(received.at(-1)).toEqual(speech);
+    expect(received.at(-2)).toEqual(lastChunkBeforeSpeech);
+  });
+
   it("does not barge in on silence-only chunks", async () => {
     const harness = createControllerHarness();
 
