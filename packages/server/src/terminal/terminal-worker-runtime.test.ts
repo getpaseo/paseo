@@ -44,8 +44,52 @@ function makeDir(prefix: string): string {
   return dir;
 }
 
-function makeSources(bundleSource?: string, ghosttyVtWasm?: string, nodePtyPackageJson?: string) {
-  return makeTerminalWorkerSources({ makeDir, bundleSource, ghosttyVtWasm, nodePtyPackageJson });
+function makeSources(
+  options: {
+    bundleSource?: string;
+    ghosttyVtWasm?: string;
+    nodePtyPackageJson?: string;
+  } = {},
+) {
+  return makeTerminalWorkerSources({ makeDir, ...options });
+}
+
+function stageScopedToolPackage(): { stagedTool: string } {
+  const home = makeDir("tw-runtime-home-");
+  const sources = makeSources();
+  const scopedDir = makeDir("tw-scoped-pkg-");
+  writeFileSync(
+    path.join(scopedDir, "package.json"),
+    '{"name":"@scope/helper","version":"1.0.0"}\n',
+  );
+  mkdirSync(path.join(scopedDir, "bin"), { recursive: true });
+  writeFileSync(path.join(scopedDir, "bin", "tool"), "#!/bin/sh\n", { mode: 0o755 });
+  chmodSync(path.join(scopedDir, "bin", "tool"), 0o755);
+
+  const entry = prepareTerminalWorkerRuntime({
+    paseoHome: home,
+    paseoVersion: "1.0.0",
+    bundleDirectory: sources.bundleDirectory,
+    packages: [
+      ...sources.packages,
+      {
+        name: "@scope/helper",
+        directory: scopedDir,
+        paths: ["package.json", path.join("bin", "tool")],
+      },
+    ],
+  });
+
+  return {
+    stagedTool: path.join(
+      path.dirname(entry.scriptPath),
+      "node_modules",
+      "@scope",
+      "helper",
+      "bin",
+      "tool",
+    ),
+  };
 }
 
 function recordNaming(runtime: string | null, pid = 4242): TerminalWorkerRecord {
@@ -157,7 +201,7 @@ describe("terminal worker runtime copy", () => {
     const rebuilt = prepareTerminalWorkerRuntime({
       paseoHome: home,
       paseoVersion: "1.0.0",
-      ...makeSources("export const rebuilt = true;\n"),
+      ...makeSources({ bundleSource: "export const rebuilt = true;\n" }),
     });
 
     expect(again.runtime).toBe(first.runtime);
@@ -170,12 +214,12 @@ describe("terminal worker runtime copy", () => {
     const first = prepareTerminalWorkerRuntime({
       paseoHome: home,
       paseoVersion: "1.0.0",
-      ...makeSources("export {};\n", "vt wasm 1.1.0"),
+      ...makeSources({ bundleSource: "export {};\n", ghosttyVtWasm: "vt wasm 1.1.0" }),
     });
     const upgraded = prepareTerminalWorkerRuntime({
       paseoHome: home,
       paseoVersion: "1.0.0",
-      ...makeSources("export {};\n", "vt wasm 1.2.0"),
+      ...makeSources({ bundleSource: "export {};\n", ghosttyVtWasm: "vt wasm 1.2.0" }),
     });
 
     expect(upgraded.runtime).not.toBe(first.runtime);
@@ -201,7 +245,11 @@ describe("terminal worker runtime copy", () => {
 
   it("hashes bundle, wasm, each package.json, and platform identically to the legacy node-pty hash", () => {
     const home = makeDir("tw-runtime-home-");
-    const sources = makeSources("export const v = 1;\n", "vt wasm 1", '{"version":"1.2.3"}\n');
+    const sources = makeSources({
+      bundleSource: "export const v = 1;\n",
+      ghosttyVtWasm: "vt wasm 1",
+      nodePtyPackageJson: '{"version":"1.2.3"}\n',
+    });
     const entry = prepareTerminalWorkerRuntime({
       paseoHome: home,
       paseoVersion: "1.0.0",
@@ -222,7 +270,11 @@ describe("terminal worker runtime copy", () => {
     const bumped = prepareTerminalWorkerRuntime({
       paseoHome: home,
       paseoVersion: "1.0.0",
-      ...makeSources("export const v = 1;\n", "vt wasm 1", '{"version":"1.2.4"}\n'),
+      ...makeSources({
+        bundleSource: "export const v = 1;\n",
+        ghosttyVtWasm: "vt wasm 1",
+        nodePtyPackageJson: '{"version":"1.2.4"}\n',
+      }),
     });
     expect(bumped.runtime).not.toBe(entry.runtime);
   });
@@ -281,76 +333,14 @@ describe("terminal worker runtime copy", () => {
   });
 
   it("copies scoped packages and nested file paths", () => {
-    const home = makeDir("tw-runtime-home-");
-    const sources = makeSources();
-    const scopedDir = makeDir("tw-scoped-pkg-");
-    writeFileSync(
-      path.join(scopedDir, "package.json"),
-      '{"name":"@scope/helper","version":"1.0.0"}\n',
-    );
-    mkdirSync(path.join(scopedDir, "bin"), { recursive: true });
-    writeFileSync(path.join(scopedDir, "bin", "tool"), "#!/bin/sh\n");
-
-    const entry = prepareTerminalWorkerRuntime({
-      paseoHome: home,
-      paseoVersion: "1.0.0",
-      bundleDirectory: sources.bundleDirectory,
-      packages: [
-        ...sources.packages,
-        {
-          name: "@scope/helper",
-          directory: scopedDir,
-          paths: ["package.json", path.join("bin", "tool")],
-        },
-      ],
-    });
-
-    const stagedTool = path.join(
-      path.dirname(entry.scriptPath),
-      "node_modules",
-      "@scope",
-      "helper",
-      "bin",
-      "tool",
-    );
+    const { stagedTool } = stageScopedToolPackage();
     expect(readFileSync(stagedTool, "utf8")).toBe("#!/bin/sh\n");
   });
 
   it.skipIf(isPlatform("win32"))(
     "preserves executable file modes on staged nested package files",
     () => {
-      const home = makeDir("tw-runtime-home-");
-      const sources = makeSources();
-      const scopedDir = makeDir("tw-scoped-exec-pkg-");
-      writeFileSync(
-        path.join(scopedDir, "package.json"),
-        '{"name":"@scope/helper","version":"1.0.0"}\n',
-      );
-      mkdirSync(path.join(scopedDir, "bin"), { recursive: true });
-      writeFileSync(path.join(scopedDir, "bin", "tool"), "#!/bin/sh\n", { mode: 0o755 });
-      chmodSync(path.join(scopedDir, "bin", "tool"), 0o755);
-
-      const entry = prepareTerminalWorkerRuntime({
-        paseoHome: home,
-        paseoVersion: "1.0.0",
-        bundleDirectory: sources.bundleDirectory,
-        packages: [
-          {
-            name: "@scope/helper",
-            directory: scopedDir,
-            paths: ["package.json", path.join("bin", "tool")],
-          },
-        ],
-      });
-
-      const stagedTool = path.join(
-        path.dirname(entry.scriptPath),
-        "node_modules",
-        "@scope",
-        "helper",
-        "bin",
-        "tool",
-      );
+      const { stagedTool } = stageScopedToolPackage();
       expect(statSync(stagedTool).mode & 0o111).toBe(0o111);
     },
   );
