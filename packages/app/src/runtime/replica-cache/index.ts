@@ -260,9 +260,11 @@ type StructuredReplicaUpsert =
 // the app received workspaces with no project: the daemon left them out of those responses but
 // still advanced the cursor past them, so catching up from it would never send them. Version 4 was
 // written before asleep agents persisted modes, controls, options, and runtimeInfo (and before the
-// daemon persisted asleep modes and capabilities). Rejecting them revalidates directory contents
-// once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 5;
+// daemon persisted asleep modes and capabilities). Version 5 was written before agents persisted
+// pendingPermissions, so catching up from it would omit unchanged waiting agents and lose their
+// pending permission alerts. Rejecting them revalidates directory contents once without evicting
+// cached rows or timelines.
+const DIRECTORY_CHECKPOINT_VERSION = 6;
 
 const PROJECT_KINDS = new Set<string>(["git", "non_git", "directory"]);
 const WORKSPACE_KINDS = new Set<string>(["directory", "local_checkout", "checkout", "worktree"]);
@@ -422,12 +424,64 @@ function isStoredAgentSnapshotEnvelope(s: Record<string, unknown>): boolean {
   );
 }
 
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+function isOptionalRecord(value: unknown): boolean {
+  return value === undefined || isRecord(value);
+}
+
+function isOptionalArrayOf(value: unknown, check: (entry: unknown) => boolean): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(check));
+}
+
+function isStoredPermissionAction(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.label === "string" &&
+    (value.behavior === "allow" || value.behavior === "deny") &&
+    isOptionalString(value.variant) &&
+    isOptionalString(value.intent)
+  );
+}
+
+function isOptionalMcpIdentity(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (isRecord(value) && typeof value.server === "string" && typeof value.tool === "string")
+  );
+}
+
+function isOptionalToolCallDetail(value: unknown): boolean {
+  return value === undefined || (isRecord(value) && typeof value.type === "string");
+}
+
+function isStoredPendingPermission(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.provider === "string" &&
+    typeof value.name === "string" &&
+    typeof value.kind === "string" &&
+    isOptionalString(value.title) &&
+    isOptionalString(value.description) &&
+    isOptionalMcpIdentity(value.mcp) &&
+    isOptionalRecord(value.input) &&
+    isOptionalToolCallDetail(value.detail) &&
+    isOptionalArrayOf(value.suggestions, isRecord) &&
+    isOptionalArrayOf(value.actions, isStoredPermissionAction) &&
+    isOptionalRecord(value.metadata)
+  );
+}
+
 function isStoredAgentSnapshotCollections(s: Record<string, unknown>): boolean {
   return (
     isRecord(s.capabilities) &&
     Array.isArray(s.availableModes) &&
     Array.isArray(s.pendingPermissions) &&
-    s.pendingPermissions.length === 0 &&
+    s.pendingPermissions.every(isStoredPendingPermission) &&
     isRecord(s.labels) &&
     // Require metadata so older rows invalidate the agent cursor and refetch from the daemon.
     isRecord(s.metadata) &&
@@ -927,7 +981,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     capabilities: serializeAgentCapabilities(agent.capabilities),
     currentModeId: agent.currentModeId,
     availableModes: agent.availableModes,
-    pendingPermissions: [],
+    pendingPermissions: agent.pendingPermissions,
     persistence: null,
     ...(agent.runtimeInfo !== undefined ? { runtimeInfo: agent.runtimeInfo } : {}),
     ...(agent.lastError ? { lastError: agent.lastError } : {}),

@@ -230,6 +230,20 @@ class FakeDirectoryClient {
 
 const serverIds = new Set<string>();
 
+const NOOP_DIRECTORY_CALLBACKS = {
+  markAgentLoading: () => undefined,
+  markAgentReady: () => undefined,
+  markAgentError: () => undefined,
+};
+
+function onlineConnection(client: FakeDirectoryClient) {
+  return {
+    client: client as unknown as DaemonClient,
+    status: "online" as const,
+    source: { clientGeneration: 1, connectionEpoch: 1 },
+  };
+}
+
 function createDirectory(
   serverId: string,
   options?: { workspaceLabels?: boolean },
@@ -240,48 +254,46 @@ function createDirectory(
   serverIds.add(serverId);
   const client = new FakeDirectoryClient();
   client.supportsWorkspaceLabels = options?.workspaceLabels === true;
-  const directory = new DirectorySync(serverId, {
-    markAgentLoading: () => undefined,
-    markAgentReady: () => undefined,
-    markAgentError: () => undefined,
-  });
-  directory.connectionChanged({
-    client: client as unknown as DaemonClient,
-    status: "online",
-    source: { clientGeneration: 1, connectionEpoch: 1 },
-  });
+  const directory = new DirectorySync(serverId, NOOP_DIRECTORY_CALLBACKS);
+  directory.connectionChanged(onlineConnection(client));
   return { client, directory };
+}
+
+function createAgentSnapshot(
+  id: string,
+  overrides: Partial<AgentFetchResult["entries"][number]["agent"]> = {},
+): AgentFetchResult["entries"][number]["agent"] {
+  return {
+    id,
+    provider: "codex",
+    cwd: "/repo",
+    model: null,
+    createdAt: "2026-08-26T00:00:00.000Z",
+    updatedAt: "2026-08-26T00:00:00.000Z",
+    lastUserMessageAt: null,
+    status: "idle",
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: "Cached",
+    labels: {},
+    metadata: {},
+    ...overrides,
+  };
 }
 
 function createAgent(serverId: string, id: string) {
   return {
-    ...normalizeAgentSnapshot(
-      {
-        id,
-        provider: "codex",
-        cwd: "/repo",
-        model: null,
-        createdAt: "2026-08-26T00:00:00.000Z",
-        updatedAt: "2026-08-26T00:00:00.000Z",
-        lastUserMessageAt: null,
-        status: "idle",
-        capabilities: {
-          supportsStreaming: true,
-          supportsSessionPersistence: true,
-          supportsDynamicModes: true,
-          supportsMcpServers: true,
-          supportsReasoningStream: true,
-          supportsToolInvocations: true,
-        },
-        currentModeId: null,
-        availableModes: [],
-        pendingPermissions: [],
-        persistence: null,
-        title: "Cached",
-        labels: {},
-      },
-      serverId,
-    ),
+    ...normalizeAgentSnapshot(createAgentSnapshot(id), serverId),
     projectPlacement: null,
   };
 }
@@ -2541,4 +2553,179 @@ it("applies workspace updates the host sent before a reply by the time the reply
   } finally {
     directory.dispose();
   }
+});
+
+describe("pending permission cache reload and reconnect", () => {
+  const permissionRequest = {
+    id: "permission-1",
+    provider: "codex" as const,
+    name: "plan",
+    kind: "plan" as const,
+    title: "Plan approval",
+    input: { plan: "Inspect the repository" },
+  };
+
+  async function seedWaitingAgentCache(serverId: string) {
+    serverIds.add(serverId);
+    const { cache, database, reopen } = createSqliteCache();
+    cache.setHosts([serverId]);
+    const waitingAgent = {
+      ...createAgent(serverId, "agent-waiting"),
+      status: "running" as const,
+      pendingPermissions: [permissionRequest],
+    };
+    const cursor = { generation: "g", afterSeq: 12 };
+    cache.replaceDirectoryBaseline(serverId, {
+      agents: new Map([[waitingAgent.id, waitingAgent]]),
+      workspaces: new Map(),
+      projects: new Map(),
+      checkpoint: { agents: cursor, workspaces: cursor, projects: cursor },
+    });
+    await cache.flush();
+
+    const caches: ReplicaCache[] = [cache];
+    const directories: DirectorySync[] = [];
+
+    const openReloaded = (client: FakeDirectoryClient | null) => {
+      useSessionStore.getState().clearSession(serverId);
+      useSessionStore
+        .getState()
+        .initializeSession(serverId, client as unknown as DaemonClient | null, 1);
+      if (client) {
+        useSessionStore.getState().updateSessionServerInfo(serverId, {
+          serverId,
+          hostname: null,
+          version: "test",
+          features: { workspaceMultiplicity: true, directorySync: true, projectList: true },
+        });
+      }
+      const nextCache = reopen();
+      nextCache.setHosts([serverId]);
+      caches.push(nextCache);
+      const directory = new DirectorySync(serverId, NOOP_DIRECTORY_CALLBACKS, nextCache);
+      directories.push(directory);
+      if (client) directory.connectionChanged(onlineConnection(client));
+      return directory;
+    };
+
+    const cleanup = async () => {
+      for (const directory of directories) directory.dispose();
+      for (const openCache of caches) await openCache.flush();
+      database.close();
+    };
+
+    return { waitingAgent, cursor, openReloaded, cleanup };
+  }
+
+  function expectStoredPermission(serverId: string, agentId: string) {
+    const session = useSessionStore.getState().sessions[serverId];
+    expect(session?.agents.get(agentId)?.pendingPermissions).toEqual([permissionRequest]);
+    expect([...(session?.pendingPermissions.values() ?? [])].map((p) => p.request)).toEqual([
+      permissionRequest,
+    ]);
+  }
+
+  it("restores cached pending permissions offline and preserves them across unchanged changes sync", async () => {
+    const serverId = "permission-reload-unchanged";
+    const fixture = await seedWaitingAgentCache(serverId);
+    try {
+      const offlineDir = fixture.openReloaded(null);
+      await offlineDir.restoreCachedDirectory();
+      expectStoredPermission(serverId, fixture.waitingAgent.id);
+
+      const client = new FakeDirectoryClient();
+      const release = client.holdAgentFetch();
+      const onlineDir = fixture.openReloaded(client);
+      const refresh = onlineDir.refreshAgents({ subscribe: {} });
+      await expect.poll(() => client.fetchAgentsCalls).toBe(1);
+      expect(client.lastAgentOptions).toMatchObject({ sync: fixture.cursor });
+      release({
+        requestId: "agents-changes-empty",
+        entries: [],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        sync: { generation: "g", headSeq: 12, mode: "changes", removals: [] },
+      });
+      await refresh;
+
+      expectStoredPermission(serverId, fixture.waitingAgent.id);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("clears cached pending permissions when changes sync delivers the resolved agent", async () => {
+    const serverId = "permission-reload-resolved";
+    const fixture = await seedWaitingAgentCache(serverId);
+    try {
+      const client = new FakeDirectoryClient();
+      const release = client.holdAgentFetch();
+      const onlineDir = fixture.openReloaded(client);
+      const refresh = onlineDir.refreshAgents({ subscribe: {} });
+      await expect.poll(() => client.fetchAgentsCalls).toBe(1);
+      expectStoredPermission(serverId, fixture.waitingAgent.id);
+      release({
+        requestId: "agents-changes-resolved",
+        entries: [
+          {
+            agent: createAgentSnapshot(fixture.waitingAgent.id, {
+              status: "running",
+              updatedAt: "2026-08-26T00:01:00.000Z",
+              pendingPermissions: [],
+            }),
+            project: null,
+          },
+        ],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        sync: { generation: "g", headSeq: 13, mode: "changes", removals: [] },
+      });
+      await refresh;
+
+      const afterResolved = useSessionStore.getState().sessions[serverId];
+      expect(afterResolved?.agents.get(fixture.waitingAgent.id)?.pendingPermissions).toEqual([]);
+      expect(afterResolved?.pendingPermissions.size).toBe(0);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("clears cached pending permissions when a restarted daemon sends a fresh snapshot", async () => {
+    const serverId = "permission-reload-snapshot";
+    const fixture = await seedWaitingAgentCache(serverId);
+    try {
+      const client = new FakeDirectoryClient();
+      const release = client.holdAgentFetch();
+      const onlineDir = fixture.openReloaded(client);
+      const refresh = onlineDir.refreshAgents({ subscribe: {} });
+      await expect.poll(() => client.fetchAgentsCalls).toBe(1);
+      expectStoredPermission(serverId, fixture.waitingAgent.id);
+      release({
+        requestId: "agents-snapshot-restarted",
+        entries: [
+          {
+            agent: createAgentSnapshot(fixture.waitingAgent.id, {
+              status: "idle",
+              updatedAt: "2026-08-26T00:02:00.000Z",
+              pendingPermissions: [],
+            }),
+            project: null,
+          },
+        ],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        sync: {
+          generation: "g-restarted",
+          headSeq: 1,
+          mode: "snapshot",
+          reason: "generation_changed",
+          removals: [],
+        },
+      });
+      await refresh;
+
+      const afterRestart = useSessionStore.getState().sessions[serverId];
+      expect(afterRestart?.agents.get(fixture.waitingAgent.id)?.pendingPermissions).toEqual([]);
+      expect(afterRestart?.pendingPermissions.size).toBe(0);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
 });
