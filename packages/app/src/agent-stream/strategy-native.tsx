@@ -253,6 +253,7 @@ function NativeStreamViewport(
     onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onReadingPositionChange,
+    onUserScrollStart,
     onNearHistoryStart,
     isLoadingOlderHistory,
     hasOlderHistory,
@@ -883,6 +884,7 @@ function NativeStreamViewport(
     finishInitialFill();
     clearPendingUserScrollEnd();
     // A jump still landing would pull the list back from under the finger or wheel.
+    onUserScrollStart?.();
     messageJump.cancel();
     isUserScrollActiveRef.current = true;
     scrollKeyboardDismiss.onScrollBeginDrag(event);
