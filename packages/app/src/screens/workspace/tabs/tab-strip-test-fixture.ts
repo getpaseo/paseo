@@ -1,3 +1,4 @@
+import { getPanelManifest } from "@/panels/panel-manifest";
 import type {
   TabPresentationResolver,
   TabStripItem,
@@ -49,7 +50,7 @@ export function createTestTabPresentationResolver(
         subtitle: "",
         tooltip: label,
         modified: false,
-        showCloseButton: true,
+        showCloseButton: getPanelManifest(tab.kind).showCloseButton,
         titleState: "ready",
         icon: EmptyIcon,
         statusBucket: null,

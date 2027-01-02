@@ -638,18 +638,11 @@ describe("TabStrip", () => {
       isActive: false,
       isClosing: false,
     };
-    const baseResolve = createTestTabPresentationResolver({
+    const resolvePresentation = createTestTabPresentationResolver({
       files: "Files",
       changes: "Changes",
       closable: "Custom tab",
     });
-    const resolvePresentation: TabStripProps["resolvePresentation"] = (tab, render) =>
-      baseResolve(tab, (presentation, name) =>
-        render(
-          { ...presentation, showCloseButton: tab.kind !== "files" && tab.kind !== "changes_tree" },
-          name,
-        ),
-      );
     const scroll = () => page.getByTestId("workspace-tabs-scroll").element();
     const addButton = () => page.getByTestId("workspace-new-tab-button").element();
 
