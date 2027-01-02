@@ -73,6 +73,16 @@ export class MessageReceiptsTable {
     });
   }
 
+  releaseUndelivered(key: string, fingerprint: string): void {
+    this.database.write((sql) => {
+      sql.run(
+        "DELETE FROM message_receipts WHERE receipt_key = ? AND fingerprint = ? AND state = 'pending'",
+        key,
+        fingerprint,
+      );
+    });
+  }
+
   getMeta(key: string): string | null {
     const row = this.database.read((sql) =>
       sql.get<{ value: string }>("SELECT value FROM message_receipts_meta WHERE key = ?", key),

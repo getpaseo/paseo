@@ -14,12 +14,12 @@ interface SendMessageInput {
   messageId: string;
   request: unknown;
   /**
-   * Delivers the message. It awaits `beforeDispatch` immediately before the provider can receive
+   * Delivers the message. It calls `beforeDispatch` synchronously immediately before the provider can receive
    * the message; a failure before that call proves nothing was submitted and leaves no receipt.
    * Returning `"queued"` hands delivery ownership to the queue, so no completed receipt is written
    * until `complete` is called on dispatch.
    */
-  send: (beforeDispatch: () => Promise<void>) => Promise<"queued" | void>;
+  send: (beforeDispatch: () => void, releaseUndelivered: () => void) => Promise<"queued" | void>;
 }
 
 interface AcceptMessageInput {
@@ -141,10 +141,28 @@ export class MessageReceipts {
     const fingerprint = digest(input.request);
     if (this.isDelivered(key, fingerprint)) return;
     const receipt = { fingerprint, agentId: input.agentId };
-    const outcome = await input.send(async () =>
-      this.table.save(key, { ...receipt, state: "pending" }),
-    );
-    if (outcome !== "queued") this.table.save(key, { ...receipt, state: "completed" });
+    let active = true;
+    let ownsPending = false;
+    try {
+      const outcome = await input.send(
+        () => {
+          // A disconnected caller can stop waiting while its foreground run is still preparing.
+          if (!active) throw new Error("Message delivery attempt has ended");
+          this.table.save(key, { ...receipt, state: "pending" });
+          ownsPending = true;
+        },
+        () => {
+          // A late pre-submit refusal can only release this attempt's own pending receipt.
+          if (!ownsPending) return;
+          this.table.releaseUndelivered(key, fingerprint);
+          ownsPending = false;
+        },
+      );
+      if (outcome !== "queued") this.table.save(key, { ...receipt, state: "completed" });
+      ownsPending = false;
+    } finally {
+      active = false;
+    }
   }
 }
 

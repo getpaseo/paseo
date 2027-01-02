@@ -226,7 +226,7 @@ export type TimelineReconcileResult =
   /** Committed, but `publish` threw; see `TimelineIngestResult`. */
   | { kind: "unpublished"; commits: TimelineCommit[]; error: unknown }
   /** The provider's history disagrees with the owned history, which is kept unchanged. */
-  | { kind: "diverged"; reason: string }
+  | { kind: "diverged"; reason: string; unverifiedReply?: true }
   /** A rewind is open; it settles first. Nothing changed. */
   | { kind: "rewind_open" }
   /** A provider switch is open; it settles first. Nothing changed. */
@@ -343,8 +343,32 @@ export class AgentTimeline {
         provider: entries.map(withProviderMessageId),
         activeSegmentStartSeq: head.activeSegmentStartSeq,
       });
+      let continuation: TimelineEntry[] | undefined;
+      if (plan.kind === "append") continuation = plan.entries;
+      if (plan.kind === "check_reply") continuation = plan.continuation;
+      // A stale replay must not restore prompts retired inside the current provider segment.
+      if (options?.rejectRewoundPrompts && head.retirementCount > 0 && continuation) {
+        const retired = await this.backendFor(scope).promptRows(scope, "retired");
+        const ids = new Set(
+          retired
+            .filter((row) => row.seqStart > head.activeSegmentStartSeq)
+            .map(toTimelinePrompt)
+            .map((prompt) => prompt.providerMessageId ?? prompt.messageId),
+        );
+        if (
+          continuation.some(
+            ({ item, providerMessageId }) =>
+              item.type === "user_message" && ids.has(providerMessageId ?? item.messageId),
+          )
+        ) {
+          throw new Error(
+            "The provider replayed a rewound prompt. Check the thread in Codex and retry.",
+          );
+        }
+      }
       const gap = plan.kind === "check_reply" ? head.seq - plan.promptSeq : 0;
       const last = gap === 1 ? await this.backendFor(scope).lastItem(scope) : undefined;
+      options?.validate?.(head);
       const resolved =
         plan.kind === "check_reply" ? resolveReply(plan, entries, gap, last, options) : plan;
       // A later answer seals the gap. Report it only after ruling out append-only recovery.
@@ -1126,6 +1150,8 @@ function withProviderMessageId(entry: TimelineEntry): TimelineEntry {
 }
 
 interface ReconcileOptions extends TimelineAppendOptions {
+  validate?: (head: TimelineHead) => void;
+  rejectRewoundPrompts?: boolean;
   replies?: readonly HistoryReply[];
   canRecoverReply?: () => boolean;
 }
@@ -1134,22 +1160,21 @@ type ReplyPlan = Extract<ProviderHistoryPlan, { kind: "check_reply" }>;
 
 // Only unique provider message IDs can tie a replay outcome to a candidate.
 // Check the in-memory replay, never scan the owned transcript.
-function replyStatus(
-  item: AgentTimelineItem,
-  entries: readonly TimelineEntry[],
-  replies?: readonly HistoryReply[],
-): HistoryReply["status"] | undefined {
-  if (item.type !== "assistant_message" || !item.messageId?.trim()) return undefined;
-  const matches = replies?.filter((reply) => reply.messageId === item.messageId);
-  if (matches?.length !== 1) return undefined;
-  let seen = false;
-  for (const entry of entries) {
-    if (entry.item.type !== "assistant_message" || entry.item.messageId !== item.messageId)
-      continue;
-    if (seen) return undefined;
-    seen = true;
+function replyStatuses(entries: readonly TimelineEntry[], replies: readonly HistoryReply[] = []) {
+  const statuses = new Map<string, HistoryReply["status"] | undefined>();
+  for (const { messageId, status } of replies) {
+    statuses.set(messageId, statuses.has(messageId) ? undefined : status);
   }
-  return matches[0].status;
+  const seen = new Set<string>();
+  for (const { item } of entries) {
+    if (item.type !== "assistant_message" || !item.messageId) continue;
+    if (seen.has(item.messageId)) statuses.delete(item.messageId);
+    seen.add(item.messageId);
+  }
+  return (item: AgentTimelineItem) =>
+    item.type === "assistant_message" && item.messageId?.trim()
+      ? statuses.get(item.messageId)
+      : undefined;
 }
 
 function replyAction(
@@ -1157,14 +1182,22 @@ function replyAction(
   entries: readonly TimelineEntry[],
   replies?: readonly HistoryReply[],
 ): "recover" | "skip" | "retry" {
-  const status = replyStatus(plan.reply.item, entries, replies);
-  if (!plan.continuation) return status === "completed" ? "recover" : "retry";
-  const newer = plan.continuation[1];
-  if (newer) {
-    const nextStatus = replyStatus(newer.item, entries, replies);
-    if (!nextStatus) return "retry";
-    if (nextStatus !== "completed" || status === "non_final") return "skip";
+  const lookup = replyStatuses(entries, replies);
+  const status = lookup(plan.reply.item);
+  if (!plan.continuation && status === "completed_commentary") return "skip";
+  const continuation = plan.continuation ?? [];
+  let skipReply = false;
+  for (let index = 1; index < continuation.length; index += 2) {
+    const nextStatus = lookup(continuation[index].item);
+    if (!nextStatus || nextStatus === "non_final") return "retry";
+    if (nextStatus !== "completed") skipReply = true;
   }
+  if (continuation.length > 2 && !status) return "retry";
+  if (
+    skipReply ||
+    (continuation.length > 1 && (status === "non_final" || status === "completed_commentary"))
+  )
+    return "skip";
   // A prompt alone cannot establish that an earlier commentary was the final answer.
   if (status === "unsuccessful") return "skip";
   return status === "completed" ? "recover" : "retry";
@@ -1190,10 +1223,13 @@ function resolveReply(
     return {
       kind: "diverged",
       reason: "The provider has a reply whose completion could not be verified",
+      unverifiedReply: true,
     };
   }
-  if (plan.continuation && action === "skip") {
-    return { kind: "append", entries: plan.continuation };
+  if (action === "skip") {
+    return plan.continuation
+      ? { kind: "append", entries: plan.continuation }
+      : { kind: "unchanged" };
   }
   return { kind: "append", entries: [plan.reply, ...(plan.continuation ?? [])] };
 }

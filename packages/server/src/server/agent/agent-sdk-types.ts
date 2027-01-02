@@ -161,7 +161,8 @@ export interface SteerActiveTurnOptions extends AgentSteerOptions {
 /** Only streamHistory supplies this evidence. It never belongs to a stored timeline row. */
 export interface HistoryReply {
   messageId: string;
-  status: "completed" | "unsuccessful" | "non_final";
+  /** A non_final item alone carries no evidence that its turn ended. */
+  status: "completed" | "unsuccessful" | "non_final" | "completed_commentary";
 }
 
 export type AgentStreamEvent =
@@ -573,6 +574,11 @@ export interface ProviderUsageEnvironment {
   launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
 }
 
+export interface AgentHistoryOptions {
+  /** A paging hint only. The timeline rechecks the prompt and its suffix before appending. */
+  getPendingPromptId(): Promise<string | undefined>;
+}
+
 export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
@@ -593,14 +599,21 @@ export interface AgentSession {
   readonly initialTimeline?: ImportedTimelineEntry[];
   run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult>;
   /** Returns an ID unique across the agent lifetime, including resumed sessions and daemon restarts. */
-  startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
+  startTurn(
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+    /** Check only before submission. A thrown error certifies that nothing was sent. */
+    checkWriter?: () => void,
+  ): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
   subscribe(
     callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
     /** Only the timeline owner can decide and acknowledge delivery. */
     options?: { timelineOwner: true },
   ): () => void;
-  streamHistory(): AsyncGenerator<AgentStreamEvent>;
+  streamHistory(options?: AgentHistoryOptions): AsyncGenerator<AgentStreamEvent>;
+  /** A stable validity check per resumed writer. Fresh sessions need no replay. */
+  prepareHistoryForSend?(): Promise<(() => boolean) | undefined>;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
   getAvailableModes(): Promise<AgentMode[]>;
   getCurrentMode(): Promise<string | null>;

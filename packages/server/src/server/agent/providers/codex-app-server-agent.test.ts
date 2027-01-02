@@ -4673,6 +4673,55 @@ describe("Codex app-server provider", () => {
     appServer.assertNoErrors();
   });
 
+  test("keys send history by the resumed writer, not the persisted thread id", async () => {
+    let loaded = false;
+    const first = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: loaded ? ["saved-thread"] : [] }),
+    });
+    const second = createFakeCodexAppServer();
+    let child = first.child;
+    const session = new CodexAppServerAgentSession(
+      createConfig(),
+      { sessionId: "saved-thread" },
+      createTestLogger(),
+      async () => child,
+    );
+    try {
+      const writer = await session.prepareHistoryForSend();
+      expect(writer?.()).toBe(true);
+      loaded = true;
+      expect(await session.prepareHistoryForSend()).toBe(writer);
+      loaded = false;
+      const [a, b] = await Promise.all([
+        session.prepareHistoryForSend(),
+        session.prepareHistoryForSend(),
+      ]);
+      expect(a).toBe(b);
+      expect(a?.()).toBe(true);
+      expect(writer?.()).toBe(false);
+      expect(first.requests().filter((r) => r.method === "thread/resume")).toHaveLength(2);
+      first.disconnect();
+      child = second.child;
+      await expect.poll(() => a?.()).toBe(false);
+      const replacement = await session.prepareHistoryForSend();
+      expect(replacement).not.toBe(writer);
+      expect(replacement?.()).toBe(true);
+      expect(writer?.()).toBe(false);
+      await expect(
+        session.startTurn("stale", undefined, () => {
+          if (!writer?.()) throw new Error("writer changed");
+        }),
+      ).rejects.toThrow("writer changed");
+      expect(second.requests().some((r) => r.method === "turn/start")).toBe(false);
+      for (const server of [first, second]) {
+        expect(server.requests().filter((r) => r.method === "thread/items/list")).toHaveLength(0);
+        server.assertNoErrors();
+      }
+    } finally {
+      await session.close();
+    }
+  });
+
   test("resumes a Codex thread without asking for its turns", async () => {
     const appServer = createFakeCodexAppServer();
     const provider = createProviderWithFakeAppServer(appServer);
@@ -4858,7 +4907,9 @@ describe("Codex app-server provider", () => {
       try {
         const initial = await codex.loadCloseAndReopen();
         state = "pending";
-        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "diverged" });
+        const replay = manager.reconcileProviderHistory(agentId);
+        if (scenario.startsWith("wrong")) await expect(replay).rejects.toThrow(/different thread/);
+        else expect(await replay).toMatchObject({ kind: "diverged" });
         expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(initial);
         const methods = () =>
           codex
@@ -5113,6 +5164,73 @@ describe("Codex app-server provider", () => {
       if (codex.manager.getAgent(codex.agentId)) await codex.manager.closeAgent(codex.agentId);
       await storage.flush();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["completed", "final_answer"],
+    ["failed", "final_answer"],
+    ["interrupted", "final_answer"],
+    ["completed", "commentary"],
+    ["failed", "commentary"],
+    ["interrupted", "commentary"],
+  ])("blocks an unverified last answer until the turn is %s (%s)", async (status, phase) => {
+    const turn = { id: "b", items: [codexUserItem("b", "B")] as unknown[], status: "inProgress" };
+    const codex = createReopenableCodexAgent({ "saved-thread": [turn] });
+    const { manager, agentId } = codex;
+    try {
+      const initial = await codex.loadCloseAndReopen();
+      turn.items.push({ ...codexAgentItem("answer"), phase });
+      await expect(manager.prepareHistoryForSend(agentId)).rejects.toThrow(/Cannot verify/);
+      expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(initial);
+      turn.status = status;
+      const ready = await manager.prepareHistoryForSend(agentId);
+      expect(typeof ready).toBe("function");
+      expect(await readAllAgentTimelineItems(manager, agentId)).toMatchObject([
+        ...initial,
+        ...(status === "completed" && phase === "final_answer" ? [{ text: "answer" }] : []),
+      ]);
+    } finally {
+      await codex.close();
+    }
+  });
+
+  test("does not use an empty turn to certify an earlier commentary before sending", async () => {
+    const turn = { id: "b", items: [codexUserItem("b", "B")] as unknown[], status: "inProgress" };
+    const turns = [turn];
+    const codex = createReopenableCodexAgent({ "saved-thread": turns });
+    const { manager, agentId } = codex;
+    try {
+      const initial = await codex.loadCloseAndReopen();
+      turn.items.push({ ...codexAgentItem("working"), phase: "commentary" });
+      turns.push({ id: "empty", items: [], status: "completed" });
+      await expect(manager.prepareHistoryForSend(agentId)).rejects.toThrow(/Cannot verify/);
+      expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(initial);
+    } finally {
+      await codex.close();
+    }
+  });
+
+  test("rejects a rewound prompt before sending and retries on a clean fork", async () => {
+    const first = { id: "a", items: [codexUserItem("a", "A"), codexAgentItem("first")] };
+    const second = { id: "b", items: [codexUserItem("b", "B"), codexAgentItem("second")] };
+    const fork = [first];
+    const codex = createReopenableCodexAgent({
+      "saved-thread": [first, second],
+      "forked-thread": fork,
+    });
+    const { manager, agentId } = codex;
+    try {
+      await codex.loadCloseAndReopen();
+      await manager.rewind(agentId, "b", "conversation");
+      const before = await readAllAgentTimelineItems(manager, agentId);
+      fork.push(second);
+      await expect(manager.prepareHistoryForSend(agentId)).rejects.toThrow(/rewound prompt/);
+      expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(before);
+      fork.pop();
+      expect(typeof (await manager.prepareHistoryForSend(agentId))).toBe("function");
+    } finally {
+      await codex.close();
     }
   });
 
@@ -5406,6 +5524,114 @@ describe("Codex app-server provider", () => {
     appServer.assertNoErrors();
   });
 
+  test.each(["rewind", "resume", "newer replay"] as const)(
+    "a delayed replay cannot replace turn indexes or child routes after %s",
+    async (change) => {
+      const reading = deferred<void>();
+      const release = deferred<void>();
+      let version = "initial";
+      const appServer = createFakeCodexAppServer({
+        "thread/loaded/list": () => ({
+          data: change === "resume" && version === "new" ? [] : ["thread-1", "forked-thread"],
+        }),
+        "thread/read": async (params) => {
+          const { threadId } = params as { threadId: string };
+          const snapshot = version;
+          const child = threadId.startsWith("child-");
+          if (snapshot === "stale" && child === (change !== "rewind")) {
+            reading.resolve();
+            await release.promise;
+          }
+          const turns = child
+            ? []
+            : [
+                {
+                  id: `turn-${snapshot}`,
+                  items: [
+                    codexUserItem(snapshot, snapshot),
+                    {
+                      type: "subAgentActivity",
+                      id: `spawn-${snapshot}`,
+                      kind: "started",
+                      agentThreadId: `child-${snapshot}`,
+                      agentPath: "/root/child",
+                    },
+                  ],
+                },
+              ];
+          return { thread: { id: threadId, turns } };
+        },
+      });
+      const session = new CodexAppServerAgentSession(
+        createConfig(),
+        { sessionId: "thread-1" },
+        createTestLogger(),
+        async () => appServer.child,
+      );
+      try {
+        const writer = await session.prepareHistoryForSend();
+        await Array.fromAsync(session.streamHistory());
+        const state = castInternals<
+          CodexSessionTestAccess & {
+            subAgentCallIdByChildThreadId: Map<string, string>;
+          }
+        >(session);
+        version = "stale";
+        const stale = expect(Array.fromAsync(session.streamHistory())).rejects.toThrow(
+          /Codex writer changed|Codex history replay superseded/,
+        );
+        await reading.promise;
+        expect(state.subAgentCallIdByChildThreadId.get("child-initial")).toBe("spawn-initial");
+        version = "new";
+        if (change === "rewind") {
+          await session.revertConversation({ messageId: "initial" });
+        } else {
+          if (change === "resume") await session.prepareHistoryForSend();
+          await Array.fromAsync(session.streamHistory());
+        }
+        expect(writer?.()).toBe(change === "newer replay");
+        release.resolve();
+        await stale;
+        expect(state.codexUserMessageTurns().resolve("new")).toEqual({
+          index: 0,
+          turnId: "turn-new",
+        });
+        expect(state.codexUserMessageTurns().resolve("stale")).toBeNull();
+        expect([...state.subAgentCallIdByChildThreadId]).toEqual([["child-new", "spawn-new"]]);
+        appServer.assertNoErrors();
+      } finally {
+        release.resolve();
+        await session.close();
+      }
+    },
+  );
+
+  test("a rewind retires the resumed writer before the next send", async () => {
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: ["thread-1", "forked-thread"] }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig(),
+      { sessionId: "thread-1" },
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      const writer = await session.prepareHistoryForSend();
+      expect(writer?.()).toBe(true);
+      await session.startTurn("first");
+      emitCodexUserMessage(appServer, { id: "first", text: "first", turnId: "turn-first" });
+      appServer.completeTurn();
+      await expect.poll(() => session.canStopRuntime()).toBe(true);
+      await session.revertConversation({ messageId: "first" });
+      expect(writer?.()).toBe(false);
+      expect(await session.prepareHistoryForSend()).toBeUndefined();
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
   test("rewinds the conversation to a freshly emitted Codex user message id", async () => {
     const appServer = createFakeCodexAppServer();
     const session = new CodexAppServerAgentSession(
@@ -5436,12 +5662,15 @@ describe("Codex app-server provider", () => {
     await session.close();
   });
 
+  function readLegacyThread(params: unknown) {
+    const { threadId } = params as { threadId: string };
+    return { thread: { id: threadId, historyMode: "legacy", turns: [] } };
+  }
+
   test("rewinds a legacy conversation with a bounded fork on Codex without thread/rollback", async () => {
     const appServer = createFakeCodexAppServer({
       initialize: () => ({ userAgent: "paseo/0.159.0 (Ubuntu 26.4.0; x86_64) (paseo; 0)" }),
-      "thread/read": () => ({
-        thread: { id: "thread-1", historyMode: "legacy", turns: [] },
-      }),
+      "thread/read": readLegacyThread,
       "thread/rollback": () => ({
         __jsonRpcError: {
           code: -32600,
@@ -5503,9 +5732,7 @@ describe("Codex app-server provider", () => {
   test("a steered prompt's rewind reports the native turn the fork removed, and the timeline keeps what Codex kept", async () => {
     const appServer = createFakeCodexAppServer({
       initialize: () => ({ userAgent: "paseo/0.159.0 (Ubuntu 26.4.0; x86_64) (paseo; 0)" }),
-      "thread/read": () => ({
-        thread: { id: "thread-1", historyMode: "legacy", turns: [] },
-      }),
+      "thread/read": readLegacyThread,
       "thread/rollback": () => ({
         __jsonRpcError: {
           code: -32600,
@@ -5589,7 +5816,7 @@ describe("Codex app-server provider", () => {
     let live = true;
     const appServer = createFakeCodexAppServer({
       initialize: () => ({ userAgent: "paseo/0.159.0 (Ubuntu 26.4.0; x86_64) (paseo; 0)" }),
-      "thread/read": () => ({ thread: { id: "thread-1", historyMode: "legacy", turns: [] } }),
+      "thread/read": readLegacyThread,
       "thread/backgroundTerminals/list": (params) => {
         const threadId = (params as { threadId: string }).threadId;
         if (threadId === "thread-1" && live)
@@ -8954,7 +9181,312 @@ process.stdin.on("data", (chunk) => {
     },
   );
 
-  test.each(["failed", "interrupted", "commentary", "wrong-thread"])(
+  test("only skips settled empty reasoning from the same turn when checking adjacent replies", async () => {
+    const turns = ["b", "c", "d"].map((id) => ({ id, status: "completed" }));
+    const prompt = (id: string) => ({
+      turnId: id,
+      item: codexUserItem(id, id),
+      completedAtMs: 1000,
+    });
+    const reply = (id: string) => ({
+      turnId: id,
+      item: codexAgentItem(id.toUpperCase()),
+      completedAtMs: 1000,
+    });
+    const item = { type: "reasoning", id: "r", summary: [], content: [] };
+    const empty = { turnId: "c", item, completedAtMs: 1000 };
+    let rows: unknown[] = [prompt("b")];
+    const codex = createReopenableCodexAgent({}, undefined, {
+      "thread/read": () => ({ thread: { historyMode: "paginated" } }),
+      "thread/items/list": () => ({ data: rows }),
+      "thread/turns/list": () => ({ data: turns.toReversed() }),
+    });
+    const { manager, agentId } = codex;
+    const replay = (middle: unknown) => [
+      prompt("b"),
+      reply("b"),
+      prompt("c"),
+      middle,
+      reply("c"),
+      prompt("d"),
+      reply("d"),
+    ];
+    try {
+      const initial = await codex.loadCloseAndReopen();
+      for (const middle of [
+        { ...empty, turnId: "other" },
+        { ...empty, completedAtMs: null },
+        { ...empty, item: { ...item, type: "unknown" } },
+        { ...empty, item: { ...item, content: null } },
+        { ...empty, item: { ...item, summary: [""] } },
+        { ...empty, item: { ...item, text: "unrecognized" } },
+      ]) {
+        rows = replay(middle);
+        await expect(manager.prepareHistoryForSend(agentId)).rejects.toThrow(/Cannot verify/);
+        expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(initial);
+      }
+      rows = replay(empty);
+      expect(typeof (await manager.prepareHistoryForSend(agentId))).toBe("function");
+      expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "unchanged" });
+      expect(await readAllAgentTimelineItems(manager, agentId)).toMatchObject(
+        ["b", "B", "c", "C", "d", "D"].map((text) => ({ text })),
+      );
+    } finally {
+      await codex.close();
+    }
+  });
+
+  test.each([
+    ["d", "prompt", "failed"],
+    ["d", "prompt", "interrupted"],
+    ["d", "prompt", "completed"],
+    ["c", "final_answer", "failed"],
+    ["d", "final_answer", "interrupted"],
+    ["c", "commentary", "completed"],
+    ["d", "commentary", "completed"],
+  ] as const)(
+    "waits for the terminal status of %s (%s, %s) before a multi-turn send",
+    async (target, phase, outcome) => {
+      const turns: unknown[] = [{ id: "b", items: [codexUserItem("b", "b")] }];
+      const codex = createReopenableCodexAgent({ "saved-thread": turns });
+      const { manager, agentId } = codex;
+      try {
+        const initial = await codex.loadCloseAndReopen();
+        const replay = ["b", "c", "d"].map((id) => ({
+          id,
+          status: id === target ? "inProgress" : "completed",
+          items: [
+            codexUserItem(id, id),
+            ...(id === target && phase === "prompt"
+              ? []
+              : [
+                  {
+                    ...codexAgentItem(id.toUpperCase()),
+                    phase: id === target ? phase : "final_answer",
+                  },
+                ]),
+          ],
+        }));
+        turns.splice(0, 1, ...replay);
+        await expect(manager.prepareHistoryForSend(agentId)).rejects.toThrow(/Cannot verify/);
+        expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(initial);
+        replay[target === "c" ? 1 : 2].status = outcome;
+        expect(typeof (await manager.prepareHistoryForSend(agentId))).toBe("function");
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({
+          kind: "unchanged",
+        });
+        const texts = phase === "prompt" ? ["b", "B", "c", "C", "d"] : ["b", "c", "C", "d", "D"];
+        expect(await readAllAgentTimelineItems(manager, agentId)).toMatchObject(
+          texts.map((text) => ({ text })),
+        );
+      } finally {
+        await codex.close();
+      }
+    },
+  );
+
+  test.each([
+    [99, 0, false, [100]],
+    [100, 0, false, [100, 1]],
+    [101, 0, true, [100, 2]],
+    [204, 0, true, [100, 100, 5]],
+    [100, 135, true, [100, 1]],
+    [2, 200, false, [100]],
+  ] as const)(
+    "checks a missing answer before %i follow-ups with %i older turns (send: %s)",
+    async (followups, prefix, send, expectedLimits) => {
+      const turns = Array.from({ length: prefix + followups + 1 }, (_, index) => ({
+        id: String(index),
+        status: "completed",
+      }));
+      const rows = turns.flatMap(({ id }) => [
+        { turnId: id, completedAtMs: 1000, item: codexUserItem("prompt-" + id, "q" + id) },
+        { turnId: id, completedAtMs: 1000, item: codexAgentItem("a" + id) },
+      ]);
+      let initial = true;
+      let fault = false;
+      const limits: number[] = [];
+      const codex = createReopenableCodexAgent({}, undefined, {
+        "thread/read": () => ({ thread: { historyMode: "paginated" } }),
+        "thread/items/list": (params) => {
+          const data = initial ? rows.slice(0, prefix * 2 + 1) : rows;
+          const { cursor, limit } = params as { cursor?: string; limit: number };
+          const start = Number(cursor ?? 0);
+          const end = start + limit;
+          return {
+            data: data.slice(start, end),
+            nextCursor: end < data.length ? String(end) : null,
+          };
+        },
+        "thread/turns/list": (params) => {
+          const { cursor, limit } = params as { cursor?: string; limit: number };
+          const start = Number(cursor ?? 0);
+          const end = start + limit;
+          const data = (initial ? turns.slice(0, prefix + 1) : turns).toReversed();
+          limits.push(limit);
+          return {
+            data: data.slice(fault && start ? start - 1 : start, end),
+            nextCursor: end < data.length ? String(end) : null,
+          };
+        },
+      });
+      const { manager, agentId } = codex;
+      try {
+        const before = await codex.loadCloseAndReopen();
+        expect(limits.length).toBeLessThanOrEqual(1);
+        initial = false;
+        if (followups >= 100) {
+          fault = true;
+          if (send)
+            await expect(manager.prepareHistoryForSend(agentId)).rejects.toThrow(/Cannot verify/);
+          else
+            expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({
+              kind: "diverged",
+            });
+          expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(before);
+          fault = false;
+        }
+        limits.length = 0;
+        if (send) expect(typeof (await manager.prepareHistoryForSend(agentId))).toBe("function");
+        else
+          expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({
+            kind: "appended",
+          });
+        expect(limits).toEqual(expectedLimits);
+        limits.length = 0;
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({
+          kind: "unchanged",
+        });
+        expect(limits).toEqual([100]);
+        expect(await readAllAgentTimelineItems(manager, agentId)).toMatchObject(
+          turns.flatMap(({ id }) => [{ text: "q" + id }, { text: "a" + id }]),
+        );
+      } finally {
+        await codex.close();
+      }
+    },
+  );
+
+  test.each(["legacy", "paginated"])(
+    "verifies the entire adjacent %s reply suffix across reloads",
+    async (mode) => {
+      const turns = ["b", "c", "d"].map((id) => ({
+        id,
+        status: "completed",
+        items: [codexUserItem(id, id), codexAgentItem(id.toUpperCase())],
+      }));
+      let initial = true;
+      let incomplete = false;
+      const visible = () =>
+        initial ? [{ ...turns[0], items: turns[0].items.slice(0, 1) }] : turns;
+      const codex = createReopenableCodexAgent({}, undefined, {
+        "thread/read": () => ({ thread: { historyMode: mode, turns: visible() } }),
+        "thread/items/list": (params) => {
+          const { cursor } = params as { cursor?: string };
+          const index = Number(cursor ?? 0);
+          const turn = visible()[index];
+          return {
+            data: turn.items.map((item) => ({
+              turnId: turn.id,
+              item,
+              completedAtMs: incomplete && turn.id === "b" ? null : 1000,
+            })),
+            nextCursor: index + 1 < visible().length ? String(index + 1) : null,
+          };
+        },
+        "thread/turns/list": (params) => ({
+          data: visible()
+            .slice(-(params as { limit: number }).limit)
+            .toReversed(),
+        }),
+      });
+      const { manager, agentId } = codex;
+      try {
+        const before = await codex.loadCloseAndReopen();
+        initial = false;
+        turns[0].status = "inProgress";
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "diverged" });
+        expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(before);
+        turns[0].status = "completed";
+        if (mode === "paginated") {
+          incomplete = true;
+          expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({
+            kind: "diverged",
+          });
+          expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(before);
+          incomplete = false;
+        }
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "appended" });
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({
+          kind: "unchanged",
+        });
+        expect(await readAllAgentTimelineItems(manager, agentId)).toMatchObject([
+          { text: "b" },
+          { text: "B" },
+          { text: "c" },
+          { text: "C" },
+          { text: "d" },
+          { text: "D" },
+        ]);
+      } finally {
+        await codex.close();
+      }
+    },
+  );
+
+  test.each(["metadata", "legacy", "page", "status", "child"])(
+    "rejects the entire replay when %s identifies a different thread",
+    async (source) => {
+      const session = createSession();
+      const turn = {
+        id: "b",
+        status: "completed",
+        items: [codexUserItem("b", "B"), codexAgentItem("answer")],
+      };
+      const child = {
+        type: "subAgentActivity",
+        id: "spawn-child",
+        kind: "started",
+        agentThreadId: "child-thread",
+        agentPath: "/root/child",
+      };
+      session.client = {
+        request: async (method: string, params: unknown) => {
+          const { includeTurns, threadId, cursor } = params as {
+            includeTurns?: boolean;
+            threadId: string;
+            cursor?: string;
+          };
+          if (method === "thread/read") {
+            const wrong =
+              source === (includeTurns ? "legacy" : "metadata") || threadId === "child-thread";
+            return {
+              thread: {
+                ...(wrong ? { id: "other" } : {}),
+                historyMode: source === "page" || source === "status" ? "paginated" : "legacy",
+                turns: source === "child" ? [{ ...turn, items: [child] }] : [turn],
+              },
+            };
+          }
+          if (method === "thread/turns/list") return { threadId: "other", data: [turn] };
+          if (method !== "thread/items/list") throw new Error(method);
+          if (cursor) return { threadId: "other", data: [] };
+          return {
+            data: turn.items.map((item) => ({ item, turnId: "b", completedAtMs: 1000 })),
+            nextCursor: source === "page" ? "next" : null,
+          };
+        },
+      };
+      const seen: AgentStreamEvent[] = [];
+      const replay = async () => {
+        for await (const event of session.streamHistory()) seen.push(event);
+      };
+      await expect(replay()).rejects.toThrow(/different thread/);
+      expect(seen).toEqual([]);
+    },
+  );
+
+  test.each(["failed", "interrupted", "commentary"])(
     "checks adjacent legacy replies without fabricating completion for %s",
     async (scenario) => {
       const session = createSession();
@@ -8974,7 +9506,7 @@ process.stdin.on("data", (chunk) => {
       }));
       session.client = {
         request: async () => ({
-          thread: { id: scenario === "wrong-thread" ? "other" : "test-thread", turns },
+          thread: { id: "test-thread", turns },
         }),
       };
       const history = await Array.fromAsync(session.streamHistory());
@@ -8983,14 +9515,12 @@ process.stdin.on("data", (chunk) => {
       );
       expect(answers).toHaveLength(2);
       for (const answer of answers) expect(answer).not.toHaveProperty("turnId");
-      if (scenario === "wrong-thread") expect(answers.at(-1)).not.toHaveProperty("historyReply");
-      else
-        expect(answers.at(-1)).toMatchObject({
-          historyReply: {
-            messageId: "agent-c",
-            status: scenario === "commentary" ? "non_final" : "unsuccessful",
-          },
-        });
+      expect(answers.at(-1)).toMatchObject({
+        historyReply: {
+          messageId: "agent-c",
+          status: scenario === "commentary" ? "completed_commentary" : "unsuccessful",
+        },
+      });
       const outcomes = history.filter((event) => event.type !== "timeline");
       if (scenario === "failed" || scenario === "interrupted") {
         expect(outcomes).toMatchObject([

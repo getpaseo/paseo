@@ -40,6 +40,7 @@ import {
   type AgentRuntimeInfo,
   type AgentClientInstallation,
   type AgentSession,
+  type AgentHistoryOptions,
   type AgentSessionConfig,
   type SteerActiveTurnOptions,
   type SteerResult,
@@ -137,6 +138,7 @@ import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex
 import {
   type CodexHistoryRow,
   type CodexHistoryStatus,
+  CodexHistoryThreadMismatchError,
   CodexThreadHistoryTooLargeError,
   readCodexThreadHistory,
 } from "./codex/thread-history.js";
@@ -636,7 +638,7 @@ interface PersistedTimelineEntry {
   item: AgentTimelineItem;
   timestamp?: string;
   providerTurnId?: string;
-  historyOutcome?: TurnTerminalEvent | "non_final" | "unsuccessful";
+  historyOutcome?: TurnTerminalEvent | HistoryReply["status"];
 }
 
 interface CodexThreadHistory {
@@ -648,6 +650,11 @@ interface PersistedSubAgentRoute {
   childThreadId: string;
   entry: PersistedTimelineEntry;
   legacyCollaboration: boolean;
+}
+
+interface CodexHistoryRoutes {
+  calls: Map<string, CodexSubAgentCallState>;
+  callIds: Map<string, string>;
 }
 
 interface CodexThreadHistoryProjection {
@@ -2468,6 +2475,7 @@ async function loadCodexThreadHistoryTimeline(params: {
   cwd: string | null;
   readLatestTurn?: boolean;
   verifyReply?: boolean;
+  options?: AgentHistoryOptions;
 }): Promise<CodexThreadHistoryProjection> {
   const timeline: PersistedTimelineEntry[] = [];
   const subAgentsByThreadId = new Map<string, HistoricalCodexSubAgent>();
@@ -2479,7 +2487,7 @@ async function loadCodexThreadHistoryTimeline(params: {
     });
     status = history.status;
     await projectCodexThreadHistory(
-      { cwd: params.cwd, rows: history.rows },
+      { cwd: params.cwd, rows: history.rows, options: params.options },
       {
         timeline,
         subAgentsByThreadId,
@@ -2510,7 +2518,7 @@ function replyTurnId(
   if (
     item &&
     normalizeCodexThreadItemType(item.type) === "agentMessage" &&
-    (item.phase == null || item.phase === "final_answer") &&
+    (item.phase == null || item.phase === "final_answer" || item.phase === "commentary") &&
     timelineItem.type === "assistant_message" &&
     previous?.item.type === "user_message" &&
     row.turnId?.trim() &&
@@ -2544,84 +2552,119 @@ function historyReply(entry: PersistedTimelineEntry): HistoryReply | undefined {
   };
 }
 
-function createReplyVerifier(timeline: PersistedTimelineEntry[]) {
-  let previous: { index: number; row: number; id: string } | undefined;
+function createReplyVerifier(timeline: PersistedTimelineEntry[], options?: AgentHistoryOptions) {
+  const candidates: { index: number; row: number; id: string; commentary: boolean }[] = [];
   return (row: CodexHistoryRow, item: AgentTimelineItem, rowIndex: number) => {
-    // A prompt alone may be all that survives an interrupted next turn.
-    // Never move past the previous answer until both outcomes are known.
+    if (item.type !== "assistant_message" && item.type !== "user_message") return undefined;
+    const previous = candidates.at(-1);
+    const prompt = item.type === "user_message";
+    const commentary = !prompt && toObjectRecord(row.item)?.phase === "commentary";
+    const id = prompt ? row.turnId : replyTurnId(row, item, timeline.at(-1));
+    if (!id || (prompt && !row.verifyLatestTurn)) return undefined;
+    // Both the raw rows and the projected transcript must be consecutive.
+    const distance = prompt ? 1 : 2;
     if (
-      item.type === "user_message" &&
-      row.verifyLatestTurn &&
-      row.turnId &&
       previous &&
-      previous.index === timeline.length - 1 &&
-      previous.row === rowIndex - 1 &&
-      previous.id !== row.turnId
-    ) {
-      const prior = previous;
-      return row.verifyLatestTurn(prior.id).then((verified) => {
-        if (verified?.latest && verified.latest !== "running" && verified.previous) {
-          timeline[prior.index].historyOutcome = historyOutcome(prior.id, verified.previous);
-        }
-        return undefined;
-      });
-    }
-    const id = replyTurnId(row, item, timeline.at(-1));
-    if (!id) {
-      const raw = toObjectRecord(row.item);
-      if (item.type === "assistant_message" && raw?.phase === "commentary") {
-        if (row.verifyLatestTurn) {
-          return row
-            .verifyLatestTurn()
-            .then((verified) =>
-              verified?.latest && verified.latest !== "running"
-                ? { historyOutcome: "non_final" as const }
-                : undefined,
-            );
-        }
-        return { historyOutcome: "non_final" as const };
-      }
-      return undefined;
-    }
+      (previous.index !== timeline.length - distance ||
+        previous.row !== rowIndex - distance ||
+        previous.id === id)
+    )
+      candidates.length = 0;
     if (!row.verifyLatestTurn) {
-      // Only the status probe can certify this candidate, regardless of item timestamps.
-      previous = { index: timeline.length, row: rowIndex, id };
+      candidates.push({ index: timeline.length, row: rowIndex, id, commentary });
       return undefined;
     }
+    if (prompt && !candidates.length) return undefined;
 
-    // Verify the two adjacent answers together, even across an item page boundary.
-    const prior =
-      previous &&
-      previous.index === timeline.length - 2 &&
-      previous.row === rowIndex - 2 &&
-      previous.id !== id
-        ? previous
-        : undefined;
-    return row.verifyLatestTurn(prior?.id).then((verified) => {
-      if (prior && verified?.latest === "completed" && verified.previous)
-        timeline[prior.index].historyOutcome = historyOutcome(prior.id, verified.previous);
-      // Standalone failures carry evidence without adding new replay terminal events.
-      if (!prior && (verified?.latest === "failed" || verified?.latest === "canceled")) {
-        return { historyOutcome: "unsuccessful" as const };
-      }
-      return {
-        historyOutcome: historyOutcome(id, verified?.latest),
-      };
-    });
+    const prior = candidates.toReversed();
+    const requiredPrevious = async () => {
+      // Archived history is staged before the caller can supply a paging hint.
+      if (!options) return prior.length;
+      const promptId = await options.getPendingPromptId();
+      if (!promptId) return 0;
+      return (
+        prior.findIndex(({ index }) => {
+          const promptItem = timeline[index - 1].item;
+          return promptItem.type === "user_message" && promptItem.messageId === promptId;
+        }) + 1
+      );
+    };
+    return row
+      .verifyLatestTurn(
+        prior.map((entry) => entry.id),
+        requiredPrevious,
+      )
+      .then((verified) => {
+        // A prompt alone may be all that survives an interrupted turn. Its
+        // predecessors are evidence only once that last turn has settled.
+        if (!verified?.latest || verified.latest === "running") return undefined;
+        for (const [index, status] of verified.previous.entries()) {
+          const candidate = prior[index];
+          const entry = timeline[candidate.index];
+          if (candidate.commentary) {
+            entry.historyOutcome = status === "completed" ? "completed_commentary" : "unsuccessful";
+          } else if (prompt || (!commentary && verified.latest === "completed")) {
+            entry.historyOutcome = historyOutcome(candidate.id, status);
+          } else {
+            // Preserve the replay terminal events of a failed or commentary-only tail.
+            entry.historyOutcome = status === "completed" ? "completed" : "unsuccessful";
+          }
+        }
+        if (prompt) return undefined;
+        if (commentary) {
+          return {
+            historyOutcome:
+              verified.latest === "completed"
+                ? ("completed_commentary" as const)
+                : ("unsuccessful" as const),
+          };
+        }
+        if (!prior.length && verified.latest !== "completed") {
+          return { historyOutcome: "unsuccessful" as const };
+        }
+        return { historyOutcome: historyOutcome(id, verified.latest) };
+      });
   };
 }
 
+// An empty, settled reasoning placeholder contributes no output between a
+// prompt and its answer. Other unprojected rows must still break adjacency.
+function isEmptyReasoningAfterPrompt(row: CodexHistoryRow, previous?: PersistedTimelineEntry) {
+  if (
+    row.inFlight ||
+    !row.turnId ||
+    previous?.item.type !== "user_message" ||
+    previous.providerTurnId !== row.turnId
+  )
+    return false;
+  const item = toObjectRecord(row.item);
+  return (
+    item !== undefined &&
+    normalizeCodexThreadItemType(item.type) === "reasoning" &&
+    Array.isArray(item.summary) &&
+    item.summary.length === 0 &&
+    Array.isArray(item.content) &&
+    item.content.length === 0 &&
+    Object.keys(item).every((key) => ["type", "id", "summary", "content"].includes(key))
+  );
+}
+
 async function projectCodexThreadHistory(
-  params: { rows: Iterable<CodexHistoryRow> | AsyncIterable<CodexHistoryRow>; cwd: string | null },
+  params: {
+    rows: Iterable<CodexHistoryRow> | AsyncIterable<CodexHistoryRow>;
+    cwd: string | null;
+    options?: AgentHistoryOptions;
+  },
   projection: {
     timeline: PersistedTimelineEntry[];
     subAgentsByThreadId: Map<string, HistoricalCodexSubAgent>;
   },
 ): Promise<void> {
   const { timeline, subAgentsByThreadId } = projection;
-  const verifyReply = createReplyVerifier(timeline);
+  const verifyReply = createReplyVerifier(timeline, params.options);
   let rowIndex = 0;
   for await (const row of params.rows) {
+    if (isEmptyReasoningAfterPrompt(row, timeline.at(-1))) continue;
     rowIndex++;
     const { item } = row;
     if (updateHistoricalCollabAgentCalls(timeline, subAgentsByThreadId, item)) {
@@ -2656,10 +2699,7 @@ async function projectCodexThreadHistory(
         historicalSubAgentActivity && timelineItem.type === "tool_call"
           ? settleHistoricalSubAgentActivity(timelineItem, historicalSubAgentActivity.kind)
           : timelineItem;
-      const verification =
-        timelineItem.type === "assistant_message" || timelineItem.type === "user_message"
-          ? verifyReply(row, timelineItem, rowIndex)
-          : undefined;
+      const verification = verifyReply(row, timelineItem, rowIndex);
       timeline.push({
         // Cap each item as it is projected so a large history is never held uncapped.
         item: limitAgentTimelineItemContent(settledTimelineItem),
@@ -4029,6 +4069,19 @@ interface CodexCustomProviderConfig {
   model_providers: Record<string, Record<string, unknown>>;
 }
 
+function resumeModelProvider(
+  customConfig: CodexCustomProviderConfig,
+  metadata: Record<string, unknown> | undefined,
+): string {
+  const savedProvider = toObjectRecord(metadata?.thread)?.modelProvider;
+  // Use the thread's provider when it belongs to this custom provider.
+  // Keep the explicit selection for other threads so Codex can reject a mismatch.
+  return typeof savedProvider === "string" &&
+    Object.hasOwn(customConfig.model_providers, savedProvider)
+    ? savedProvider
+    : customConfig.model_provider;
+}
+
 function buildCodexCustomProviderConfig(
   runtimeSettings: ProviderRuntimeSettings | undefined,
   providerInstance: CodexAppServerAgentDeps["providerInstance"],
@@ -4157,6 +4210,10 @@ export class CodexAppServerAgentSession implements AgentSession {
   private historySubagentEvents: AgentStreamEvent[] | null = null;
   // A resumed thread's earlier turns and sub-agents are known only after reading its history.
   private historyIndexed = true;
+  private historyReadSequence = 0;
+  private publishedHistoryRead = 0;
+  private historyWriter?: () => boolean;
+
   private pendingPermissions = new Map<string, AgentPermissionRequest>();
   private mcpElicitationPermissionIds = new Map<number, string>();
   private pendingPermissionHandlers = new Map<string, CodexPendingPermissionHandler>();
@@ -4849,24 +4906,57 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async readThreadHistory(
     client: CodexAppServerClientLike | null,
     verifyReply = false,
+    options?: AgentHistoryOptions,
   ): Promise<CodexThreadHistory> {
     const threadId = this.savedCurrentThreadId();
     if (!client || !threadId) {
       return { timeline: [], providerSubagentEvents: [] };
     }
+    const read = ++this.historyReadSequence;
+    const writer = this.historyWriter;
+    const connectedClient = this.client;
+    const checkWriter = () => {
+      // Only a successful newer replay supersedes this read on the same writer.
+      if (read < this.publishedHistoryRead) throw new Error("Codex history replay superseded");
+      if (
+        this.closed ||
+        this.client !== connectedClient ||
+        this.savedCurrentThreadId() !== threadId ||
+        this.historyWriter !== writer ||
+        (writer && !writer())
+      ) {
+        throw new Error("Codex writer changed while reading history");
+      }
+    };
     const { timeline, subAgentRoutes } = await loadCodexThreadHistoryTimeline({
       client,
       threadId,
       cwd: this.config.cwd ?? null,
       verifyReply,
+      options,
     });
-    this.subAgentCallsByCallId.clear();
-    this.subAgentCallIdByChildThreadId.clear();
+    checkWriter();
+    // A fork or resume can finish while a child is loading. Publish all routes and turns together.
+    const routes: CodexHistoryRoutes = { calls: new Map(), callIds: new Map() };
+    const replayed = await this.loadPersistedSubAgentHistories(
+      client,
+      subAgentRoutes,
+      routes,
+      checkWriter,
+    );
+    checkWriter();
+    this.subAgentCallsByCallId = routes.calls;
+    this.subAgentCallIdByChildThreadId = routes.callIds;
     this.pendingSubAgentNotificationsByThreadId.clear();
     const providerSubagentEvents: AgentStreamEvent[] = [];
     this.historySubagentEvents = providerSubagentEvents;
     try {
-      await this.loadPersistedSubAgentHistories(client, subAgentRoutes);
+      for (const { route, state, timeline: childTimeline } of replayed) {
+        this.emitProviderSubagentUpsert(route.childThreadId, state, state.toolCall.status);
+        for (const entry of childTimeline) {
+          this.emitProviderSubagentTimeline(route.childThreadId, entry.item, entry.timestamp);
+        }
+      }
     } finally {
       this.historySubagentEvents = null;
     }
@@ -4880,6 +4970,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
     }
     this.historyIndexed = true;
+    this.publishedHistoryRead = read;
     return { timeline, providerSubagentEvents };
   }
 
@@ -4893,7 +4984,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async loadPersistedSubAgentHistories(
     client: CodexAppServerClientLike,
     rootRoutes: readonly PersistedSubAgentRoute[],
-  ): Promise<void> {
+    routes: CodexHistoryRoutes,
+    checkWriter: () => void,
+  ) {
     const queue = rootRoutes.map((route) => ({
       route,
       parentCallId: null as string | null,
@@ -4919,9 +5012,9 @@ export class CodexAppServerAgentSession implements AgentSession {
         childThreadIds: [next.route.childThreadId],
         parentCallId: next.parentCallId,
         parentSubagentId: next.parentSubagentId,
-        deferUpsert: true,
+        historyRoutes: routes,
       });
-      const state = this.subAgentCallsByCallId.get(toolCall.callId);
+      const state = routes.calls.get(toolCall.callId);
       if (!state?.childThreadIds.has(next.route.childThreadId)) continue;
       let timeline: readonly PersistedTimelineEntry[] = [];
       try {
@@ -4944,23 +5037,36 @@ export class CodexAppServerAgentSession implements AgentSession {
           });
         }
       } catch (error) {
+        if (error instanceof CodexHistoryThreadMismatchError) throw error;
         this.logger.trace(
           { err: error, childThreadId: next.route.childThreadId },
           "Failed to load persisted Codex child history",
         );
       }
+      checkWriter();
       replayed.push({ route: next.route, state, timeline });
     }
     // Settle nested cards before emitting the parent timelines that contain them.
     for (const { route, state } of replayed) {
       if (route.legacyCollaboration) route.entry.item = state.toolCall;
     }
-    for (const { route, state, timeline } of replayed) {
-      this.emitProviderSubagentUpsert(route.childThreadId, state, state.toolCall.status);
-      for (const entry of timeline) {
-        this.emitProviderSubagentTimeline(route.childThreadId, entry.item, entry.timestamp);
-      }
+    return replayed;
+  }
+
+  private preparingWriter?: Promise<void>;
+
+  async prepareHistoryForSend(): Promise<(() => boolean) | undefined> {
+    if (!this.savedCurrentThreadId()) return;
+    // A thread can be unloaded independently of the app-server connection.
+    if (!this.preparingWriter) {
+      const ready =
+        this.connectionState === "connected" ? this.ensureThreadLoaded() : this.connect();
+      this.preparingWriter = ready.finally(() => {
+        this.preparingWriter = undefined;
+      });
     }
+    await this.preparingWriter;
+    return this.historyWriter;
   }
 
   private async ensureThreadLoaded(): Promise<void> {
@@ -4979,8 +5085,18 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (codexConfig) {
       params.config = codexConfig;
     }
+    const client = this.client;
+    const writerThreadId = this.currentThreadId;
+    const checkWriter = () => {
+      if (client !== this.client || writerThreadId !== this.currentThreadId)
+        throw new Error("Codex writer changed");
+    };
+    let resumed = false;
     try {
-      if (!(await this.isThreadAttached(this.client, this.currentThreadId))) {
+      const attached = await this.isThreadAttached(client, writerThreadId);
+      checkWriter();
+      if (!attached) {
+        resumed = true;
         const customConfig = this.deps.customCodexConfig;
         if (customConfig && codexConfig) {
           const metadata = toObjectRecord(
@@ -4989,14 +5105,7 @@ export class CodexAppServerAgentSession implements AgentSession {
               includeTurns: false,
             }),
           );
-          const savedProvider = toObjectRecord(metadata?.thread)?.modelProvider;
-          // Use the thread's provider when it belongs to this custom provider.
-          // Keep the explicit selection for other threads so Codex can reject a mismatch.
-          const provider =
-            typeof savedProvider === "string" &&
-            Object.hasOwn(customConfig.model_providers, savedProvider)
-              ? savedProvider
-              : customConfig.model_provider;
+          const provider = resumeModelProvider(customConfig, metadata);
           params.modelProvider = provider;
           codexConfig.model_provider = provider;
           // Overriding the provider makes Codex drop the thread's saved model and fall back to
@@ -5011,6 +5120,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       const threadId = this.currentThreadId;
       const message = error instanceof Error ? error.message : String(error);
       if (isArchivedCodexThreadResumeError(error, threadId)) {
+        resumed = true;
         try {
           await this.client.request("thread/unarchive", { threadId });
         } catch (unarchiveError) {
@@ -5024,6 +5134,18 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.logger.warn({ error, threadId }, "Failed to resume persisted Codex thread");
         throw new Error(`Failed to resume Codex thread ${threadId}: ${message}`, { cause: error });
       }
+    }
+    checkWriter();
+    if (resumed || this.connectionState !== "connected") {
+      this.stagedHistory = null;
+      const writer = (): boolean =>
+        this.historyWriter === writer &&
+        this.client === client &&
+        !client.isDisposed() &&
+        this.currentThreadId === writerThreadId &&
+        this.connectionState === "connected" &&
+        !this.closed;
+      this.historyWriter = writer;
     }
     await this.instructionSnapshot.apply(
       this.currentThreadId,
@@ -5367,6 +5489,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   async startTurn(
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
+    checkWriter?: () => void,
   ): Promise<{ turnId: string }> {
     if (this.activeForegroundTurnId || this.pendingForegroundStart) {
       throw new Error("A foreground turn is already active");
@@ -5386,7 +5509,8 @@ export class CodexAppServerAgentSession implements AgentSession {
 
     try {
       await this.pendingNotifications;
-      await this.connect();
+      if (checkWriter) checkWriter();
+      else await this.connect();
       const client = this.client;
       if (!client) {
         throw new Error("Codex client not initialized");
@@ -5407,22 +5531,18 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
 
       if (this.currentThreadId) {
-        await this.ensureThreadLoaded();
+        // A prepared turn must never silently resume a different writer after reconciliation.
+        if (checkWriter) checkWriter();
+        else await this.ensureThreadLoaded();
         await this.ensureHistoryIndexed();
       } else {
+        checkWriter?.();
         await this.ensureThread();
       }
 
       const turnStart = await this.buildTurnStartParams(effectivePrompt, options);
       const turnId = this.createTurnId();
-      const previousAutonomousTurnId =
-        this.activeForegroundTurnId === null ? this.currentTurnId : null;
-      this.activeForegroundTurnId = turnId;
-      this.pendingSubmissions = options?.clientMessageId
-        ? [{ clientMessageId: options.clientMessageId, text: null }]
-        : [];
-      this.acceptedTurnId = null;
-      this.currentTurnId = null;
+      const previousAutonomousTurnId = this.beginForegroundTurn(turnId, options);
       this.pendingForegroundTurnIdentification?.resolve(null);
       let resolveTurnIdentification!: (identifiedTurnId: string | null) => void;
       const turnIdentification = new Promise<string | null>((resolvePromise) => {
@@ -5449,6 +5569,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (pendingStart.cancelRequested) {
         throw new AgentTurnStartCanceledError();
       }
+      checkWriter?.();
       const turnStartResponse = await client.request(
         "turn/start",
         turnStart.params,
@@ -5472,6 +5593,18 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       pendingStart.resolve();
     }
+  }
+
+  private beginForegroundTurn(turnId: string, options?: AgentRunOptions): string | null {
+    const previousAutonomousTurnId =
+      this.activeForegroundTurnId === null ? this.currentTurnId : null;
+    this.activeForegroundTurnId = turnId;
+    this.pendingSubmissions = options?.clientMessageId
+      ? [{ clientMessageId: options.clientMessageId, text: null }]
+      : [];
+    this.acceptedTurnId = null;
+    this.currentTurnId = null;
+    return previousAutonomousTurnId;
   }
 
   private recordAcceptedTurnResponse(
@@ -5702,9 +5835,19 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
   }
 
-  async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-    const history = this.stagedHistory ?? (await this.readThreadHistory(this.client, true));
+  async *streamHistory(options?: AgentHistoryOptions): AsyncGenerator<AgentStreamEvent> {
+    const staged = this.stagedHistory;
     this.stagedHistory = null;
+    const history =
+      staged ??
+      (await this.readThreadHistory(
+        this.client,
+        true,
+        options ?? {
+          // An initial import has no owned gap to verify.
+          getPendingPromptId: async () => undefined,
+        },
+      ));
     for (const event of history.providerSubagentEvents) {
       yield event;
     }
@@ -6196,6 +6339,8 @@ export class CodexAppServerAgentSession implements AgentSession {
             client.request.bind(client),
             this.supportsInstructionSnapshots,
           );
+          // The rewind owns the fork's history. Never reuse the old writer's replay.
+          this.historyWriter = undefined;
           this.currentThreadId = threadId;
           this.attachedThreadId = threadId;
           this.runningShellTurnIds.clear();
@@ -7343,14 +7488,16 @@ export class CodexAppServerAgentSession implements AgentSession {
     childThreadIds: readonly string[];
     parentCallId: string | null;
     parentSubagentId: string | null;
-    deferUpsert?: boolean;
+    historyRoutes?: CodexHistoryRoutes;
   }): string[] {
     const { timelineItem, rawItem, parentCallId, parentSubagentId } = params;
     if (timelineItem.detail.type !== "sub_agent") {
       return [];
     }
 
-    const existing = this.subAgentCallsByCallId.get(timelineItem.callId);
+    const calls = params.historyRoutes?.calls ?? this.subAgentCallsByCallId;
+    const callIds = params.historyRoutes?.callIds ?? this.subAgentCallIdByChildThreadId;
+    const existing = calls.get(timelineItem.callId);
     const state: CodexSubAgentCallState =
       existing ??
       ({
@@ -7371,19 +7518,19 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (activity?.id) {
       state.activityItemIds.add(activity.id);
     }
-    this.subAgentCallsByCallId.set(timelineItem.callId, state);
+    calls.set(timelineItem.callId, state);
 
     const childThreadIds = Array.from(new Set(params.childThreadIds)).filter(
       (threadId) => threadId !== this.currentThreadId,
     );
     for (const receiverThreadId of childThreadIds) {
-      const owningCallId = this.subAgentCallIdByChildThreadId.get(receiverThreadId);
+      const owningCallId = callIds.get(receiverThreadId);
       if (owningCallId && owningCallId !== timelineItem.callId) {
         continue;
       }
-      this.subAgentCallIdByChildThreadId.set(receiverThreadId, timelineItem.callId);
+      callIds.set(receiverThreadId, timelineItem.callId);
       state.childThreadIds.add(receiverThreadId);
-      if (!params.deferUpsert) {
+      if (!params.historyRoutes) {
         this.emitProviderSubagentUpsert(receiverThreadId, state, timelineItem.status);
       }
     }

@@ -328,13 +328,14 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
-  promptRows(scope: TimelineScope): PromptTimelineRow[] {
+  promptRows(scope: TimelineScope, history: "active" | "retired" = "active"): PromptTimelineRow[] {
+    const where = history === "retired" ? "scope_id = ? AND retired_by IS NOT NULL" : ACTIVE;
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
       // A prompt's text is in its row; only streamed text rows keep chunks beside it.
       return sql
         .all<RowRecord>(
-          `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+          `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${where} ` +
             "AND item_type = 'user_message' ORDER BY seq_start",
           id,
         )

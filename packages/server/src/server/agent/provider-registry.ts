@@ -531,7 +531,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     },
     usageSession: inner.usageSession?.bind(inner),
     run: (prompt, options) => inner.run(prompt, options),
-    startTurn: (prompt, options) => inner.startTurn(prompt, options),
+    startTurn: (...args) => inner.startTurn(...args),
     get steerActiveTurn() {
       return inner.steerActiveTurn?.bind(inner);
     },
@@ -540,8 +540,9 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
         (event, delivery) => callback(mapStreamEvent(provider, event), delivery),
         options,
       ),
-    async *streamHistory() {
-      for await (const event of inner.streamHistory()) {
+    prepareHistoryForSend: inner.prepareHistoryForSend?.bind(inner),
+    async *streamHistory(options) {
+      for await (const event of inner.streamHistory(options)) {
         yield mapStreamEvent(provider, event);
       }
     },

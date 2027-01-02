@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import type {
   AgentCapabilityFlags,
@@ -188,6 +188,17 @@ async function* emptyHistory(): AsyncGenerator<AgentStreamEvent> {
 }
 
 describe("wrapSessionProvider", () => {
+  test("forwards the pending prompt hint when streaming history", async () => {
+    const session: AgentSession = new FakeSession();
+    const streamHistory = vi.spyOn(session, "streamHistory");
+    const wrapped = wrapSessionProvider("custom-claude", session);
+    const options = { getPendingPromptId: async () => "prompt-1" };
+
+    await wrapped.streamHistory(options).next();
+
+    expect(streamHistory).toHaveBeenCalledWith(options);
+  });
+
   test("forwards every optional AgentSession method", async () => {
     const session = new FakeSession();
     const wrapped = wrapSessionProvider("custom-claude", session);

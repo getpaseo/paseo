@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 
+import { readCodexThreadHistory } from "./thread-history.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
 import { CodexAppServerAgentClient } from "../codex-app-server-agent.js";
@@ -71,6 +72,57 @@ function historyRequests(appServer: FakeCodexAppServer) {
 }
 
 describe("Codex thread history", () => {
+  test.each(["ok", "other thread", "overlap", "cycle", "gap", "failure", "pending", "empty"])(
+    "requires consecutive turn evidence across short status pages (%s)",
+    async (scenario) => {
+      const requests: unknown[] = [];
+      const client = {
+        async request(method: string, params: unknown) {
+          if (method === "thread/read") return { thread: { historyMode: "paginated" } };
+          if (method === "thread/items/list") {
+            return { data: [{ turnId: "d", completedAtMs: 1, item: agentItem("answer", "D") }] };
+          }
+          requests.push(params);
+          const { cursor } = params as { cursor?: string };
+          const turn = (id: string, status = "completed") => ({ id, status });
+          if (!cursor) return { data: [turn("d")], nextCursor: "next" };
+          if (cursor === "next") return { data: [turn("c")], nextCursor: "last" };
+          if (scenario === "failure") throw new Error("failed page");
+          let id = "b";
+          if (scenario === "overlap") id = "c";
+          if (scenario === "gap") id = "a";
+          return {
+            threadId: scenario === "other thread" ? "other" : "thread",
+            data:
+              scenario === "empty"
+                ? []
+                : [
+                    turn(id, scenario === "pending" ? "inProgress" : "completed"),
+                    turn("a", "interrupted"),
+                  ],
+            nextCursor: scenario === "cycle" ? "next" : null,
+          };
+        },
+      };
+      const history = await readCodexThreadHistory(client, "thread", { verifyReply: true });
+      const [row] = await Array.fromAsync(history.rows);
+      const verified = row.verifyLatestTurn!(["c", "b", "a"]);
+      if (scenario === "other thread") await expect(verified).rejects.toThrow(/different thread/);
+      else if (scenario === "ok") {
+        expect(await verified).toEqual({
+          latest: "completed",
+          previous: ["completed", "completed", "canceled"],
+        });
+      } else expect(await verified).toBeNull();
+      const common = { threadId: "thread", sortDirection: "desc", itemsView: "notLoaded" };
+      expect(requests).toEqual([
+        { ...common, limit: 4 },
+        { ...common, limit: 3, cursor: "next" },
+        { ...common, limit: 2, cursor: "last" },
+      ]);
+    },
+  );
+
   test("loads a paginated thread through pages", async () => {
     const answers = Array.from({ length: 150 }, (_, index) =>
       agentItem(`agent-${index}`, `Answer ${index}`),

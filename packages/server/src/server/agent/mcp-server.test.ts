@@ -298,6 +298,7 @@ function buildAgentManagerSpies() {
     walkTimelineBack: vi.fn(async function* () {}),
     loadAgentFromRecord: vi.fn(),
     hasStoredHistory: vi.fn().mockResolvedValue(false),
+    prepareHistoryForSend: vi.fn().mockResolvedValue(undefined),
     appendTimelineItem: vi.fn().mockResolvedValue(undefined),
     emitLiveTimelineItem: vi.fn().mockResolvedValue(undefined),
     getPluginTools: () => [],

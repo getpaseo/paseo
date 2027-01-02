@@ -11046,7 +11046,10 @@ export class Session {
     }
 
     let queued = false;
-    const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
+    const send = async (
+      markPending: () => void,
+      releaseUndelivered: () => void,
+    ): Promise<"queued" | void> => {
       const waiting = await this.agentMessages.list(agentId);
       if (waiting.items.length > 0) {
         // What already waits was written for the current provider, so it runs there first.
@@ -11079,10 +11082,9 @@ export class Session {
               caller: identity?.caller,
               messageId,
               idleOnly: true,
-              beforeDispatch: async () => {
-                await this.setProvisionalTitle(agentId, msg.text);
-                await beforeDispatch();
-              },
+              beforeDispatch: () => this.setProvisionalTitle(agentId, msg.text),
+              markPending,
+              releaseUndelivered,
             }),
         );
         if (sent.disposition === "queued") {
@@ -11257,7 +11259,10 @@ export class Session {
         });
         return messageReceipt;
       };
-      const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
+      const send = async (
+        beforeDispatch: () => void,
+        releaseUndelivered?: () => void,
+      ): Promise<"queued" | void> => {
         if (this.mustSaveBeforeLoading(agentId)) {
           const direct = { messageId: messageId ?? uuidv4() };
           await enqueue(direct);
@@ -11287,6 +11292,7 @@ export class Session {
           sessionMode: msg.sessionMode,
           clearPendingPermissions: true,
           beforeDispatch,
+          releaseUndelivered,
           logger: this.sessionLogger,
         });
         if (result.disposition === "queued") {
@@ -11325,7 +11331,7 @@ export class Session {
       } else if (messageId) {
         await this.messageReceipts.send({ agentId, messageId, request, send });
       } else {
-        await send(async () => {});
+        await send(() => {});
       }
 
       this.emit({

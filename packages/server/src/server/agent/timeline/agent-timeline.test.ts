@@ -915,6 +915,58 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       return rows.map((row) => ("text" in row.item ? row.item.text : row.item.type));
     }
 
+    it.each(["a", "b"])(
+      "rejects a replay after rewinding to %s but accepts a fresh ID",
+      async (target) => {
+        const { timeline } = await conversation();
+        await rewind(timeline, target);
+        const before = await readAllTimelineRows(timeline, scope);
+        const prefix = target === "a" ? [] : [prompt("a", "t1")];
+        const fresh = {
+          ...prompt("new-id", "t4"),
+          item: { type: "user_message" as const, text: target, messageId: "new-id" },
+        };
+        const stale = [...prefix, prompt(target, "t2"), fresh];
+        const recovery = { rejectRewoundPrompts: true };
+        await expect(timeline.reconcileProviderHistory(scope, stale, recovery)).rejects.toThrow(
+          /rewound prompt/,
+        );
+        expect(await readAllTimelineRows(timeline, scope)).toEqual(before);
+        expect(
+          await timeline.reconcileProviderHistory(scope, [...prefix, fresh], recovery),
+        ).toMatchObject({
+          kind: "appended",
+        });
+        expect(await timeline.reconcileProviderHistory(scope, [...prefix, fresh])).toEqual({
+          kind: "unchanged",
+        });
+      },
+    );
+
+    it("revalidates the writer after reading retired prompts", async () => {
+      let current = true;
+      class ChangingBackend extends DeferredTimelineBackend {
+        override async promptRows(targetScope: TimelineScope, history?: "active" | "retired") {
+          const rows = await super.promptRows(targetScope, history);
+          if (history === "retired") current = false;
+          return rows;
+        }
+      }
+      const timeline = new AgentTimeline(new ChangingBackend(create()));
+      await timeline.create(scope);
+      await timeline.append(scope, [prompt("a", "t1")]);
+      await rewind(timeline, "a");
+      await expect(
+        timeline.reconcileProviderHistory(scope, [prompt("b", "t2")], {
+          rejectRewoundPrompts: true,
+          validate: () => {
+            if (!current) throw new Error("Writer changed");
+          },
+        }),
+      ).rejects.toThrow("Writer changed");
+      expect(await readAllTimelineRows(timeline, scope)).toEqual([]);
+    });
+
     it("retires the rewound turn from active history and keeps it stored", async () => {
       const { backend, timeline } = await conversation();
       const published: TimelineRetirementCommit[] = [];
@@ -1716,6 +1768,81 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
       "B",
       "c",
       "C",
+    ]);
+  });
+
+  const multiTurnReplay = [
+    ...codexContinuation,
+    { ...prompt("d"), provider: "codex" },
+    { provider: "codex", item: { type: "assistant_message", text: "D", messageId: "answer-d" } },
+  ] satisfies TimelineEntry[];
+  const answerD = { messageId: "answer-d", status: "completed" } as const;
+
+  it("accepts a bundled prefix before multiple new Codex turns", async () => {
+    const bundled = (id: string): TimelineEntry => ({
+      provider: "codex",
+      providerMessageId: "batch",
+      item: { type: "user_message", text: "ping", messageId: id, clientMessageId: id },
+    });
+    const prefix = [bundled("u1"), bundled("u2"), reply("ok")];
+    const { timeline } = await owned([...prefix, prompt("b"), codexReply]);
+    expect(
+      await timeline.reconcileProviderHistory(scope, [...prefix, ...multiTurnReplay]),
+    ).toMatchObject({ kind: "appended" });
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+      "ping",
+      "ping",
+      "ok",
+      "b",
+      "B",
+      "c",
+      "C",
+      "d",
+      "D",
+    ]);
+  });
+
+  it("restores a missing answer before multiple verified Codex turns exactly once", async () => {
+    const { timeline } = await owned([prompt("b"), notice]);
+    const replay = multiTurnReplay;
+    const replies = [answerB, answerC, answerD];
+    const reused: TimelineEntry[] = [
+      ...codexContinuation,
+      { ...prompt("b"), provider: "codex" },
+      replay[5],
+    ];
+    expect(await timeline.reconcileProviderHistory(scope, reused, { replies })).toMatchObject({
+      kind: "diverged",
+    });
+    expect(
+      await timeline.reconcileProviderHistory(scope, replay.slice(0, -1), {
+        replies: [answerB],
+      }),
+    ).toMatchObject({ kind: "diverged" });
+    for (const evidence of [
+      [answerC, answerD],
+      [answerB, answerD],
+      [...replies, answerC],
+      [answerB, { ...answerC, status: "non_final" as const }, answerD],
+    ]) {
+      expect(
+        await timeline.reconcileProviderHistory(scope, replay, { replies: evidence }),
+      ).toMatchObject({ kind: "diverged" });
+    }
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b", "notification"]);
+    const reload = () => timeline.reconcileProviderHistory(scope, replay, { replies });
+    expect(await Promise.all([reload(), reload()])).toMatchObject([
+      { kind: "appended" },
+      { kind: "unchanged" },
+    ]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+      "b",
+      "notification",
+      "B",
+      "c",
+      "C",
+      "d",
+      "D",
     ]);
   });
 
