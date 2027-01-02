@@ -76,36 +76,6 @@ export function sortAllQueuedMessages(items: PersistedQueuedMessage[]): Persiste
   });
 }
 
-/** Runs async operations sequentially per key while cleaning up idle queue tails. */
-export function createKeyedSerializer() {
-  const pending = new Map<string, Promise<void>>();
-
-  async function run<T>(key: string, action: () => Promise<T>): Promise<T> {
-    const previous = pending.get(key) ?? Promise.resolve();
-    const result = previous.then(action);
-    const tail = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    pending.set(key, tail);
-    try {
-      return await result;
-    } finally {
-      if (pending.get(key) === tail) {
-        pending.delete(key);
-      }
-    }
-  }
-
-  async function drainAll(): Promise<void> {
-    while (pending.size > 0) {
-      await Promise.all(Array.from(pending.values()));
-    }
-  }
-
-  return { run, drainAll };
-}
-
 export function enqueueIntoQueue(
   current: RecipientQueueState,
   input: EnqueueStoreInput,
@@ -137,19 +107,12 @@ export function enqueueIntoQueue(
     };
   }
 
-  const insertIndex = input.insertBeforeId
-    ? current.items.findIndex((item) => item.id === input.insertBeforeId)
-    : -1;
   const items = current.items.map(cloneQueuedMessage);
-  let seq = current.nextSeq;
-  if (insertIndex >= 0) {
-    seq = items[insertIndex]!.seq;
-  }
 
   const record: PersistedQueuedMessage = {
     id: input.id,
     recipientId: input.recipientId,
-    seq,
+    seq: current.nextSeq,
     enqueuedAt: input.enqueuedAt,
     text: input.text,
     attachments: structuredClone(input.attachments),
@@ -166,22 +129,6 @@ export function enqueueIntoQueue(
       : {}),
     ...(input.fingerprint !== undefined ? { fingerprint: input.fingerprint } : {}),
   };
-
-  if (insertIndex >= 0) {
-    items.splice(insertIndex, 0, record);
-    for (let index = insertIndex + 1; index < items.length; index += 1) {
-      items[index]!.seq = Math.max(items[index]!.seq, items[index - 1]!.seq + 1);
-    }
-    const maxSeq = items[items.length - 1]!.seq;
-    return {
-      nextState: {
-        nextSeq: Math.max(current.nextSeq + 1, maxSeq + 1),
-        items,
-      },
-      changed: true,
-      result: { status: "inserted", record: cloneQueuedMessage(record) },
-    };
-  }
 
   return {
     nextState: {

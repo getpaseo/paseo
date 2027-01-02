@@ -197,4 +197,44 @@ describe("SplitLayout", () => {
 
     expect(mounts).toEqual(["left", "right"]);
   });
+
+  it("renormalizes visible siblings during drag and commits stored sizes once when a third pane is hidden", async () => {
+    const onResize = vi.fn();
+    const threePanes: SplitNode = {
+      kind: "group",
+      group: {
+        id: "columns",
+        direction: "horizontal",
+        sizes: [0.25, 0.25, 0.5],
+        children: [pane("left"), pane("middle"), pane("right", true)],
+      },
+    };
+    show({ root: threePanes, onResize });
+    await vi.waitFor(() => expect(paneBounds("left").width).toBe(400));
+
+    const separator = dividers()[0]?.querySelector<HTMLElement>('[role="separator"]');
+    if (!separator) throw new Error("The divider has no hit area");
+    const pointer = (type: string, target: EventTarget, clientX: number) =>
+      target.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, pointerId: 1, clientX, clientY: 300 }),
+      );
+
+    act(() => {
+      pointer("pointerdown", separator, 400);
+      pointer("pointermove", window, 480);
+    });
+    // +80px on 801px container => deltaRatio ~ +0.10 => left 0.35 / visibleTotal 0.50 = 70% (~560px).
+    await vi.waitFor(() => expect(paneBounds("left").width).toBeCloseTo(560, -1));
+    expect(onResize).not.toHaveBeenCalled();
+
+    act(() => {
+      pointer("pointerup", window, 480);
+    });
+    expect(onResize).toHaveBeenCalledTimes(1);
+    const [groupId, sizes] = onResize.mock.calls[0] as [string, number[]];
+    expect(groupId).toBe("columns");
+    expect(sizes[0]).toBeCloseTo(0.35, 2);
+    expect(sizes[1]).toBeCloseTo(0.15, 2);
+    expect(sizes[2]).toBe(0.5);
+  });
 });

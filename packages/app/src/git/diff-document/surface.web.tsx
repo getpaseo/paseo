@@ -53,6 +53,7 @@ import type {
   DiffTypography,
   TextMeasurer,
 } from "./types";
+import { useDiffFocusRequest } from "./use-focus-request";
 import { wordRangeAtOffset } from "./word-boundaries";
 
 const DEFAULT_MONO_STACK = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
@@ -67,6 +68,99 @@ interface StickyHeaderCanvasSlot {
   ratio: number;
   palette: DiffSurfaceProps["palette"] | null;
   typography: DiffSurfaceProps["headerTypography"] | null;
+}
+
+const DIFF_LAYER = {
+  canvas: 1,
+  inlineStickyCanvas: 2,
+  inlineHeaderSection: 3,
+  reviewThread: 4,
+  pinnedStickyCanvas: 5,
+  pinnedHeaderSection: 6,
+} as const;
+
+function headerSectionHeight(
+  file: Pick<DiffFileSection, "top" | "bottom" | "headerHeight">,
+  documentHeight: number,
+): number {
+  return Math.min(documentHeight, file.bottom + file.headerHeight) - file.top;
+}
+
+function applyHeaderSectionLayer(section: HTMLDivElement, isPinned: boolean): void {
+  section.style.zIndex = String(
+    isPinned ? DIFF_LAYER.pinnedHeaderSection : DIFF_LAYER.inlineHeaderSection,
+  );
+}
+
+function updatePinnedSectionOrder(input: {
+  sections: Map<string, HTMLDivElement>;
+  pinnedPathRef: React.MutableRefObject<string | null>;
+  nextPath: string | null;
+}): void {
+  if (input.pinnedPathRef.current === input.nextPath) return;
+  const previous = input.pinnedPathRef.current
+    ? input.sections.get(input.pinnedPathRef.current)
+    : undefined;
+  if (previous) applyHeaderSectionLayer(previous, false);
+  const next = input.nextPath ? input.sections.get(input.nextPath) : undefined;
+  if (next) applyHeaderSectionLayer(next, true);
+  input.pinnedPathRef.current = input.nextPath;
+}
+
+function paintStickyHeaderSlot(input: {
+  slot: StickyHeaderCanvasSlot;
+  file: DiffFileSection | null;
+  isPinned: boolean;
+  documentHeight: number;
+  viewportWidth: number;
+  ratio: number;
+  palette: DiffSurfaceProps["palette"];
+  typography: DiffSurfaceProps["headerTypography"];
+  activePath: string | null;
+}): void {
+  const { slot, file, viewportWidth, ratio, palette, typography, activePath } = input;
+  const { section, canvas } = slot;
+  if (!section || !canvas) return;
+  if (!file) {
+    section.style.display = "none";
+    slot.file = null;
+    return;
+  }
+
+  section.style.display = "block";
+  section.style.top = `${file.top}px`;
+  section.style.height = `${headerSectionHeight(file, input.documentHeight)}px`;
+  section.style.zIndex = String(
+    input.isPinned ? DIFF_LAYER.pinnedStickyCanvas : DIFF_LAYER.inlineStickyCanvas,
+  );
+  section.dataset.diffStickyHeaderPath = file.path;
+  const active = activePath === file.path;
+  const canReusePaint =
+    slot.file === file &&
+    slot.active === active &&
+    slot.width === viewportWidth &&
+    slot.ratio === ratio &&
+    slot.palette === palette &&
+    slot.typography === typography;
+  if (canReusePaint) return;
+
+  const pixelWidth = Math.ceil(viewportWidth * ratio);
+  const pixelHeight = Math.ceil(FILE_HEADER_HEIGHT * ratio);
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+  canvas.style.width = `${viewportWidth}px`;
+  canvas.style.height = `${FILE_HEADER_HEIGHT}px`;
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, viewportWidth, FILE_HEADER_HEIGHT);
+  paintWebFileHeader({ context, file, palette, typography, viewportWidth, y: 0, activePath });
+  slot.file = file;
+  slot.active = active;
+  slot.width = viewportWidth;
+  slot.ratio = ratio;
+  slot.palette = palette;
+  slot.typography = typography;
 }
 
 function emptyStickyHeaderCanvasSlot(): StickyHeaderCanvasSlot {
@@ -91,11 +185,12 @@ export function DiffSurface(props: DiffSurfaceProps) {
     emptyStickyHeaderCanvasSlot(),
     emptyStickyHeaderCanvasSlot(),
   ]);
+  const headerSectionsRef = useRef(new Map<string, HTMLDivElement>());
+  const pinnedSectionPathRef = useRef<string | null>(null);
   const canvasScratchRef = useRef<HTMLCanvasElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const modelRef = useRef<ReturnType<typeof buildDiffDocumentModel> | null>(null);
   const previousModelRef = useRef<ReturnType<typeof buildDiffDocumentModel> | null>(null);
-  const consumedFocusRef = useRef<string | null>(null);
   const scrollTopRef = useRef(readInitialVerticalOffset(props.scrollStateRef));
   const pendingScrollRestoreRef = useRef<number | null>(
     readPendingVerticalRestore(props.scrollStateRef),
@@ -233,63 +328,32 @@ export function DiffSurface(props: DiffSurfaceProps) {
         scrollTop,
         viewportHeight: Math.max(1, viewport.height),
         overscan: 0,
-      }).sticky?.file;
+      }).sticky;
       const pooledFiles = stickyFile
         ? [stickyFile, currentModel.files[stickyFile.fileIndex + 1]].filter(
             (file): file is DiffFileSection => file !== undefined,
           )
         : [];
       const ratio = window.devicePixelRatio || 1;
+      updatePinnedSectionOrder({
+        sections: headerSectionsRef.current,
+        pinnedPathRef: pinnedSectionPathRef,
+        nextPath: stickyFile?.path ?? null,
+      });
 
       for (const [slotIndex, slot] of stickyHeaderSlotsRef.current.entries()) {
         const file = pooledFiles.find((candidate) => candidate.fileIndex % 2 === slotIndex) ?? null;
-        const { section, canvas } = slot;
-        if (!section || !canvas) continue;
-        if (!file) {
-          section.style.display = "none";
-          slot.file = null;
-          continue;
-        }
-
-        section.style.display = "block";
-        section.style.top = `${file.top}px`;
-        section.style.height = `${file.bottom - file.top}px`;
-        section.dataset.diffStickyHeaderPath = file.path;
-        const active = activeHeaderPathRef.current === file.path;
-        const canReusePaint =
-          slot.file === file &&
-          slot.active === active &&
-          slot.width === viewport.width &&
-          slot.ratio === ratio &&
-          slot.palette === props.palette &&
-          slot.typography === props.headerTypography;
-        if (canReusePaint) continue;
-
-        const pixelWidth = Math.ceil(viewport.width * ratio);
-        const pixelHeight = Math.ceil(FILE_HEADER_HEIGHT * ratio);
-        if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
-        if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${FILE_HEADER_HEIGHT}px`;
-        const context = canvas.getContext("2d");
-        if (!context) continue;
-        context.setTransform(ratio, 0, 0, ratio, 0, 0);
-        context.clearRect(0, 0, viewport.width, FILE_HEADER_HEIGHT);
-        paintWebFileHeader({
-          context,
+        paintStickyHeaderSlot({
+          slot,
           file,
+          isPinned: file !== null && file === stickyFile,
+          documentHeight: currentModel.height,
+          viewportWidth: viewport.width,
+          ratio,
           palette: props.palette,
           typography: props.headerTypography,
-          viewportWidth: viewport.width,
-          y: 0,
           activePath: activeHeaderPathRef.current,
         });
-        slot.file = file;
-        slot.active = active;
-        slot.width = viewport.width;
-        slot.ratio = ratio;
-        slot.palette = props.palette;
-        slot.typography = props.headerTypography;
       }
     },
     [props.headerTypography, props.palette, viewport.height, viewport.width],
@@ -510,28 +574,26 @@ export function DiffSurface(props: DiffSurfaceProps) {
     },
     [],
   );
-  const mode = props.mode;
-  const collapsedFilePaths = props.collapsedFilePaths;
-  const onToggleFile = props.onToggleFile;
-  useEffect(() => {
-    if (mode.kind !== "working") return;
-    const focusPath = mode.focusPath;
-    if (!focusPath) return;
-    const requestKey = `${mode.focusRequestId ?? "initial"}:${focusPath}`;
-    if (consumedFocusRef.current === requestKey) return;
-    if (collapsedFilePaths.has(focusPath)) onToggleFile(focusPath);
-    const file = model.files.find((entry) => entry.path === focusPath);
-    if (file && scrollRef.current) {
+  const scrollToFile = useCallback(
+    (file: DiffFileSection) => {
+      if (!scrollRef.current) return false;
       pendingScrollRestoreRef.current = null;
       scrollRef.current.scrollTop = file.top;
       scrollTopRef.current = scrollRef.current.scrollTop;
       if (externalScrollStateRef) {
         externalScrollStateRef.current.verticalOffset = scrollRef.current.scrollTop;
       }
-      consumedFocusRef.current = requestKey;
-      mode.onFocusConsumed?.(requestKey);
-    }
-  }, [collapsedFilePaths, externalScrollStateRef, mode, model.files, onToggleFile]);
+      return true;
+    },
+    [externalScrollStateRef],
+  );
+  useDiffFocusRequest({
+    mode: props.mode,
+    files: model.files,
+    collapsedFilePaths: props.collapsedFilePaths,
+    onToggleFile: props.onToggleFile,
+    scrollToFile,
+  });
 
   const handleVerticalScroll = useCallback(
     (scrollElement: HTMLDivElement) => {
@@ -971,7 +1033,13 @@ export function DiffSurface(props: DiffSurfaceProps) {
           <StickyHeaderCanvasSlotView slotsRef={stickyHeaderSlotsRef} slotIndex={0} />
           <StickyHeaderCanvasSlotView slotsRef={stickyHeaderSlotsRef} slotIndex={1} />
           {interactionFiles.map((file) => (
-            <WebFileHeaderSection key={file.path} file={file}>
+            <WebFileHeaderSection
+              key={file.path}
+              file={file}
+              documentHeight={model.height}
+              sectionsRef={headerSectionsRef}
+              pinnedPathRef={pinnedSectionPathRef}
+            >
               <DocumentFileHeader
                 file={file}
                 selectedPath={props.selectedPath}
@@ -1127,17 +1195,45 @@ function shiftCanvasPixels(input: {
 
 function WebFileHeaderSection({
   file,
+  documentHeight,
+  sectionsRef,
+  pinnedPathRef,
   children,
 }: {
   file: ReturnType<typeof buildDiffDocumentModel>["files"][number];
+  documentHeight: number;
+  sectionsRef: React.RefObject<Map<string, HTMLDivElement>>;
+  pinnedPathRef: React.RefObject<string | null>;
   children: React.ReactNode;
 }) {
+  const registerSection = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (node) {
+        sectionsRef.current.set(file.path, node);
+        applyHeaderSectionLayer(node, pinnedPathRef.current === file.path);
+      } else {
+        sectionsRef.current.delete(file.path);
+      }
+    },
+    [file.path, pinnedPathRef, sectionsRef],
+  );
   const style = useMemo<React.CSSProperties>(
-    () => ({ ...FILE_SECTION_STYLE, top: file.top, height: file.bottom - file.top }),
-    [file.bottom, file.top],
+    () => ({
+      ...FILE_SECTION_STYLE,
+      top: file.top,
+      height: headerSectionHeight(file, documentHeight),
+    }),
+    [documentHeight, file],
+  );
+  const bodyMarkerStyle = useMemo<React.CSSProperties>(
+    () => ({
+      ...BODY_MARKER_STYLE,
+      height: Math.max(0, file.bottom - file.bodyTop),
+    }),
+    [file.bodyTop, file.bottom],
   );
   return (
-    <div style={style} onContextMenu={stopContextMenuPropagation}>
+    <div ref={registerSection} style={style} onContextMenu={stopContextMenuPropagation}>
       <div
         data-diff-header="true"
         data-diff-header-path={file.path}
@@ -1146,7 +1242,7 @@ function WebFileHeaderSection({
       >
         {children}
       </div>
-      <div data-testid={`diff-file-${file.fileIndex}-body`} style={BODY_MARKER_STYLE} />
+      <div data-testid={`diff-file-${file.fileIndex}-body`} style={bodyMarkerStyle} />
     </div>
   );
 }
@@ -1238,7 +1334,7 @@ const FILE_SECTION_STYLE: React.CSSProperties = {
   position: "absolute",
   left: 0,
   right: 0,
-  zIndex: 3,
+  zIndex: DIFF_LAYER.inlineHeaderSection,
   pointerEvents: "none",
   userSelect: "none",
 };
@@ -1247,7 +1343,7 @@ const STICKY_CANVAS_SECTION_STYLE: React.CSSProperties = {
   display: "none",
   left: 0,
   right: 0,
-  zIndex: 2,
+  zIndex: DIFF_LAYER.inlineStickyCanvas,
   pointerEvents: "none",
 };
 const STICKY_CANVAS_STYLE: React.CSSProperties = {
@@ -1265,17 +1361,20 @@ const STICKY_HEADER_STYLE: React.CSSProperties = {
 const BODY_MARKER_STYLE: React.CSSProperties = {
   position: "absolute",
   top: FILE_HEADER_HEIGHT,
-  bottom: 0,
   left: 0,
   right: 0,
   pointerEvents: "none",
 };
-const REVIEW_STYLE: React.CSSProperties = { position: "absolute", zIndex: 4, userSelect: "text" };
+const REVIEW_STYLE: React.CSSProperties = {
+  position: "absolute",
+  zIndex: DIFF_LAYER.reviewThread,
+  userSelect: "text",
+};
 const CANVAS_STYLE: React.CSSProperties = {
   position: "absolute",
   top: 0,
   left: 0,
-  zIndex: 1,
+  zIndex: DIFF_LAYER.canvas,
   pointerEvents: "none",
 };
 const AFFORDANCE_STYLE: ViewStyle = {

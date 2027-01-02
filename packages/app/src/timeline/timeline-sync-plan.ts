@@ -1,5 +1,9 @@
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 
+// Prompt jumps end at the target prompt and keep a smaller backward context window so
+// un-prefetched jumps stay inside fewer TCP round trips while leaving scroll-up context above.
+export const TIMELINE_PROMPT_JUMP_PAGE_SIZE = 12;
+
 export interface TimelineSyncCursor {
   epoch: string;
   seq: number;
@@ -89,12 +93,12 @@ export function planTimelineOlderFetch(cursor: TimelineSyncCursor) {
   } as const;
 }
 
+// The window ends at the prompt, so it holds the prompt however long the turn after it runs.
 export function planTimelinePromptJump(target: TimelineSyncCursor) {
-  const newerRows = Math.floor(TIMELINE_FETCH_PAGE_SIZE / 2);
   return {
     direction: "before",
-    cursor: { epoch: target.epoch, seq: target.seq + newerRows + 1 },
-    limit: TIMELINE_FETCH_PAGE_SIZE,
+    cursor: { epoch: target.epoch, seq: target.seq + 1 },
+    limit: TIMELINE_PROMPT_JUMP_PAGE_SIZE,
     projection: "projected",
     wholeTurns: true,
     mergeWindow: true,

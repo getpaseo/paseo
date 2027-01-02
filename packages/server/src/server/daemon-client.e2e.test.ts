@@ -1,6 +1,6 @@
 import { test, expect, beforeAll, afterAll } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
 import { execSync } from "node:child_process";
@@ -500,6 +500,7 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
           JSON.parse(line) as { input: { type: string; content: Array<Record<string, unknown>> } },
       );
     expect(loggedLines).toHaveLength(3);
+    const resolvedUploadPath = await realpath(upload.file!.path);
     for (const logged of loggedLines) {
       expect(logged.input.type).toBe("message");
       const imageBlocks = logged.input.content.filter((block) => block.type === "image");
@@ -512,17 +513,25 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
       ]);
       expect(Object.keys(imageBlocks[0]!)).toEqual(["type", "data", "mimeType"]);
       expect(JSON.stringify(logged)).not.toContain("uploadedImage");
-      expect(JSON.stringify(logged)).not.toContain(upload.file!.path);
+      expect(logged.input.content).toContainEqual({
+        type: "text",
+        text: `<paseo-image-paths>\nOriginal image paths (in order):\n1. ${resolvedUploadPath}\n</paseo-image-paths>`,
+      });
     }
 
     const timeline = await client.fetchAgentTimeline(agent.id, { projection: "canonical" });
-    for (const clientMessageId of ["plugin-create-img", "plugin-send-img", "plugin-queue-img"]) {
+    for (const [clientMessageId, expectedText] of [
+      ["plugin-create-img", "Inspect on create"],
+      ["plugin-send-img", "Inspect on send"],
+      ["plugin-queue-img", "Inspect on queue"],
+    ] as const) {
       const userRow = timeline.entries.find(
         (entry) =>
           entry.item.type === "user_message" && entry.item.clientMessageId === clientMessageId,
       );
       expect(userRow?.item).toMatchObject({
         type: "user_message",
+        text: expectedText,
         images: [
           {
             id: upload.file!.id,
@@ -539,6 +548,57 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
     rmSync(root, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("live turn settlement emits the same lastSettledTurnId across agent_update, fetchAgent, and waitForFinish", async () => {
+  const cwd = tmpCwd();
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients(),
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+  });
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+
+    const created = await client.createAgent({
+      provider: "codex",
+      cwd,
+      title: "Settled turn ID check",
+      modeId: "full-access",
+      model: "gpt-5.4-mini",
+    });
+    expect(created.lastSettledTurnId).toBeNull();
+
+    const settledUpdateTurnIdPromise = waitForSignal<string>(10_000, (resolve) =>
+      client.on("agent_update", (message) => {
+        if (
+          message.type === "agent_update" &&
+          message.payload.kind === "upsert" &&
+          message.payload.agent.id === created.id &&
+          message.payload.agent.status === "idle" &&
+          typeof message.payload.agent.lastSettledTurnId === "string"
+        ) {
+          resolve(message.payload.agent.lastSettledTurnId);
+        }
+      }),
+    );
+
+    await client.sendMessage(created.id, "Say hello");
+    const waited = await client.waitForFinish(created.id, 10_000);
+    const settledUpdateTurnId = await settledUpdateTurnIdPromise;
+    const fetched = await client.fetchAgent(created.id);
+
+    expect(waited.status).toBe("idle");
+    expect(waited.final?.lastSettledTurnId).toBe(settledUpdateTurnId);
+    expect(fetched?.agent.lastSettledTurnId).toBe(settledUpdateTurnId);
+  } finally {
+    await client.close();
+    await daemon.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("agent.config.apply sets an option that has no control and the next snapshot reports it", async () => {
   const clients = createTestAgentClients();
@@ -584,6 +644,104 @@ test("agent.config.apply sets an option that has no control and the next snapsho
     const next = await client.fetchAgent(agent.id);
     expect(next?.agent.options).toMatchObject({ sandbox_mode: "read-only" });
     expect(next?.agent.controls?.map((control) => control.key)).not.toContain("sandbox_mode");
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+});
+
+test("asleep config RPCs save and clear settings without resuming the provider session", async () => {
+  let resumeCalls = 0;
+  const clients = createTestAgentClients({
+    beforeResumeSession: async () => {
+      resumeCalls += 1;
+    },
+  });
+  const daemon = await createTestPaseoDaemon({ agentClients: clients });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.1.82",
+  });
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const agent = await client.createAgent({
+      provider: "codex",
+      cwd: tmpCwd(),
+      title: "Asleep config agent",
+      modeId: "auto",
+      model: "gpt-5.4-mini",
+    });
+    await daemon.daemon.agentManager.closeAgent(agent.id);
+    expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+    resumeCalls = 0;
+
+    const pushedUpdates: Array<{
+      currentModeId: string | null;
+      model: string | null;
+      thinkingOptionId: string | null;
+      runtimeInfo?: {
+        model?: string | null;
+        modeId?: string | null;
+        thinkingOptionId?: string | null;
+      };
+      options?: Record<string, unknown>;
+    }> = [];
+    const unsubscribe = client.on("agent_update", (message) => {
+      if (
+        message.type === "agent_update" &&
+        message.payload.kind === "upsert" &&
+        message.payload.agent.id === agent.id
+      ) {
+        pushedUpdates.push(message.payload.agent);
+      }
+    });
+
+    try {
+      await client.setAgentMode(agent.id, "full-access");
+      await client.setAgentModel(agent.id, "gpt-5.4");
+      await client.setAgentThinkingOption(agent.id, "high");
+      await client.setAgentFeature(agent.id, "sandbox_mode", "read-only");
+      expect(resumeCalls).toBe(0);
+      expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+
+      await vi.waitFor(() =>
+        expect(pushedUpdates.at(-1)).toMatchObject({
+          currentModeId: "full-access",
+          model: "gpt-5.4",
+          thinkingOptionId: "high",
+          runtimeInfo: {
+            model: "gpt-5.4",
+            modeId: "full-access",
+            thinkingOptionId: "high",
+          },
+          options: { sandbox_mode: "read-only" },
+        }),
+      );
+
+      // Bundle clear + update leaves zero wakes and pushes reconciled clears via subscription.
+      await client.applyAgentConfig(agent.id, {
+        modelId: null,
+        thinkingOptionId: null,
+        options: { sandbox_mode: null, web_search: true },
+      });
+      expect(resumeCalls).toBe(0);
+      expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+
+      await vi.waitFor(() => {
+        const latest = pushedUpdates.at(-1);
+        expect(latest).toMatchObject({
+          model: null,
+          thinkingOptionId: null,
+          runtimeInfo: { model: null, thinkingOptionId: null },
+        });
+        expect(latest?.options?.sandbox_mode).toBeUndefined();
+        expect(latest?.options?.web_search).toBe(true);
+      });
+    } finally {
+      unsubscribe();
+    }
   } finally {
     await client.close();
     await daemon.close();
@@ -1666,6 +1824,36 @@ test("returns home-scoped directory suggestions", async () => {
     rmSync(insideHomeDir, { recursive: true, force: true });
     rmSync(rootBrowseDir, { recursive: true, force: true });
     rmSync(outsideHomeDir, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("returns flattened workspace files for an empty workspace query", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "paseo-workspace-empty-query-"));
+
+  try {
+    mkdirSync(path.join(cwd, "skills", "tdd"), { recursive: true });
+    mkdirSync(path.join(cwd, ".github", "workflows"), { recursive: true });
+    writeFileSync(path.join(cwd, "README.md"), "");
+    writeFileSync(path.join(cwd, "skills", "tdd", "SKILL.md"), "");
+    writeFileSync(path.join(cwd, ".github", "workflows", "ci.yml"), "");
+
+    const result = await ctx.client.getDirectorySuggestions({
+      cwd,
+      query: "",
+      includeFiles: true,
+      includeDirectories: false,
+      limit: 100,
+    });
+
+    expect(result.error).toBeNull();
+    expect(result.directories).toEqual([]);
+    expect(result.entries).toEqual([
+      { path: "README.md", kind: "file" },
+      { path: ".github/workflows/ci.yml", kind: "file" },
+      { path: "skills/tdd/SKILL.md", kind: "file" },
+    ]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
   }
 }, 30000);
 

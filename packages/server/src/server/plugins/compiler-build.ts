@@ -1,11 +1,10 @@
 import { stat } from "node:fs/promises";
-import { readPluginManifest } from "./manifest.js";
-import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
+import { readDaemonPluginManifest } from "./manifest.js";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import path from "node:path";
 import { createPluginImportReader, type PluginImportKind } from "./compiler-imports.js";
-import type { Metafile, OnResolveResult, Plugin } from "esbuild";
+import type { ImportKind, Metafile, OnResolveResult, Plugin, ResolveResult } from "esbuild";
 import {
   isPluginClientOnlySdkSpecifier,
   isPluginServerOnlySdkSpecifier,
@@ -39,6 +38,14 @@ function containsPath(directory: string, filePath: string): boolean {
 // @types/node can declare builtins newer than the host Node (node:stream/iter on Node 24).
 function isNodeSpecifier(specifier: string): boolean {
   return isBuiltin(specifier) || specifier.startsWith("node:") || specifier === "@types/node";
+}
+
+function isHostModule(specifier: string): boolean {
+  return (
+    (PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier) ||
+    /^(zod|react|react-native|@tanstack\/react-query)(\/|$)/.test(specifier) ||
+    isNodeSpecifier(specifier)
+  );
 }
 
 function declaredPackage(input: {
@@ -127,7 +134,10 @@ function lexicalBoundaryError(
   }
 }
 
-function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory: string): Plugin {
+export function createRuntimeBoundaryPlugin(
+  target: PluginBuildTarget,
+  pluginDirectory: string,
+): Plugin {
   const boundaryResolution = {};
   const linkedDependencyRoots = new Set<string>();
   return {
@@ -135,6 +145,53 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
     setup(buildContext) {
       const checked = new Set<string>();
       const imports = createPluginImportReader(pluginDirectory);
+      const resolutions = new Map<string, Promise<ResolveResult>>();
+      // Every resolution is a round trip to the esbuild process, and both the source walk and
+      // esbuild itself ask for each import. The directory decides the answer, not the file in it.
+      function resolveFileImport(
+        file: string,
+        specifier: string,
+        kind: ImportKind,
+      ): Promise<ResolveResult> {
+        const resolveDir = path.dirname(file);
+        const key = JSON.stringify([resolveDir, specifier, kind]);
+        let resolution = resolutions.get(key);
+        if (!resolution) {
+          resolution = buildContext.resolve(specifier, {
+            importer: file,
+            namespace: "file",
+            resolveDir,
+            kind,
+            pluginData: boundaryResolution,
+          });
+          // The walk can stop at an earlier import and never await this one.
+          resolution.catch(() => undefined);
+          resolutions.set(key, resolution);
+        }
+        return resolution;
+      }
+      function directOwner(importer: string): PluginBuildTarget | "shared" {
+        return directoryTarget(importer, pluginDirectory) === "shared" ? "shared" : target;
+      }
+      function checkResolvedDirectImport(
+        resolution: ResolveResult,
+        specifier: string,
+        importer: string,
+      ):
+        | { kind: "accepted"; file: string }
+        | { kind: "rejected"; error: OnResolveResult }
+        | { kind: "unmanaged" } {
+        if (
+          resolution.errors.length > 0 ||
+          resolution.external ||
+          resolution.namespace !== "file"
+        ) {
+          return { kind: "unmanaged" };
+        }
+        const file = realpathSync.native(resolution.path);
+        const error = resolvedBoundaryError(file, specifier, importer, directOwner(importer));
+        return error ? { kind: "rejected", error } : { kind: "accepted", file };
+      }
       function resolvedBoundaryError(
         resolvedFile: string,
         specifier: string,
@@ -165,26 +222,38 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         specifier: string,
         kind: PluginImportKind,
         typeOnly: boolean,
-      ): Promise<Set<string>> {
+        owner: PluginBuildTarget | "shared",
+      ): Promise<{ files: Set<string>; error: OnResolveResult | null }> {
         const declaration = imports.resolve(specifier, file, kind);
         const dependencyFiles = new Set<string>();
-        if (declaration && (typeOnly || /\.d\.[cm]?ts$/.test(declaration)))
+        if (declaration && (typeOnly || /\.d\.[cm]?ts$/.test(declaration))) {
+          const boundaryError = resolvedBoundaryError(declaration, specifier, file, owner);
+          if (boundaryError) return { files: dependencyFiles, error: boundaryError };
           dependencyFiles.add(declaration);
+        }
         if (typeOnly && !declaration) {
           throw new Error(`Could not resolve type dependency "${specifier}" imported by ${file}`);
         }
         if (!typeOnly && kind !== "type-reference") {
-          const resolution = await buildContext.resolve(specifier, {
-            importer: file,
-            resolveDir: path.dirname(file),
-            kind,
-          });
+          const resolution = await resolveFileImport(file, specifier, kind);
           // esbuild owns missing-runtime errors: erased imports and guarded optional
-          // requires are legal. Inspect every dependency that actually resolves.
-          if (!resolution.errors.length && !resolution.external && resolution.namespace === "file")
-            dependencyFiles.add(realpathSync.native(resolution.path));
+          // requires are legal. Inspect every dependency that actually resolves, and leave
+          // one this bundle may not contain to onResolve, which only sees imports that stay.
+          const checkedImport = checkResolvedDirectImport(resolution, specifier, file);
+          if (checkedImport.kind === "accepted") {
+            if (owner !== directOwner(file)) {
+              const inheritedError = resolvedBoundaryError(
+                checkedImport.file,
+                specifier,
+                file,
+                owner,
+              );
+              if (inheritedError) return { files: dependencyFiles, error: inheritedError };
+            }
+            dependencyFiles.add(checkedImport.file);
+          }
         }
-        return dependencyFiles;
+        return { files: dependencyFiles, error: null };
       }
       async function checkSourceImports(
         sourcePath: string,
@@ -196,7 +265,13 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         const key = `${owner}:${file}`;
         if (checked.has(key) || !/\.[cm]?[jt]sx?$/.test(file)) return null;
         checked.add(key);
-        for (const { specifier, kind, typeOnly } of imports.read(file)) {
+        const sourceImports = imports.read(file);
+        // Ask for all of them at once; the checks below still run in source order.
+        for (const { specifier, kind, typeOnly } of sourceImports) {
+          if (!typeOnly && kind !== "type-reference" && !isHostModule(specifier))
+            void resolveFileImport(file, specifier, kind);
+        }
+        for (const { specifier, kind, typeOnly } of sourceImports) {
           const packageSpecifier = declaredPackage({ specifier, kind, typeOnly });
           const error =
             runtimeSpecifierError(specifier, owner, file) ??
@@ -208,17 +283,16 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
           // runtime imports still go through normal dependency resolution below.
           if (typeOnly && specifier.startsWith("@getpaseo/protocol/")) continue;
           // Host modules have separately enforced SDK boundaries and need no local installation.
-          if (
-            (PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier) ||
-            /^(zod|react|react-native|@tanstack\/react-query)(\/|$)/.test(specifier) ||
-            isNodeSpecifier(specifier) ||
-            packageSpecifier === "@types/node"
-          )
-            continue;
-          const dependencyFiles = await resolveImportFiles(file, specifier, kind, typeOnly);
+          if (isHostModule(specifier) || packageSpecifier === "@types/node") continue;
+          const { files: dependencyFiles, error: resolveError } = await resolveImportFiles(
+            file,
+            specifier,
+            kind,
+            typeOnly,
+            owner,
+          );
+          if (resolveError) return resolveError;
           for (const dependencyFile of dependencyFiles) {
-            const boundaryError = resolvedBoundaryError(dependencyFile, specifier, file, owner);
-            if (boundaryError) return boundaryError;
             const dependencyError = await checkSourceImports(dependencyFile, owner);
             if (dependencyError) return dependencyError;
           }
@@ -234,27 +308,24 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         const importer =
           args.namespace === "file" ? realpathSync.native(args.importer) : args.importer;
         const resolveDir = args.namespace === "file" ? path.dirname(importer) : args.resolveDir;
-        const owner = directoryTarget(importer, pluginDirectory) === "shared" ? "shared" : target;
+        const owner = directOwner(importer);
         const specifierError = runtimeSpecifierError(args.path, owner, importer);
         if (specifierError) return specifierError;
         const lexicalError = lexicalBoundaryError(args.path, resolveDir, pluginDirectory, owner);
         if (lexicalError) return lexicalError;
-        const resolution = await buildContext.resolve(args.path, {
-          importer,
-          namespace: args.namespace,
-          resolveDir,
-          kind: args.kind,
-          pluginData: boundaryResolution,
-          with: args.with,
-        });
-        if (
-          resolution.errors.length > 0 ||
-          resolution.external ||
-          resolution.namespace !== "file"
-        ) {
-          return null;
-        }
-        return resolvedBoundaryError(resolution.path, args.path, importer, owner);
+        const resolution =
+          args.namespace === "file" && Object.keys(args.with).length === 0
+            ? await resolveFileImport(importer, args.path, args.kind)
+            : await buildContext.resolve(args.path, {
+                importer,
+                namespace: args.namespace,
+                resolveDir,
+                kind: args.kind,
+                pluginData: boundaryResolution,
+                with: args.with,
+              });
+        const checkedImport = checkResolvedDirectImport(resolution, args.path, importer);
+        return checkedImport.kind === "rejected" ? checkedImport.error : null;
       });
     },
   };
@@ -464,11 +535,7 @@ export async function compileDirectoryPlugin(
   version: string,
   builtinId?: string,
 ) {
-  const manifest = await readPluginManifest(directory);
-  if (builtinId !== undefined && manifest.id !== builtinId) {
-    throw new Error(`Built-in plugin ${builtinId} has manifest ID ${manifest.id}`);
-  }
-  assertPluginCompatibility({ ...manifest, version, runtime: "daemon" });
+  const manifest = await readDaemonPluginManifest({ directory, version, builtinId });
   const bundles = await compilePlugin(await resolveEntryPaths(directory));
   return { ...bundles, manifest };
 }

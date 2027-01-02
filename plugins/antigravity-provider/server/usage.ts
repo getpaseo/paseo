@@ -10,12 +10,15 @@ import {
   windowFromUsedPct,
   type UsageSourceRegistration,
 } from "@getpaseo/plugin/server/usage";
+import { inspectAgyLaunch, isVersionAtLeast, parseSemverTriplet } from "./agy-cli.js";
 
 const input = z.object({ launch: z.string() }).strict();
 const response = z.object({
   status: z.string(),
   error: z.string().optional(),
   response: z.string().optional(),
+  conversation_id: z.string().optional(),
+  num_turns: z.number().optional(),
   command: z
     .object({
       name: z.literal("usage"),
@@ -23,12 +26,13 @@ const response = z.object({
         groups: z.array(
           z.object({
             name: z.string(),
+            description: z.string().optional(),
             buckets: z.array(
               z.object({
                 id: z.string().min(1),
                 name: z.string(),
                 window: z.string().optional(),
-                remaining_fraction: z.number().min(0).max(1).nullish(),
+                remaining_fraction: z.number().min(0).nullish(),
                 reset_time: z.string().nullish(),
                 disabled: z.boolean().optional(),
               }),
@@ -40,22 +44,90 @@ const response = z.object({
     .optional(),
 });
 
+const USAGE_SUBCOMMAND_MIN_VERSION = [1, 5, 22] as const;
+const USAGE_ARGS = ["usage", "--output-format", "json"] as const;
+const PRINT_USAGE_ARGS = [
+  "-p",
+  "/usage",
+  "--output-format",
+  "json",
+  "--print-timeout",
+  "20s",
+] as const;
 const USAGE_FETCH_FAILED_MESSAGE =
   "Antigravity usage command failed or timed out. Check that agy is signed in.";
+const PRINT_MODE_TURN_ERROR_MESSAGE =
+  "agy -p /usage started a model turn instead of returning quota. Update Antigravity CLI to 1.5.22 or later.";
+const UNEXPECTED_USAGE_ARG = /unexpected argument\s+["']?usage["']?/i;
+const COMMAND_FAILED_SCHEMA = z.object({
+  code: z.number(),
+  killed: z.literal(false),
+  stdout: z.string(),
+  stderr: z.string().optional(),
+});
 
-function readFailedResponse(error: unknown): z.infer<typeof response> {
-  const failure = z
-    .object({ code: z.number(), killed: z.literal(false), stdout: z.string() })
-    .safeParse(error);
-  if (!failure.success) throw new Error(USAGE_FETCH_FAILED_MESSAGE);
-  let data;
+function withDisabledAutoUpdate(env: ProviderLaunch["env"]): ProviderLaunch["env"] {
+  const hasExplicitOverride = Object.keys(env).some(
+    (key) => key.toLowerCase() === "agy_cli_disable_auto_update",
+  );
+  if (hasExplicitOverride) return env;
+  return { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
+}
+
+function stableLaunchLocator(launch: ProviderLaunch): string {
+  const sortedEnv = Object.fromEntries(
+    Object.entries(launch.env).sort(([left], [right]) => (left < right ? -1 : 1)),
+  );
+  return hashAccountKey(
+    JSON.stringify({ command: launch.command, args: launch.args, env: sortedEnv }),
+  );
+}
+
+function parseUsageEnvelope(stdout: string): z.infer<typeof response> {
   try {
-    data = response.parse(JSON.parse(failure.data.stdout));
-  } catch {
-    throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+    return response.parse(JSON.parse(stdout));
+  } catch (error) {
+    if (error instanceof z.ZodError) throw error;
   }
-  if (data.status === "SUCCESS") throw new Error(USAGE_FETCH_FAILED_MESSAGE);
-  return data;
+  const lines = stdout.split(/\r?\n/);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const trimmed = lines[index]!.trim();
+    if (!trimmed.startsWith("{")) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      ("status" in parsed || "command" in parsed)
+    ) {
+      return response.parse(parsed);
+    }
+  }
+  throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+}
+
+function tryParseFailedResponse(error: unknown): z.infer<typeof response> | null {
+  const failure = COMMAND_FAILED_SCHEMA.safeParse(error);
+  if (!failure.success) return null;
+  try {
+    return parseUsageEnvelope(failure.data.stdout);
+  } catch {
+    return null;
+  }
+}
+
+function isUnexpectedUsageArgumentError(error: unknown): boolean {
+  const failure = COMMAND_FAILED_SCHEMA.safeParse(error);
+  if (!failure.success) return false;
+  return UNEXPECTED_USAGE_ARG.test(failure.data.stderr ?? "");
+}
+
+function didRunModelTurn(data: z.infer<typeof response>): boolean {
+  return (data.num_turns ?? 0) > 0 || Boolean(data.conversation_id?.trim());
 }
 
 function handleUsageError(data: z.infer<typeof response>) {
@@ -68,6 +140,26 @@ function handleUsageError(data: z.infer<typeof response>) {
     });
   }
   throw new Error(message);
+}
+
+function emptyQuotaDetail(
+  groups: NonNullable<z.infer<typeof response>["command"]>["data"]["groups"],
+): string {
+  const emptyGroups = groups.filter((group) => group.buckets.length === 0);
+  const descriptions = emptyGroups
+    .map((group) => group.description?.trim())
+    .filter((description): description is string => Boolean(description));
+  if (descriptions.length === 0) return "No usage quota reported by agy";
+  const uniqueDescriptions = [...new Set(descriptions)];
+  if (uniqueDescriptions.length === 1) return uniqueDescriptions[0]!;
+  return emptyGroups
+    .flatMap((group) => {
+      const description = group.description?.trim();
+      if (!description) return [];
+      const name = group.name.trim();
+      return [name ? `${name}: ${description}` : description];
+    })
+    .join(" ");
 }
 
 function accountKey(env: ProviderLaunch["env"]): string {
@@ -136,6 +228,37 @@ export class Usage {
   constructor(private readonly options: { commandTimeoutMs?: number } = {}) {}
 
   private readonly launches = new Map<string, ProviderLaunch>();
+  private readonly unsupportedPrintRuntimes = new Set<string>();
+
+  private runUsageCommand(
+    launch: ProviderLaunch,
+    prefix: readonly string[],
+    subcommandArgs: readonly string[],
+    timeoutMs: number,
+  ) {
+    return execCommand(launch.command, [...prefix, ...subcommandArgs], {
+      env: withDisabledAutoUpdate(launch.env),
+      timeout: timeoutMs,
+      maxBuffer: 1024 * 1024,
+    });
+  }
+
+  private assertPrintModeAllowed(runtimeKey: string | null): void {
+    if (runtimeKey !== null && this.unsupportedPrintRuntimes.has(runtimeKey)) {
+      throw new Error(PRINT_MODE_TURN_ERROR_MESSAGE);
+    }
+  }
+
+  private rejectIfBilledPrintTurn(
+    usedPrintMode: boolean,
+    runtimeKey: string | null,
+    data: z.infer<typeof response>,
+  ): void {
+    if (usedPrintMode && didRunModelTurn(data)) {
+      if (runtimeKey !== null) this.unsupportedPrintRuntimes.add(runtimeKey);
+      throw new Error(PRINT_MODE_TURN_ERROR_MESSAGE);
+    }
+  }
 
   registration(): UsageSourceRegistration {
     return {
@@ -145,7 +268,7 @@ export class Usage {
       input,
       provider: "antigravity",
       locatorEnvKeys: ["ANTIGRAVITY_HOME"],
-      // Each `agy -p /usage` refreshes the quota on Google's backend, and Google publishes no safe
+      // Each quota check refreshes on Google's backend, and Google publishes no safe
       // polling interval. Google's CLI maintainers ask callers to run it only when the user asks.
       refresh: "manual",
       discover: async (scope) => {
@@ -153,7 +276,7 @@ export class Usage {
         if (!scope.launch) return [];
         const launch = scope.launch;
         const key = accountKey(launch.env);
-        const locator = hashAccountKey(JSON.stringify(launch));
+        const locator = stableLaunchLocator(launch);
         this.launches.set(locator, launch);
         return [{ key, input: { launch: locator } }];
       },
@@ -161,24 +284,62 @@ export class Usage {
         const { launch: locator } = input.parse(value);
         const launch = this.launches.get(locator);
         if (!launch) throw new Error("Antigravity launch no longer exists");
-        const acpIndex = launch.args.indexOf("acp");
-        if (acpIndex < 0) throw new Error("Antigravity launch does not contain the acp subcommand");
-        let result;
-        try {
-          result = await execCommand(
-            launch.command,
-            [...launch.args.slice(0, acpIndex), "-p", "/usage", "--output-format", "json"],
-            {
-              env: launch.env,
-              timeout: this.options.commandTimeoutMs ?? 18_000,
-              maxBuffer: 1024 * 1024,
-            },
-          );
-        } catch (error) {
-          // agy can print a structured error before exiting non-zero.
-          return handleUsageError(readFailedResponse(error));
+        if (!launch.args.includes("acp")) {
+          throw new Error("Antigravity launch does not contain the acp subcommand");
         }
-        const data = response.parse(JSON.parse(result.stdout));
+
+        const deadline = Date.now() + (this.options.commandTimeoutMs ?? 18_000);
+        const requireRemainingMs = () => {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+          return remaining;
+        };
+
+        const inspection = await inspectAgyLaunch(launch, {
+          timeoutMs: requireRemainingMs(),
+        });
+        const { cacheKey: runtimeKey, prefix, version } = inspection;
+        const parsedVersion = version ? parseSemverTriplet(version) : null;
+        const usePrintFallback =
+          parsedVersion !== null && !isVersionAtLeast(parsedVersion, USAGE_SUBCOMMAND_MIN_VERSION);
+
+        const runAttempt = async (args: readonly string[], usedPrintMode: boolean) => {
+          if (usedPrintMode) this.assertPrintModeAllowed(runtimeKey);
+          const timeoutMs = requireRemainingMs();
+          try {
+            const result = await this.runUsageCommand(launch, prefix, args, timeoutMs);
+            return { kind: "succeeded" as const, stdout: result.stdout, usedPrintMode };
+          } catch (error) {
+            return { kind: "failed" as const, error, usedPrintMode };
+          }
+        };
+
+        let outcome = usePrintFallback
+          ? await runAttempt(PRINT_USAGE_ARGS, true)
+          : await runAttempt(USAGE_ARGS, false);
+
+        if (
+          outcome.kind === "failed" &&
+          !outcome.usedPrintMode &&
+          parsedVersion === null &&
+          isUnexpectedUsageArgumentError(outcome.error)
+        ) {
+          requireRemainingMs();
+          outcome = await runAttempt(PRINT_USAGE_ARGS, true);
+        }
+
+        let data: z.infer<typeof response>;
+        if (outcome.kind === "failed") {
+          // agy can print a structured error (or billed-turn metadata) before exiting non-zero.
+          const failedData = tryParseFailedResponse(outcome.error);
+          if (!failedData) throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+          this.rejectIfBilledPrintTurn(outcome.usedPrintMode, runtimeKey, failedData);
+          if (failedData.status === "SUCCESS") throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+          return handleUsageError(failedData);
+        }
+
+        data = parseUsageEnvelope(outcome.stdout);
+        this.rejectIfBilledPrintTurn(outcome.usedPrintMode, runtimeKey, data);
         if (data.status !== "SUCCESS") return handleUsageError(data);
         if (!data.command) throw new Error("agy did not return usage data");
         const groups = data.command.data.groups;
@@ -195,7 +356,8 @@ export class Usage {
           });
           return buckets.flatMap((bucket) => {
             if (!bucket.disabled && bucket.remaining_fraction == null) return [];
-            const used = bucket.disabled ? null : (1 - bucket.remaining_fraction!) * 100;
+            // agy can report more than 100% remaining on a weekly bucket.
+            const used = bucket.disabled ? null : Math.max(0, 1 - bucket.remaining_fraction!) * 100;
             return [
               windowFromUsedPct({
                 id: bucket.id,
@@ -219,8 +381,9 @@ export class Usage {
             ];
           });
         });
-        if (windows.length === 0)
-          return unavailable({ kind: "no_quota", detail: "No usage quota reported by agy" });
+        if (windows.length === 0) {
+          return unavailable({ kind: "no_quota", detail: emptyQuotaDetail(groups) });
+        }
         return { status: "available", windows };
       },
     };

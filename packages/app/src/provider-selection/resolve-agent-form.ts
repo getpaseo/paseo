@@ -10,6 +10,7 @@ import {
   type ProviderPreferences,
 } from "@/hooks/use-form-preferences";
 import { findModelByReference } from "./model-catalog";
+import type { MaterializedAgentProfile } from "@/agent-profiles";
 
 export interface FormInitialValues {
   provider?: AgentProvider;
@@ -43,6 +44,7 @@ export interface AgentFormReducerState {
   form: FormState;
   userModified: UserModifiedFields;
   resolution: AgentFormResolutionState;
+  pendingProfile?: MaterializedAgentProfile | null;
   inputs?: {
     serverId: string | null;
     initialValues: FormInitialValues | undefined;
@@ -69,7 +71,7 @@ export const RESOLVABLE_PROVIDER_STATUSES = new Set<ProviderSnapshotEntry["statu
 ]);
 export const SELECTABLE_PROVIDER_STATUSES = new Set<ProviderSnapshotEntry["status"]>(["ready"]);
 
-interface AgentFormInputs {
+export interface AgentFormInputs {
   type: "INPUTS_CHANGED";
   serverId: string | null;
   isVisible: boolean;
@@ -79,7 +81,7 @@ interface AgentFormInputs {
   initialValues: FormInitialValues | undefined;
   preferences: FormPreferences | null;
   providerModelsByProvider: ProviderModelsByProvider;
-  allowedProviderMap: Map<AgentProvider, AgentProviderDefinition>;
+  allowedProviderMap: ReadonlyMap<AgentProvider, AgentProviderDefinition>;
 }
 
 export type AgentFormAction =
@@ -90,7 +92,7 @@ export type AgentFormAction =
       initialValues: FormInitialValues | undefined;
       preferences: FormPreferences | null;
       providerModelsByProvider: ProviderModelsByProvider;
-      allowedProviderMap: Map<AgentProvider, AgentProviderDefinition>;
+      allowedProviderMap: ReadonlyMap<AgentProvider, AgentProviderDefinition>;
     }
   | {
       type: "SET_PROVIDER_AND_MODEL_FROM_USER";
@@ -111,6 +113,8 @@ export type AgentFormAction =
       providerModels: AgentModelDefinition[] | null;
       providerPrefs?: ProviderPrefs | undefined;
     }
+  | { type: "QUEUE_PENDING_PROFILE_FROM_USER"; profile: MaterializedAgentProfile }
+  | { type: "CLEAR_PENDING_PROFILE_FROM_USER" }
   | { type: "SET_MODE_FROM_USER"; modeId: string }
   | {
       type: "SET_MODEL_FROM_USER";
@@ -382,7 +386,7 @@ export function resolveFormState(
   availableModels: AgentModelDefinition[] | null,
   userModified: UserModifiedFields,
   currentState: FormState,
-  allowedProviderMap: Map<AgentProvider, AgentProviderDefinition>,
+  allowedProviderMap: ReadonlyMap<AgentProvider, AgentProviderDefinition>,
 ): FormState {
   const result = { ...currentState };
 
@@ -451,7 +455,7 @@ export function resolveFormStateFromProviderModels(
   providerModelsByProvider: ProviderModelsByProvider,
   userModified: UserModifiedFields,
   currentState: FormState,
-  allowedProviderMap: Map<AgentProvider, AgentProviderDefinition>,
+  allowedProviderMap: ReadonlyMap<AgentProvider, AgentProviderDefinition>,
 ): FormState {
   const providerResolved = resolveFormState(
     initialValues,
@@ -590,6 +594,8 @@ function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) 
     });
   return {
     ...state,
+    ...(state.pendingProfile ? { pendingProfile: null } : {}),
+    resolution: { status: "completed" as const },
     form: {
       ...state.form,
       provider: action.provider,
@@ -625,6 +631,9 @@ function receiveInputs(
 ): AgentFormReducerState {
   const active = action.isVisible && action.isCreateFlow;
   const previous = state.inputs;
+  // A form that has never been open has nothing to reset. Returning it unchanged spares the
+  // chat that mounts it hidden a second render.
+  if (!action.isVisible && !previous) return state;
   const initial = action.initialValues;
   const changed =
     previous?.active !== active ||
@@ -642,6 +651,10 @@ function receiveInputs(
   return completeResolution(next, { ...action, type: "COMPLETE_RESOLUTION" });
 }
 
+function withoutPendingProfile(state: AgentFormReducerState): AgentFormReducerState {
+  return state.pendingProfile ? { ...state, pendingProfile: null } : state;
+}
+
 export function resolveAgentForm(
   state: AgentFormReducerState,
   action: AgentFormAction,
@@ -651,7 +664,7 @@ export function resolveAgentForm(
       return receiveInputs(state, action);
     case "REQUEST_RESOLUTION":
       return {
-        ...state,
+        ...withoutPendingProfile(state),
         userModified: INITIAL_USER_MODIFIED,
         resolution: PENDING_AGENT_FORM_RESOLUTION,
       };
@@ -678,7 +691,7 @@ export function resolveAgentForm(
         providerPrefs: action.providerPrefs,
       });
       return {
-        ...state,
+        ...withoutPendingProfile(state),
         form: {
           ...state.form,
           provider: action.provider,
@@ -695,9 +708,17 @@ export function resolveAgentForm(
       return applyProfile(state, action);
     }
 
+    case "QUEUE_PENDING_PROFILE_FROM_USER":
+      return state.pendingProfile === action.profile
+        ? state
+        : { ...state, pendingProfile: action.profile };
+
+    case "CLEAR_PENDING_PROFILE_FROM_USER":
+      return withoutPendingProfile(state);
+
     case "SET_MODE_FROM_USER":
       return {
-        ...state,
+        ...withoutPendingProfile(state),
         form: { ...state.form, modeId: action.modeId },
         userModified: { ...state.userModified, modeId: true },
       };
@@ -714,7 +735,7 @@ export function resolveAgentForm(
         isSameProvider: true,
       });
       return {
-        ...state,
+        ...withoutPendingProfile(state),
         form: {
           ...state.form,
           model: nextModelId,
@@ -727,7 +748,7 @@ export function resolveAgentForm(
 
     case "CLEAR_PROVIDER_SELECTION_FROM_USER":
       return {
-        ...state,
+        ...withoutPendingProfile(state),
         form: {
           ...state.form,
           provider: null,
@@ -748,14 +769,14 @@ export function resolveAgentForm(
 
     case "SET_THINKING_OPTION_FROM_USER":
       return {
-        ...state,
+        ...withoutPendingProfile(state),
         form: { ...state.form, thinkingOptionId: action.thinkingOptionId },
         userModified: { ...state.userModified, thinkingOptionId: true },
       };
 
     case "RESET":
       return {
-        ...state,
+        ...withoutPendingProfile(state),
         userModified: INITIAL_USER_MODIFIED,
         resolution: INITIAL_AGENT_FORM_RESOLUTION,
       };

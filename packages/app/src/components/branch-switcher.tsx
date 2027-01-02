@@ -6,14 +6,15 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { Theme } from "@/styles/theme";
 import { Combobox, ComboboxItem, type ComboboxProps } from "@/components/ui/combobox";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-context";
 import { useBranchSwitcher } from "@/hooks/use-branch-switcher";
 import { ToolbarLabelSelectTrigger } from "@/components/ui/toolbar-label-trigger";
 
 interface BranchSwitcherProps {
+  /** Null on a detached HEAD, which goes by its commit instead. */
   currentBranchName: string | null;
+  headShortSha: string | null;
   serverId: string;
   workspaceId: string;
   workspaceDirectory: string | null;
@@ -28,6 +29,7 @@ const ThemedGitBranch = withUnistyles(GitBranch);
 
 export function BranchSwitcher({
   currentBranchName,
+  headShortSha,
   serverId,
   workspaceId,
   workspaceDirectory,
@@ -97,33 +99,26 @@ export function BranchSwitcher({
     [branchError, isFetchingBranches, t],
   );
 
-  if (!currentBranchName) {
-    return null;
-  }
+  const label = currentBranchName ?? headShortSha ?? t("branchSwitcher.unknown");
+  const accessibilityLabel = currentBranchName
+    ? t("branchSwitcher.currentBranch", { branchName: currentBranchName })
+    : t("branchSwitcher.detachedHead", { commit: label });
 
   return (
     <View ref={anchorRef} collapsable={false} style={styles.anchor}>
-      <Tooltip delayDuration={300} enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild>
-          <ToolbarLabelSelectTrigger
-            testID={testID}
-            label={currentBranchName}
-            open={isOpen}
-            disabled={!isConnected}
-            onPress={handleOpen}
-            accessibilityRole="button"
-            accessibilityLabel={t("branchSwitcher.currentBranch", {
-              branchName: currentBranchName,
-            })}
-          />
-        </TooltipTrigger>
-        <TooltipContent side="bottom">
-          <Text style={styles.tooltipText}>{t("branchSwitcher.triggerTooltip")}</Text>
-        </TooltipContent>
-      </Tooltip>
+      <ToolbarLabelSelectTrigger
+        testID={testID}
+        variant="title"
+        label={label}
+        open={isOpen}
+        disabled={!isConnected}
+        onPress={handleOpen}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+      />
       <Combobox
         options={branchOptions}
-        value={currentBranchName}
+        value={currentBranchName ?? ""}
         onSelect={handleBranchSelect}
         searchable
         placeholder={t("branchSwitcher.placeholder")}
@@ -144,14 +139,11 @@ export function BranchSwitcher({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // A long branch name truncates inside its container rather than running past it.
   anchor: {
-    flexShrink: 1,
+    maxWidth: "100%",
     minWidth: 0,
   },
   footer: { padding: theme.spacing[3], gap: theme.spacing[2] },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
-  tooltipText: {
-    color: theme.colors.popoverForeground,
-    fontSize: theme.fontSize.sm,
-  },
 }));

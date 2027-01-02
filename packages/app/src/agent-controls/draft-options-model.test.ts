@@ -30,6 +30,15 @@ function answer(
 }
 
 describe("draft options model", () => {
+  it("uses saved Fast for a fresh No project draft when the model offers Speed", () => {
+    const model = openDraftOptions({ provider: "codex" });
+    model.setRemembered({ service_tier: "priority" });
+    const request = draftControlsRequest(model.getState(), { provider: "codex", cwd: "" });
+    expect(request?.cwd).toBe("~");
+    if (request) model.applyResolved(answer(request.provider, "home", {}, [SPEED]));
+    expect(ownDraftOptions(model.getState())).toEqual({ service_tier: "priority" });
+  });
+
   it("retains an Ultracode option only after the current host advertises it", () => {
     const model = openDraftOptions({ provider: "claude" });
     const legacy = { provider: "claude", cwd: "/repo", thinkingOptionId: "ultracode" };
@@ -231,5 +240,20 @@ describe("draft options model", () => {
     expect(viewDraftOptions(model.getState(), { provider: "codex", requestKey: "k1" })).toBe(
       undefined,
     );
+  });
+
+  it("notifies no one when the remembered options have not changed", () => {
+    const model = openDraftOptions({ provider: null });
+    let notifications = 0;
+    model.subscribe(() => {
+      notifications += 1;
+    });
+
+    model.setRemembered({});
+    expect(notifications).toBe(0);
+
+    model.setRemembered({ service_tier: "priority" });
+    model.setRemembered({ service_tier: "priority" });
+    expect(notifications).toBe(1);
   });
 });

@@ -30,6 +30,9 @@ interface SeedProjectDescriptor {
  */
 export interface SeedDaemonClient {
   fetchAgentTimeline: import("@getpaseo/client/internal/daemon-client").DaemonClient["fetchAgentTimeline"];
+  listAgentTimelinePrompts: import("@getpaseo/client/internal/daemon-client").DaemonClient["listAgentTimelinePrompts"];
+  listAgentQueue: import("@getpaseo/client/internal/daemon-client").DaemonClient["listAgentQueue"];
+  withdrawAgentQueueItem: import("@getpaseo/client/internal/daemon-client").DaemonClient["withdrawAgentQueueItem"];
   patchDaemonConfig(
     config: import("@getpaseo/protocol/messages").MutableDaemonConfigPatch,
   ): Promise<{ config: import("@getpaseo/protocol/messages").MutableDaemonConfig }>;
@@ -239,6 +242,7 @@ export interface SeedDaemonClient {
   onTerminalStreamEvent(
     handler: (event: { terminalId: string; type: string; data?: Uint8Array }) => void,
   ): () => void;
+  restartServer(reason?: string): Promise<unknown>;
   killTerminal(terminalId: string): Promise<{ error: string | null }>;
   scheduleCreate(input: {
     name?: string;

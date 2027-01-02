@@ -11,11 +11,11 @@ import type {
   SaveAttachmentInput,
 } from "@/attachments/types";
 import { defaultWorkspaceFileCache } from "@/attachments/workspace-file-cache";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
-import { i18n } from "@/i18n/i18next";
+import { assertUploadSize, getUploadMaxBytes } from "@/attachments/upload-limit";
 
 const activePersistence = new Set<Promise<AttachmentMetadata>>();
 const persistedDuringGarbageCollection = new Set<string>();
+const openHolds = new Set<Array<() => void>>();
 let pendingGarbageCollections = 0;
 let garbageCollectionTail: Promise<void> = Promise.resolve();
 let persistenceBarrier: Promise<void> | null = null;
@@ -35,6 +35,9 @@ async function persistAttachment(input: SaveAttachmentInput): Promise<Attachment
   const pending = (async () => {
     const store = await getAttachmentStore();
     const attachment = await store.save(input);
+    for (const releases of openHolds) {
+      releases.push(retainAttachmentForGarbageCollection(attachment.id));
+    }
     if (pendingGarbageCollections > 0) {
       persistedDuringGarbageCollection.add(attachment.id);
     }
@@ -102,6 +105,23 @@ export async function persistAttachmentFromFileUri(input: {
     fileName: input.fileName,
     source: { kind: "file_uri", uri: input.uri },
   });
+}
+
+/**
+ * Keeps every attachment saved while `run` is pending. Nothing references a saved attachment until
+ * it is in a draft, so a batch must add its attachments to the draft before `run` settles.
+ */
+export async function holdSavedAttachments<T>(run: () => Promise<T>): Promise<T> {
+  const releases: Array<() => void> = [];
+  openHolds.add(releases);
+  try {
+    return await run();
+  } finally {
+    openHolds.delete(releases);
+    for (const release of releases) {
+      release();
+    }
+  }
 }
 
 export async function withRetainedAttachments<T>(
@@ -175,6 +195,7 @@ function resolveUploadedImageFileName(attachment: AttachmentMetadata): string {
 }
 
 export interface ImageUploadClient {
+  readonly isRelayed: boolean;
   uploadFile: (input: { fileName: string; mimeType: string; bytes: Uint8Array }) => Promise<{
     requestId: string;
     file: UploadedFileAttachment | null;
@@ -235,9 +256,11 @@ export async function uploadImageAttachments(input: {
         });
         continue;
       }
-      if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
-        throw new Error(i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName }));
-      }
+      assertUploadSize({
+        fileName,
+        size: bytes.byteLength,
+        maxBytes: getUploadMaxBytes(input.client),
+      });
       const response = await input.client.uploadFile({
         fileName,
         mimeType: attachment.mimeType,

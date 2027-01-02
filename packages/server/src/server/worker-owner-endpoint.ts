@@ -1,6 +1,6 @@
 import { readFile, unlink } from "node:fs/promises";
 import path from "node:path";
-import { currentBootId, isStampedProcessRunning, type PidLockInfo } from "./pid-lock.js";
+import { currentBootId, getStampedProcessState, type PidLockInfo } from "./pid-lock.js";
 import { writePrivateFileAtomic } from "./private-files.js";
 
 // COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
@@ -98,7 +98,7 @@ export async function withWorkerOwnerEndpoint(
     !record ||
     record.supervisorPid !== lock.pid ||
     record.serverId !== lock.serverId ||
-    !isStampedProcessRunning(record)
+    getStampedProcessState(record) === "absent"
   ) {
     return lock;
   }

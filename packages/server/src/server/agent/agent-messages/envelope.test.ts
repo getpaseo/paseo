@@ -5,6 +5,7 @@ import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display"
 import { describe, expect, test } from "vitest";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 import {
+  envelopeMessage,
   formatAgentMessage,
   formatSystemNotificationPrompt,
   isNotificationOnlyPrompt,
@@ -14,6 +15,7 @@ import {
   projectAgentMessages,
   type AgentPromptSource,
 } from "./envelope.js";
+import { createImagePathsAttachment } from "../prompt-attachments.js";
 
 function project(text: string, messageId?: string): AgentTimelineItem[] {
   return projectAgentMessages({ type: "user_message", text, ...(messageId ? { messageId } : {}) });
@@ -179,6 +181,172 @@ describe("trailing marker", () => {
         image,
       ],
     });
+  });
+
+  test("folds daemon image paths inside peer envelopes with body-length and keeps projected text clean", () => {
+    const image = { type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" };
+    const imagePaths = createImagePathsAttachment([
+      {
+        id: "u1",
+        fileName: "front.png",
+        mimeType: "image/png",
+        size: 10,
+        path: "/uploads/u1/front.png",
+      },
+    ])!;
+    const source: AgentPromptSource = {
+      kind: "agent-message",
+      agentId: "sender-1",
+      title: "Designer",
+    };
+
+    const withText = prepareAgentMessage(
+      [{ type: "text", text: "Check alignment" }, image, imagePaths],
+      source,
+      "peer-with-img",
+    );
+    if (!Array.isArray(withText.prompt) || withText.prompt[0]?.type !== "text") {
+      throw new Error("Expected marked prompt block");
+    }
+    expect(withText.prompt[0].text).toContain(imagePaths.text);
+    expect(withText.prompt[0].text).toContain('body-length="15"');
+    expect(project(withText.prompt[0].text)).toEqual([
+      {
+        type: "tool_call",
+        callId: "paseo-agent-message:peer-with-img",
+        name: "agent_message",
+        status: "completed",
+        error: null,
+        agentMessage: {
+          event: "message",
+          sender: { id: "sender-1", title: "Designer" },
+          text: "Check alignment",
+        },
+        detail: { type: "plain_text", text: "Check alignment", icon: "bot" },
+      },
+    ]);
+
+    const imageOnly = prepareAgentMessage([image, imagePaths], source, "peer-img-only");
+    if (!Array.isArray(imageOnly.prompt) || imageOnly.prompt[0]?.type !== "text") {
+      throw new Error("Expected marked prompt block");
+    }
+    expect(imageOnly.prompt[0].text.startsWith("<paseo-image-paths>")).toBe(true);
+    expect(imageOnly.prompt[0].text).toContain('body-length="0"');
+    expect(project(imageOnly.prompt[0].text.trim())).toMatchObject([
+      {
+        type: "tool_call",
+        callId: "paseo-agent-message:peer-img-only",
+        agentMessage: { text: "" },
+        detail: { type: "plain_text", text: "" },
+      },
+    ]);
+  });
+
+  test("splits a 2-message queued batch carrying per-message image paths across joiners", () => {
+    const img1 = { type: "image" as const, data: "MQ==", mimeType: "image/png" };
+    const img2 = { type: "image" as const, data: "Mg==", mimeType: "image/png" };
+    const paths1 = createImagePathsAttachment([
+      { id: "u1", fileName: "1.png", mimeType: "image/png", size: 1, path: "/uploads/u1/1.png" },
+    ])!;
+    const paths2 = createImagePathsAttachment([
+      { id: "u2", fileName: "2.png", mimeType: "image/png", size: 1, path: "/uploads/u2/2.png" },
+    ])!;
+
+    const first = envelopeMessage(
+      [{ type: "text", text: "First batch msg" }, img1, paths1],
+      null,
+      "batch-1",
+    );
+    const second = envelopeMessage(
+      [{ type: "text", text: "Second batch msg" }, img2, paths2],
+      { kind: "agent-message", agentId: "worker", title: "Worker" },
+      "batch-2",
+    );
+    if (
+      !Array.isArray(first.prompt) ||
+      first.prompt[0]?.type !== "text" ||
+      !Array.isArray(second.prompt) ||
+      second.prompt[0]?.type !== "text"
+    ) {
+      throw new Error("Expected marked prompt arrays");
+    }
+
+    for (const separator of ["\n\n", "\n"]) {
+      const replayed = [first.prompt[0].text, second.prompt[0].text].join(separator);
+      expect(project(replayed, "provider-batch-id")).toEqual([
+        {
+          type: "user_message",
+          text: "First batch msg",
+          clientMessageId: "batch-1",
+          messageId: "provider-batch-id",
+        },
+        {
+          type: "tool_call",
+          callId: "paseo-agent-message:batch-2",
+          name: "agent_message",
+          status: "completed",
+          error: null,
+          agentMessage: {
+            event: "message",
+            sender: { id: "worker", title: "Worker" },
+            text: "Second batch msg",
+          },
+          detail: { type: "plain_text", text: "Second batch msg", icon: "bot" },
+        },
+      ]);
+    }
+  });
+
+  test("preserves literal human-typed <paseo-image-paths> text both alone and alongside real attached images", () => {
+    const literal = "<paseo-image-paths>\n1. /fake/path.png\n</paseo-image-paths>";
+    const withoutImages = prepareAgentMessage(literal, undefined, "human-literal");
+    expect(project(String(withoutImages.prompt))).toEqual([
+      { type: "user_message", text: literal, clientMessageId: "human-literal" },
+    ]);
+
+    const realPaths = createImagePathsAttachment([
+      {
+        id: "u1",
+        fileName: "real.png",
+        mimeType: "image/png",
+        size: 1,
+        path: "/uploads/u1/real.png",
+      },
+    ])!;
+    const withRealImage = prepareAgentMessage(
+      [
+        { type: "text", text: literal },
+        { type: "image", data: "aGk=", mimeType: "image/png" },
+        realPaths,
+      ],
+      undefined,
+      "human-literal-with-img",
+    );
+    if (!Array.isArray(withRealImage.prompt) || withRealImage.prompt[0]?.type !== "text") {
+      throw new Error("Expected marked prompt");
+    }
+    expect(withRealImage.prompt[0].text).toContain(realPaths.text);
+    expect(project(withRealImage.prompt[0].text)).toEqual([
+      { type: "user_message", text: literal, clientMessageId: "human-literal-with-img" },
+    ]);
+  });
+
+  test("strips daemon <paseo-image-paths> blocks from unmarked user messages and rejects invalid body-length", () => {
+    const tag =
+      "<paseo-image-paths>\nOriginal image paths (in order):\n1. /uploads/a.png\n</paseo-image-paths>";
+    expect(project(`Check this\n\n${tag}`)).toEqual([{ type: "user_message", text: "Check this" }]);
+    expect(project(`Check this\n${tag}`)).toEqual([{ type: "user_message", text: "Check this" }]);
+    expect(project(`Check this${tag}`)).toEqual([{ type: "user_message", text: "Check this" }]);
+    expect(project(tag)).toEqual([{ type: "user_message", text: "" }]);
+    expect(project(`${tag}\n\n/review`)).toEqual([{ type: "user_message", text: "/review" }]);
+
+    // Imported/unmarked external prompts containing a non-generated literal example stay intact.
+    const literalExample = "Explain\n\n<paseo-image-paths>\nexample\n</paseo-image-paths>";
+    expect(project(literalExample)).toEqual([{ type: "user_message", text: literalExample }]);
+
+    const badBodyLength =
+      'hi\n\n<paseo-message kind="user-message" message-id="m1" length="2" body-length="99"/>';
+    expect(parseAgentMessages(badBodyLength)).toBeNull();
   });
 });
 

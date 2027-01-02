@@ -11,6 +11,7 @@ import { PlanCard } from "@/components/plan-card";
 import { MessagePreview } from "@/components/user-message";
 import { createUserMessageExpansion } from "@/components/user-message/expansion";
 import { UserMessageExpansionContext } from "@/components/user-message/expansion-context";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import { DisclosureRow } from "./disclosure";
 import type { DisclosureTriggerEdge, StreamViewportHandle } from "./strategy";
 
@@ -51,9 +52,15 @@ interface Hold {
  */
 function mountRow(rowId: string, isApplied: () => boolean, children: ReactNode) {
   const holds: Hold[] = [];
+  const collapses: Array<Omit<Hold, "triggerEdge">> = [];
   const viewport: StreamViewportHandle = {
     scrollToBottom: vi.fn(),
     prepareForViewportChange: vi.fn(),
+    scrollToMessage: vi.fn(),
+    collapseRow: (collapsedRowId, apply) => {
+      collapses.push({ rowId: collapsedRowId, appliedBefore: isApplied() });
+      apply();
+    },
     holdRow: (heldRowId, apply, triggerEdge) => {
       holds.push({ rowId: heldRowId, triggerEdge, appliedBefore: isApplied() });
       apply();
@@ -61,16 +68,20 @@ function mountRow(rowId: string, isApplied: () => boolean, children: ReactNode) 
   };
   const viewportRef = createRef<StreamViewportHandle>();
   viewportRef.current = viewport;
-  act(() =>
-    root.render(
-      <QueryClientProvider client={queryClient}>
-        <DisclosureRow rowId={rowId} viewportRef={viewportRef}>
-          {children}
-        </DisclosureRow>
-      </QueryClientProvider>,
-    ),
-  );
-  return holds;
+  const render = (next: ReactNode, panelActive = true) =>
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <RetainedPanelActivity active={panelActive}>
+            <DisclosureRow rowId={rowId} viewportRef={viewportRef}>
+              {next}
+            </DisclosureRow>
+          </RetainedPanelActivity>
+        </QueryClientProvider>,
+      ),
+    );
+  render(children);
+  return { holds, collapses, render };
 }
 
 const view = () => within(container);
@@ -81,7 +92,7 @@ describe("timeline disclosures hold their row", () => {
   it("routes user message show more and show less through the row's hold", () => {
     const longText = Array.from({ length: 60 }, (_, line) => `Line ${line + 1}`).join("\n");
     const expansion = createUserMessageExpansion();
-    const holds = mountRow(
+    const { holds } = mountRow(
       "message-1",
       () => view().queryByRole("button", { name: "Show less" }) !== null,
       <UserMessageExpansionContext.Provider value={expansion}>
@@ -104,10 +115,33 @@ describe("timeline disclosures hold their row", () => {
     ]);
   });
 
+  it("shrinks a preview held open from outside only once the viewport can place the reader", () => {
+    const longText = Array.from({ length: 60 }, (_, line) => `Line ${line + 1}`).join("\n");
+    const expansion = createUserMessageExpansion();
+    const preview = (showAll: boolean) => (
+      <UserMessageExpansionContext.Provider value={expansion}>
+        <MessagePreview itemId="message-1" showAll={showAll}>
+          <span style={preLine}>{longText}</span>
+        </MessagePreview>
+      </UserMessageExpansionContext.Provider>
+    );
+    const collapsed = () => view().queryByRole("button", { name: "Show more" }) !== null;
+    const { collapses, render } = mountRow("message-1", collapsed, preview(true));
+
+    // A hidden panel cannot place anyone, so the preview stays open.
+    render(preview(false), false);
+    expect(collapsed()).toBe(false);
+    expect(collapses).toEqual([]);
+
+    render(preview(false), true);
+    expect(collapsed()).toBe(true);
+    expect(collapses).toEqual([{ rowId: "message-1", appliedBefore: false }]);
+  });
+
   it("routes plan card collapse and expand through the row's hold", () => {
     const header = () => view().getByRole("button", { name: "Approved plan" });
     const isExpanded = () => header().getAttribute("aria-expanded") === "true";
-    const holds = mountRow(
+    const { holds } = mountRow(
       "plan-1",
       isExpanded,
       <PlanCard title="Plan" text="Step one" outcome="approved" />,
@@ -141,6 +175,57 @@ describe("timeline disclosures hold their row", () => {
 
     act(() => header().click());
     expect(isExpanded()).toBe(true);
+  });
+});
+
+function ignoreToggle() {}
+
+// A scale or rotate transform stops GPUI compositing the timeline's scroll layer, so a disclosure
+// chevron takes its size and direction from the icon.
+describe("disclosure chevrons", () => {
+  const chevrons = () =>
+    Array.from(container.querySelectorAll('[data-icon^="Chevron"]'), (icon) => ({
+      icon: icon.getAttribute("data-icon"),
+      size: Number(icon.getAttribute("size")),
+    }));
+  const transformed = () =>
+    Array.from(container.querySelectorAll("*")).filter(
+      (element) => getComputedStyle(element).transform !== "none",
+    );
+  it("points a tool badge chevron right on hover and down when expanded", async () => {
+    const renderBadge = (isExpanded: boolean) =>
+      act(() =>
+        root.render(
+          <ExpandableBadge label="Read" isExpanded={isExpanded} onToggle={ignoreToggle} />,
+        ),
+      );
+
+    renderBadge(false);
+    expect(chevrons()).toEqual([]);
+
+    await page.getByRole("button", { name: "Read", exact: true }).hover();
+    expect(chevrons()).toEqual([{ icon: "ChevronRight", size: 15.6 }]);
+    expect(transformed()).toEqual([]);
+
+    renderBadge(true);
+    expect(chevrons()).toEqual([{ icon: "ChevronDown", size: 15.6 }]);
+    expect(transformed()).toEqual([]);
+  });
+
+  it("points a plan card chevron down while expanded and right once collapsed", () => {
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <PlanCard title="Plan" text="Step one" outcome="pending" />
+        </QueryClientProvider>,
+      ),
+    );
+    expect(chevrons()).toEqual([{ icon: "ChevronDown", size: 16 }]);
+    expect(transformed()).toEqual([]);
+
+    act(() => view().getByRole("button", { name: "Plan" }).click());
+    expect(chevrons()).toEqual([{ icon: "ChevronRight", size: 16 }]);
+    expect(transformed()).toEqual([]);
   });
 });
 

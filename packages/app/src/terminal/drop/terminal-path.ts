@@ -2,20 +2,10 @@
 const DANGEROUS_NON_WINDOWS_PATH_CHARS = /[`$|&>~#!^*;<]/g;
 
 function escapeNonWindowsPath(path: string): string {
-  let nextPath = path;
-  if (nextPath.includes("\\")) {
-    nextPath = nextPath.replace(/\\/g, "\\\\");
-  }
-
-  nextPath = nextPath.replace(DANGEROUS_NON_WINDOWS_PATH_CHARS, "");
-
-  if (nextPath.includes("'") && nextPath.includes('"')) {
-    return `$'${nextPath.replace(/'/g, "\\'")}'`;
-  }
-  if (nextPath.includes("'")) {
-    return `'${nextPath.replace(/'/g, "\\'")}'`;
-  }
-  return `'${nextPath}'`;
+  const stripped = path.replace(DANGEROUS_NON_WINDOWS_PATH_CHARS, "");
+  // Inside POSIX single quotes a backslash is literal, so an apostrophe can
+  // only be written as '\'' (close quote, escaped quote, reopen quote).
+  return `'${stripped.replace(/'/g, "'\\''")}'`;
 }
 
 function escapeWindowsPath(path: string): string {

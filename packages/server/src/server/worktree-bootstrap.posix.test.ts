@@ -17,7 +17,8 @@ import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { isPlatform } from "../test-utils/platform.js";
-import { createTerminalManager, type TerminalManager } from "../terminal/terminal-manager.js";
+import type { TerminalManager } from "../terminal/terminal-manager.js";
+import { createNodePtyTerminalManager as createTerminalManager } from "../terminal/test-utils/node-pty-terminal.js";
 import type { TerminalSession } from "../terminal/terminal.js";
 
 async function cleanupTerminalManager(terminalManager: TerminalManager): Promise<void> {

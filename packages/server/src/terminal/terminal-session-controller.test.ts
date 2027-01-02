@@ -16,11 +16,8 @@ import {
   type TerminalSessionControllerOptions,
 } from "./terminal-session-controller.js";
 import { SessionDelivery } from "../server/session/owned-subscriptions/index.js";
-import {
-  createTerminalManager,
-  type TerminalManager,
-  type TerminalsChangedEvent,
-} from "./terminal-manager.js";
+import { type TerminalManager, type TerminalsChangedEvent } from "./terminal-manager.js";
+import { createNodePtyTerminalManager as createTerminalManager } from "./test-utils/node-pty-terminal.js";
 import { isSameOrDescendantPath } from "../server/path-utils.js";
 import { PluginSessionSocket } from "../server/plugins/session-socket.js";
 import { TerminalWorkerIncompatibleError } from "./terminal-worker-pool.js";
@@ -136,7 +133,6 @@ describe("terminal-session-controller restore", () => {
       getTerminals: vi.fn(),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(() => terminal),
       replayTerminal: replayFixture(() => snapshot.promise),
       setTerminalTitle: vi.fn(),
@@ -250,7 +246,6 @@ describe("terminal-session-controller legacy terminal creation", () => {
       getTerminals: vi.fn(),
       createTerminal,
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -325,7 +320,6 @@ describe("terminal-session-controller legacy terminal creation", () => {
       getTerminals: vi.fn(),
       createTerminal,
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -468,7 +462,6 @@ describe("terminal-session-controller subdirectory aggregation", () => {
       getTerminals: vi.fn(async (cwd: string) => (cwd === rootCwd ? aggregatedRootTerminals : [])),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -550,7 +543,6 @@ describe("terminal-session-controller subdirectory aggregation", () => {
       ),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -646,7 +638,6 @@ describe("terminal-session-controller workspace-scoped subscriptions", () => {
       ),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -730,7 +721,6 @@ describe("terminal-session-controller script ownership", () => {
       getTerminals: vi.fn(async () => [terminal]),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -841,7 +831,6 @@ describe("terminal-session-controller backpressure snapshot fallback", () => {
       listDirectories: vi.fn(() => []),
       killAll: vi.fn(),
       subscribeTerminalsChanged: vi.fn(() => vi.fn()),
-      validateTerminalActivityToken: () => "unknown",
       setTerminalActivity: async () => true,
       clearTerminalAttention: async () => false,
       subscribeTerminalActivity: () => () => {},
@@ -1092,7 +1081,6 @@ function exitFixture(readReplay: () => Promise<ReplayFixture | null>, backedUp =
     getTerminals: async () => [terminal],
     createTerminal: async () => terminal,
     registerCwdEnv() {},
-    validateTerminalActivityToken: () => "unknown",
     setTerminalTitle: async () => true,
     setTerminalActivity: async () => true,
     clearTerminalAttention: async () => false,

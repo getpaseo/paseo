@@ -1,8 +1,9 @@
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
-
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
+import type { DraftSendHold } from "@/stores/draft-store";
 import { i18n } from "@/i18n/i18next";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 
+export type { DraftSendHold };
 export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
 
 function collectManagedAttachmentIds(attachments: readonly unknown[]): string[] {
@@ -52,6 +53,8 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   queueMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
+  /** Runs the synchronous composer clear while keeping the pre-send active draft persisted on disk. */
+  holdDraftForSend?: (clearComposer: () => void) => DraftSendHold;
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
   getDraftRevision: () => number;
@@ -59,6 +62,54 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   setIsProcessing: (isProcessing: boolean) => void;
   onSubmitError?: (error: unknown) => void;
   failedToSendMessage?: string;
+}
+
+function clearComposerForSubmit<TAttachment>(
+  input: Pick<
+    AgentInputSubmitActionInput<TAttachment>,
+    "holdDraftForSend" | "setUserInput" | "setAttachments"
+  >,
+): DraftSendHold | undefined {
+  const clearComposer = () => {
+    input.setUserInput("");
+    input.setAttachments([]);
+  };
+  if (input.holdDraftForSend) {
+    return input.holdDraftForSend(clearComposer);
+  }
+  clearComposer();
+  return undefined;
+}
+
+function isSubmittedDraftCurrent<TAttachment>(input: {
+  shouldClearOnSubmit: boolean;
+  draftHold: DraftSendHold | undefined;
+  submittedRevision: number | null;
+  getDraftRevision: AgentInputSubmitActionInput<TAttachment>["getDraftRevision"];
+}): boolean {
+  if (!input.shouldClearOnSubmit) {
+    return false;
+  }
+  return input.draftHold
+    ? input.draftHold.isCurrent()
+    : input.getDraftRevision() === input.submittedRevision;
+}
+
+function restoreComposerAfterFailure<TAttachment>(
+  input: Pick<AgentInputSubmitActionInput<TAttachment>, "setUserInput" | "setAttachments">,
+  draftHold: DraftSendHold | undefined,
+  trimmedMessage: string,
+  attachments: TAttachment[],
+): void {
+  const restoreComposer = () => {
+    input.setUserInput(trimmedMessage);
+    input.setAttachments(attachments);
+  };
+  if (draftHold) {
+    draftHold.restore(restoreComposer);
+    return;
+  }
+  restoreComposer();
 }
 
 export async function submitAgentInput<TAttachment>(
@@ -90,43 +141,59 @@ export async function submitAgentInput<TAttachment>(
     retainAttachmentForGarbageCollection(id),
   );
 
+  let draftHold: DraftSendHold | undefined;
+
   try {
     // Clear immediately so the submitted timeline row and composer state stay in sync.
     if (shouldClearOnSubmit) {
-      input.setUserInput("");
-      input.setAttachments([]);
+      draftHold = clearComposerForSubmit(input);
     }
     const submittedRevision = shouldClearOnSubmit ? input.getDraftRevision() : null;
     input.setSendError(null);
     input.setIsProcessing(true);
+    const isCurrentDraft = () =>
+      isSubmittedDraftCurrent({
+        shouldClearOnSubmit,
+        draftHold,
+        submittedRevision,
+        getDraftRevision: input.getDraftRevision,
+      });
 
     try {
       const deliver = shouldQueue ? input.queueMessage : input.submitMessage;
       await deliver({ message: trimmedMessage, attachments });
-      if (!shouldClearOnSubmit || input.getDraftRevision() === submittedRevision) {
+      if (!shouldClearOnSubmit || isCurrentDraft()) {
         input.clearDraft("sent");
       }
       input.setIsProcessing(false);
       return shouldQueue ? "queued" : "submitted";
     } catch (error) {
       input.onSubmitError?.(error);
-      if (shouldClearOnSubmit && input.getDraftRevision() === submittedRevision) {
-        input.setUserInput(trimmedMessage);
-        input.setAttachments(attachments);
+      if (isCurrentDraft()) {
+        restoreComposerAfterFailure(input, draftHold, trimmedMessage, attachments);
       }
-      input.setSendError(describeSendError(error, input.failedToSendMessage));
+      if (!(error instanceof SubmitErrorShownByCaller)) {
+        input.setSendError(describeSendError(error, input.failedToSendMessage));
+      }
       input.setIsProcessing(false);
       return "failed";
     }
   } finally {
+    draftHold?.release();
     for (const release of releaseAttachments) {
       release();
     }
   }
 }
 
+/**
+ * A rejection whose message the caller already shows through the composer's `error` prop. The
+ * composer restores the draft and keeps no copy of the message.
+ */
+export class SubmitErrorShownByCaller extends Error {}
+
 function describeSendError(error: unknown, fallback?: string): string {
-  if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") {
+  if (isDaemonConnectionLostError(error)) {
     return i18n.t("composer.errors.sendConnectionLost");
   }
   return error instanceof Error

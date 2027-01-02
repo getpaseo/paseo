@@ -1,4 +1,8 @@
-import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
+import {
+  isImagePathsAttachment,
+  renderPromptAttachmentAsText,
+  stripImagePathsTag,
+} from "../prompt-attachments.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
@@ -7,6 +11,7 @@ import type {
   AgentPromptInput,
   AgentTimelineItem,
 } from "../agent-sdk-types.js";
+import type { DeliveryKeys } from "../timeline/index.js";
 
 const agentIdSchema = z.string().min(1);
 const changeRequestSourceSchema = z.object({
@@ -47,6 +52,8 @@ interface AgentMessage {
   /** Null for a person's prompt that needs a marker to keep its own row. */
   source: MarkedSource | null;
   text: string;
+  /** Length of the visible body prefix when daemon image paths are folded inside the envelope. */
+  bodyLength?: number;
 }
 
 /** Each notification is its own tool; clients render it from the name and plain-text detail. */
@@ -65,7 +72,7 @@ const NOTIFICATION_TOOL_NAMES: Record<AgentNotificationEvent, string> = {
 const MARKER_START = "\n\n<paseo-message ";
 const MARKER_PATTERN = /^<paseo-message((?:\s+[a-z-]+="[^"<>]*")+)\/>$/;
 /** A person's prompt containing this syntax gets its own marker so it replays as their text. */
-const RESERVED_SYNTAX = /<paseo-(?:message|system)\b/;
+const RESERVED_SYNTAX = /<paseo-(?:message|system|image-paths)\b/;
 
 function escapeXml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
@@ -116,14 +123,26 @@ function markerAttributes(message: AgentMessage): Array<[string, string]> {
   if (source?.kind === "agent-notification") attributes.push(["event", source.event]);
   if (source?.kind === "change-request-update") attributes.push(["source-url", source.url]);
   attributes.push(["length", String(message.text.length)]);
+  if (
+    message.bodyLength !== undefined &&
+    message.bodyLength >= 0 &&
+    message.bodyLength <= message.text.length
+  ) {
+    attributes.push(["body-length", String(message.bodyLength)]);
+  }
   return attributes;
 }
 
 export function formatAgentMessage(message: AgentMessage): string {
   // Providers trim a user prompt when they replay history, so the body never starts with
   // whitespace; otherwise the replayed body would fall short of `length`.
-  const text = message.text.trimStart();
-  const attributes = markerAttributes({ ...message, text })
+  const trimmedLeading = message.text.length - message.text.trimStart().length;
+  const text = trimmedLeading > 0 ? message.text.slice(trimmedLeading) : message.text;
+  const bodyLength =
+    message.bodyLength !== undefined
+      ? Math.max(0, Math.min(text.length, message.bodyLength - trimmedLeading))
+      : undefined;
+  const attributes = markerAttributes({ ...message, text, bodyLength })
     .map(([name, value]) => ` ${name}="${escapeXml(value)}"`)
     .join("");
   return `${text}\n\n<paseo-message${attributes}/>`;
@@ -170,7 +189,16 @@ function parseMarkedMessages(text: string): AgentMessage[] | null {
     if (!attributes || !length || !/^\d+$/.test(length)) return null;
     const bodyStart = markerStart - Number(length);
     if (bodyStart < 0) return null;
-    const message = toMessage(attributes, rest.slice(bodyStart, markerStart));
+    const rawBody = rest.slice(bodyStart, markerStart);
+    const rawBodyLength = attributes.get("body-length");
+    let displayText = rawBody;
+    if (rawBodyLength !== undefined) {
+      if (!/^\d+$/.test(rawBodyLength)) return null;
+      const parsedBodyLength = Number(rawBodyLength);
+      if (parsedBodyLength > rawBody.length) return null;
+      displayText = rawBody.slice(0, parsedBodyLength);
+    }
+    const message = toMessage(attributes, displayText);
     if (!message) return null;
     messages.unshift(message);
     rest = rest.slice(0, bodyStart);
@@ -320,16 +348,38 @@ export function envelopeMessage(
   id?: string,
 ): { prompt: AgentPromptInput; messageId: string } {
   const messageId = id ?? randomUUID();
-  const text = typeof prompt === "string" ? prompt : prompt.flatMap(renderMessageText).join("\n\n");
+  if (typeof prompt === "string") {
+    const marked = formatAgentMessage({ id: messageId, source, text: prompt });
+    return { messageId, prompt: marked };
+  }
+
+  const bodyParts: string[] = [];
+  const imagePathParts: string[] = [];
+  for (const block of prompt) {
+    if (isImagePathsAttachment(block)) {
+      imagePathParts.push(block.text);
+    } else {
+      bodyParts.push(...renderMessageText(block));
+    }
+  }
+
   // Render textual attachments before marking, so provider replay still contains one
   // complete marked message instead of one followed by provider-rendered context.
-  const marked = formatAgentMessage({ id: messageId, source, text });
+  const bodyText = bodyParts.join("\n\n").trimStart();
+  const imagePathsText = imagePathParts.join("\n\n");
+  let fullText = bodyText;
+  if (imagePathsText.length > 0) {
+    fullText = bodyText.length > 0 ? `${bodyText}\n\n${imagePathsText}` : imagePathsText;
+  }
+  const marked = formatAgentMessage({
+    id: messageId,
+    source,
+    text: fullText,
+    ...(imagePathsText.length > 0 ? { bodyLength: bodyText.length } : {}),
+  });
   return {
     messageId,
-    prompt:
-      typeof prompt === "string"
-        ? marked
-        : [{ type: "text", text: marked }, ...prompt.filter((block) => block.type === "image")],
+    prompt: [{ type: "text", text: marked }, ...prompt.filter((block) => block.type === "image")],
   };
 }
 
@@ -337,21 +387,40 @@ export function envelopeMessage(
 export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem[] {
   if (item.type !== "user_message") return [item];
   const messages = parseAgentMessages(item.text);
-  if (!messages) return [item];
-  return messages.map((message) => projectAgentMessage(item, message));
+  if (messages) {
+    return messages.map((message) => projectAgentMessage(item, message));
+  }
+  const stripped = stripImagePathsTag(item.text);
+  if (stripped === item.text) return [item];
+  return [{ ...item, text: stripped }];
 }
 
-const AGENT_MESSAGE_CALL = "paseo-agent-message:";
-const CHANGE_REQUEST_CALL = "paseo-change-request:";
+/**
+ * Tool-call id prefixes of delivered messages. The projection below writes them and crash
+ * recovery looks them up.
+ */
+const DELIVERY_CALL_PREFIX = {
+  agentMessage: "paseo-agent-message:",
+  changeRequest: "paseo-change-request:",
+} as const;
+const DELIVERY_CALL_PREFIXES = Object.values(DELIVERY_CALL_PREFIX);
+
+/** What a history could have recorded these messages under. */
+export function deliveryKeys(messageIds: readonly string[]): DeliveryKeys {
+  return {
+    messageIds,
+    callIds: messageIds.flatMap((id) => DELIVERY_CALL_PREFIXES.map((prefix) => `${prefix}${id}`)),
+  };
+}
 
 /** The delivery ids a timeline item stands for, as the projection below names them. */
 export function projectedMessageIds(item: AgentTimelineItem): string[] {
   if (item.type === "user_message")
     return [item.clientMessageId, item.messageId].filter((id) => id !== undefined);
   if (item.type !== "tool_call") return [];
-  return [AGENT_MESSAGE_CALL, CHANGE_REQUEST_CALL]
-    .filter((prefix) => item.callId.startsWith(prefix))
-    .map((prefix) => item.callId.slice(prefix.length));
+  return DELIVERY_CALL_PREFIXES.filter((prefix) => item.callId.startsWith(prefix)).map((prefix) =>
+    item.callId.slice(prefix.length),
+  );
 }
 
 /**
@@ -379,7 +448,7 @@ function projectAgentMessage(
     case "change-request-update":
       return {
         type: "tool_call",
-        callId: `${CHANGE_REQUEST_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.changeRequest}${message.id}`,
         name: "change_request_update",
         status: "completed",
         error: null,
@@ -388,7 +457,7 @@ function projectAgentMessage(
     case "agent-notification":
       return {
         type: "tool_call",
-        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.agentMessage}${message.id}`,
         name: NOTIFICATION_TOOL_NAMES[source.event],
         status: "completed",
         error: null,
@@ -402,7 +471,7 @@ function projectAgentMessage(
     case "agent-message":
       return {
         type: "tool_call",
-        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.agentMessage}${message.id}`,
         // The wire has no sender on a user message, so clients render this as a "Sent by"
         // bubble. Older clients that predate the bubble expand the plain-text body.
         agentMessage: {

@@ -1,7 +1,8 @@
 import { useMemo, type ReactNode } from "react";
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { HeadingTrailing } from "./heading-trailing";
+import { TEXT_RAIL_INSET } from "@/components/ui/control-geometry";
+import { HeadingControl } from "./heading-control";
 import { SettingsInfoTip } from "./settings-info-tip";
 
 interface SettingsGroupProps {
@@ -34,14 +35,16 @@ export function SettingsGroup({
         <View style={styles.titleRow}>
           <Text style={styles.title}>{title}</Text>
           {info ? (
-            <SettingsInfoTip
-              title={title}
-              info={info}
-              testID={testID ? `${testID}-info` : undefined}
-            />
+            <HeadingControl>
+              <SettingsInfoTip
+                title={title}
+                info={info}
+                testID={testID ? `${testID}-info` : undefined}
+              />
+            </HeadingControl>
           ) : null}
         </View>
-        <HeadingTrailing>{trailing}</HeadingTrailing>
+        <HeadingControl>{trailing}</HeadingControl>
       </View>
       {children}
     </View>
@@ -58,6 +61,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "space-between",
     gap: theme.spacing[2],
     marginBottom: theme.spacing[4],
+    marginLeft: TEXT_RAIL_INSET,
   },
   titleRow: {
     flexDirection: "row",

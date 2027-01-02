@@ -9,6 +9,7 @@ import {
   getCachedOrInFlightExecutable,
   invalidateExecutableCache,
   isExecutableLaunchFailure,
+  readEnvValue,
 } from "./cache.js";
 import { windowsExecutableResolution } from "./windows.js";
 
@@ -54,7 +55,7 @@ function extractAbsolutePathDirs(rawPath: string | undefined): string[] {
 }
 
 async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promise<string[]> {
-  const rawPath = env?.PATH !== undefined ? env.PATH : process.env.PATH;
+  const rawPath = readEnvValue(env, "PATH") ?? process.env.PATH;
   const absolutePathDirs = extractAbsolutePathDirs(rawPath);
   if (absolutePathDirs.length === 0) {
     return [];
@@ -62,6 +63,7 @@ async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promis
   const filteredEnv: ProcessEnvRecord = {
     ...(env ?? process.env),
     PATH: absolutePathDirs.join(delimiter),
+    PATHEXT: readEnvValue(env, "PATHEXT") ?? process.env.PATHEXT,
   };
   // On Windows, which prepends the process cwd even when it occurs later in PATH.
   // Group by the first PATH occurrence and keep PATHEXT order inside each directory.
@@ -115,29 +117,21 @@ export async function probeExecutable(
     });
     return true;
   } catch (error) {
-    return classifyProbeError(error);
+    const err = error as NodeJS.ErrnoException & { killed?: boolean };
+    if (err.killed || typeof err.code === "number") {
+      return true;
+    }
+    // Resource exhaustion can prevent spawning even an installed CLI.
+    switch (err.code) {
+      case "EMFILE":
+      case "ENFILE":
+      case "EAGAIN":
+      case "ENOMEM":
+        return isLocalExecutable(executablePath);
+      default:
+        return false;
+    }
   }
-}
-
-function classifyProbeError(error: unknown): boolean {
-  const err = error as NodeJS.ErrnoException & {
-    killed?: boolean;
-  };
-  if (err.killed) {
-    return true;
-  }
-  if (typeof err.code === "number") {
-    return true;
-  }
-  if (
-    err.code === "ENOENT" ||
-    err.code === "EACCES" ||
-    err.code === "ENOEXEC" ||
-    err.code === "UNKNOWN"
-  ) {
-    return false;
-  }
-  return false;
 }
 
 /**
@@ -151,29 +145,6 @@ export function executableExists(
     return windowsExecutableResolution.exists(executablePath, { exists });
   }
   return exists(executablePath) ? executablePath : null;
-}
-
-// PATH lookup that never runs the candidate, unlike findExecutable which probes
-// each one with `--version`. A terminal spawn path cannot afford that probe: it
-// would execute the profile command once before the terminal even opens.
-// `path` overrides the PATH to search, so a caller can resolve against the
-// environment its child process will actually get rather than the daemon's own.
-export async function findExecutableWithoutProbing(
-  name: string,
-  options: { path?: string; cwd: string },
-): Promise<string | null> {
-  if (!name) {
-    return null;
-  }
-  const path =
-    options.path === undefined
-      ? undefined
-      : options.path
-          .split(delimiter)
-          .map((entry) => resolve(options.cwd, entry))
-          .join(delimiter);
-  const candidates = await enumerateCandidatesViaLibrary(name, { PATH: path });
-  return candidates[0] ?? null;
 }
 
 async function isLocalExecutable(candidate: string): Promise<boolean> {
@@ -231,7 +202,7 @@ async function findExecutableUncached(
       enumeratePathCandidates: (command) => enumerateCandidates(command, env),
       probeExecutable: checkCandidate,
       exists: pathExistsAsync,
-      localAppData: env?.LOCALAPPDATA,
+      localAppData: readEnvValue(env, "LOCALAPPDATA"),
       fallbackDirs,
       probeTimeoutMs,
     });

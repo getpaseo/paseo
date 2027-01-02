@@ -4,9 +4,11 @@ import {
   GITHUB_POLL_CHECK_CONTEXT_FIELDS,
   describeGitHubChangeRequest,
   githubChangeRequestHost,
-  githubCheckRunRecency,
+  githubCheckPrecedence,
   readGitHubChangeRequests,
   resolveGitHubChangeRequest,
+  shouldReplaceGitHubCheck,
+  type GitHubCheckPrecedence,
 } from "./github-change-requests.js";
 import { z } from "zod";
 import {
@@ -18,6 +20,7 @@ import { isExecutableLaunchFailure } from "../executable-resolution/executable-r
 import { createGitMetadataReader, type GitMetadataReader } from "../git-metadata/index.js";
 import { createRunGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
 import {
+  describeHeadRepository,
   buildForkLocalBranchName,
   buildPullHeadCheckoutRefs,
 } from "../utils/change-request-checkout.js";
@@ -1086,7 +1089,6 @@ interface CreateGitHubServiceOptions {
 }
 
 type PullRequestCheckRunNode = z.infer<typeof PullRequestCheckRunNodeSchema>;
-type PullRequestStatusContextNode = z.infer<typeof PullRequestStatusContextNodeSchema>;
 type CurrentPullRequestStatusItem = z.infer<typeof CurrentPullRequestStatusSchema>;
 type GitHubPullRequestFactsGraphql = z.infer<typeof GitHubPullRequestFactsGraphqlSchema>;
 type GitHubPullRequestFactsRepository = NonNullable<
@@ -4382,6 +4384,11 @@ function toPullRequestCheckoutTarget(
   }
   const remoteNames =
     repositoryRemoteNames.length > 0 ? repositoryRemoteNames : ["origin", "upstream"];
+  const headRepository = {
+    headOwnerLogin: pullRequest.headRepositoryOwner?.login || null,
+    headRepositorySshUrl: pullRequest.headRepository?.sshUrl || null,
+    headRepositoryUrl: pullRequest.headRepository?.url || null,
+  };
   return {
     number: pullRequest.number,
     baseRefName: pullRequest.baseRefName,
@@ -4390,11 +4397,12 @@ function toPullRequestCheckoutTarget(
       remoteName,
       remoteRef: `refs/pull/${pullRequest.number}/head`,
     })),
-    headOwnerLogin: pullRequest.headRepositoryOwner?.login || null,
-    headRepositorySshUrl: pullRequest.headRepository?.sshUrl || null,
-    headRepositoryUrl: pullRequest.headRepository?.url || null,
+    ...headRepository,
     isCrossRepository: pullRequest.isCrossRepository,
     headRefKind: "branch",
+    headTrust: pullRequest.isCrossRepository
+      ? { trusted: false, headRepository: describeHeadRepository(headRepository) }
+      : { trusted: true },
   };
 }
 
@@ -4908,51 +4916,59 @@ export function parseStatusCheckRollup(value: unknown, nowMs = Date.now()): Pull
     return parseStatusCheckRollup(legacyContexts.data.contexts, nowMs);
   }
 
-  const dedupedChecks = new Map<string, PullRequestCheck & { recency: number }>();
+  const dedupedChecks = new Map<
+    string,
+    { check: PullRequestCheck; precedence: GitHubCheckPrecedence }
+  >();
   for (const entry of directContexts.data) {
     const parsed = PullRequestStatusCheckRollupNodeSchema.safeParse(entry);
     if (!parsed.success) {
       continue;
     }
-    const check = buildPullRequestCheck(parsed.data, nowMs);
-    if (!check) {
+    const candidate = buildPullRequestCheck(parsed.data, nowMs);
+    if (!candidate) {
       continue;
     }
-    const existing = dedupedChecks.get(check.name);
-    if (!existing || check.recency > existing.recency) {
-      dedupedChecks.set(check.name, check);
+    const existing = dedupedChecks.get(candidate.check.name);
+    if (shouldReplaceGitHubCheck(existing?.precedence, candidate.precedence)) {
+      dedupedChecks.set(candidate.check.name, candidate);
     }
   }
 
-  return Array.from(dedupedChecks.values(), ({ recency: _recency, ...check }) => check);
+  return Array.from(dedupedChecks.values(), ({ check }) => check);
 }
 
 function buildPullRequestCheck(
   context: z.infer<typeof PullRequestStatusCheckRollupNodeSchema>,
   nowMs: number,
-): (PullRequestCheck & { recency: number }) | null {
+): { check: PullRequestCheck; precedence: GitHubCheckPrecedence } | null {
+  const precedence = githubCheckPrecedence(context);
   if (context.__typename === "CheckRun") {
     return {
-      name: context.name,
-      status: mapCheckRunStatus(context.status, context.conclusion),
-      url: typeof context.detailsUrl === "string" ? context.detailsUrl : null,
-      ...(typeof context.workflowName === "string" && context.workflowName.trim().length > 0
-        ? { workflow: context.workflowName }
-        : {}),
-      ...(typeof context.databaseId === "number" ? { checkRunId: context.databaseId } : {}),
-      ...(typeof context.checkSuite?.workflowRun?.databaseId === "number"
-        ? { workflowRunId: context.checkSuite.workflowRun.databaseId }
-        : {}),
-      ...formatCheckRunDuration(context, nowMs),
-      recency: githubCheckRunRecency(context),
+      precedence,
+      check: {
+        name: context.name,
+        status: mapCheckRunStatus(context.status, context.conclusion),
+        url: typeof context.detailsUrl === "string" ? context.detailsUrl : null,
+        ...(typeof context.workflowName === "string" && context.workflowName.trim().length > 0
+          ? { workflow: context.workflowName }
+          : {}),
+        ...(typeof context.databaseId === "number" ? { checkRunId: context.databaseId } : {}),
+        ...(typeof context.checkSuite?.workflowRun?.databaseId === "number"
+          ? { workflowRunId: context.checkSuite.workflowRun.databaseId }
+          : {}),
+        ...formatCheckRunDuration(context, nowMs),
+      },
     };
   }
   if (context.__typename === "StatusContext") {
     return {
-      name: context.context,
-      status: mapStatusContextState(context.state),
-      url: typeof context.targetUrl === "string" ? context.targetUrl : null,
-      recency: getStatusContextRecency(context),
+      precedence,
+      check: {
+        name: context.context,
+        status: mapStatusContextState(context.state),
+        url: typeof context.targetUrl === "string" ? context.targetUrl : null,
+      },
     };
   }
   return null;
@@ -5032,10 +5048,6 @@ function formatDurationSeconds(totalSeconds: number): string {
     parts.push(`${seconds}s`);
   }
   return parts.join(" ");
-}
-
-function getStatusContextRecency(context: PullRequestStatusContextNode): number {
-  return parseOptionalTime(context.createdAt ?? null);
 }
 
 function mapReviewDecision(value: unknown): PullRequestReviewDecision {

@@ -19,6 +19,8 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import type { AgentSession, AgentSessionConfig, AgentStreamEvent } from "../../agent-sdk-types.js";
+import { envelopeMessage } from "../../agent-messages/envelope.js";
+import { createImagePathsAttachment } from "../../prompt-attachments.js";
 import { PiProviderOptionsSchema, PiRpcAgentClient, PiRpcAgentSession } from "./agent.js";
 import { PiCliRuntime } from "./cli-runtime.js";
 import { FakePi } from "./test-utils/fake-pi.js";
@@ -2114,10 +2116,39 @@ describe("PiRpcAgentSession", () => {
       delayMs: 2000,
       errorMessage: "Request timed out.",
     });
+    fakeSession.emit({
+      type: "auto_retry_start",
+      attempt: 2,
+      maxAttempts: 3,
+      delayMs: 4000,
+      errorMessage: "Still timing out.",
+    });
 
-    expect(events.timelineItems()).toContainEqual({
-      type: "error",
-      message: "Provider retry (attempt 1): Request timed out.",
+    const retryItems = events
+      .timelineItems()
+      .filter((item) => item.type === "tool_call" && item.name === "pi_retry");
+    expect(retryItems).toHaveLength(2);
+    expect(events.timelineItems().filter((item) => item.type === "error")).toEqual([]);
+    const [firstRetry, secondRetry] = retryItems;
+    expect(secondRetry.callId).toBe(firstRetry.callId);
+    expect(firstRetry).toMatchObject({
+      status: "running",
+      error: null,
+      detail: {
+        type: "plain_text",
+        label: "Provider retry (attempt 1): Request timed out.",
+        icon: "sparkles",
+      },
+      metadata: { synthetic: true, source: "pi_stream_retry" },
+    });
+    expect(secondRetry).toMatchObject({
+      status: "running",
+      error: null,
+      detail: {
+        type: "plain_text",
+        label: "Provider retry (attempt 2): Still timing out.",
+        icon: "sparkles",
+      },
     });
     expect(events.turnLifecycleEvents()).toEqual([{ type: "turn_started", turnId }]);
 
@@ -2132,9 +2163,21 @@ describe("PiRpcAgentSession", () => {
       },
       willRetry: false,
     });
-    fakeSession.emit({ type: "auto_retry_end", success: true, attempt: 1 });
+    fakeSession.emit({ type: "auto_retry_end", success: true, attempt: 2 });
     fakeSession.settleTurn();
 
+    expect(
+      events
+        .timelineItems()
+        .findLast((item) => item.type === "tool_call" && item.callId === firstRetry.callId),
+    ).toMatchObject({
+      type: "tool_call",
+      callId: firstRetry.callId,
+      name: "pi_retry",
+      status: "completed",
+      error: null,
+      detail: { type: "plain_text", label: "Reconnected", icon: "sparkles" },
+    });
     expect(events.turnLifecycleEvents()).toEqual([
       { type: "turn_started", turnId },
       { type: "turn_completed", turnId },
@@ -2185,9 +2228,14 @@ describe("PiRpcAgentSession", () => {
     });
 
     expect(events.turnLifecycleEvents()).toEqual([{ type: "turn_started", turnId }]);
-    expect(events.timelineItems()).toContainEqual({
-      type: "error",
-      message: "Provider retry (attempt 1): Request timed out.",
+    const retryRows = events
+      .timelineItems()
+      .filter((item) => item.type === "tool_call" && item.name === "pi_retry");
+    expect(retryRows).toHaveLength(2);
+    expect(retryRows[1].callId).toBe(retryRows[0].callId);
+    expect(retryRows[1]).toMatchObject({
+      status: "failed",
+      error: "Insufficient quota.",
     });
 
     fakeSession.settleTurn();
@@ -2196,6 +2244,53 @@ describe("PiRpcAgentSession", () => {
       { type: "turn_started", turnId },
       { type: "turn_failed", turnId },
     ]);
+  });
+
+  test("flushing pre-retry buffered content on interrupt does not mark an active retry reconnected", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    await session.startTurn("hello");
+
+    fakeSession.emit({ type: "turn_start" });
+    // Keep contentIndex 0 open so contentIndex 1 stays buffered inside MessageContentStream
+    // until interrupt() flushes it via finish().
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
+      message: { role: "assistant", responseId: "resp-1" },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "buffered partial" },
+      message: { role: "assistant", responseId: "resp-1" },
+    });
+    expect(events.timelineItems().filter((item) => item.type === "assistant_message")).toHaveLength(
+      0,
+    );
+
+    fakeSession.emit({
+      type: "auto_retry_start",
+      attempt: 1,
+      maxAttempts: 3,
+      delayMs: 1000,
+      errorMessage: "Stream interrupted",
+    });
+
+    await session.interrupt();
+
+    expect(events.timelineItems().filter((item) => item.type === "assistant_message")).toEqual([
+      expect.objectContaining({ type: "assistant_message", text: "buffered partial" }),
+    ]);
+    const retryRows = events
+      .timelineItems()
+      .filter((item) => item.type === "tool_call" && item.name === "pi_retry");
+    expect(retryRows).toHaveLength(2);
+    expect(retryRows[1]).toMatchObject({
+      callId: retryRows[0].callId,
+      status: "canceled",
+      error: null,
+      detail: { type: "plain_text", label: "Provider retry (attempt 1): Stream interrupted" },
+    });
   });
 
   test("completes legacy Pi turns that have no settlement metadata", async () => {
@@ -2924,6 +3019,53 @@ describe("PiRpcAgentSession", () => {
       },
     ]);
   });
+
+  test.each([false, true])(
+    "skips redundant text-only materialization when daemon image_paths are present on Pi (vision: %s)",
+    async (vision) => {
+      const { pi, session } = await createSession();
+      const fakeSession = pi.latestSession();
+      fakeSession.setModelResult = {
+        provider: "test",
+        id: vision ? "vision-model" : "text-only-model",
+        name: vision ? "Vision" : "Text Only",
+        input: vision ? ["text", "image"] : ["text"],
+      };
+      await session.setModel(`test/${fakeSession.setModelResult.id}`);
+
+      const imagePath = "/uploads/u1/original.png";
+      const imagePaths = createImagePathsAttachment([
+        { id: "u1", fileName: "original.png", mimeType: "image/png", size: 16, path: imagePath },
+      ])!;
+
+      await session.startTurn([
+        { type: "text", text: "Inspect original" },
+        { type: "image", data: ONE_BY_ONE_PNG_BASE64, mimeType: "image/png" },
+        imagePaths,
+      ]);
+      fakeSession.emit({ type: "agent_end", messages: [] });
+
+      const enveloped = envelopeMessage(
+        [
+          { type: "text", text: "Peer inspect" },
+          { type: "image", data: ONE_BY_ONE_PNG_BASE64, mimeType: "image/png" },
+          imagePaths,
+        ],
+        { kind: "agent-message", agentId: "peer-1", title: "Peer" },
+        "pi-peer-img",
+      );
+      await session.startTurn(enveloped.prompt);
+
+      const [unwrappedPrompt, envelopedPrompt] = fakeSession.prompts;
+      expect(unwrappedPrompt!.imageCount).toBe(vision ? 1 : 0);
+      expect(unwrappedPrompt!.message).toContain(imagePaths.text);
+      expect(unwrappedPrompt!.message).not.toContain("[Image available at:");
+
+      expect(envelopedPrompt!.imageCount).toBe(vision ? 1 : 0);
+      expect(envelopedPrompt!.message).toContain(imagePaths.text);
+      expect(envelopedPrompt!.message).not.toContain("[Image available at:");
+    },
+  );
 
   test("requests session reload when settings change after Stop retires Pi", async () => {
     const { pi, session } = await createSession();
@@ -4077,6 +4219,50 @@ describe("PiRpcAgentClient", () => {
     ]);
   });
 
+  test("hides internal Paseo extension commands from Paseo slash commands", async () => {
+    const { pi, session } = await createSession();
+    const extensionPath = pi.recordedLaunches[0]!.extensionPaths![0]!;
+    const loaded = await loadPaseoExtensionListeners(extensionPath, null);
+    expect(loaded.commands.length).toBeGreaterThan(0);
+
+    pi.latestSession().commands = [
+      ...loaded.commands.map((name) => ({
+        name,
+        description: `Internal Paseo ${name} bridge`,
+        source: "extension" as const,
+      })),
+      { name: "review", description: "Review changes", source: "extension" },
+      { name: "fix-tests", description: "Fix tests", source: "prompt" },
+      { name: "skill:docs", description: "Read docs", source: "skill" },
+    ];
+
+    const commands = await session.listCommands();
+    const names = commands.map((command) => command.name);
+    expect(names).toEqual(["compact", "autocompact", "review", "fix-tests", "skill:docs"]);
+    for (const internalCommand of loaded.commands) {
+      expect(names).not.toContain(internalCommand);
+    }
+  });
+
+  test("keeps user prompt commands whose name matches an internal Paseo extension command", async () => {
+    const { pi, session } = await createSession();
+    pi.latestSession().commands = [
+      {
+        name: "paseo_tree",
+        description: "Internal Paseo tree navigation bridge",
+        source: "extension",
+      },
+      { name: "paseo_tree", description: "User tree prompt", source: "prompt" },
+    ];
+
+    await expect(session.listCommands()).resolves.toContainEqual({
+      name: "paseo_tree",
+      description: "User tree prompt",
+      argumentHint: "",
+      kind: "command",
+    });
+  });
+
   test("lists Pi compact even when RPC get_commands omits built-in slash commands", async () => {
     const { pi, session } = await createSession();
     pi.latestSession().commands = [
@@ -4124,6 +4310,7 @@ describe("PiRpcAgentClient", () => {
     const { pi, session } = await createSession();
     const fakeSession = pi.latestSession();
     const handler = (session as AgentSession).tryHandleOutOfBand?.("/compact focus on tests");
+    expect(handler?.settlesOnReturn).toBe(true);
     const events: AgentStreamEvent[] = [];
 
     expect(handler).not.toBeNull();

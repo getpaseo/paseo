@@ -23,6 +23,7 @@ import type { ShellIntent, ViewportSnapshot } from "@/shell-layout/types";
 import { ViewportContext } from "@/shell-layout/viewport-context";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { usePanelStore } from "@/stores/panel-store";
+import { toTopPage } from "@/test/top-page";
 import {
   useCloseAgentListGesture,
   useCloseFileExplorerGesture,
@@ -33,6 +34,7 @@ import { MobilePanelOverlay } from "./presentation";
 import {
   MobilePanelsProvider,
   useIsMobilePanelActive,
+  useIsMobilePanelOpening,
   useMobilePanelsRuntime,
   useSettledMobilePanel,
 } from "./provider";
@@ -69,29 +71,93 @@ const IOS_VIEWPORT: ViewportSnapshot = {
   windowLayout: null,
 };
 
-function toPage(x: number, y: number): { x: number; y: number } {
-  const frame = window.frameElement?.getBoundingClientRect();
-  const scale = frame ? frame.width / window.innerWidth : 1;
-  return { x: x * scale, y: y * scale };
+/** How much of a mounted drawer is on screen, as rendered. */
+function visiblePanelWidth(host: HTMLElement, panel: "agent-list" | "file-explorer"): number {
+  const rect = host.querySelector(`[data-testid="${panel}-panel"]`)!.getBoundingClientRect();
+  return Math.max(0, Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0));
 }
 
 async function swipeTouch(
   fromX: number,
   toX: number,
   y: number,
-  options?: { beforeEnd?: () => void },
+  options?: { beforeEnd?: () => void | Promise<void>; stepMs?: number },
 ) {
   const session = cdp();
+  const baseTimeSec = Date.now() / 1000;
+  let stepIndex = 0;
+  const nextTimestamp = () =>
+    options?.stepMs !== undefined ? baseTimeSec + (stepIndex++ * options.stepMs) / 1000 : undefined;
   const touch = (type: "touchStart" | "touchMove", x: number) =>
-    session.send("Input.dispatchTouchEvent", { type, touchPoints: [toPage(x, y)] });
+    session.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: [toTopPage(x, y)],
+      ...(options?.stepMs !== undefined ? { timestamp: nextTimestamp() } : {}),
+    });
   await touch("touchStart", fromX);
   const steps = 8;
   for (let i = 1; i <= steps; i += 1) {
     const x = fromX + ((toX - fromX) * i) / steps;
     await touch("touchMove", x);
   }
-  options?.beforeEnd?.();
-  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await options?.beforeEnd?.();
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+    ...(options?.stepMs !== undefined ? { timestamp: nextTimestamp() } : {}),
+  });
+}
+
+async function mountTouchPanelHost(options: {
+  width: number;
+  height: number;
+  surface: React.ReactNode;
+}) {
+  const initial = usePanelStore.getState();
+  const host = document.createElement("div");
+  host.style.position = "fixed";
+  host.style.inset = "0";
+  host.style.width = `${options.width}px`;
+  host.style.height = `${options.height}px`;
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const touchCapabilities = createNativePointerCapabilitiesSource();
+
+  try {
+    await page.viewport(options.width, options.height);
+    await expect.poll(() => Dimensions.get("window").width).toBe(options.width);
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
+    await act(async () => {
+      root.render(
+        <GestureHandlerRootView style={FILL}>
+          <PointerCapabilitiesProvider value={touchCapabilities}>
+            <ViewportProvider>
+              <ShellLayoutProvider intent={COMPACT_INTENT} reconcileOverlayStore={false}>
+                <MobilePanelsProvider>{options.surface}</MobilePanelsProvider>
+              </ShellLayoutProvider>
+            </ViewportProvider>
+          </PointerCapabilitiesProvider>
+        </GestureHandlerRootView>,
+      );
+    });
+  } catch (error) {
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await act(async () => root.unmount());
+    host.remove();
+    usePanelStore.setState(initial, true);
+    throw error;
+  }
+
+  return {
+    host,
+    async unmount() {
+      await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await act(async () => root.unmount());
+      host.remove();
+      usePanelStore.setState(initial, true);
+    },
+  };
 }
 
 function createAnimationFrameGate() {
@@ -217,15 +283,6 @@ function waitForPanelTarget(target: "agent" | "agent-list" | "file-explorer"): P
 }
 
 it("accepts an immediate second swipe in both directions before the first swipe settles", async () => {
-  const initial = usePanelStore.getState();
-  const host = document.createElement("div");
-  host.style.position = "fixed";
-  host.style.inset = "0";
-  host.style.width = "390px";
-  host.style.height = "800px";
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  const touchCapabilities = createNativePointerCapabilitiesSource();
   let latestSettled = usePanelStore.getState().mobilePanel;
 
   function SidebarSurface() {
@@ -244,29 +301,15 @@ it("accepts an immediate second swipe in both directions before the first swipe 
     );
   }
 
+  const mounted = await mountTouchPanelHost({
+    width: 390,
+    height: 800,
+    surface: <SidebarSurface />,
+  });
+  const { host } = mounted;
   const rafGate = createAnimationFrameGate();
 
   try {
-    await page.viewport(390, 800);
-    await expect.poll(() => Dimensions.get("window").width).toBe(390);
-    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
-    await act(async () => {
-      root.render(
-        <GestureHandlerRootView style={FILL}>
-          <PointerCapabilitiesProvider value={touchCapabilities}>
-            <ViewportProvider>
-              <ShellLayoutProvider intent={COMPACT_INTENT} reconcileOverlayStore={false}>
-                <MobilePanelsProvider>
-                  <SidebarSurface />
-                </MobilePanelsProvider>
-              </ShellLayoutProvider>
-            </ViewportProvider>
-          </PointerCapabilitiesProvider>
-        </GestureHandlerRootView>,
-      );
-    });
-
     const sidebar = host.querySelector('[data-testid="sidebar-pane"]');
     expect(sidebar).not.toBeNull();
 
@@ -308,9 +351,9 @@ it("accepts an immediate second swipe in both directions before the first swipe 
     // 3. Adding a second finger mid-drag must not lock out subsequent swipes.
     await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
     const session = cdp();
-    const p1Start = toPage(220, 300);
-    const p1Mid = toPage(170, 300);
-    const p2Down = toPage(260, 420);
+    const p1Start = toTopPage(220, 300);
+    const p1Mid = toTopPage(170, 300);
+    const p2Down = toTopPage(260, 420);
     await session.send("Input.dispatchTouchEvent", {
       type: "touchStart",
       touchPoints: [{ ...p1Start, id: 1 }],
@@ -334,10 +377,87 @@ it("accepts an immediate second swipe in both directions before the first swipe 
     await expect.poll(() => latestSettled.target).toBe("agent");
   } finally {
     rafGate.restore();
-    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
-    await act(async () => root.unmount());
-    host.remove();
-    usePanelStore.setState(initial, true);
+    await mounted.unmount();
+  }
+});
+
+it("puts the dimmed backdrop under a touch beside the wide drawer", async () => {
+  let latestSettled = usePanelStore.getState().mobilePanel;
+
+  function SidebarSurface() {
+    const { gesture: closeGesture } = useCloseAgentListGesture(true);
+    latestSettled = useSettledMobilePanel();
+    return (
+      <View style={FILL}>
+        <View style={FILL} testID="workspace-pane" />
+        <MobilePanelOverlay panel="agent-list" presentation="overlay" closeGesture={closeGesture}>
+          <View style={SIDEBAR_CONTENT_STYLE} testID="sidebar-pane" />
+        </MobilePanelOverlay>
+      </View>
+    );
+  }
+
+  const mounted = await mountTouchPanelHost({
+    width: 800,
+    height: 1100,
+    surface: <SidebarSurface />,
+  });
+  const { host } = mounted;
+
+  try {
+    await act(async () => {
+      usePanelStore.getState().snapMobileAgentList();
+    });
+    await expect.poll(() => latestSettled.target).toBe("agent-list");
+    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBeGreaterThan(0);
+    const openWidth = visiblePanelWidth(host, "agent-list");
+    expect(openWidth).toBeLessThan(700);
+
+    // Android's Gesture Handler only counts a container as touched when it has a background, which
+    // the browser does not require. A transparent target here is a dead zone for the close pan.
+    const touched = document.elementFromPoint(750, 600) as HTMLElement;
+    const backdrop = host.querySelector('[data-testid="agent-list-backdrop"]');
+    expect(backdrop!.contains(touched)).toBe(true);
+    expect(getComputedStyle(touched).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+
+    // A slow short drag on the dimmed backdrop moves the drawer inward, then springs back open
+    // instead of closing as a tap.
+    let midDragWidth = openWidth;
+    await swipeTouch(750, 690, 600, {
+      stepMs: 60,
+      beforeEnd: async () => {
+        await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBeLessThan(openWidth - 10);
+        midDragWidth = visiblePanelWidth(host, "agent-list");
+      },
+    });
+    expect(midDragWidth).toBeLessThan(openWidth - 10);
+    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBe(openWidth);
+    expect(latestSettled.target).toBe("agent-list");
+
+    // A full close drag starting on the dimmed backdrop closes the drawer.
+    const closedByDrag = waitForPanelTarget("agent");
+    await swipeTouch(750, 500, 600);
+    await closedByDrag;
+    await expect.poll(() => latestSettled.target).toBe("agent");
+    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBe(0);
+    expect(host.querySelector('[data-testid="agent-list-backdrop"]')).toBeNull();
+    expect(document.elementFromPoint(750, 600)).toBe(
+      host.querySelector('[data-testid="workspace-pane"]'),
+    );
+
+    // Reopen and verify the press still bubbles to the Pressable around the dimmed backdrop.
+    await act(async () => {
+      usePanelStore.getState().snapMobileAgentList();
+    });
+    await expect.poll(() => latestSettled.target).toBe("agent-list");
+    await expect.poll(() => visiblePanelWidth(host, "agent-list")).toBe(openWidth);
+    const touchedAfterReopen = document.elementFromPoint(750, 600) as HTMLElement;
+    const closedByTap = waitForPanelTarget("agent");
+    await act(async () => touchedAfterReopen.click());
+    await closedByTap;
+    await expect.poll(() => latestSettled.target).toBe("agent");
+  } finally {
+    await mounted.unmount();
   }
 });
 
@@ -375,18 +495,33 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
           <MobilePanelOverlay panel="agent-list" presentation="overlay" closeGesture={closeLeft}>
             <View style={SIDEBAR_CONTENT_STYLE} testID="sidebar-pane" />
           </MobilePanelOverlay>
+          <MobilePanelOverlay
+            panel="file-explorer"
+            presentation="overlay"
+            closeGesture={closeRight}
+          >
+            <View style={SIDEBAR_CONTENT_STYLE} testID="explorer-pane" />
+          </MobilePanelOverlay>
         </View>
       </GestureDetector>
     );
   }
 
-  function simulateFinalizeWithoutEnd(gesture: PanGesture, translationX: number) {
+  async function dragThenFinalizeWithoutEnd(
+    gesture: PanGesture,
+    translationX: number,
+    drawer: { panel: "agent-list" | "file-explorer"; dragged: number; rest: number },
+  ) {
     const startEvent = {} as GestureStateChangeEvent<PanGestureHandlerEventPayload>;
     const updateEvent = { translationX } as GestureUpdateEvent<PanGestureHandlerEventPayload>;
     gesture.handlers.onStart?.(startEvent);
     gesture.handlers.onUpdate?.(updateEvent);
+    const visible = () => visiblePanelWidth(host, drawer.panel);
+    await expect.poll(visible).toBeCloseTo(drawer.dragged, 0);
     // Intentionally skip onEnd to reproduce RNGH iOS touchesCancelled emitting oldState: UNDETERMINED.
     gesture.handlers.onFinalize?.(startEvent, false);
+    expect(runtime!.motionState.value.gesture).toBeNull();
+    await expect.poll(visible).toBe(drawer.rest);
   }
 
   try {
@@ -411,9 +546,7 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
     });
 
     // 1. Open-left pan cancelled without onEnd returns cleanly to 0 and unlocks future swipes.
-    simulateFinalizeWithoutEnd(openLeft!, 60);
-    expect(runtime!.motionState.value.gesture).toBeNull();
-    await expect.poll(() => Math.abs(runtime!.position.value)).toBeLessThan(0.002);
+    await dragThenFinalizeWithoutEnd(openLeft!, 60, { panel: "agent-list", dragged: 60, rest: 0 });
 
     const opened = waitForPanelTarget("agent-list");
     await swipeTouch(10, 220, 300);
@@ -421,9 +554,11 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
     await expect.poll(() => latestSettled.target).toBe("agent-list");
 
     // 2. Close-left pan cancelled without onEnd returns cleanly to -1 and unlocks future swipes.
-    simulateFinalizeWithoutEnd(closeLeft!, -60);
-    expect(runtime!.motionState.value.gesture).toBeNull();
-    await expect.poll(() => Math.abs(runtime!.position.value - -1)).toBeLessThan(0.002);
+    await dragThenFinalizeWithoutEnd(closeLeft!, -60, {
+      panel: "agent-list",
+      dragged: 330,
+      rest: 390,
+    });
 
     const closed = waitForPanelTarget("agent");
     await swipeTouch(220, 20, 300);
@@ -431,9 +566,11 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
     await expect.poll(() => latestSettled.target).toBe("agent");
 
     // 3. Open-right pan cancelled without onEnd returns cleanly to 0.
-    simulateFinalizeWithoutEnd(openRight!, -60);
-    expect(runtime!.motionState.value.gesture).toBeNull();
-    await expect.poll(() => Math.abs(runtime!.position.value)).toBeLessThan(0.002);
+    await dragThenFinalizeWithoutEnd(openRight!, -60, {
+      panel: "file-explorer",
+      dragged: 60,
+      rest: 0,
+    });
 
     // 4. Close-right pan cancelled without onEnd returns cleanly to 1.
     await act(async () => {
@@ -446,9 +583,11 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
       }));
     });
     await expect.poll(() => latestSettled.target).toBe("file-explorer");
-    simulateFinalizeWithoutEnd(closeRight!, 60);
-    expect(runtime!.motionState.value.gesture).toBeNull();
-    await expect.poll(() => Math.abs(runtime!.position.value - 1)).toBeLessThan(0.002);
+    await dragThenFinalizeWithoutEnd(closeRight!, 60, {
+      panel: "file-explorer",
+      dragged: 330,
+      rest: 390,
+    });
   } finally {
     await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await act(async () => root.unmount());
@@ -524,21 +663,28 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
     const session = cdp();
     await session.send("Input.dispatchTouchEvent", {
       type: "touchStart",
-      touchPoints: [toPage(10, 300)],
+      touchPoints: [toTopPage(10, 300)],
     });
-    for (let i = 1; i <= 6; i += 1) {
-      await session.send("Input.dispatchTouchEvent", {
+    const moveFinger = (x: number) =>
+      session.send("Input.dispatchTouchEvent", {
         type: "touchMove",
-        touchPoints: [toPage(10 + i * 10, 300)],
+        touchPoints: [toTopPage(x, 300)],
       });
+    // This move hands the touch to the pan, which counts the drag from here.
+    await moveFinger(40);
+    for (let x = 50; x <= 100; x += 10) {
+      await moveFinger(x);
     }
     await expect.poll(() => runtime!.motionState.value.gesture).not.toBeNull();
-    expect(runtime!.position.value).toBeLessThan(-0.05);
+    // 60px of drag puts 60px of the drawer on screen.
+    const panelRect = () =>
+      host.querySelector('[data-testid="agent-list-panel"]')!.getBoundingClientRect();
+    await expect.poll(() => panelRect().right).toBeCloseTo(60, 0);
 
     // Leave the app mid-drag without delivering touchEnd/onEnd/onFinalize.
     setDocumentVisibility("hidden");
     await expect.poll(() => runtime!.motionState.value.gesture).toBeNull();
-    expect(runtime!.position.value).toBe(0);
+    await expect.poll(() => panelRect().right).toBe(0);
 
     // Release the orphaned touch and return to the app; subsequent swipes must still work.
     await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
@@ -548,6 +694,7 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
     await swipeTouch(10, 220, 300);
     await opened;
     await expect.poll(() => latestSettled.target).toBe("agent-list");
+    expect(panelRect().right).toBe(390);
   } finally {
     if (originalVisibilityDescriptor) {
       Object.defineProperty(document, "visibilityState", originalVisibilityDescriptor);
@@ -562,40 +709,69 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
   }
 });
 
-it("fails open-gesture touch-downs inside the iOS bottom home-indicator safe area", async () => {
-  const initial = usePanelStore.getState();
-  const originalOS = Platform.OS;
+function panEvent(translationX: number, velocityX = 0) {
+  return {
+    translationX,
+    velocityX,
+  } as unknown as GestureUpdateEvent<PanGestureHandlerEventPayload> &
+    GestureStateChangeEvent<PanGestureHandlerEventPayload>;
+}
+
+/** Mounts the panel gestures without views, so a test can call their handlers directly. */
+function mountGestureProbe(extra?: React.ReactNode) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
   const touchCapabilities = createNativePointerCapabilitiesSource();
-  let openLeft: PanGesture | null = null;
-  let openRight: PanGesture | null = null;
+  const handles = {} as {
+    openLeft: PanGesture;
+    openRight: PanGesture;
+    closeRight: PanGesture;
+    readPosition: () => number;
+    settled: ReturnType<typeof useSettledMobilePanel>;
+  };
 
-  function OpenGestureProbe() {
-    openLeft = useOpenAgentListGesture(true);
-    openRight = useOpenFileExplorerGesture({
+  function GestureProbe() {
+    handles.readPosition = useMobilePanelsRuntime().readPosition;
+    handles.openLeft = useOpenAgentListGesture(true);
+    handles.openRight = useOpenFileExplorerGesture({
       enabled: true,
       onOpen: () => usePanelStore.getState().showMobileFileExplorer(),
     });
+    handles.closeRight = useCloseFileExplorerGesture(true).gesture;
+    handles.settled = useSettledMobilePanel();
     return null;
   }
 
-  function renderProbe() {
-    return act(async () => {
-      root.render(
-        <PointerCapabilitiesProvider value={touchCapabilities}>
-          <ViewportContext.Provider value={IOS_VIEWPORT}>
-            <ShellLayoutProvider intent={COMPACT_INTENT} reconcileOverlayStore={false}>
-              <MobilePanelsProvider>
-                <OpenGestureProbe />
-              </MobilePanelsProvider>
-            </ShellLayoutProvider>
-          </ViewportContext.Provider>
-        </PointerCapabilitiesProvider>,
-      );
-    });
-  }
+  return {
+    handles,
+    render(viewport: ViewportSnapshot, intent: ShellIntent) {
+      return act(async () => {
+        root.render(
+          <PointerCapabilitiesProvider value={touchCapabilities}>
+            <ViewportContext.Provider value={viewport}>
+              <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+                <MobilePanelsProvider>
+                  <GestureProbe />
+                  {extra}
+                </MobilePanelsProvider>
+              </ShellLayoutProvider>
+            </ViewportContext.Provider>
+          </PointerCapabilitiesProvider>,
+        );
+      });
+    },
+    async unmount() {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+it("fails open-gesture touch-downs inside the iOS bottom home-indicator safe area", async () => {
+  const initial = usePanelStore.getState();
+  const originalOS = Platform.OS;
+  const probe = mountGestureProbe();
 
   function dispatchTouchDown(gesture: PanGesture, absoluteY: number): boolean {
     let failed = false;
@@ -620,24 +796,158 @@ it("fails open-gesture touch-downs inside the iOS bottom home-indicator safe are
   try {
     usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
     (Platform as { OS: string }).OS = "ios";
-    await renderProbe();
+    await probe.render(IOS_VIEWPORT, COMPACT_INTENT);
 
     // Inside bottom 34pt home indicator (874 - 34 = 840) -> both open gestures fail immediately.
-    expect(dispatchTouchDown(openLeft!, 858)).toBe(true);
-    expect(dispatchTouchDown(openRight!, 858)).toBe(true);
+    expect(dispatchTouchDown(probe.handles.openLeft, 858)).toBe(true);
+    expect(dispatchTouchDown(probe.handles.openRight, 858)).toBe(true);
     // Above bottom home indicator -> both open gestures accept the touch.
-    expect(dispatchTouchDown(openLeft!, 400)).toBe(false);
-    expect(dispatchTouchDown(openRight!, 400)).toBe(false);
+    expect(dispatchTouchDown(probe.handles.openLeft, 400)).toBe(false);
+    expect(dispatchTouchDown(probe.handles.openRight, 400)).toBe(false);
 
     // Non-iOS platforms do not exclude the bottom safe-area strip.
     (Platform as { OS: string }).OS = "android";
-    await renderProbe();
-    expect(dispatchTouchDown(openLeft!, 858)).toBe(false);
-    expect(dispatchTouchDown(openRight!, 858)).toBe(false);
+    await probe.render(IOS_VIEWPORT, COMPACT_INTENT);
+    expect(dispatchTouchDown(probe.handles.openLeft, 858)).toBe(false);
+    expect(dispatchTouchDown(probe.handles.openRight, 858)).toBe(false);
   } finally {
     (Platform as { OS: string }).OS = originalOS;
-    await act(async () => root.unmount());
-    host.remove();
+    await probe.unmount();
+    usePanelStore.setState(initial, true);
+  }
+});
+
+const COMPACT_TRAILING_INTENT: ShellIntent = {
+  ...COMPACT_INTENT,
+  activeOverlay: "trailing",
+};
+
+const FOLDED_DUO_VIEWPORT: ViewportSnapshot = {
+  width: 466,
+  height: 678,
+  safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+  topBand: null,
+  divisions: [],
+  verticalBarEdge: "trailing",
+  verticalBar: { x: 396, y: 174, width: 44, height: 470 },
+  occlusions: [],
+  fontScale: 1,
+  windowLayout: null,
+};
+
+it("scales Explorer open and close swipe travel and release threshold by trailing panel width on folded Duo", async () => {
+  const initial = usePanelStore.getState();
+  const probe = mountGestureProbe();
+  const { handles } = probe;
+
+  try {
+    // 1. Folded portrait: windowWidth is 466pt, trailing panel width is 382pt.
+    // A slow 140pt swipe crosses 1/3 of 382pt (127.3pt) even though 140 < 466/3 (155.3pt).
+    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
+    await probe.render(FOLDED_DUO_VIEWPORT, COMPACT_INTENT);
+
+    await act(async () => {
+      handles.openRight.handlers.onStart?.(panEvent(0));
+      handles.openRight.handlers.onUpdate?.(panEvent(-140));
+    });
+    expect(handles.readPosition()).toBeCloseTo(140 / 382, 5);
+
+    await act(async () => {
+      handles.openRight.handlers.onEnd?.(panEvent(-140, 0), true);
+    });
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("file-explorer");
+
+    // 2. Closing from the state the open left behind: a slow +140pt drag crosses 1/3 of 382pt and
+    // commits back to agent.
+    await probe.render(FOLDED_DUO_VIEWPORT, COMPACT_TRAILING_INTENT);
+    await expect.poll(() => handles.readPosition()).toBe(1);
+
+    await act(async () => {
+      handles.closeRight.handlers.onStart?.(panEvent(0));
+      handles.closeRight.handlers.onUpdate?.(panEvent(140));
+    });
+    expect(handles.readPosition()).toBeCloseTo(1 - 140 / 382, 5);
+
+    await act(async () => {
+      handles.closeRight.handlers.onEnd?.(panEvent(140, 0), true);
+    });
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent");
+  } finally {
+    await probe.unmount();
+    usePanelStore.setState(initial, true);
+  }
+});
+
+it("signals opening on file-explorer swipe start and clears on cancel without rerendering on sidebar motion", async () => {
+  const initial = usePanelStore.getState();
+  const explorerOpeningStates: boolean[] = [];
+
+  function ExplorerOpeningSubscriber() {
+    explorerOpeningStates.push(useIsMobilePanelOpening("file-explorer"));
+    return null;
+  }
+
+  const probe = mountGestureProbe(<ExplorerOpeningSubscriber />);
+  const { handles } = probe;
+
+  try {
+    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
+    await probe.render(IOS_VIEWPORT, COMPACT_INTENT);
+    expect(explorerOpeningStates).toEqual([false]);
+
+    // Left sidebar open/close (both swipe and command) never flips or re-renders Explorer opening.
+    await act(async () => {
+      handles.openLeft.handlers.onStart?.(panEvent(0));
+      handles.openLeft.handlers.onUpdate?.(panEvent(60));
+      handles.openLeft.handlers.onFinalize?.(panEvent(60), false);
+    });
+    await act(async () => {
+      usePanelStore.getState().showMobileAgentList();
+    });
+    await act(async () => {
+      usePanelStore.getState().showMobileAgent();
+    });
+    await expect.poll(() => handles.settled.target).toBe("agent");
+    // Wait until the left-sidebar close slide reaches center (position 0) before opening right.
+    await expect.poll(() => handles.readPosition()).toBe(0);
+    expect(explorerOpeningStates).toEqual([false]);
+
+    // Right-edge swipe start immediately signals file-explorer opening before onEnd / store commit.
+    await act(async () => {
+      handles.openRight.handlers.onStart?.(panEvent(0));
+    });
+    await expect.poll(() => explorerOpeningStates).toEqual([false, true]);
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+
+    // Drag updates do not trigger additional re-renders.
+    await act(async () => {
+      handles.openRight.handlers.onUpdate?.(panEvent(-40));
+      handles.openRight.handlers.onUpdate?.(panEvent(-80));
+    });
+    expect(explorerOpeningStates).toEqual([false, true]);
+
+    // Cancelled swipe clears opening back to false.
+    await act(async () => {
+      handles.openRight.handlers.onFinalize?.(panEvent(-80), false);
+    });
+    await expect.poll(() => explorerOpeningStates).toEqual([false, true, false]);
+
+    // Completed swipe stays opening through commit until closed.
+    await act(async () => {
+      handles.openRight.handlers.onStart?.(panEvent(0));
+      handles.openRight.handlers.onUpdate?.(panEvent(-220));
+      handles.openRight.handlers.onEnd?.(panEvent(-220, -600), true);
+    });
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("file-explorer");
+    await expect.poll(() => explorerOpeningStates).toEqual([false, true, false, true]);
+
+    // Programmatic close clears opening back to false.
+    await act(async () => {
+      usePanelStore.getState().showMobileAgent();
+    });
+    await expect.poll(() => explorerOpeningStates).toEqual([false, true, false, true, false]);
+  } finally {
+    await probe.unmount();
     usePanelStore.setState(initial, true);
   }
 });

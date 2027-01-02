@@ -5,7 +5,10 @@ import type {
   FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import { fetchAgentTimelineOnce } from "@/timeline/fetch-agent-timeline-once";
+import {
+  fetchAgentTimelineOnce,
+  type TimelineReadOptions,
+} from "@/timeline/fetch-agent-timeline-once";
 import {
   normalizeProjectDescriptor,
   normalizeWorkspaceDescriptor,
@@ -621,13 +624,28 @@ export class DirectorySync {
     return this.agents.acceptFetched(fetched);
   }
 
+  /**
+   * Fetches a timeline page with in-flight deduplication without touching agent or permission
+   * state or persisting a checkpoint. Used for speculative reads where applying a stale snapshot
+   * on click could overwrite newer live approvals.
+   */
+  async prefetchTimeline(
+    agentId: string,
+    request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+    options?: TimelineReadOptions,
+  ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
+    const { client } = this.requireOnline();
+    return fetchAgentTimelineOnce(client, agentId, request, options);
+  }
+
   async fetchTimeline(
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+    options?: TimelineReadOptions,
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const { client } = this.requireOnline();
     const token = this.agents.captureTimeline(agentId);
-    const page = await fetchAgentTimelineOnce(client, agentId, request);
+    const page = await fetchAgentTimelineOnce(client, agentId, request, options);
     if (page.agent && this.agents.submitTimelineAgent(token, page.agent)) {
       this.revision += 1;
       this.persistCheckpoint();

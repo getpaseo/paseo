@@ -29,31 +29,37 @@ const NONE_COLLAPSED: ReadonlySet<string> = new Set();
 
 interface SurfaceOverrides {
   files: ParsedDiffFile[];
+  mode?: DiffSurfaceProps["mode"];
   wrapLines?: boolean;
   codeFontSize?: number;
   layout?: "unified" | "split";
   collapsedFilePaths?: ReadonlySet<string>;
+  onToggleFile?: DiffSurfaceProps["onToggleFile"];
   contentInsetBottom?: number;
   scrollStateRef?: DiffSurfaceProps["scrollStateRef"];
 }
 
 /** Props for a read-only GPUI diff, as the diff document passes them. */
 export function surfaceProps({
+  mode = { kind: "commit" },
   wrapLines = false,
   codeFontSize = 12,
   layout = "unified",
   collapsedFilePaths = NONE_COLLAPSED,
+  onToggleFile = () => {},
   ...rest
 }: SurfaceOverrides): DiffSurfaceProps {
-  return {
+  const shared = {
     ...rest,
-    mode: { kind: "commit" },
     displayPreferences: { layout, wrapLines, codeFontSize, monoFontFamily: "monospace" },
     palette: PALETTE,
     headerTypography: { family: "sans-serif", size: 14, statSize: 12 },
     collapsedFilePaths,
-    onToggleFile: () => {},
+    onToggleFile,
     selectedPath: null,
     onSelectPath: () => {},
   };
+  return mode.kind === "working"
+    ? { ...shared, mode, collapseState: { paths: [...collapsedFilePaths], onChange: () => {} } }
+    : { ...shared, mode };
 }

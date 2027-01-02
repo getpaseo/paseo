@@ -14,7 +14,9 @@ import { resolveOmpProviderOptions } from "./provider-config.js";
 import { OmpRuntimeEventSchema, OmpSessionStateSchema } from "./rpc-types.js";
 import { OmpHarness } from "./test-utils/omp-harness.js";
 import { AgentManager } from "../../agent-manager.js";
-import { AgentStorage } from "../../agent-storage.js";
+import { envelopeMessage } from "../../agent-messages/envelope.js";
+import { createImagePathsAttachment } from "../../prompt-attachments.js";
+import { TestAgentStorage as AgentStorage } from "../../../test-utils/agent-storage.js";
 import { OmpAgentClient } from "./agent.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -1215,6 +1217,28 @@ describe("OMP agent client and session", () => {
     await expect(session.steerActiveTurn?.("second", { expectedTurnId: turnId })).rejects.toBe(
       timeout,
     );
+  });
+
+  test("steers an autonomous turn that OMP started itself", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    const session = omp.requireSession();
+    const runtime = omp.runtime();
+    runtime.beginTurn();
+    await waitForImmediate();
+
+    const [autonomousTurnId] = omp.turnStartIds();
+    expect(autonomousTurnId).toMatch(/^autonomous-/);
+
+    await expect(
+      session.steerActiveTurn?.("check this now", { expectedTurnId: autonomousTurnId! }),
+    ).resolves.toEqual({ status: "accepted" });
+    await expect(
+      session.steerActiveTurn?.("stale", { expectedTurnId: "wrong-turn-id" }),
+    ).resolves.toEqual({ status: "unavailable" });
+
+    runtime.finishTurn();
+    await waitForImmediate();
   });
 
   test("follows the thinking level OMP switches to on its own", async () => {
@@ -2961,6 +2985,56 @@ test.each([false, true])(
   },
 );
 
+test.each([
+  { vision: false, enveloped: false },
+  { vision: false, enveloped: true },
+  { vision: true, enveloped: false },
+  { vision: true, enveloped: true },
+])(
+  "image prompt with daemon image_paths skips redundant text-only materialization on OMP (vision: $vision, enveloped: $enveloped)",
+  async ({ vision, enveloped }) => {
+    const runtime = new FakeOmp();
+    runtime.queueSessionSetup((session) => {
+      session.state = {
+        ...session.state,
+        model: {
+          provider: "test",
+          id: "image-model",
+          input: vision ? ["text", "image"] : ["text"],
+        },
+      };
+    });
+    const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+    const session = await client.createSession({ provider: "omp", cwd: process.cwd() });
+    onTestFinished(() => session.close());
+
+    const imagePath = "/uploads/u1/original.png";
+    const imagePaths = createImagePathsAttachment([
+      { id: "u1", fileName: "original.png", mimeType: "image/png", size: 16, path: imagePath },
+    ])!;
+    const bytes = Buffer.from("OMP original image").toString("base64");
+    const rawPrompt = [
+      { type: "text" as const, text: enveloped ? "Peer inspect" : "Inspect original" },
+      { type: "image" as const, data: bytes, mimeType: "image/png" },
+      imagePaths,
+    ];
+    const promptInput = enveloped
+      ? envelopeMessage(
+          rawPrompt,
+          { kind: "agent-message", agentId: "peer-1", title: "Peer" },
+          "omp-peer-img",
+        ).prompt
+      : rawPrompt;
+
+    await session.startTurn(promptInput);
+
+    const [prompt] = runtime.latestSession().prompts;
+    expect(prompt!.imageCount).toBe(vision ? 1 : 0);
+    expect(prompt!.message).toContain(imagePaths.text);
+    expect(prompt!.message).not.toContain("[Image available at:");
+  },
+);
+
 test("interrupting OMP during image conversion cancels the admitted turn and permits a follow-up", async () => {
   const runtime = new FakeOmp();
   const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
@@ -3262,7 +3336,7 @@ test.each([
       providerHandleId: sessionFile,
       cwd: workdir,
       workspaceId: "ws-omp-import-title",
-      providerOptions: { sessionDir: sessionsDir },
+      assertWorkspaceActive: async () => {},
     });
     onTestFinished(async () => {
       await manager.closeAgent(imported.id);

@@ -8,8 +8,8 @@ import {
 import {
   IsolatedBottomSheetModal,
   type IsolatedBottomSheetModalRef,
-  systemBackPress,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import { systemBackPress } from "@/components/ui/system-back-press";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 import { useBlockMobilePanelOpenGestures } from "@/mobile-panels/provider";

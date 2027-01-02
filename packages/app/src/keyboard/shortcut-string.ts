@@ -13,6 +13,17 @@ export interface KeyCombo {
   repeat?: false;
 }
 
+/** The Ctrl and Meta keys a combo asks for on this platform, with `mod` resolved. */
+export function resolveModifiers(
+  combo: KeyCombo,
+  isMac: boolean,
+): { ctrl: boolean; meta: boolean } {
+  return {
+    ctrl: combo.ctrl === true || (combo.mod === true && !isMac),
+    meta: combo.meta === true || (combo.mod === true && isMac),
+  };
+}
+
 interface KeyMapping {
   code: string;
   key?: string;
@@ -55,7 +66,7 @@ KEY_MAP["`"] = { code: "Backquote", key: "`", shiftedKey: "~" };
 KEY_MAP["/"] = { code: "Slash", key: "/", shiftedKey: "?" };
 KEY_MAP["?"] = { code: "Slash", key: "?" };
 KEY_MAP["Space"] = { code: "Space", key: " ", codeFallback: true };
-KEY_MAP["Enter"] = { code: "Enter", key: "Enter", codeFallback: true };
+KEY_MAP["Enter"] = { code: "Enter", key: "enter", codeFallback: true };
 KEY_MAP["Backspace"] = { code: "Backspace" };
 KEY_MAP["Escape"] = { code: "Escape" };
 KEY_MAP["ArrowLeft"] = { code: "ArrowLeft" };
@@ -218,7 +229,7 @@ export function comboStringToShortcutKeys(comboString: string): ShortcutKey[] {
     if (part === "Shift" && impliesShift) continue;
     switch (part) {
       case "Cmd":
-        keys.push("mod");
+        keys.push("meta");
         break;
       // `parseShortcutString` accepts `Mod`, so the display path has to as well
       // or a combo it can match would render the literal word.

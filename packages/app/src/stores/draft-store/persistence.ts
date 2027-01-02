@@ -14,7 +14,7 @@ export interface DraftPersistStorage<T> extends PersistStorage<T> {
 let nextSystemTimerId = 0;
 const systemTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const systemScheduler: PersistenceScheduler = {
-  now: Date.now,
+  now: () => Date.now(),
   schedule: (callback, delayMs) => {
     const id = nextSystemTimerId++;
     systemTimers.set(

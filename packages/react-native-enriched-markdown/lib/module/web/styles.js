@@ -280,8 +280,7 @@ function codeStyle(style) {
     border: `1px solid ${code.borderColor}`,
     borderRadius: 3,
     padding: '1px 4px',
-    direction: 'ltr',
-    unicodeBidi: 'embed'
+    direction: 'ltr'
   };
 }
 function linkStyle(style) {

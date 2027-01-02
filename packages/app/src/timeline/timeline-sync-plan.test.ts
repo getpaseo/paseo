@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import {
+  TIMELINE_PROMPT_JUMP_PAGE_SIZE,
   isTimelineCatchUpComplete,
   isTimelineResumeSnapshotAuthoritative,
   planTimelineOlderFetch,
@@ -43,14 +44,13 @@ describe("timeline sync planning", () => {
     });
   });
 
-  test("an unloaded prompt jump merges a window with half a page newer than the target", () => {
+  test("an unloaded prompt jump merges a narrower window that ends at the target", () => {
+    expect(TIMELINE_PROMPT_JUMP_PAGE_SIZE).toBe(12);
+    expect(TIMELINE_FETCH_PAGE_SIZE).toBe(40);
     expect(planTimelinePromptJump({ epoch: "epoch-1", seq: 42 })).toEqual({
       direction: "before",
-      cursor: {
-        epoch: "epoch-1",
-        seq: 42 + Math.floor(TIMELINE_FETCH_PAGE_SIZE / 2) + 1,
-      },
-      limit: TIMELINE_FETCH_PAGE_SIZE,
+      cursor: { epoch: "epoch-1", seq: 43 },
+      limit: TIMELINE_PROMPT_JUMP_PAGE_SIZE,
       projection: "projected",
       wholeTurns: true,
       mergeWindow: true,

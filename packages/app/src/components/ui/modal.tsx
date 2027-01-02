@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import {
   Modal as NativeModal,
   Platform,
@@ -8,6 +8,7 @@ import {
 } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
+import { systemBackPress } from "@/components/ui/system-back-press";
 import { isNative } from "@/constants/platform";
 
 // React Native defaults iPhone modals to portrait even when the app supports rotation.
@@ -27,7 +28,9 @@ function noClose() {}
 
 export function Modal({ children, ...props }: ModalProps) {
   const { visible = true, onRequestClose, style } = props;
-  useDismissibleOverlay(visible && onRequestClose !== undefined, onRequestClose ?? noClose);
+  const dismissible = visible && onRequestClose !== undefined;
+  useDismissibleOverlay(dismissible, onRequestClose ?? noClose);
+  useAndroidBackPress(dismissible, onRequestClose);
   const windowFrame = useAndroidWindowFrame();
   const containerStyle = useMemo(() => [windowFrame, style], [windowFrame, style]);
   return (
@@ -39,6 +42,22 @@ export function Modal({ children, ...props }: ModalProps) {
       )}
     </NativeModal>
   );
+}
+
+/**
+ * On Android, a modal's native Dialog usually routes Back to `onRequestClose`. When Back falls
+ * through to the activity instead, claim it here so the modal closes instead of exiting the app.
+ */
+function useAndroidBackPress(active: boolean, onRequestClose: (() => void) | undefined) {
+  const onRequestCloseRef = useRef(onRequestClose);
+  onRequestCloseRef.current = onRequestClose;
+  useEffect(() => {
+    if (!active) return;
+    return systemBackPress.subscribe(() => {
+      onRequestCloseRef.current?.();
+      return true;
+    });
+  }, [active]);
 }
 
 // A native modal is a separate window above the app's gesture root. Its content gets its own, so

@@ -1,10 +1,9 @@
-import { useCallback, useMemo, useState } from "react";
-import { Gesture } from "react-native-gesture-handler";
+import { useCallback, useState } from "react";
 import { useSharedValue, type SharedValue } from "react-native-reanimated";
-import { scheduleOnRN } from "react-native-worklets";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import type { ResizeEdge } from "./geometry";
 import type { ResizeDrag } from "./handle";
-import { RESIZE_ACTIVATION_OFFSET, RESIZE_FAIL_OFFSET, type ResizeEdge } from "./geometry";
+import { useAxisResizeDrag } from "./use-axis-resize-drag";
 
 export interface EdgeResizeInput {
   /** The side of the panel that moves. */
@@ -31,13 +30,18 @@ export interface EdgeResize {
   dragWidth: SharedValue<number>;
 }
 
+interface SettledEdgeDrag {
+  draggedWidth: number;
+  startWidth: number;
+}
+
 /**
  * Dragging one edge of a panel. React stays idle while the pointer moves: the live width is a
  * shared value, and the settled width is reported when the drag ends.
  *
  * A drag owns the panel until the settled width changes under it or resizing is disabled; after
- * that it shows nothing and writes nothing. Disabling also lets go of a held handle. Limits are applied on every move and again at release,
- * so one that changes mid-drag binds the written width.
+ * that it shows nothing and writes nothing. Disabling also lets go of a held handle. Limits are
+ * applied on every move and again at release, so one that changes mid-drag binds the written width.
  */
 export function useEdgeResize({
   edge,
@@ -47,67 +51,72 @@ export function useEdgeResize({
   onResize,
 }: EdgeResizeInput): EdgeResize {
   const dragWidth = useSharedValue(width);
-  const pressX = useSharedValue(0);
   /** The settled width the current drag started from. */
   const baseWidth = useSharedValue(width);
-  const [pressed, setPressed] = useState(false);
   const [draggedFrom, setDraggedFrom] = useState<number | null>(null);
   // Disabling removes the handle, and with it the gesture that would have reported the release.
-  if (!enabled && (pressed || draggedFrom !== null)) {
-    setPressed(false);
+  if (!enabled && draggedFrom !== null) {
     setDraggedFrom(null);
   }
   const dragging = draggedFrom === width;
 
-  const press = useCallback(() => setPressed(true), []);
+  // Dragging right widens a panel by its right edge and narrows one by its left edge.
+  const growth = edge === "right" ? 1 : -1;
+
+  const onDragStart = useCallback(() => {
+    "worklet";
+    baseWidth.value = width;
+    dragWidth.value = width;
+    return true;
+  }, [baseWidth, dragWidth, width]);
+
+  const onDragMove = useCallback(
+    (deltaPx: number) => {
+      "worklet";
+      dragWidth.value = clampWidth(baseWidth.value + growth * deltaPx);
+    },
+    [baseWidth, clampWidth, dragWidth, growth],
+  );
+
+  const onDragEnd = useCallback((): SettledEdgeDrag => {
+    "worklet";
+    return { draggedWidth: dragWidth.value, startWidth: baseWidth.value };
+  }, [baseWidth, dragWidth]);
+
   // Stable, so a release reads the latest limits and settled width even when the gesture's
   // callbacks were built by an earlier render.
-  const commit = useStableEvent((draggedWidth: number, startWidth: number, success: boolean) => {
-    const nextWidth = clampWidth(draggedWidth);
-    if (success && startWidth === width && nextWidth !== width) onResize(nextWidth);
-    setDraggedFrom(null);
+  const commit = useStableEvent(
+    ({ draggedWidth, startWidth }: SettledEdgeDrag, success: boolean) => {
+      const nextWidth = clampWidth(draggedWidth);
+      if (success && startWidth === width && nextWidth !== width) onResize(nextWidth);
+      setDraggedFrom(null);
+    },
+  );
+
+  const handleActiveChange = useCallback(
+    (active: boolean) => {
+      setDraggedFrom(active ? width : null);
+    },
+    [width],
+  );
+
+  const axisDrag = useAxisResizeDrag({
+    axis: "horizontal",
+    enabled,
+    onDragStart,
+    onDragMove,
+    onDragEnd,
+    onCommit: commit,
+    onActiveChange: handleActiveChange,
   });
-  const release = useCallback(() => {
-    setPressed(false);
-    setDraggedFrom(null);
-  }, []);
 
-  const gesture = useMemo(() => {
-    // Dragging right widens a panel by its right edge and narrows one by its left edge.
-    const growth = edge === "right" ? 1 : -1;
-    // Measured from the press, so the edge stays under the pointer: Gesture Handler resets web
-    // translation when the pan activates.
-    const follow = (event: { absoluteX: number }) => {
-      "worklet";
-      dragWidth.value = clampWidth(baseWidth.value + growth * (event.absoluteX - pressX.value));
-    };
-    return (
-      Gesture.Pan()
-        .enabled(enabled)
-        .hitSlop({ left: 8, right: 8, top: 0, bottom: 0 })
-        .onBegin((event) => {
-          pressX.value = event.absoluteX;
-          scheduleOnRN(press);
-        })
-        // Movement across the handle only, so a finger dragging down the touch grip scrolls the
-        // panel instead of resizing.
-        .activeOffsetX([-RESIZE_ACTIVATION_OFFSET, RESIZE_ACTIVATION_OFFSET])
-        .failOffsetY([-RESIZE_FAIL_OFFSET, RESIZE_FAIL_OFFSET])
-        .onStart((event) => {
-          baseWidth.value = width;
-          follow(event);
-          scheduleOnRN(setDraggedFrom, width);
-        })
-        .onUpdate(follow)
-        .onEnd((_event, success) => {
-          scheduleOnRN(commit, dragWidth.value, baseWidth.value, success);
-        })
-        .onFinalize(() => {
-          scheduleOnRN(release);
-        })
-    );
-  }, [baseWidth, clampWidth, commit, dragWidth, edge, enabled, press, pressX, release, width]);
-  const drag = useMemo(() => ({ gesture }), [gesture]);
-
-  return { edge, width, enabled, drag, pressed, dragging, dragWidth };
+  return {
+    edge,
+    width,
+    enabled,
+    drag: axisDrag.drag,
+    pressed: axisDrag.pressed,
+    dragging,
+    dragWidth,
+  };
 }

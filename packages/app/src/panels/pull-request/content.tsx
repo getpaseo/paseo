@@ -3,7 +3,7 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { buildWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
-import { useToast } from "@/contexts/toast-context";
+import { useGitErrorToast } from "@/git/error-log";
 import { useCheckoutGitActionsStore } from "@/git/actions-store";
 import {
   PullRequestPane,
@@ -20,13 +20,13 @@ export function PullRequestContent(input: {
   prPane: UsePrPaneDataResult;
 }) {
   const { t } = useTranslation();
-  const toast = useToast();
+  const reportError = useGitErrorToast();
   const refresh = useCheckoutGitActionsStore((state) => state.refresh);
   const onRetry = useCallback(() => {
     void refresh({ serverId: input.serverId, cwd: input.cwd }).catch((error) => {
-      toast.error(error instanceof Error ? error.message : t("workspace.git.diff.failedRefresh"));
+      reportError(error, t("workspace.git.diff.failedRefresh"));
     });
-  }, [input.cwd, input.serverId, refresh, t, toast]);
+  }, [input.cwd, input.serverId, refresh, reportError, t]);
 
   if (input.prPane.data) {
     return (
