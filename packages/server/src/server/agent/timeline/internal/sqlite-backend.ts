@@ -45,7 +45,12 @@ import type {
   TimelineScope,
   TimelineSeed,
 } from "./backend.js";
-import { isPromptRow, UnknownTimelineError, type PromptTimelineRow } from "./backend.js";
+import {
+  isPromptRow,
+  UnknownTimelineError,
+  type PromptRowsPage,
+  type PromptTimelineRow,
+} from "./backend.js";
 import { fetchTimelinePage } from "./fetch-page.js";
 import type { TimelinePageRowShape, TimelinePageSource } from "./page-selector.js";
 import { buildSourceRow } from "./source-row.js";
@@ -199,6 +204,8 @@ const SCOPE_COLUMNS =
   "provider_switch, active_segment_start_seq, descriptor, child_retired";
 const SHAPE_COLUMNS = "seq_start, turn_id, turn_trigger, item_type";
 const ACTIVE = "scope_id = ? AND retired_by IS NULL";
+/** SQLite reads a negative LIMIT as none. */
+const NO_LIMIT = -1;
 
 export const ROWS_BEFORE_UNBOUNDED_SQL =
   `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
@@ -212,6 +219,19 @@ export const ROWS_AFTER_UNBOUNDED_SQL =
 export const ROWS_AFTER_SQL =
   `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
   "AND seq_start > ? ORDER BY seq_start ASC LIMIT ?";
+
+const LAST_REPLY_SQL =
+  `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} ` +
+  "AND item_type = 'assistant_message' ORDER BY seq_start DESC LIMIT 1";
+// For a turn without a reply, SQLite would visit every reply in the chat, so the search is held
+// between the turn's first and last row. The turn index alone would visit all the turn's tool calls.
+const TURN_ROWS = `timeline_rows INDEXED BY timeline_rows_turn WHERE ${ACTIVE} AND turn_id = ?`;
+const LAST_TURN_REPLY_SQL =
+  `SELECT seq_start FROM timeline_rows INDEXED BY timeline_rows_type WHERE ${ACTIVE} ` +
+  "AND item_type = 'assistant_message' AND turn_id = ? " +
+  `AND seq_start >= (SELECT MIN(seq_start) FROM ${TURN_ROWS}) ` +
+  `AND seq_start <= (SELECT MAX(seq_start) FROM ${TURN_ROWS}) ` +
+  "ORDER BY seq_start DESC LIMIT 1";
 
 const TRUNCATED_TEXT_MARKER_SEQ = Number.MAX_SAFE_INTEGER;
 
@@ -328,15 +348,17 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
-  promptRows(scope: TimelineScope): PromptTimelineRow[] {
+  promptRows(scope: TimelineScope, page?: PromptRowsPage): PromptTimelineRow[] {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
       // A prompt's text is in its row; only streamed text rows keep chunks beside it.
       return sql
         .all<RowRecord>(
           `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
-            "AND item_type = 'user_message' ORDER BY seq_start",
+            "AND item_type = 'user_message' AND seq_start > ? ORDER BY seq_start LIMIT ?",
           id,
+          page?.afterSeq ?? Number.MIN_SAFE_INTEGER,
+          page?.limit ?? NO_LIMIT,
         )
         .map(parseRow)
         .filter(isPromptRow);
@@ -684,13 +706,10 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
   lastAssistantMessage(scope: TimelineScope, turnId?: string): string | null {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
-      const last = sql.get<{ seq_start: number }>(
-        `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} ` +
-          "AND item_type = 'assistant_message' " +
-          (turnId === undefined ? "" : "AND turn_id = ? ") +
-          "ORDER BY seq_start DESC LIMIT 1",
-        ...(turnId === undefined ? [id] : [id, turnId]),
-      );
+      const last =
+        turnId === undefined
+          ? sql.get<{ seq_start: number }>(LAST_REPLY_SQL, id)
+          : sql.get<{ seq_start: number }>(LAST_TURN_REPLY_SQL, id, turnId, id, turnId, id, turnId);
       if (!last) return null;
       const records = sql.iterate<Pick<RowRecord, "item_type" | "row">>(
         `SELECT item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +

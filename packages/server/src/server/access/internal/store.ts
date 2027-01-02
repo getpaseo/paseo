@@ -83,6 +83,8 @@ export interface ResolvedAccountRecord extends AccessAccountSummary {
 export interface ResolvedDeviceCredential {
   credential: AccessCredentialSummary;
   account: ResolvedAccountRecord;
+  /** True when reconnect refreshed stored label or client_type. */
+  metadataChanged: boolean;
 }
 
 /**
@@ -99,7 +101,8 @@ export interface EnrollCallerDeviceInput {
   accountId: string;
   alg: "ed25519";
   publicKeyB64: string;
-  label: string;
+  /** Explicit device label, or `null` to preserve an existing label on update. */
+  label: string | null;
   clientType: string;
   /** The caller's connection already stands on a saved sign-in, which this must not renew. */
   onSavedSignIn: boolean;
@@ -949,7 +952,10 @@ export class AccessStore {
    * The saved sign-in a device key holds. A removed one, signed out, expired or gone with its
    * account, is none: the device gets the answer a device without one gets.
    */
-  resolveCredentialByPublicKey(publicKeyB64: string): ResolvedDeviceCredential | null {
+  resolveCredentialByPublicKey(
+    publicKeyB64: string,
+    refresh?: { label?: string | null; clientType?: string },
+  ): ResolvedDeviceCredential | null {
     const now = this.now();
     const nowIso = now.toISOString();
     return this.database.write((sql) => {
@@ -960,11 +966,27 @@ export class AccessStore {
       if (!credRow || !isLiveCredential(credRow, now.getTime())) return null;
       const accountRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, credRow.account_id);
       if (!accountRow || accountRow.revoked_at !== null) return null;
-      sql.run("UPDATE device_credentials SET last_used_at = ? WHERE id = ?", nowIso, credRow.id);
+      const nextLabel = refresh?.label ?? credRow.label;
+      const nextClientType = refresh?.clientType ?? credRow.client_type;
+      const metadataChanged = nextLabel !== credRow.label || nextClientType !== credRow.client_type;
+      if (metadataChanged) {
+        sql.run(
+          "UPDATE device_credentials SET last_used_at = ?, label = ?, client_type = ? WHERE id = ?",
+          nowIso,
+          nextLabel,
+          nextClientType,
+          credRow.id,
+        );
+        credRow.label = nextLabel;
+        credRow.client_type = nextClientType;
+      } else {
+        sql.run("UPDATE device_credentials SET last_used_at = ? WHERE id = ?", nowIso, credRow.id);
+      }
       credRow.last_used_at = nowIso;
       return {
         credential: toCredentialSummary(credRow),
         account: toResolvedAccount(accountRow),
+        metadataChanged,
       };
     });
   }
@@ -1163,7 +1185,7 @@ export class AccessStore {
       accountId: string;
       alg: "ed25519";
       publicKeyB64: string;
-      label: string;
+      label: string | null;
       clientType: string;
       nowIso: string;
       allowReassignAccount: boolean;
@@ -1186,9 +1208,10 @@ export class AccessStore {
           return { credential: toCredentialSummary(existing), created: false, replaced: null };
         }
         const keepsExpiry = isLive && input.expiry !== "clear";
+        const nextLabel = input.label ?? existing.label;
         sql.run(
           "UPDATE device_credentials SET label = ?, client_type = ?, last_used_at = ?, expires_at = ? WHERE id = ?",
-          input.label,
+          nextLabel,
           input.clientType,
           input.nowIso,
           keepsExpiry ? existing.expires_at : null,
@@ -1197,7 +1220,7 @@ export class AccessStore {
         return {
           credential: {
             ...toCredentialSummary(existing),
-            label: input.label,
+            label: nextLabel,
             clientType: input.clientType,
             lastUsedAt: input.nowIso,
           },
@@ -1220,6 +1243,7 @@ export class AccessStore {
     }
 
     const id = `cred_${this.randomBytes(8).toString("hex")}`;
+    const insertLabel = input.label ?? input.clientType;
     sql.run(
       "INSERT INTO device_credentials (id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at) " +
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
@@ -1227,7 +1251,7 @@ export class AccessStore {
       input.accountId,
       input.alg,
       input.publicKeyB64,
-      input.label,
+      insertLabel,
       input.clientType,
       input.nowIso,
       input.nowIso,
@@ -1239,7 +1263,7 @@ export class AccessStore {
         accountId: input.accountId,
         alg: input.alg,
         publicKeyB64: input.publicKeyB64,
-        label: input.label,
+        label: insertLabel,
         clientType: input.clientType,
         createdAt: input.nowIso,
         lastUsedAt: input.nowIso,

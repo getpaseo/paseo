@@ -5,9 +5,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  AgentSideConnection,
+  agent as acpAgent,
+  methods as acpMethods,
   PROTOCOL_VERSION,
-  type Agent,
   type SessionInfo,
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
@@ -387,6 +387,11 @@ describe("runAcpProvider", () => {
             return true;
           }
           if (request.method !== "session/load") return false;
+          // Malformed child frame before the load response must not desync live parent sequencing.
+          runtime.notify("session/update", {
+            sessionId: "child-session",
+            update: { sessionUpdate: "agent_message_chunk" },
+          });
           runtime.notify("session/update", { sessionId, update: textChunk("Historical") });
           runtime.respond(request, { configOptions: [] });
           runtime.notify("session/update", { sessionId, update: textChunk("Live ") });
@@ -1141,16 +1146,22 @@ lines.on("line", (line) => {
     const connector = () => {
       const clientToAgent = new TransformStream();
       const agentToClient = new TransformStream();
-      const agent: Agent = {
-        initialize: async () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} }),
-        newSession: async () => ({ sessionId: "sdk-session", modes: null, configOptions: [] }),
-        prompt: async () => ({ stopReason: "end_turn" }),
-        cancel: async () => undefined,
-      };
-      const agentConnection = new AgentSideConnection(() => agent, {
-        writable: agentToClient.writable,
-        readable: clientToAgent.readable,
-      });
+      const agentConnection = acpAgent()
+        .onRequest(acpMethods.agent.initialize, async () => ({
+          protocolVersion: PROTOCOL_VERSION,
+          agentCapabilities: {},
+        }))
+        .onRequest(acpMethods.agent.session.new, async () => ({
+          sessionId: "sdk-session",
+          modes: null,
+          configOptions: [],
+        }))
+        .onRequest(acpMethods.agent.session.prompt, async () => ({ stopReason: "end_turn" }))
+        .onNotification(acpMethods.agent.session.cancel, async () => undefined)
+        .connect({
+          writable: agentToClient.writable,
+          readable: clientToAgent.readable,
+        });
       void agentConnection;
       return {
         writable: clientToAgent.writable,
@@ -3514,6 +3525,141 @@ it("rewrites the session-ready, notification and configure-commit config snapsho
   } finally {
     await connection.close();
   }
+});
+
+describe("compaction items from a transformer", () => {
+  const compaction: AcpTransformer = {
+    notification(notification) {
+      if (notification.method !== "vendor/compaction") return null;
+      const { status } = notification.params as { status: "loading" | "completed" };
+      return { type: "timeline", item: { type: "compaction", id: "compaction-1", status } };
+    },
+  };
+
+  /** Runs a prompt during which the agent reports `statuses`, then ends it as told. */
+  async function compactDuringPrompt(
+    statuses: ReadonlyArray<"loading" | "completed">,
+    ending: "end_turn" | "cancelled" | "error" | "interrupt",
+  ) {
+    let prompt: AcpRequestMessage | undefined;
+    const harness: ConnectorHarnessOptions = {
+      handleMessage(instance, message) {
+        if (!("method" in message)) return false;
+        if (message.method === "session/cancel" && prompt) {
+          instance.respond(prompt, { stopReason: "cancelled" });
+          return true;
+        }
+        if (message.method !== "session/prompt" || !("id" in message)) return false;
+        prompt = message as AcpRequestMessage;
+        for (const status of statuses) instance.notify("vendor/compaction", { status });
+        if (ending === "error") instance.reject(prompt, "compaction blew up");
+        else if (ending !== "interrupt") instance.respond(prompt, { stopReason: ending });
+        return true;
+      },
+    };
+    const { connection, events } = await openExtensionSession({
+      harness,
+      transformers: [compaction],
+    });
+    await sendPrompt(connection, "first");
+    if (ending === "interrupt") {
+      await waitForEvent(events, isCompaction);
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop",
+        sessionId: "session-1",
+      });
+    }
+    await waitForEvent(events, isTurnEnd);
+    return events;
+  }
+
+  const isCompaction = (event: ProviderEvent) =>
+    event.type === "timeline.item" && event.item.type === "compaction";
+  const isTurnEnd = (event: ProviderEvent) =>
+    event.type === "session.turn" && event.state !== "started";
+  const compactionStatuses = (events: ProviderEvent[]) =>
+    events.flatMap((event) =>
+      event.type === "timeline.item" && event.item.type === "compaction" ? [event.item.status] : [],
+    );
+
+  it.each([
+    ["end_turn", "completed"],
+    ["cancelled", "canceled"],
+    ["error", "failed"],
+    ["interrupt", "canceled"],
+  ] as const)("settles a loading compaction on %s", async (ending, turnState) => {
+    const events = await compactDuringPrompt(["loading"], ending);
+
+    expect(events.find(isTurnEnd)).toMatchObject({ state: turnState });
+    expect(compactionStatuses(events)).toEqual(["loading", "completed"]);
+    expect(events.findLastIndex(isCompaction)).toBeLessThan(events.findIndex(isTurnEnd));
+  });
+
+  it("does not settle a compaction the agent already completed", async () => {
+    const events = await compactDuringPrompt(["loading", "completed"], "end_turn");
+
+    expect(compactionStatuses(events)).toEqual(["loading", "completed"]);
+  });
+
+  it("holds a deferred turn open until the compaction completes, then settles it", async () => {
+    const harness: ConnectorHarnessOptions = {
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        notifySession(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "job",
+          title: "Run background job",
+          status: "in_progress",
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    };
+    const { connection, events, agent } = await openExtensionSession({
+      harness,
+      transformers: [compaction],
+      acpOptions: { deferTurnOnRunningTools: { settleDelayMs: 10, quietLimitMs: 20 } },
+    });
+    await sendPrompt(connection, "run job");
+    await waitForEvent(
+      events,
+      (event) => event.type === "timeline.item" && event.item.type === "tool_call",
+    );
+    // Both settle delays are armed by the updates below, so the test decides when they elapse.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    agent().notify("vendor/compaction", { status: "loading" });
+    notifySession(agent(), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "job",
+      status: "completed",
+    });
+    await waitForEvent(
+      events,
+      (event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "tool_call" &&
+        event.item.status === "completed",
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(events.some(isTurnEnd)).toBe(false);
+
+    agent().notify("vendor/compaction", { status: "completed" });
+    await waitForEvent(
+      events,
+      (event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "compaction" &&
+        event.item.status === "completed",
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    await waitForEvent(events, isTurnEnd);
+    expect(compactionStatuses(events)).toEqual(["loading", "completed"]);
+  });
 });
 
 describe("deferTurnOnRunningTools", () => {
@@ -14197,6 +14343,314 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       }
     },
   );
+
+  it("preserves FIFO wire order, vendor fields, and zero console.error for interleaved unknown and foreign session/update variants", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => errorSpy.mockRestore());
+
+    const recorded: string[] = [];
+    const { connection, events } = await openExtensionSession({
+      capabilities: ["prompt.message", "session.subsession"],
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method !== "session/prompt") return false;
+          const frames = [
+            {
+              method: "session/update",
+              params: {
+                sessionId: "connector-session",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "before" },
+                  vendorId: "parent-v1",
+                },
+              },
+            },
+            {
+              method: "session/update",
+              params: {
+                sessionId: "connector-session",
+                update: { sessionUpdate: "subagent_spawned", subagent_id: "child-1" },
+              },
+            },
+            {
+              method: "session/update",
+              params: {
+                sessionId: "connector-session",
+                update: {
+                  sessionUpdate: "tool_call",
+                  toolCallId: "call-1",
+                  title: "spawn",
+                  status: "in_progress",
+                },
+              },
+            },
+            {
+              method: "session/update",
+              params: {
+                sessionId: "connector-session",
+                update: {
+                  sessionUpdate: "subagent_finished",
+                  subagent_id: "child-1",
+                  status: "completed",
+                },
+              },
+            },
+            {
+              method: "_x.ai/custom",
+              params: { sessionId: "connector-session", seq: 5 },
+            },
+            {
+              method: "session/update",
+              params: {
+                sessionId: "connector-session",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "after" },
+                },
+              },
+            },
+            {
+              method: "session/update",
+              params: {
+                sessionId: "child-1",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "child-text" },
+                  vendorId: "child-v1",
+                },
+              },
+            },
+          ];
+          for (const frame of frames) instance.notify(frame.method, frame.params);
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        },
+      },
+      transformers: [
+        {
+          createSessionObserver: () => ({
+            onToolCall(call) {
+              recorded.push(`toolCall:${call.id}:${call.status}`);
+            },
+            onNotification({ method, params }) {
+              const p = params as {
+                sessionId?: string;
+                seq?: number;
+                update?: {
+                  sessionUpdate?: string;
+                  subagent_id?: string;
+                  toolCallId?: string;
+                  vendorId?: string;
+                  content?: { text?: string };
+                };
+              };
+              const detail =
+                p.update?.content?.text ?? p.update?.subagent_id ?? p.update?.toolCallId ?? p.seq;
+              const tag = p.update?.sessionUpdate ?? "";
+              const vendor = p.update?.vendorId ? `@${p.update.vendorId}` : "";
+              recorded.push(
+                `notify:${method}:${p.sessionId}${tag ? `:${tag}` : ""}:${String(detail)}${vendor}`,
+              );
+            },
+          }),
+        },
+      ],
+    });
+    await sendPrompt(connection, "msg-1");
+    await waitForEvent(
+      events,
+      (event) => event.type === "session.turn" && event.state === "completed",
+    );
+
+    expect(recorded).toEqual([
+      "notify:session/update:connector-session:agent_message_chunk:before@parent-v1",
+      "notify:session/update:connector-session:subagent_spawned:child-1",
+      "toolCall:call-1:in_progress",
+      "notify:session/update:connector-session:tool_call:call-1",
+      "notify:session/update:connector-session:subagent_finished:child-1",
+      "notify:_x.ai/custom:connector-session:5",
+      "notify:session/update:connector-session:agent_message_chunk:after",
+      "notify:session/update:child-1:agent_message_chunk:child-text@child-v1",
+    ]);
+    const parentText = events
+      .flatMap((event) =>
+        event.type === "timeline.item" && event.item.type === "assistant_message"
+          ? [event.item.text]
+          : [],
+      )
+      .join("");
+    expect(parentText).not.toContain("child-text");
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it("still validates malformed known session/update variants", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => errorSpy.mockRestore());
+
+    const seen: string[] = [];
+    const { connection, events } = await openExtensionSession({
+      capabilities: ["prompt.message", "session.subsession"],
+      harness: {
+        handleRequest(instance, request) {
+          if (request.method !== "session/prompt") return false;
+          // Missing required `content` on a known variant.
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: { sessionUpdate: "agent_message_chunk" },
+          });
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "recovered" },
+            },
+          });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        },
+      },
+      transformers: [
+        {
+          createSessionObserver: () => ({
+            onNotification({ params }) {
+              const p = params as {
+                update?: { sessionUpdate?: string; content?: { text?: string } };
+              };
+              seen.push(`${p.update?.sessionUpdate}:${p.update?.content?.text ?? "missing"}`);
+            },
+          }),
+        },
+      ],
+    });
+    await sendPrompt(connection, "msg-1");
+    await waitForEvent(
+      events,
+      (event) => event.type === "session.turn" && event.state === "completed",
+    );
+
+    expect(errorSpy).toHaveBeenCalled();
+    expect(seen).toEqual(["agent_message_chunk:recovered"]);
+  });
+
+  it("keeps post-response tool calls, bypassed updates, and vendor notifications in FIFO order without blocking vendor requests during config", async () => {
+    const observed: string[] = [];
+    let pingReply: unknown;
+    const { connection } = await openExtensionSession({
+      capabilities: [
+        "prompt.message",
+        "session.configure",
+        "session.persistence",
+        "session.subsession",
+      ],
+      acpOptions: {
+        loadReplayQuietPeriodMs: 100,
+        loadReplayEndsAtResponse: (agentInfo) => agentInfo?.version === "2.0.0",
+      },
+      open: {
+        history: "replay",
+        persistence: { version: 1, data: { sessionId: "connector-session" } },
+        config: {
+          cwd: process.cwd(),
+          env: {},
+          mcpServers: {},
+          settings: {},
+          persist: true,
+          model: "b",
+        },
+      },
+      harness: {
+        handleRequest(instance, request) {
+          const configOptions = [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "a",
+              options: [
+                { name: "A", value: "a" },
+                { name: "B", value: "b" },
+              ],
+            },
+          ];
+          if (request.method === "initialize") {
+            instance.respond(request, {
+              protocolVersion: PROTOCOL_VERSION,
+              agentInfo: { name: "Test ACP", version: "2.0.0" },
+              agentCapabilities: { loadSession: true },
+            });
+            return true;
+          }
+          if (request.method === "session/load") {
+            instance.respond(request, { configOptions });
+            return true;
+          }
+          if (request.method === "session/set_config_option") {
+            // Send all three post-response notification paths while observerBacklog is still active,
+            // then wait for a vendor request before answering config so any lane deadlock fails.
+            instance.notify("session/update", {
+              sessionId: "connector-session",
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "call-restore",
+                title: "restore",
+                status: "in_progress",
+              },
+            });
+            instance.notify("session/update", {
+              sessionId: "connector-session",
+              update: { sessionUpdate: "subagent_finished", subagent_id: "child-1" },
+            });
+            instance.notify("_x.ai/custom", {
+              sessionId: "connector-session",
+              seq: 3,
+            });
+            void instance.request("_x.ai/ping", {}).then((reply) => {
+              pingReply = reply;
+              instance.respond(request, {
+                configOptions: [{ ...configOptions[0]!, currentValue: "b" }],
+              });
+              return undefined;
+            });
+            return true;
+          }
+          return false;
+        },
+      },
+      transformers: [
+        {
+          async request(request) {
+            if (request.method !== "_x.ai/ping") return { handled: false };
+            return { handled: true, result: { ok: true } };
+          },
+          createSessionObserver: () => ({
+            onToolCall(call) {
+              observed.push(`toolCall:${call.id}:${call.status}`);
+            },
+            onNotification({ method, params }) {
+              const p = params as {
+                seq?: number;
+                update?: { sessionUpdate?: string; toolCallId?: string; subagent_id?: string };
+              };
+              const detail = p.update?.toolCallId ?? p.update?.subagent_id ?? p.seq;
+              const tag = p.update?.sessionUpdate ?? "";
+              observed.push(`notify:${method}${tag ? `:${tag}` : ""}:${String(detail)}`);
+            },
+          }),
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(observed).toHaveLength(4));
+    await connection.close();
+    expect(pingReply).toEqual({ ok: true });
+    expect(observed).toEqual([
+      "toolCall:call-restore:in_progress",
+      "notify:session/update:tool_call:call-restore",
+      "notify:session/update:subagent_finished:child-1",
+      "notify:_x.ai/custom:3",
+    ]);
+  });
 });
 
 describe("ACP tool call presenter for session observers", () => {

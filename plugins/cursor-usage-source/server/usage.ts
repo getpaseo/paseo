@@ -100,10 +100,19 @@ interface NodeSqliteModule {
   DatabaseSync: new (path: string, options?: { readOnly?: boolean }) => CursorStateDatabase;
 }
 
+const CURSOR_DASHBOARD_SERVICE = "https://api2.cursor.sh/aiserver.v1.DashboardService";
+const CURSOR_PLAN_INFO_TIMEOUT_MS = 8_000;
+
 const CursorBillingCycleTimestampSchema = z.preprocess(
   (value) => (typeof value === "string" || typeof value === "number" ? value : null),
   z.union([z.string(), z.number()]).nullable(),
 );
+
+const CursorPlanResponseSchema = z.object({
+  planInfo: z.object({
+    planName: z.string().trim().toLowerCase(),
+  }),
+});
 
 const CursorUsageResponseSchema = z.object({
   planUsage: z
@@ -232,6 +241,22 @@ async function readCursorTokenFromAuthJson(path: string): Promise<string | null>
   }
 }
 
+async function readUnentitledPlanLabel(
+  fetchApi: typeof fetch,
+  request: RequestInit,
+): Promise<"Free" | "Hobby" | undefined> {
+  const response = await fetchApi(`${CURSOR_DASHBOARD_SERVICE}/GetPlanInfo`, {
+    ...request,
+    redirect: "error",
+    signal: AbortSignal.timeout(CURSOR_PLAN_INFO_TIMEOUT_MS),
+  });
+  if (response.status !== 200) return undefined;
+  const { planInfo } = CursorPlanResponseSchema.parse(await response.json());
+  if (planInfo.planName === "free") return "Free";
+  if (planInfo.planName === "hobby") return "Hobby";
+  return undefined;
+}
+
 export async function fetchUsage(
   input: UsageInput,
   fetchApi: typeof fetch = fetch,
@@ -240,25 +265,28 @@ export async function fetchUsage(
   const token = await readToken(input, lookup);
   if (!token) throw new Error("Cursor login store no longer exists");
 
-  const res = await fetchApi(
-    "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
-    {
-      signal: AbortSignal.timeout(15_000),
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        "Connect-Protocol-Version": "1",
-      },
-      body: JSON.stringify({}),
+  const request: RequestInit = {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "Connect-Protocol-Version": "1",
     },
-  );
+    body: JSON.stringify({}),
+  };
+  // Missing or unreadable plan metadata must never classify an account as Free.
+  const planPromise = readUnentitledPlanLabel(fetchApi, request).catch(() => undefined);
+  const res = await fetchApi(`${CURSOR_DASHBOARD_SERVICE}/GetCurrentPeriodUsage`, {
+    ...request,
+    signal: AbortSignal.timeout(15_000),
+  });
 
   if (res.status === 401 || res.status === 403)
     return unavailable({ kind: "rejected", status: res.status });
   if (!res.ok) throw new Error(`Cursor usage API returned ${res.status}`);
 
   const resp = CursorUsageResponseSchema.parse(await res.json());
+  const planLabel = await planPromise;
   const billingCycleEnd = parseCursorBillingCycleTimestamp(resp.billingCycleEnd);
   const windows: UsageWindow[] = [];
   const balances: UsageBalance[] = [];
@@ -270,6 +298,8 @@ export async function fetchUsage(
       ["third_party_usage", "Third Party", resp.planUsage.apiPercentUsed],
     ] as const) {
       if (usedPct === null) continue;
+      // Free and Hobby plans have no third-party model entitlement; omit the spurious bar.
+      if (planLabel && id === "third_party_usage") continue;
       windows.push(
         windowFromUsedPct({
           id,
@@ -302,7 +332,7 @@ export async function fetchUsage(
 
   return {
     status: "available",
-    planLabel: undefined,
+    planLabel,
     windows,
     balances,
     details: [],

@@ -2,7 +2,7 @@
 title: Muse Code
 description: Run Meta's Muse Code in Paseo with your installed muse CLI.
 nav: Muse Code
-order: 128
+order: 129
 category: Features
 ---
 

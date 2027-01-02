@@ -1,5 +1,10 @@
 import type { AcpContext, AcpTurnEndContext, AcpVendorUpdate } from "@getpaseo/plugin/server/acp";
-import type { ProviderError, ProviderModel, ProviderUsage } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderError,
+  ProviderModel,
+  ProviderTimelineItem,
+  ProviderUsage,
+} from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 
 const SESSION_NOTIFICATION_METHODS = new Set([
@@ -18,6 +23,8 @@ const usageSchema = z.object({
   totalTokens: tokenCount,
 });
 
+const positiveTokens = z.number().int().positive().optional().catch(undefined);
+
 const sessionNotificationSchema = z.object({
   update: z.object({
     sessionUpdate: z.string(),
@@ -25,6 +32,11 @@ const sessionNotificationSchema = z.object({
     type: z.string().optional().catch(undefined),
     message: z.string().optional().catch(undefined),
     usage: usageSchema.optional().catch(undefined),
+    model_id: z.string().min(1).optional().catch(undefined),
+    context_window_selection: positiveTokens,
+    context_window: positiveTokens,
+    tokens_used: tokenCount,
+    tokens_before: tokenCount,
   }),
 });
 
@@ -59,10 +71,20 @@ interface TurnCachedTokens {
   cachedInputTokens: number | undefined;
 }
 
+/** A window Grok reported as active, and the model it belongs to. */
+interface ActiveContextWindow {
+  modelId: string | undefined;
+  tokens: number;
+}
+
 interface SessionModelState {
   modelId: string | undefined;
   contextWindows: Map<string, number>;
+  activeContextWindow?: ActiveContextWindow;
   turnCached?: TurnCachedTokens;
+  compactionCount: number;
+  /** The compaction Grok has started and not yet finished. */
+  activeCompactionId?: string;
 }
 
 export interface GrokTurnUsage {
@@ -78,6 +100,40 @@ export interface GrokTurnUsage {
     context: AcpContext,
   ): AcpVendorUpdate | null;
   turnEnd(context: AcpTurnEndContext): { state: "failed"; error: ProviderError } | undefined;
+}
+
+function reportedContextWindow(
+  update: z.infer<typeof sessionNotificationSchema>["update"],
+): { modelId?: string; tokens: number } | null {
+  if (update.sessionUpdate === "model_changed" && update.context_window_selection) {
+    return { modelId: update.model_id, tokens: update.context_window_selection };
+  }
+  if (update.sessionUpdate === "auto_compact_started" && update.context_window) {
+    return { tokens: update.context_window };
+  }
+  return null;
+}
+
+/** Keeps a reported window only while the session stays on the model it was reported for. */
+function carryContextWindow(
+  active: ActiveContextWindow | undefined,
+  modelId: string | undefined,
+): ActiveContextWindow | undefined {
+  if (!active) return undefined;
+  // A window reported before the session's first config belongs to that config's model.
+  if (active.modelId !== undefined && active.modelId !== modelId) return undefined;
+  return { modelId, tokens: active.tokens };
+}
+
+function resolveContextWindowMax(
+  metaModelId: string | undefined,
+  session: SessionModelState | undefined,
+  contextWindowFor: (modelId: string | undefined) => number | undefined,
+): number | undefined {
+  const modelId = metaModelId ?? session?.modelId;
+  const active = session?.activeContextWindow;
+  if (active && active.modelId === modelId) return active.tokens;
+  return (modelId ? session?.contextWindows.get(modelId) : undefined) ?? contextWindowFor(modelId);
 }
 
 function buildTurnResultUsage(
@@ -100,11 +156,47 @@ function buildTurnResultUsage(
   // On 2.0.31, `_meta.totalTokens` is last-call context size, not cumulative total tokens.
   if ((meta.totalTokens ?? 0) > 0) {
     usage.contextWindowUsedTokens = meta.totalTokens;
-    const modelId = meta.modelId ?? session?.modelId;
-    const sessionWindow = modelId ? session?.contextWindows.get(modelId) : undefined;
-    usage.contextWindowMaxTokens = sessionWindow ?? contextWindowFor(modelId);
+    usage.contextWindowMaxTokens = resolveContextWindowMax(meta.modelId, session, contextWindowFor);
   }
   return usage;
+}
+
+type CompactionItem = Extract<ProviderTimelineItem, { type: "compaction" }>;
+
+// Grok sends the same events for `/compact` as for an automatic compaction, so no `trigger`.
+function compaction(
+  id: string,
+  status: CompactionItem["status"],
+  preTokens?: number,
+): CompactionItem {
+  return { id, type: "compaction", status, ...(preTokens === undefined ? {} : { preTokens }) };
+}
+
+/** Maps Grok's compaction notifications onto one row per compaction, loading then completed. */
+function compactionItem(
+  session: SessionModelState,
+  update: z.infer<typeof sessionNotificationSchema>["update"],
+): CompactionItem | null {
+  const nextId = () => `grok-compact:${++session.compactionCount}`;
+  const activeId = session.activeCompactionId;
+  switch (update.sessionUpdate) {
+    case "auto_compact_started":
+      // Always a new row: an explicit Stop skips `turnEnd`, so `activeId` can be stale.
+      session.activeCompactionId = nextId();
+      return compaction(session.activeCompactionId, "loading", update.tokens_used);
+    case "auto_compact_completed":
+      session.activeCompactionId = undefined;
+      return compaction(activeId ?? nextId(), "completed", update.tokens_before);
+    case "compaction_recorded":
+      return compaction(nextId(), "completed");
+    case "auto_compact_failed":
+    case "auto_compact_cancelled":
+      session.activeCompactionId = undefined;
+      // The row has no failed state, and completing it is what stops it loading.
+      return activeId ? compaction(activeId, "completed") : null;
+    default:
+      return null;
+  }
 }
 
 /** Tracks per-session model IDs and context windows, mapping notifications and results to usage/errors. */
@@ -112,6 +204,28 @@ export function createGrokTurnUsage(
   contextWindowFor: (modelId: string | undefined) => number | undefined,
 ): GrokTurnUsage {
   const sessions = new Map<string, SessionModelState>();
+
+  function sessionState(sessionId: string): SessionModelState {
+    let session = sessions.get(sessionId);
+    if (!session) {
+      session = { modelId: undefined, contextWindows: new Map(), compactionCount: 0 };
+      sessions.set(sessionId, session);
+    }
+    return session;
+  }
+
+  // A side effect only: the same notification stays free to map to a timeline or usage update.
+  function trackContextWindow(
+    sessionId: string,
+    update: z.infer<typeof sessionNotificationSchema>["update"],
+  ): void {
+    const reported = reportedContextWindow(update);
+    if (!reported) return;
+    const session = sessionState(sessionId);
+    // Grok can report the model being switched to before Paseo records the new config.
+    const modelId = reported.modelId ?? session.modelId;
+    session.activeContextWindow = { modelId, tokens: reported.tokens };
+  }
 
   return {
     recordSessionConfig(sessionId, modelId, models) {
@@ -121,12 +235,10 @@ export function createGrokTurnUsage(
           contextWindows.set(model.id, model.contextWindowMaxTokens);
         }
       }
-      const existing = sessions.get(sessionId);
-      sessions.set(sessionId, {
-        modelId,
-        contextWindows,
-        turnCached: existing?.turnCached,
-      });
+      const session = sessionState(sessionId);
+      session.modelId = modelId;
+      session.contextWindows = contextWindows;
+      session.activeContextWindow = carryContextWindow(session.activeContextWindow, modelId);
     },
 
     forgetSession(sessionId) {
@@ -142,6 +254,7 @@ export function createGrokTurnUsage(
       const parsed = sessionNotificationSchema.safeParse(params);
       if (!parsed.success) return null;
       const { update } = parsed.data;
+      trackContextWindow(context.sessionId, update);
       if (update.sessionUpdate === "turn_completed" && update.usage) {
         const usage = toCumulativeUsage(update.usage);
         if (usage) {
@@ -155,6 +268,8 @@ export function createGrokTurnUsage(
         }
         return null;
       }
+      const item = compactionItem(sessionState(context.sessionId), update);
+      if (item) return { type: "timeline", item };
       if (update.sessionUpdate === "retry_state" && update.type === "failed") {
         const description = update.message?.trim();
         return {
@@ -173,7 +288,11 @@ export function createGrokTurnUsage(
     turnEnd(context) {
       const session = sessions.get(context.sessionId);
       const turnCached = session?.turnCached;
-      if (session) session.turnCached = undefined;
+      if (session) {
+        session.turnCached = undefined;
+        // The turn's end already closed its rows, so a later turn must not reuse this one.
+        session.activeCompactionId = undefined;
+      }
       const parsed = resultMetaSchema.safeParse(context.resultMeta);
       if (!parsed.success) return undefined;
       const meta = parsed.data;

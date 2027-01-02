@@ -15,6 +15,7 @@ export interface UseDictationOptions {
   target: DictationTarget | null;
   serverId: string;
   muteAudioWhileDictating: boolean;
+  inputDeviceId?: string | null;
   store?: DictationStore;
 }
 
@@ -35,6 +36,7 @@ export function useDictation({
   target,
   serverId,
   muteAudioWhileDictating,
+  inputDeviceId,
   store = dictationStore,
 }: UseDictationOptions): UseDictationResult {
   const targetKey = target?.key ?? null;
@@ -52,9 +54,10 @@ export function useDictation({
       target,
       serverId,
       muteOutput: muteAudioWhileDictating,
+      inputDeviceId,
     });
     setStartError(failure);
-  }, [muteAudioWhileDictating, serverId, setStartError, store, target]);
+  }, [inputDeviceId, muteAudioWhileDictating, serverId, setStartError, store, target]);
   const confirmDictation = useCallback(async () => {
     if (targetKey !== null) await store.confirm(targetKey, { autoSend: false });
   }, [store, targetKey]);

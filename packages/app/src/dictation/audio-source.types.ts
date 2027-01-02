@@ -14,13 +14,18 @@ export interface DictationAudioSourceConfig {
   onCaptureLive?: () => CaptureLiveCleanup | void;
 }
 
+export interface DictationAudioSourceStartOptions {
+  /** Preferred input device ID (`null` or omitted = system default). */
+  inputDeviceId?: string | null;
+}
+
 export interface DictationAudioSourceStopOptions {
   /** Drop any buffered or encoded audio instead of delivering it to `onPcmSegment`. */
   discard?: boolean;
 }
 
 export interface DictationAudioSourceController {
-  start(): Promise<void>;
+  start(options?: DictationAudioSourceStartOptions): Promise<void>;
   stop(options?: DictationAudioSourceStopOptions): Promise<void>;
   destroy(): Promise<void>;
   getVolume(): number;

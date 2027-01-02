@@ -638,6 +638,22 @@ const CASES = [
     native: path.join(APP_DIR, "src/rich-text/internal/prompt-text.tsx"),
     web: path.join(APP_DIR, "src/rich-text/internal/prompt-text.web.tsx"),
   },
+  {
+    label: "client info",
+    origin: path.join(APP_DIR, "src/runtime/host-runtime.ts"),
+    specifier: "../devices/client-info",
+    gpui: path.join(APP_DIR, "src/devices/client-info.gpui.ts"),
+    native: path.join(APP_DIR, "src/devices/client-info.native.ts"),
+    web: path.join(APP_DIR, "src/devices/client-info.ts"),
+  },
+  {
+    label: "diagnostic client runtime",
+    origin: path.join(APP_DIR, "src/components/app-diagnostic-host.tsx"),
+    specifier: "../diagnostics/client-runtime",
+    gpui: path.join(APP_DIR, "src/diagnostics/client-runtime.gpui.ts"),
+    native: path.join(APP_DIR, "src/diagnostics/client-runtime.ts"),
+    web: path.join(APP_DIR, "src/diagnostics/client-runtime.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
@@ -695,6 +711,11 @@ describe("GPUI Metro platform rule", () => {
       [
         "@/components/viewport-window",
         path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
+      ],
+      ["@/devices/client-info", path.join(APP_DIR, "src/devices/client-info.gpui.ts")],
+      [
+        "@/diagnostics/client-runtime",
+        path.join(APP_DIR, "src/diagnostics/client-runtime.gpui.ts"),
       ],
     ] as const) {
       const ctx = createResolutionContext(

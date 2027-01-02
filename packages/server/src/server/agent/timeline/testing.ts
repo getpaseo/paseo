@@ -19,6 +19,7 @@ import type {
   DeliveryEvidence,
   DeliveryKeys,
   MaybePromise,
+  PromptRowsPage,
   PromptTimelineRow,
   RetiredChildSelector,
   TimelineBackendAppendResult,
@@ -151,8 +152,8 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   isRetired(scope: TimelineScope, entry: TimelineEntry): Promise<boolean> {
     return this.defer(() => this.inner.isRetired(scope, entry));
   }
-  promptRows(scope: TimelineScope): Promise<PromptTimelineRow[]> {
-    return this.defer(() => this.inner.promptRows(scope));
+  promptRows(scope: TimelineScope, page?: PromptRowsPage): Promise<PromptTimelineRow[]> {
+    return this.defer(() => this.inner.promptRows(scope, page));
   }
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): Promise<TimelineHead> {
     return this.defer(() => this.inner.setRewind(scope, rewind));

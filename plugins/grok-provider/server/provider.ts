@@ -23,7 +23,7 @@ import { askGrokQuestions } from "./questions.js";
 import { checkGrokStatus } from "./status.js";
 import { steerGrokPrompt } from "./steer.js";
 import { createGrokSubagentObserver } from "./subagents.js";
-import { mapGrokToolCall } from "./tool-calls.js";
+import { grokTodoTimeline, includeGrokToolCall, mapGrokToolCall } from "./tool-calls.js";
 import { createGrokTurnUsage } from "./turn-usage.js";
 
 const GROK_DOCS_URL = "https://paseo.sh/docs/providers/grok";
@@ -38,6 +38,8 @@ const builtInCommands = new Set([
   "context",
   "session-info",
   "feedback",
+  "workflow",
+  "deep-research",
 ]);
 
 const unrestricted: AcpModeMetadata = {
@@ -106,6 +108,8 @@ function createGrokTransformer() {
   const turnUsage = createGrokTurnUsage(contextWindowFor);
 
   const transformer: AcpTransformer = {
+    sessionOpen: ({ persistence, systemPrompt }) =>
+      !persistence && systemPrompt?.trim() ? { metadata: { rules: systemPrompt } } : {},
     async discover(catalog, { request }) {
       const listed = await request("_x.ai/models/list", {})
         .then((response) => readGrokModelList(extensionResultSchema.parse(response).result))
@@ -141,7 +145,7 @@ function createGrokTransformer() {
       return { ...command, kind };
     },
     toolCall: mapGrokToolCall,
-    toolCallTimeline: grokPlanTimeline,
+    toolCallTimeline: (call) => grokPlanTimeline(call) ?? grokTodoTimeline(call),
     createSessionObserver: createGrokSubagentObserver,
     turnEnd: turnUsage.turnEnd,
     error: mapGrokError,
@@ -221,6 +225,8 @@ export function createGrokProvider(): ProviderRegistration {
       acpOptions: {
         selectAuthMethod: (context) => selectGrokAuthMethod(env, context),
         waitForInitialCommands: true,
+        clientCapabilities: { meta: { "x.ai/bashOutputNoColor": true } },
+        includeToolCall: includeGrokToolCall,
         autoAcceptMode: { mode: fullAccessMode, nativeMode: "default" },
         modeMetadata,
       },

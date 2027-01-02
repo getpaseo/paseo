@@ -1,6 +1,7 @@
 import { TurboModuleRegistry, type TurboModule } from "react-native";
 export interface Spec extends TurboModule {
   sqlite(sql: string, params: string): string;
+  hostname(): string;
   locale(): string;
   timezone(): string;
   sha256(text: string): string;

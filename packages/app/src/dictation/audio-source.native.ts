@@ -4,6 +4,7 @@ import { CaptureLifecycle } from "./audio-source-lifecycle";
 import type {
   DictationAudioSourceConfig,
   DictationAudioSourceController,
+  DictationAudioSourceStartOptions,
   DictationAudioSourceStopOptions,
 } from "./audio-source.types";
 
@@ -76,7 +77,7 @@ export function createDictationAudioSource(
   }
 
   return {
-    async start(): Promise<void> {
+    async start(startOptions?: DictationAudioSourceStartOptions): Promise<void> {
       if (destroyed) throw new Error("Dictation audio source has been destroyed.");
 
       const wasActive = lifecycle.isActive();
@@ -103,7 +104,7 @@ export function createDictationAudioSource(
 
         const activeEngine = getOrCreateEngine();
         const startCaptureOp = (async () => {
-          await activeEngine.startCapture();
+          await activeEngine.startCapture({ inputDeviceId: startOptions?.inputDeviceId });
           if (!lifecycle.isStartCurrent(attempt)) {
             if (engine === activeEngine) {
               await activeEngine.stopCapture({ discard: true }).catch(() => undefined);

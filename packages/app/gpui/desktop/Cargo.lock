@@ -6761,6 +6761,7 @@ name = "react-native-gpui-paseo-gpui"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "gethostname",
  "gpui",
  "gpui_platform",
  "image",

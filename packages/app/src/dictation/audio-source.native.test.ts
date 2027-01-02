@@ -192,6 +192,19 @@ describe("createDictationAudioSource (native)", () => {
     expect(fake.isRecording()).toBe(false);
     await source.destroy();
   });
+
+  it("forwards preferred inputDeviceId directly into native startDictation", async () => {
+    const fake = fakeTwoWayAudio();
+    const { source } = createNativeHarness(fake.native, { onPcmSegment: () => {} });
+
+    await source.start({ inputDeviceId: "android:bt:pixel-buds-pro-2" });
+    await source.stop();
+    await source.start({ inputDeviceId: null });
+    await source.stop();
+
+    expect(fake.dictationDeviceIds).toEqual(["android:bt:pixel-buds-pro-2", null]);
+    await source.destroy();
+  });
 });
 
 describe("createDictationAudioSource (GPUI)", () => {

@@ -1,4 +1,5 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
+import { dictationAudioInput } from "@/audio";
 import { outputMute } from "@/audio/output-mute";
 import { saveLocalFile } from "@/utils/save-local-file";
 import { appendTranscriptToDraft, subscribeHostClient } from "./app-bindings";
@@ -19,4 +20,5 @@ export const dictationStore = createDictationStore({
   saveLocalFile: (file) => saveLocalFile(file),
   subscribeHostClient,
   appendToDraft: appendTranscriptToDraft,
+  subscribeInputFallback: (listener) => dictationAudioInput.subscribeFallback(listener),
 });

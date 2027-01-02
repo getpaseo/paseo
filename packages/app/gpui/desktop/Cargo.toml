@@ -46,6 +46,7 @@ gpui_platform = { git = "https://github.com/getpaseo/gpui-fast", rev = "92363ca8
 [dependencies]
 gpui = { git = "https://github.com/getpaseo/gpui-fast", rev = "92363ca80d398cbd1a6abf4507bc0842d8b0770f" }
 flate2 = "1.1.10"
+gethostname = "1.1.0"
 serde_json = "1"
 sha2 = "0.10"
 rusqlite = { version = "0.38", features = ["bundled"] }
