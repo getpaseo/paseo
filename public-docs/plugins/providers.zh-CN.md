@@ -326,7 +326,7 @@ Paseo 刷新 Agent 的方式是关闭它当前的 Provider 会话，然后用当
 当 Provider 直接更新子会话，或在同一连接上服务多个根会话时，请与 `session.subsession` 一同声明 `session.subsession.lifecycle`：
 
 - `session.opened` 支持可选的 `subagentId`（当实时路由使用按根会话隔离的 `sessionId` 时作为稳定的每父会话持久 ID）、`status`（`"running" | "completed" | "failed" | "canceled"`，默认为 `"running"`）以及 `subtitle`（`string | null`，例如 `"State unknown"`）。
-- `session.updated` 在不重新打开子会话的情况下更新其 `title`、`description`、`cwd`、`toolCallId`、`subtitle` 或 `status`。省略字段以保留原值，传入 `null` 以清除该字段。
+- `session.updated` 在不重新打开子会话的情况下更新其 `title`、`description`、`cwd`、`toolCallId`、`subtitle` 或 `status`。省略任意字段以保留原值；传入 `null` 可清除 `title`、`description`、`cwd`、`toolCallId` 或 `subtitle`，`status` 只能省略或传入 `ProviderSubsessionStatus` 值（`"running" | "completed" | "failed" | "canceled"`）。
 - 在 `session.ready` 之前发出重放的子会话历史，在 `session.ready` 之后发出实时子会话更新，避免 Paseo 将实时更新当作重放历史处理。
 
 ## 添加命令和引导 {#add-commands-and-steering}

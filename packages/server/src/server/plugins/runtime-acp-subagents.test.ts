@@ -15,6 +15,10 @@ import { createTestSessionHost } from "./test-fixtures/test-session-host.js";
 import { createTempDir, createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
 
 const POLL_OPTIONS = { timeout: 10_000 } as const;
+const ACP_JSONRPC_PRELUDE = String.raw`const fs = require("node:fs");
+const readline = require("node:readline");
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
+const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });`;
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
@@ -1014,11 +1018,8 @@ export default function contribute(server: PluginServerContext) {
       pluginId: "acp-post-load-live",
       providerId: "acp-post-load-live",
       agentScript: String.raw`
-const fs = require("node:fs");
-const readline = require("node:readline");
+${ACP_JSONRPC_PRELUDE}
 const modeFile = ${JSON.stringify(modeFile)};
-const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
-const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
 
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
@@ -1259,11 +1260,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       pluginId: "acp-resume-live",
       providerId: "acp-resume-live",
       agentScript: String.raw`
-const fs = require("node:fs");
-const readline = require("node:readline");
+${ACP_JSONRPC_PRELUDE}
 const modeFile = ${JSON.stringify(modeFile)};
-const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
-const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
 
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
@@ -1383,11 +1381,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       pluginId: "acp-quiet-period",
       providerId: "acp-quiet-period",
       agentScript: String.raw`
-const fs = require("node:fs");
-const readline = require("node:readline");
+${ACP_JSONRPC_PRELUDE}
 const triggerFile = ${JSON.stringify(triggerFile)};
-const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
-const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
 
 let timer = null;
 readline.createInterface({ input: process.stdin }).on("line", (line) => {

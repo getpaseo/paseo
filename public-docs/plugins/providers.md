@@ -407,8 +407,9 @@ child sessions directly or shares one connection across multiple roots:
   root-scoped `sessionId`), `status` (`"running" | "completed" | "failed" | "canceled"`, default
   `"running"`), and `subtitle` (`string | null`, for example `"State unknown"`).
 - `session.updated` patches an open child's `title`, `description`, `cwd`, `toolCallId`,
-  `subtitle`, or `status` without reopening it. Omit a field to keep its stored value, or pass
-  `null` to clear it.
+  `subtitle`, or `status` without reopening it. Omit any field to keep its stored value. Pass
+  `null` to clear `title`, `description`, `cwd`, `toolCallId`, or `subtitle`; `status` accepts only
+  a `ProviderSubsessionStatus` value (`"running" | "completed" | "failed" | "canceled"`).
 - Emit replayed child history before `session.ready`, and emit live child updates after
   `session.ready` so Paseo does not treat live updates as replayed history.
 

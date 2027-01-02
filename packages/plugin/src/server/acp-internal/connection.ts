@@ -1141,7 +1141,7 @@ class AcpRuntime {
         (message) => this.observeWireMessage(message),
         options.options.acpOptions?.loadReplayEndsAtResponse ||
           options.options.acpOptions?.deferTurnOnRunningTools ||
-          (this.acpSubagentsEnabled && !options.options.acpOptions?.loadReplayQuietPeriodMs)
+          this.tracksSubagentLoadResponse()
           ? (message) => {
               const load = this.orderedLoad;
               if (
@@ -1362,9 +1362,7 @@ class AcpRuntime {
       this.subagents.beginReplay();
     }
     this.replayWindow = input.history === "replay" ? "replay" : "skip";
-    const usesOrderedLoad =
-      this.loadReplayEndsAtResponse ||
-      (this.acpSubagentsEnabled && !this.options.options.acpOptions?.loadReplayQuietPeriodMs);
+    const usesOrderedLoad = this.loadReplayEndsAtResponse || this.tracksSubagentLoadResponse();
     const load = usesOrderedLoad ? beginOrderedLoad(this.notificationLane) : null;
     this.orderedLoad = load;
     const response = await this.withAuthentication(() => {
@@ -2758,6 +2756,10 @@ class AcpRuntime {
       active.lastPromptResponseWireSeq !== null &&
       wireSeq > active.lastPromptResponseWireSeq
     );
+  }
+
+  private tracksSubagentLoadResponse(): boolean {
+    return this.acpSubagentsEnabled && !this.options.options.acpOptions?.loadReplayQuietPeriodMs;
   }
 
   private shouldSkipSubagentUpdate(): boolean {
