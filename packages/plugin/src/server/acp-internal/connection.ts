@@ -1975,7 +1975,32 @@ class AcpRuntime {
     for (const [id, value] of Object.entries(settings)) {
       requested.push({ target: "setting", id, value });
     }
-    for (const change of this.inAgentOrder(requested)) await this.applyConfigChange(change);
+    for (const change of this.inAgentOrder(requested)) {
+      await this.applyInitialConfigChange(change);
+    }
+  }
+
+  private async applyInitialConfigChange(change: AcpConfigChange): Promise<void> {
+    const optionalInitialSettings = this.options.options.acpOptions?.optionalInitialSettings;
+    const isOptionalSetting =
+      change.target === "setting" && optionalInitialSettings?.includes(change.id) === true;
+    if (isOptionalSetting && !this.configOptions.some((option) => option.id === change.id)) {
+      console.error(
+        `[acp:${this.options.options.id}] cannot apply ACP setting '${change.id}' to the current model; using the provider default`,
+      );
+      return;
+    }
+    try {
+      await this.applyConfigChange(change);
+    } catch (error) {
+      if (isOptionalSetting && isUnknownConfigOptionError(error, change.id)) {
+        console.error(
+          `[acp:${this.options.options.id}] cannot apply ACP setting '${change.id}' to the current model; using the provider default`,
+        );
+        return;
+      }
+      throw error;
+    }
   }
 
   private offersMode(mode: string | undefined): boolean {
@@ -2026,7 +2051,10 @@ class AcpRuntime {
     if (change.target === "setting") return change.id;
     if (change.target === "model") return modelOption(this.configOptions)?.id;
     if (change.target === "thinking") {
-      return this.configOptions.find((option) => option.category === "thought_level")?.id;
+      return selectThoughtLevelOption(
+        this.configOptions,
+        typeof change.value === "string" ? change.value : undefined,
+      )?.id;
     }
     return modeOption(this.configOptions)?.id;
   }
@@ -3945,7 +3973,7 @@ function toProviderConfigState(
 ): ProviderConfigState {
   const model = modelOption(options);
   const listed = listedSessionModels(options, sessionModels);
-  const thinking = options.find((option) => option.category === "thought_level");
+  const thinking = selectThoughtLevelOption(options);
   const modeConfig = modeOption(options);
   const modelMetadata = listed ? undefined : sessionModelMetadata(sessionModels);
   return {
@@ -4160,6 +4188,46 @@ interface AcpJsonRpcError {
   code: number;
   message: string;
   data?: unknown;
+}
+
+function selectThoughtLevelOption(
+  options: readonly SessionConfigOption[],
+  value?: string,
+): SessionConfigOption | undefined {
+  const matching = options.filter((option) => option.category === "thought_level");
+  if (matching.length <= 1) return matching[0];
+  // Some models offer both a thinking toggle and an effort selector. Display the levels, and route
+  // saved toggle values to the selector that accepts them.
+  const candidates = value
+    ? matching.filter(
+        (option) =>
+          option.type === "select" &&
+          selectOptions(option).some((choice) => choice.value === value),
+      )
+    : matching;
+  const levels = candidates.find(
+    (option) =>
+      option.type === "select" &&
+      selectOptions(option).some((choice) => choice.value !== "true" && choice.value !== "false"),
+  );
+  return levels ?? candidates[0] ?? matching[0];
+}
+
+function isUnknownConfigOptionError(error: unknown, id: string): boolean {
+  if (!isAcpJsonRpcError(error) || error.code !== -32602) return false;
+  const dataMessage =
+    typeof error.data === "object" &&
+    error.data !== null &&
+    "message" in error.data &&
+    typeof error.data.message === "string"
+      ? error.data.message
+      : "";
+  const combined = `${error.message} ${dataMessage}`.toLowerCase();
+  return (
+    combined.includes("unknown") &&
+    combined.includes("option") &&
+    combined.includes(id.toLowerCase())
+  );
 }
 
 function isAcpJsonRpcError(value: unknown): value is AcpJsonRpcError {

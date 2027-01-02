@@ -27,6 +27,15 @@ import type {
 import { createAcpProviderConnection } from "./acp-internal/connection.js";
 
 export { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
+export {
+  decodeQuestionCardAnswer,
+  encodeQuestionCardOptions,
+  isWithdrawnPermissionResponse,
+  planApprovalRow,
+  promptPlanApproval,
+  type EncodedQuestionCardOptions,
+  type PlanApprovalOutcome,
+} from "./acp-internal/cards.js";
 
 interface RunAcpProviderBaseOptions {
   id: string;
@@ -159,6 +168,12 @@ export interface AcpOptions {
    * discovered catalogs and session config updates, folded into the default catalog cache key.
    */
   modeMetadata?: Readonly<Record<string, AcpModeMetadata>>;
+  /**
+   * Setting IDs that a model may omit on session open. A saved value for one of these IDs is
+   * skipped with a warning when absent or rejected as an unknown option during startup; live edits
+   * and unrelated failures still throw.
+   */
+  optionalInitialSettings?: readonly string[];
 }
 
 export type AcpModeMetadata = Partial<Omit<ProviderMode, "id">>;

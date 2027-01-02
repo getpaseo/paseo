@@ -1,17 +1,18 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ZodError } from "zod";
 import type { AcpRequestContext } from "@getpaseo/plugin/server/acp";
 import type {
   ProviderCatalog,
   ProviderConfigState,
+  ProviderEvent,
   ProviderPermissionRequest,
   ProviderPermissionResponse,
 } from "@getpaseo/plugin/server/provider";
 import contribute from "../index.server.js";
-import { configureCursorOption, discoverCursorModels, toCursorConfigState } from "./models.js";
+import { discoverCursorModels, toCursorConfigState } from "./models.js";
 import { approveCursorPlan } from "./plan.js";
 import { createCursorProvider, cursorTransformer } from "./provider.js";
 import { askCursorQuestions } from "./questions.js";
@@ -215,46 +216,6 @@ describe("Cursor controls and options", () => {
       ],
       providerOptions: { fast: "false" },
     });
-  });
-
-  it("routes saved boolean thinking values to the thinking selector when effort is also present", async () => {
-    const set = vi.fn(async () => {});
-    const outcome = await configureCursorOption(
-      { target: "thinking", value: "false" },
-      {
-        sessionId: "sess-1",
-        config: {
-          read: async () => ({ thinking: "true", effort: "high" }),
-          set,
-        },
-        request: async () => ({}),
-        catalog: () => ({ models: [], modes: [] }),
-        apply: async () => {},
-      },
-    );
-
-    expect(outcome).toBe("handled");
-    expect(set).toHaveBeenCalledWith("thinking", "false");
-  });
-
-  it("passes non-dual thinking changes through to default ACP handling", async () => {
-    const set = vi.fn(async () => {});
-    const outcome = await configureCursorOption(
-      { target: "thinking", value: "high" },
-      {
-        sessionId: "sess-1",
-        config: {
-          read: async () => ({ thinking: "true", effort: "low" }),
-          set,
-        },
-        request: async () => ({}),
-        catalog: () => ({ models: [], modes: [] }),
-        apply: async () => {},
-      },
-    );
-
-    expect(outcome).toBe("pass");
-    expect(set).not.toHaveBeenCalled();
   });
 });
 
@@ -523,5 +484,439 @@ describe("Cursor status and installation", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+interface FakeCursorConfig {
+  models?: Array<{ value: string; name: string; configOptions: unknown[] }>;
+  sessionConfigOptions?: unknown[];
+  modes?: { currentModeId: string; availableModes: Array<{ id: string; name: string }> };
+  rejectConfigOption?: { id: string; error: { code: number; message: string; data?: unknown } };
+  asks?: Array<{ method: string; params: unknown }>;
+}
+
+const fakeCursorScript = (config: FakeCursorConfig) => `
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+const config = ${JSON.stringify(config)};
+const logPath = path.join(__dirname, "log.ndjson");
+const log = (entry) => fs.appendFileSync(logPath, JSON.stringify(entry) + "\\n");
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+let options = structuredClone(config.sessionConfigOptions ?? []);
+let currentModeId = config.modes?.currentModeId ?? "agent";
+let askIndex = 0;
+let activePromptId = null;
+
+function nextAsk() {
+  const asks = config.asks ?? [];
+  if (askIndex >= asks.length) {
+    const id = activePromptId;
+    activePromptId = null;
+    if (id !== null) send({ id, result: { stopReason: "end_turn" } });
+    return;
+  }
+  const ask = asks[askIndex++];
+  send({ id: "ask-" + askIndex, method: ask.method, params: ask.params });
+}
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === undefined && String(msg.id).startsWith("ask-")) {
+    log({ replyTo: msg.id, result: msg.result, error: msg.error });
+    nextAsk();
+    return;
+  }
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: msg.params?.protocolVersion ?? 1, agentCapabilities: {} } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    send({
+      id: msg.id,
+      result: {
+        sessionId: "native-1",
+        models: config.models ? {
+          currentModelId: config.models[0]?.value ?? "default",
+          availableModels: config.models.map((m) => ({ modelId: m.value, name: m.name })),
+        } : undefined,
+        modes: config.modes ? { ...config.modes, currentModeId } : undefined,
+        configOptions: options,
+      },
+    });
+    send({
+      method: "session/update",
+      params: { sessionId: "native-1", update: { sessionUpdate: "available_commands_update", availableCommands: [] } },
+    });
+    return;
+  }
+  if (msg.method === "session/set_model") {
+    log({ setModel: msg.params.modelId });
+    send({ id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/set_mode") {
+    currentModeId = msg.params.modeId;
+    log({ setMode: currentModeId });
+    send({ id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/set_config_option") {
+    log({ setConfig: msg.params });
+    if (config.rejectConfigOption && config.rejectConfigOption.id === msg.params.configId) {
+      send({ id: msg.id, error: config.rejectConfigOption.error });
+      return;
+    }
+    const target = options.find((opt) => opt.id === msg.params.configId);
+    if (!target) {
+      send({ id: msg.id, error: { code: -32602, message: "Unknown option" } });
+      return;
+    }
+    target.currentValue = msg.params.value;
+    send({ id: msg.id, result: { configOptions: options } });
+    return;
+  }
+  if (msg.method === "cursor/list_available_models") {
+    send({ id: msg.id, result: { models: config.models ?? [] } });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    activePromptId = msg.id;
+    nextAsk();
+    return;
+  }
+  if (msg.id !== undefined) {
+    send({ id: msg.id, result: {} });
+  }
+});
+`;
+
+const cleanups: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
+});
+
+async function startCursorConnection(config: FakeCursorConfig) {
+  const dir = await mkdtemp(path.join(tmpdir(), "paseo-cursor-acp-"));
+  const script = path.join(dir, "fake-cursor.cjs");
+  await writeFile(script, fakeCursorScript(config), "utf8");
+  await chmod(script, 0o755);
+  const events: ProviderEvent[] = [];
+  const waiters: Array<{
+    match: (event: ProviderEvent) => boolean;
+    resolve: (event: ProviderEvent) => void;
+  }> = [];
+  const connection = await createCursorProvider().connect({
+    versions: [1],
+    capabilities: [
+      "prompt.message",
+      "permission",
+      "session.configure",
+      "config.model",
+      "config.mode",
+      "config.thinking",
+      "config.options",
+    ],
+    launch: {
+      command: process.execPath,
+      args: [script, "acp"],
+      env: { ...process.env },
+      resolved: true,
+    },
+  });
+  const stop = connection.onEvent((event) => {
+    events.push(event);
+    for (let i = waiters.length - 1; i >= 0; i -= 1) {
+      if (waiters[i]!.match(event)) {
+        waiters[i]!.resolve(event);
+        waiters.splice(i, 1);
+      }
+    }
+  });
+  cleanups.push(async () => {
+    stop();
+    await connection.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const until = <Type extends ProviderEvent["type"]>(
+    type: Type,
+    predicate?: (event: Extract<ProviderEvent, { type: Type }>) => boolean,
+  ): Promise<Extract<ProviderEvent, { type: Type }>> => {
+    const match = (event: ProviderEvent): event is Extract<ProviderEvent, { type: Type }> =>
+      event.type === type &&
+      (!predicate || predicate(event as Extract<ProviderEvent, { type: Type }>));
+    const existing = events.find(match);
+    if (existing) return Promise.resolve(existing);
+    return new Promise((resolve) => {
+      waiters.push({
+        match,
+        resolve: (event) => resolve(event as Extract<ProviderEvent, { type: Type }>),
+      });
+    });
+  };
+  const log = async () => {
+    const text = await readFile(path.join(dir, "log.ndjson"), "utf8").catch(() => "");
+    return text
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+  };
+  return { connection, events, cwd: dir, log, until };
+}
+
+function openMessage(
+  cwd: string,
+  extra: { providerOptions?: Record<string, string | boolean>; mode?: string } = {},
+) {
+  return {
+    type: "session.open" as const,
+    requestId: "open-1",
+    sessionId: "sess-1",
+    config: {
+      cwd,
+      env: {},
+      mcpServers: {},
+      settings: {},
+      persist: false,
+      ...(extra.providerOptions ? { providerOptions: extra.providerOptions } : {}),
+      ...(extra.mode ? { mode: extra.mode } : {}),
+    },
+    history: "skip" as const,
+  };
+}
+
+function promptMessage(text: string) {
+  return {
+    type: "session.prompt" as const,
+    sessionId: "sess-1",
+    prompt: {
+      clientMessageId: "msg-1",
+      delivery: "auto" as const,
+      input: { type: "message" as const, content: [{ type: "text" as const, text }] },
+    },
+  };
+}
+
+describe("registered cursor provider ACP dispatch", () => {
+  it("dispatches cursor/ask_question, cursor/create_plan, and informational callbacks over JSON-RPC", async () => {
+    const { connection, events, cwd, log, until } = await startCursorConnection({
+      asks: [
+        { method: "cursor/update_todos", params: { toolCallId: "t1", todos: [], merge: true } },
+        { method: "cursor/task", params: { id: "task-1" } },
+        { method: "cursor/generate_image", params: { prompt: "logo" } },
+        {
+          method: "cursor/ask_question",
+          params: {
+            title: "Options",
+            questions: [
+              {
+                id: "q-multi",
+                prompt: "Pick themes",
+                allowMultiple: true,
+                options: [
+                  { id: "opt-rg", label: "Red, green" },
+                  { id: "opt-b", label: "Blue" },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          method: "cursor/create_plan",
+          params: { toolCallId: "plan-1", name: "Ship it", plan: "# Plan\n\n1. Go" },
+        },
+      ],
+    });
+    await connection.send(openMessage(cwd));
+    await until("session.ready");
+
+    await connection.send(promptMessage("go"));
+
+    const question = await until("session.permission", (e) => e.request.kind === "question");
+    expect(question.request.name).toBe("AskQuestion");
+    await connection.send({
+      type: "session.permission",
+      sessionId: "sess-1",
+      permissionId: question.request.id,
+      response: {
+        behavior: "allow",
+        updatedInput: { answers: { Options: "Red,green, Blue" } },
+      },
+    });
+
+    const plan = await until("session.permission", (e) => e.request.kind === "plan");
+    expect(plan.request.name).toBe("plan_approval");
+    await connection.send({
+      type: "session.permission",
+      sessionId: "sess-1",
+      permissionId: plan.request.id,
+      response: { behavior: "allow" },
+    });
+
+    await until("session.turn", (e) => e.state === "completed");
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline.item",
+        item: expect.objectContaining({
+          id: "plan:plan-1",
+          name: "plan_approval",
+          status: "completed",
+          metadata: { approved: true },
+          detail: { type: "plan", text: "# Plan\n\n1. Go" },
+        }),
+      }),
+    );
+
+    const entries = await log();
+    expect(entries.filter((entry) => entry.replyTo)).toEqual([
+      { replyTo: "ask-1", result: {} },
+      { replyTo: "ask-2", result: {} },
+      { replyTo: "ask-3", result: {} },
+      {
+        replyTo: "ask-4",
+        result: {
+          outcome: {
+            outcome: "answered",
+            answers: [{ questionId: "q-multi", selectedOptionIds: ["opt-rg", "opt-b"] }],
+          },
+        },
+      },
+      { replyTo: "ask-5", result: { outcome: { outcome: "accepted" } } },
+    ]);
+  });
+
+  it("routes effort levels and saved boolean thinking values when thinking precedes effort", async () => {
+    const { connection, events, cwd, log, until } = await startCursorConnection({
+      models: [
+        {
+          value: "test-model",
+          name: "Test Model",
+          configOptions: [booleanThinking, effortThinking],
+        },
+      ],
+      sessionConfigOptions: [booleanThinking, effortThinking],
+    });
+    await connection.send(openMessage(cwd));
+    const initialConfig = await until("session.config");
+    expect(initialConfig.config.thinkingOption).toBe("xhigh");
+    await until("session.ready");
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-high",
+      sessionId: "sess-1",
+      changes: { thinkingOption: "high" },
+    });
+    await until("session.config", (e) => e.config.thinkingOption === "high");
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-false",
+      sessionId: "sess-1",
+      changes: { thinkingOption: "false" },
+    });
+    await until("request.completed", (e) => e.requestId === "cfg-false");
+
+    const writes = (await log()).filter((entry) => entry.setConfig);
+    expect(writes).toEqual([
+      { setConfig: { sessionId: "native-1", configId: "effort", value: "high" } },
+      { setConfig: { sessionId: "native-1", configId: "thinking", value: "false" } },
+    ]);
+    expect(events.some((event) => event.type === "request.failed")).toBe(false);
+  });
+
+  it("falls back to provider default for unsupported saved fast on startup but fails live edits and unrelated errors", async () => {
+    const fastOption = {
+      id: "fast",
+      name: "Fast",
+      type: "select",
+      currentValue: "false",
+      options: [
+        { value: "false", name: "Off" },
+        { value: "true", name: "Fast" },
+      ],
+    };
+
+    const absent = await startCursorConnection({ sessionConfigOptions: [effortThinking] });
+    await absent.connection.send(openMessage(absent.cwd, { providerOptions: { fast: "true" } }));
+    await absent.until("session.ready");
+    await absent.connection.send({
+      type: "session.configure",
+      requestId: "cfg-fast",
+      sessionId: "sess-1",
+      changes: { providerOptions: { fast: "true" } },
+    });
+    const liveFailure = await absent.until("request.failed", (e) => e.requestId === "cfg-fast");
+    expect(liveFailure.error.message).toContain("Unknown option");
+
+    const stale = await startCursorConnection({
+      sessionConfigOptions: [fastOption, effortThinking],
+      rejectConfigOption: {
+        id: "fast",
+        error: {
+          code: -32602,
+          message: "Invalid params",
+          data: { message: "Unknown model config option: fast" },
+        },
+      },
+    });
+    await stale.connection.send(openMessage(stale.cwd, { providerOptions: { fast: "true" } }));
+    await stale.until("session.ready");
+
+    const unrelated = await startCursorConnection({
+      sessionConfigOptions: [fastOption],
+      rejectConfigOption: {
+        id: "fast",
+        error: {
+          code: -32602,
+          message: "Invalid params",
+          data: { message: "sessionId is required" },
+        },
+      },
+    });
+    await unrelated.connection.send(
+      openMessage(unrelated.cwd, { providerOptions: { fast: "true" } }),
+    );
+    const startupFailure = await unrelated.until("request.failed", (e) => e.requestId === "open-1");
+    expect(startupFailure.error.message).toContain("Invalid params");
+  });
+
+  it("preserves legacy auto_accept sessions for ordinary permission prompts", async () => {
+    const { connection, events, cwd, log, until } = await startCursorConnection({
+      modes: {
+        currentModeId: "agent",
+        availableModes: [
+          { id: "agent", name: "Agent" },
+          { id: "plan", name: "Plan" },
+        ],
+      },
+      asks: [
+        {
+          method: "session/request_permission",
+          params: {
+            sessionId: "native-1",
+            toolCall: { toolCallId: "tool-1", title: "Run ls", kind: "execute", status: "pending" },
+            options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+          },
+        },
+      ],
+    });
+    await connection.send(openMessage(cwd, { providerOptions: { auto_accept: true } }));
+    const initialConfig = await until("session.config");
+    expect(initialConfig.config.mode).toBe("full-access");
+    await until("session.ready");
+
+    await connection.send(promptMessage("run it"));
+    await until("session.turn", (e) => e.state === "completed");
+
+    expect(events.some((event) => event.type === "session.permission")).toBe(false);
+    expect(await log()).toContainEqual({
+      replyTo: "ask-1",
+      result: { outcome: { outcome: "selected", optionId: "allow-once" } },
+    });
   });
 });

@@ -5,13 +5,22 @@ import {
   type AcpTransformer,
 } from "@getpaseo/plugin/server/acp";
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
-import { configureCursorOption, discoverCursorModels, toCursorConfigState } from "./models.js";
+import { discoverCursorModels, toCursorConfigState } from "./models.js";
 import { approveCursorPlan } from "./plan.js";
 import { askCursorQuestions } from "./questions.js";
 import { checkCursorStatus, createCursorInstallation } from "./status.js";
 
 const CURSOR_INITIAL_COMMANDS_TIMEOUT_MS = 10_000;
 const CURSOR_DOCS_URL = "https://docs.cursor.com/en/cli/overview";
+
+const fullAccessMode = {
+  id: "full-access",
+  label: "Full access",
+  description: "Approve tool requests without asking.",
+  icon: "ShieldOff",
+  colorTier: "dangerous",
+  permissionTier: "dangerous",
+} as const;
 
 type ExtensionAnswer = (
   params: unknown,
@@ -33,9 +42,6 @@ const informationalRequests = new Set([
 export const cursorTransformer: AcpTransformer = {
   discover(catalog, { request }) {
     return discoverCursorModels(catalog, request);
-  },
-  configure(change, context) {
-    return configureCursorOption(change, context);
   },
   config(state) {
     return toCursorConfigState(state);
@@ -67,6 +73,10 @@ export function createCursorProvider(): ProviderRegistration {
         // cursor-agent publishes slash commands asynchronously via available_commands_update.
         waitForInitialCommands: true,
         initialCommandsTimeoutMs: CURSOR_INITIAL_COMMANDS_TIMEOUT_MS,
+        // Preserve saved Auto Accept sessions migrated from the legacy ACP provider.
+        autoAcceptMode: { mode: fullAccessMode, nativeMode: "agent" },
+        // A saved Fast setting may not exist on the model selected for a new session.
+        optionalInitialSettings: ["fast"],
       },
       transformers: [cursorTransformer],
     }),

@@ -1,12 +1,12 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { AcpConfigChange, AcpConfigureContext, AcpRequest } from "@getpaseo/plugin/server/acp";
-import type {
-  ProviderCatalog,
-  ProviderConfigState,
-  ProviderModel,
-  ProviderOptionControl,
-  ProviderSetting,
-  ProviderThinkingOption,
+import type { AcpRequest } from "@getpaseo/plugin/server/acp";
+import {
+  settingsToOptionState,
+  type ProviderCatalog,
+  type ProviderConfigState,
+  type ProviderModel,
+  type ProviderOptionControl,
+  type ProviderThinkingOption,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 
@@ -142,40 +142,13 @@ export async function discoverCursorModels(
   return { ...catalog, models };
 }
 
-function settingToControl(setting: ProviderSetting): ProviderOptionControl {
-  if (setting.id === "fast") {
-    if (setting.type === "toggle") {
-      return {
-        type: "toggle",
-        key: "fast",
-        label: "Fast",
-        description: "Cursor fast mode",
-        icon: "zap",
-      };
-    }
-    return {
-      type: "select",
-      key: "fast",
-      label: "Fast",
-      description: "Cursor fast mode",
-      icon: "zap",
-      choices: setting.options.map(({ value, label }) => ({ value, label })),
-    };
-  }
-  if (setting.type === "toggle") {
-    return {
-      type: "toggle",
-      key: setting.id,
-      label: setting.label,
-      ...(setting.description ? { description: setting.description } : {}),
-    };
-  }
+function specializeFastControl(control: ProviderOptionControl): ProviderOptionControl {
+  if (control.key !== "fast") return control;
   return {
-    type: "select",
-    key: setting.id,
-    label: setting.label,
-    ...(setting.description ? { description: setting.description } : {}),
-    choices: setting.options.map(({ value, label }) => ({ value, label })),
+    ...control,
+    label: "Fast",
+    description: "Cursor fast mode",
+    icon: "zap",
   };
 }
 
@@ -185,23 +158,6 @@ export function toCursorConfigState(state: ProviderConfigState): ProviderConfigS
   const { settings, ...rest } = state;
   if (!settings || settings.length === 0) return rest;
 
-  const controls: ProviderOptionControl[] = settings.map(settingToControl);
-  const providerOptions: Record<string, JsonValue> = {};
-  for (const setting of settings) {
-    providerOptions[setting.id] = setting.value;
-  }
-  return { ...rest, controls, providerOptions };
-}
-
-/** Routes saved boolean `thinking` toggle values when a model advertises both `thinking` and `effort`. */
-export async function configureCursorOption(
-  change: AcpConfigChange,
-  context: AcpConfigureContext,
-): Promise<"handled" | "pass"> {
-  if (change.target !== "thinking") return "pass";
-  if (change.value !== "true" && change.value !== "false") return "pass";
-  const current = await context.config.read();
-  if (!("thinking" in current) || !("effort" in current)) return "pass";
-  await context.config.set("thinking", change.value);
-  return "handled";
+  const { controls, providerOptions } = settingsToOptionState(settings);
+  return { ...rest, controls: controls.map(specializeFastControl), providerOptions };
 }

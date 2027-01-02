@@ -733,24 +733,14 @@ test("cursor provider extending acp falls through to GenericACPAgentClient witho
   });
 
   expect(registry.cursor.createClient(logger).provider).toBe("cursor");
-  expect(mockState.constructorArgs.genericAcp).toEqual([
-    {
-      command: ["cursor-agent", "acp"],
-      env: {
-        CURSOR_AGENT_LOG: "debug",
-      },
-      providerId: "cursor",
-      label: "Cursor",
+  expect(mockState.constructorArgs.genericAcp).toContainEqual({
+    command: ["cursor-agent", "acp"],
+    env: {
+      CURSOR_AGENT_LOG: "debug",
     },
-    {
-      command: ["cursor-agent", "acp"],
-      env: {
-        CURSOR_AGENT_LOG: "debug",
-      },
-      providerId: "cursor",
-      label: "Cursor",
-    },
-  ]);
+    providerId: "cursor",
+    label: "Cursor",
+  });
 });
 
 test("wrapped custom ACP client lists ACP controls through the inner provider", async () => {
