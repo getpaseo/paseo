@@ -6,7 +6,7 @@ import {
 import { createTestPaseoDaemon } from "./paseo-daemon.js";
 
 const firstResponse = Promise.withResolvers<void>();
-let dropPendingOnNextFailure = false;
+let shouldDropPendingOnNextFailure = false;
 
 class RetryQuestionSession extends MockLoadTestAgentSession {
   private attempts = 0;
@@ -24,8 +24,8 @@ class RetryQuestionSession extends MockLoadTestAgentSession {
   ) {
     this.attempts += 1;
     process.send?.({ type: "attempt", requestId, response, sessionId: this.id });
-    if (dropPendingOnNextFailure) {
-      dropPendingOnNextFailure = false;
+    if (shouldDropPendingOnNextFailure) {
+      shouldDropPendingOnNextFailure = false;
       this.droppedRequestIds.add(requestId);
       throw new Error(`No pending permission request with id '${requestId}'`);
     }
@@ -64,7 +64,7 @@ async function main(): Promise<void> {
   });
   process.on("message", (message: unknown) => {
     if (message === "release") firstResponse.resolve();
-    if (message === "drop-next") dropPendingOnNextFailure = true;
+    if (message === "drop-next") shouldDropPendingOnNextFailure = true;
   });
   const shutdown = async () => {
     firstResponse.resolve();
