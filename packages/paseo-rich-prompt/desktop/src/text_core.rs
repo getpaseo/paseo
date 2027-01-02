@@ -547,11 +547,24 @@ fn next_text_chunk(slice: &str, pos: usize) -> (usize, bool) {
     (end, is_space)
 }
 
-/// Shared word/whitespace fitting logic up to the first wrap on a continuation line
-/// (after an inline pill), returning `Some(next_start)` when a wrap occurred so the caller
-/// can hand the entire remainder to GPUI's `LineWrapper` in O(N).
+/// Outcome of scanning whitespace/word chunks across a slice against `max_width`.
+enum FitStop {
+    /// Every chunk fit on the current line and was appended to `current_runs`.
+    End,
+    /// A non-space chunk could not fit inline; any preceding chunks were flushed and
+    /// the current line was finished when non-empty. Caller handles `chunk_range` and
+    /// any remaining bytes.
+    Wrap {
+        chunk_range: Range<usize>,
+        chunk_w: f32,
+    },
+}
+
+/// Shared word/whitespace fitting rules used by both the GPUI post-pill continuation path
+/// and the generic `TextMeasurer` fallback: trailing spaces stay on the current line, and
+/// non-space chunks wrap when they exceed `max_width`.
 #[allow(clippy::too_many_arguments)]
-fn fit_continuation_until_wrap(
+fn fit_chunks_until_wrap(
     source: &str,
     range: Range<usize>,
     max_width: f32,
@@ -561,27 +574,40 @@ fn fit_continuation_until_wrap(
     current_runs: &mut Vec<LaidOutRun>,
     cursor_x: &mut f32,
     line_start_offset: &mut usize,
-) -> Option<usize> {
+) -> FitStop {
     let slice = &source[range.clone()];
     let mut pos = 0usize;
     let mut batch_w = 0.0f32;
     while pos < slice.len() {
         let (end, is_space) = next_text_chunk(slice, pos);
         let chunk_w = measure_chunk(&slice[pos..end]);
-        if !is_space && *cursor_x + batch_w + chunk_w > max_width {
+        if !is_space {
             let wrap_at = range.start + pos;
-            if wrap_at > range.start {
-                push_text_run(current_runs, cursor_x, range.start..wrap_at, batch_w);
+            let chunk_range = wrap_at..(range.start + end);
+            let has_content = !current_runs.is_empty() || wrap_at > range.start;
+            if has_content && *cursor_x + batch_w + chunk_w > max_width {
+                if wrap_at > range.start {
+                    push_text_run(current_runs, cursor_x, range.start..wrap_at, batch_w);
+                }
+                finish_line(
+                    lines,
+                    current_runs,
+                    cursor_x,
+                    line_start_offset,
+                    wrap_at,
+                    line_height,
+                );
+                return FitStop::Wrap {
+                    chunk_range,
+                    chunk_w,
+                };
             }
-            finish_line(
-                lines,
-                current_runs,
-                cursor_x,
-                line_start_offset,
-                wrap_at,
-                line_height,
-            );
-            return Some(wrap_at);
+            if !has_content && chunk_w > max_width {
+                return FitStop::Wrap {
+                    chunk_range,
+                    chunk_w,
+                };
+            }
         }
         batch_w += chunk_w;
         pos = end;
@@ -589,7 +615,7 @@ fn fit_continuation_until_wrap(
     if range.start < range.end {
         push_text_run(current_runs, cursor_x, range, batch_w);
     }
-    None
+    FitStop::End
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -613,7 +639,7 @@ fn layout_hard_line_with_wrapper(
     let rem_start = if !current_runs.is_empty() {
         // Continuing a line after an inline pill: reuse the shared chunk/fit rules until
         // the first wrap, then hand the entire remainder to `wrap_plain_line` in O(N).
-        let Some(next_start) = fit_continuation_until_wrap(
+        match fit_chunks_until_wrap(
             source,
             range.clone(),
             mw,
@@ -623,10 +649,10 @@ fn layout_hard_line_with_wrapper(
             current_runs,
             cursor_x,
             line_start_offset,
-        ) else {
-            return;
-        };
-        next_start
+        ) {
+            FitStop::End => return,
+            FitStop::Wrap { chunk_range, .. } => chunk_range.start,
+        }
     } else {
         range.start
     };
@@ -673,48 +699,49 @@ fn layout_inline_text(
     cursor_x: &mut f32,
     line_start_offset: &mut usize,
 ) {
-    let slice = &source[range.clone()];
-    let mut pos = 0usize;
-    while pos < slice.len() {
-        let (end, is_space) = next_text_chunk(slice, pos);
-        let chunk_range = (range.start + pos)..(range.start + end);
-        let chunk_text = &source[chunk_range.clone()];
-        let chunk_w = measurer.measure_advance(chunk_text);
+    let Some(mw) = wrap_width else {
+        let width = measurer.measure_advance(&source[range.clone()]);
+        push_text_run(current_runs, cursor_x, range, width);
+        return;
+    };
 
-        if is_space {
-            // Keep trailing spaces on the current line instead of starting a wrapped line with spaces.
-            push_text_run(current_runs, cursor_x, chunk_range, chunk_w);
-        } else if let Some(mw) = wrap_width {
-            if !current_runs.is_empty() && *cursor_x + chunk_w > mw {
-                finish_line(
-                    lines,
-                    current_runs,
-                    cursor_x,
-                    line_start_offset,
-                    chunk_range.start,
-                    line_height,
-                );
+    let mut start = range.start;
+    while start < range.end {
+        match fit_chunks_until_wrap(
+            source,
+            start..range.end,
+            mw,
+            line_height,
+            &mut |chunk| measurer.measure_advance(chunk),
+            lines,
+            current_runs,
+            cursor_x,
+            line_start_offset,
+        ) {
+            FitStop::End => break,
+            FitStop::Wrap {
+                chunk_range,
+                chunk_w,
+            } => {
+                if chunk_w > mw {
+                    // Single word exceeds container width: hard-wrap at char boundaries.
+                    layout_oversized_word(
+                        source,
+                        chunk_range.clone(),
+                        mw,
+                        line_height,
+                        measurer,
+                        lines,
+                        current_runs,
+                        cursor_x,
+                        line_start_offset,
+                    );
+                } else {
+                    push_text_run(current_runs, cursor_x, chunk_range.clone(), chunk_w);
+                }
+                start = chunk_range.end;
             }
-            if chunk_w > mw {
-                // Single word exceeds container width: hard-wrap at char boundaries.
-                layout_oversized_word(
-                    source,
-                    chunk_range,
-                    mw,
-                    line_height,
-                    measurer,
-                    lines,
-                    current_runs,
-                    cursor_x,
-                    line_start_offset,
-                );
-            } else {
-                push_text_run(current_runs, cursor_x, chunk_range, chunk_w);
-            }
-        } else {
-            push_text_run(current_runs, cursor_x, chunk_range, chunk_w);
         }
-        pos = end;
     }
 }
 
