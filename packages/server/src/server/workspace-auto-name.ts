@@ -3,6 +3,7 @@ import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 
 import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
 import type { AgentManager } from "./agent/agent-manager.js";
+import type { AgentStorage } from "./agent/agent-storage.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type { StructuredGenerationDaemonConfig } from "./agent/structured-generation-providers.js";
 import {
@@ -25,6 +26,7 @@ type CurrentSelection = GenerateBranchNameFromFirstAgentContextOptions["currentS
 
 interface WorkspaceAutoNameOptions {
   agentManager: AgentManager;
+  agentStorage?: Pick<AgentStorage, "listByWorkspace">;
   workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   workspaceGitService: WorkspaceGitService;
   projectConfigStore: Pick<ProjectConfigStore, "read">;
@@ -39,10 +41,19 @@ interface WorkspaceAutoNameOptions {
 
 interface ScheduleContext {
   currentSelection?: CurrentSelection;
+  /**
+   * True when the first agent was created with an explicit title. Late auto-naming still renames
+   * the workspace, but must leave that explicit agent title untouched even when it equals the
+   * prompt-derived title.
+   */
+  firstAgentTitleIsExplicit?: boolean;
+  /** Identity of the first agent; late auto-naming only propagates its title to this agent. */
+  firstAgentId?: string | null;
 }
 
 export class WorkspaceAutoName {
   private readonly agentManager: AgentManager;
+  private readonly agentStorage: Pick<AgentStorage, "listByWorkspace"> | null;
   private readonly workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   private readonly workspaceGitService: WorkspaceGitService;
   private readonly projectConfigStore: Pick<ProjectConfigStore, "read">;
@@ -56,6 +67,7 @@ export class WorkspaceAutoName {
 
   constructor(options: WorkspaceAutoNameOptions) {
     this.agentManager = options.agentManager;
+    this.agentStorage = options.agentStorage ?? null;
     this.workspaceRegistry = options.workspaceRegistry;
     this.workspaceGitService = options.workspaceGitService;
     this.projectConfigStore = options.projectConfigStore;
@@ -81,6 +93,8 @@ export class WorkspaceAutoName {
         this.maybeAutoNameWorkspaceBranchForFirstAgent({
           ...input,
           currentSelection: context.currentSelection ?? null,
+          firstAgentTitleIsExplicit: context.firstAgentTitleIsExplicit === true,
+          firstAgentId: context.firstAgentId ?? null,
         }),
       {
         cwd: input.workspace.cwd,
@@ -102,6 +116,8 @@ export class WorkspaceAutoName {
         this.maybeAutoNameDirectoryWorkspaceTitle({
           ...input,
           currentSelection: context.currentSelection ?? null,
+          firstAgentTitleIsExplicit: context.firstAgentTitleIsExplicit === true,
+          firstAgentId: context.firstAgentId ?? null,
         }),
       { cwd: input.cwd, message: "Failed to auto-name directory workspace title" },
     );
@@ -111,6 +127,8 @@ export class WorkspaceAutoName {
     workspace: PersistedWorkspaceRecord;
     firstAgentContext: FirstAgentContext;
     currentSelection: CurrentSelection;
+    firstAgentTitleIsExplicit?: boolean;
+    firstAgentId?: string | null;
   }): Promise<void> {
     const worktreeRoot = input.workspace.worktreeRoot ?? input.workspace.cwd;
     let generated: GeneratedWorkspaceName | null = null;
@@ -149,6 +167,8 @@ export class WorkspaceAutoName {
       title: generatedTitle,
       ...(result.renamed ? { branch: result.branchName } : {}),
       promptTitle: resolveFirstAgentPromptTitle(input.firstAgentContext),
+      firstAgentTitleIsExplicit: input.firstAgentTitleIsExplicit === true,
+      firstAgentId: input.firstAgentId ?? null,
     });
     if (result.renamed) {
       await this.gitMutation.notifyGitMutation(worktreeRoot, "rename-branch");
@@ -161,6 +181,8 @@ export class WorkspaceAutoName {
     cwd: string;
     firstAgentContext: FirstAgentContext;
     currentSelection: CurrentSelection;
+    firstAgentTitleIsExplicit?: boolean;
+    firstAgentId?: string | null;
   }): Promise<void> {
     const generated = await this.generateFromContext({
       cwd: input.cwd,
@@ -176,18 +198,28 @@ export class WorkspaceAutoName {
     await this.applyGeneratedWorkspaceTitle(input.workspaceId, {
       title,
       promptTitle: resolveFirstAgentPromptTitle(input.firstAgentContext),
+      firstAgentTitleIsExplicit: input.firstAgentTitleIsExplicit === true,
+      firstAgentId: input.firstAgentId ?? null,
     });
     await this.emitWorkspaceUpdateForWorkspaceId(input.workspaceId);
   }
 
   private async applyGeneratedWorkspaceTitle(
     workspaceId: string,
-    input: { title: string; branch?: string | null; promptTitle?: string | null },
+    input: {
+      title: string;
+      branch?: string | null;
+      promptTitle?: string | null;
+      firstAgentTitleIsExplicit?: boolean;
+      firstAgentId?: string | null;
+    },
   ): Promise<void> {
+    let applied = false;
     await this.workspaceRegistry.update(workspaceId, (current) => {
       let title = current.title;
       if (!title || (input.promptTitle && title === input.promptTitle)) {
         title = input.title;
+        applied = true;
       }
       return {
         ...current,
@@ -196,6 +228,54 @@ export class WorkspaceAutoName {
         updatedAt: new Date().toISOString(),
       };
     });
+    if (applied && !input.firstAgentTitleIsExplicit) {
+      await this.applyGeneratedTitleToAgents(
+        workspaceId,
+        input.title,
+        input.promptTitle ?? null,
+        input.firstAgentId ?? null,
+      );
+    }
+  }
+
+  /**
+   * The first agent starts with the prompt as its provisional title, which is also what the tab
+   * and window title show. When the workspace auto-name lands, move that agent to the generated
+   * title too, but only while it still carries the prompt title so manual renames are preserved.
+   * Later agents in the same workspace keep their own titles even when their prompt-derived title
+   * matches the first agent's.
+   */
+  private async applyGeneratedTitleToAgents(
+    workspaceId: string,
+    title: string,
+    promptTitle: string | null,
+    firstAgentId: string | null,
+  ): Promise<void> {
+    if (!this.agentStorage || !promptTitle) {
+      return;
+    }
+    const records = await this.agentStorage.listByWorkspace(workspaceId);
+    const candidates = records.filter(
+      (record) =>
+        !record.archivedAt &&
+        !record.internal &&
+        record.title === promptTitle &&
+        (!firstAgentId || record.id === firstAgentId),
+    );
+    const target = firstAgentId
+      ? candidates[0]
+      : candidates.sort((left, right) => left.createdAt.localeCompare(right.createdAt))[0];
+    if (!target) {
+      return;
+    }
+    try {
+      await this.agentManager.setTitle(target.id, title);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId: target.id },
+        "Failed to apply generated workspace title to agent",
+      );
+    }
   }
 
   private generateFromContext(input: {

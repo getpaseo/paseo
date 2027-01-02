@@ -556,6 +556,26 @@ interface ResolvedSessionCreateAgentIntent {
   createdDirectoryWorkspace: boolean;
 }
 
+function resolveInitialAgentTitle(input: {
+  explicitTitle: string | null;
+  provisionalTitle: string | null;
+  workspace: { title?: string | null } | null;
+  promptTitle: string | null;
+  hasExistingAgents: boolean;
+}): string | null {
+  if (input.explicitTitle !== null) {
+    return input.provisionalTitle;
+  }
+  if (input.hasExistingAgents) {
+    return input.provisionalTitle;
+  }
+  const workspaceTitle = input.workspace?.title ?? null;
+  if (workspaceTitle && workspaceTitle !== input.promptTitle) {
+    return workspaceTitle;
+  }
+  return input.provisionalTitle;
+}
+
 type FetchWorkspacesResponsePayload = Extract<
   SessionOutboundMessage,
   { type: "fetch_workspaces_response" }
@@ -6241,7 +6261,7 @@ export class Session {
           attachments,
           logger: this.sessionLogger,
         }));
-      const { provisionalTitle } = resolveCreateAgentTitles({
+      const { explicitTitle, provisionalTitle } = resolveCreateAgentTitles({
         configTitle: config.title,
         initialPrompt: trimmedPrompt,
       });
@@ -6268,6 +6288,21 @@ export class Session {
       if (!(await this.filesystem.isDirectory(resolvedCwd))) {
         throw new Error(`Working directory does not exist or is not a directory: ${resolvedCwd}`);
       }
+
+      // Auto-naming can land before the first agent for the workspace exists. Only the first
+      // active agent of a workspace starts on the generated workspace title, so its tab and
+      // window title match the workspace header from the beginning. Agents added to a workspace
+      // that already has one keep their own prompt-derived title.
+      const workspaceId = resolvedIntent.intent.workspaceId;
+      const workspace = await this.workspaceRegistry.get(workspaceId);
+      const existingAgents = await this.agentStorage.listByWorkspace(workspaceId);
+      const initialAgentTitle = resolveInitialAgentTitle({
+        explicitTitle,
+        provisionalTitle,
+        workspace,
+        promptTitle: workspacePromptTitle,
+        hasExistingAgents: existingAgents.some((agent) => !agent.archivedAt),
+      });
 
       const { snapshot, liveSnapshot, initialPromptStarted } = await createAgentCommand(
         {
@@ -6302,7 +6337,7 @@ export class Session {
           labels: resolvedIntent.intent.labels,
           metadata: msg.metadata,
           env,
-          provisionalTitle,
+          provisionalTitle: initialAgentTitle,
           firstAgentContext,
         },
       );
@@ -6323,6 +6358,8 @@ export class Session {
               resolvedIntent.config.cwd,
               this.getAgentSelectionFromSnapshot(liveSnapshot.config, liveSnapshot.runtimeInfo),
             ),
+            firstAgentTitleIsExplicit: explicitTitle !== null,
+            firstAgentId: snapshot.id,
           },
         );
       }
@@ -8632,6 +8669,7 @@ export class Session {
             workspace.cwd,
             request.agent?.config,
           ),
+          firstAgentTitleIsExplicit: explicitTitle !== null,
         },
       );
     }
@@ -8702,6 +8740,7 @@ export class Session {
             workspace.cwd,
             request.agent?.config,
           ),
+          firstAgentTitleIsExplicit: explicitTitle !== null,
         },
       );
     }
