@@ -75,7 +75,7 @@ describe("daemon E2E", () => {
       expect(listedNames).toContain("daemon.log");
       expect(listedNames).not.toContain("local-credential");
       expect(listedNames).not.toContain("hosts.json");
-      expect(listedNames.filter((name) => name.startsWith("paseo.db"))).toEqual([]);
+      expect(listedNames).not.toContainEqual(expect.stringMatching(/^paseo\.db/));
 
       const worktreeFile = await ctx.client.readFile(worktree, "README.md");
       expect(new TextDecoder().decode(worktreeFile.bytes)).toBe("worktree file");
