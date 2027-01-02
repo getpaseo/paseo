@@ -16,7 +16,9 @@ export function createPiExtensionHost(
   hydrationByteBudget?: number,
   mcpServerNames: readonly string[] = [],
 ): PiExtensionHost {
-  return new PiExtensionHost(extensions, logger, hydrationByteBudget, undefined, {
-    mcpServerNames,
+  return new PiExtensionHost(extensions, {
+    logger,
+    hydrationByteBudget,
+    context: { mcpServerNames },
   });
 }

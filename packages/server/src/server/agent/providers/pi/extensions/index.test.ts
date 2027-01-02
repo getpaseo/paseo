@@ -10,24 +10,6 @@ import type { PiExtension } from "./contract.js";
 import { PiPermissionResponseError } from "../extension-ui-answer.js";
 import { PiExtensionHost } from "./host.js";
 
-function createDeferred<T>() {
-  let resolvePromise: ((value: T) => void) | undefined;
-  let rejectPromise: ((reason?: unknown) => void) | undefined;
-  const promise = new Promise<T>((resolveFn, rejectFn) => {
-    resolvePromise = resolveFn;
-    rejectPromise = rejectFn;
-  });
-  return {
-    promise,
-    resolve(value: T): void {
-      resolvePromise?.(value);
-    },
-    reject(reason?: unknown): void {
-      rejectPromise?.(reason);
-    },
-  };
-}
-
 function childTimelineEvent(id: string, text: string): ProviderSubagentInputEvent {
   return {
     type: "timeline",
@@ -37,7 +19,7 @@ function childTimelineEvent(id: string, text: string): ProviderSubagentInputEven
 }
 
 function createFakeFollower(options: { autoResolveAfter?: number } = {}) {
-  const reads: Array<ReturnType<typeof createDeferred<ProviderSubagentInputEvent[]>>> = [];
+  const reads: Array<PromiseWithResolvers<ProviderSubagentInputEvent[]>> = [];
   const waiters: Array<{ count: number; resolve: () => void }> = [];
   let active = 0;
   let maxConcurrent = 0;
@@ -49,9 +31,9 @@ function createFakeFollower(options: { autoResolveAfter?: number } = {}) {
     },
     waitForReadCount(count: number): Promise<void> {
       if (reads.length >= count) return Promise.resolve();
-      return new Promise<void>((resolveFn) => {
-        waiters.push({ count, resolve: resolveFn });
-      });
+      const waiter = Promise.withResolvers<void>();
+      waiters.push({ count, resolve: waiter.resolve });
+      return waiter.promise;
     },
     resolveRead(index: number, events: ProviderSubagentInputEvent[]): void {
       const deferred = reads[index];
@@ -62,7 +44,7 @@ function createFakeFollower(options: { autoResolveAfter?: number } = {}) {
     },
     reader: {
       readNew: async (): Promise<ProviderSubagentInputEvent[]> => {
-        const deferred = createDeferred<ProviderSubagentInputEvent[]>();
+        const deferred = Promise.withResolvers<ProviderSubagentInputEvent[]>();
         reads.push(deferred);
         if (options.autoResolveAfter !== undefined && reads.length > options.autoResolveAfter) {
           deferred.resolve([]);
@@ -82,6 +64,71 @@ function createFakeFollower(options: { autoResolveAfter?: number } = {}) {
           active -= 1;
         }
       },
+    },
+  };
+}
+
+function createLiveChildFollowFixture(options: { autoResolveAfter?: number } = {}) {
+  const follower = createFakeFollower(options);
+  const received: string[] = [];
+  const receiveWaiters: Array<{ count: number; resolve: () => void }> = [];
+
+  const host = new PiExtensionHost(
+    [
+      {
+        id: "child",
+        createSession: () => ({
+          mapToolCall: (call) => ({
+            subagents: [
+              {
+                type: "upsert",
+                id: "child-1",
+                status: call.status === "completed" ? "completed" : "running",
+              },
+            ],
+            childSessions: [{ id: "child-1", file: "/unused" }],
+          }),
+        }),
+      },
+    ],
+    { createChildFollower: () => follower.reader },
+  );
+
+  host.follow((event) => {
+    if (
+      event.type === "provider_subagent" &&
+      event.event.type === "timeline" &&
+      event.event.item.type === "assistant_message"
+    ) {
+      received.push(event.event.item.text);
+      for (let i = receiveWaiters.length - 1; i >= 0; i -= 1) {
+        const waiter = receiveWaiters[i];
+        if (waiter && received.length >= waiter.count) {
+          receiveWaiters.splice(i, 1);
+          waiter.resolve();
+        }
+      }
+    }
+  });
+
+  return {
+    host,
+    follower,
+    received,
+    mapChildCall(status: "running" | "completed") {
+      return host.mapToolCall({
+        callId: "x",
+        toolName: "child",
+        args: {},
+        status,
+        result: null,
+      });
+    },
+    waitForReceivedCount(count: number): Promise<void> {
+      if (received.length >= count) return Promise.resolve();
+      const waiter = Promise.withResolvers<void>();
+      receiveWaiters.push({ count, resolve: waiter.resolve });
+      return waiter.promise;
     },
   };
 }
@@ -161,46 +208,11 @@ describe("Pi extension host", () => {
 
   test("skips overlapping follower ticks while a slow readNew() is in flight", async () => {
     vi.useFakeTimers();
-    const follower = createFakeFollower();
-    const received: string[] = [];
-
-    const host = new PiExtensionHost(
-      [
-        {
-          id: "child",
-          createSession: () => ({
-            mapToolCall: () => ({
-              subagents: [{ type: "upsert", id: "child-1", status: "running" }],
-              childSessions: [{ id: "child-1", file: "/unused" }],
-            }),
-          }),
-        },
-      ],
-      undefined,
-      undefined,
-      undefined,
-      {},
-      () => follower.reader,
-    );
+    const { host, follower, received, mapChildCall, waitForReceivedCount } =
+      createLiveChildFollowFixture();
 
     try {
-      host.follow((event) => {
-        if (
-          event.type === "provider_subagent" &&
-          event.event.type === "timeline" &&
-          event.event.item.type === "assistant_message"
-        ) {
-          received.push(event.event.item.text);
-        }
-      });
-
-      const launch = host.mapToolCall({
-        callId: "x",
-        toolName: "child",
-        args: {},
-        status: "running",
-        result: null,
-      });
+      const launch = mapChildCall("running");
       await follower.waitForReadCount(1);
 
       await vi.advanceTimersByTimeAsync(1_000);
@@ -215,19 +227,8 @@ describe("Pi extension host", () => {
 
       await vi.advanceTimersByTimeAsync(250);
       await follower.waitForReadCount(2);
-      const secondDelivered = createDeferred<void>();
-      host.follow((event) => {
-        if (
-          event.type === "provider_subagent" &&
-          event.event.type === "timeline" &&
-          event.event.item.type === "assistant_message"
-        ) {
-          received.push(event.event.item.text);
-          secondDelivered.resolve();
-        }
-      });
       follower.resolveRead(1, [childTimelineEvent("child-1", "second")]);
-      await secondDelivered.promise;
+      await waitForReceivedCount(2);
       expect(received).toEqual(["first", "second"]);
     } finally {
       host.close();
@@ -237,62 +238,16 @@ describe("Pi extension host", () => {
 
   test("does not start queued or post-close readNew() calls or emit events after close()", async () => {
     vi.useFakeTimers();
-    const follower = createFakeFollower({ autoResolveAfter: 1 });
-    const received: string[] = [];
-
-    const host = new PiExtensionHost(
-      [
-        {
-          id: "child",
-          createSession: () => ({
-            mapToolCall: (call) => ({
-              subagents: [
-                {
-                  type: "upsert",
-                  id: "child-1",
-                  status: call.status === "completed" ? "completed" : "running",
-                },
-              ],
-              childSessions: [{ id: "child-1", file: "/unused" }],
-            }),
-          }),
-        },
-      ],
-      undefined,
-      undefined,
-      undefined,
-      {},
-      () => follower.reader,
-    );
+    const { host, follower, received, mapChildCall } = createLiveChildFollowFixture({
+      autoResolveAfter: 1,
+    });
 
     try {
-      host.follow((event) => {
-        if (
-          event.type === "provider_subagent" &&
-          event.event.type === "timeline" &&
-          event.event.item.type === "assistant_message"
-        ) {
-          received.push(event.event.item.text);
-        }
-      });
-
-      const launch = host.mapToolCall({
-        callId: "x",
-        toolName: "child",
-        args: {},
-        status: "running",
-        result: null,
-      });
+      const launch = mapChildCall("running");
       await follower.waitForReadCount(1);
 
       await vi.advanceTimersByTimeAsync(500);
-      const finish = host.mapToolCall({
-        callId: "x",
-        toolName: "child",
-        args: {},
-        status: "completed",
-        result: null,
-      });
+      const finish = mapChildCall("completed");
 
       host.close();
 
@@ -310,52 +265,10 @@ describe("Pi extension host", () => {
 
   test("runs one sequential final read when a child finishes during an in-flight tick", async () => {
     vi.useFakeTimers();
-    const follower = createFakeFollower();
-    const received: string[] = [];
-
-    const host = new PiExtensionHost(
-      [
-        {
-          id: "child",
-          createSession: () => ({
-            mapToolCall: (call) => ({
-              subagents: [
-                {
-                  type: "upsert",
-                  id: "child-1",
-                  status: call.status === "completed" ? "completed" : "running",
-                },
-              ],
-              childSessions: [{ id: "child-1", file: "/unused" }],
-            }),
-          }),
-        },
-      ],
-      undefined,
-      undefined,
-      undefined,
-      {},
-      () => follower.reader,
-    );
+    const { host, follower, received, mapChildCall } = createLiveChildFollowFixture();
 
     try {
-      host.follow((event) => {
-        if (
-          event.type === "provider_subagent" &&
-          event.event.type === "timeline" &&
-          event.event.item.type === "assistant_message"
-        ) {
-          received.push(event.event.item.text);
-        }
-      });
-
-      const launch = host.mapToolCall({
-        callId: "x",
-        toolName: "child",
-        args: {},
-        status: "running",
-        result: null,
-      });
+      const launch = mapChildCall("running");
       await follower.waitForReadCount(1);
       follower.resolveRead(0, []);
       await launch?.hydration;
@@ -363,13 +276,7 @@ describe("Pi extension host", () => {
       await vi.advanceTimersByTimeAsync(250);
       await follower.waitForReadCount(2);
 
-      const finish = host.mapToolCall({
-        callId: "x",
-        toolName: "child",
-        args: {},
-        status: "completed",
-        result: null,
-      });
+      const finish = mapChildCall("completed");
       expect(follower.reads).toHaveLength(2);
       expect(follower.maxConcurrent).toBe(1);
 
@@ -515,10 +422,11 @@ describe("Pi extension host", () => {
           }),
         },
       ],
-      undefined,
-      2 * 1024 * 1024,
-      async () => {
-        throw new Error("read failed");
+      {
+        hydrationByteBudget: 2 * 1024 * 1024,
+        readChildSession: async () => {
+          throw new Error("read failed");
+        },
       },
     );
     const output = host.mapToolCall({
@@ -547,11 +455,12 @@ describe("Pi extension host", () => {
           }),
         },
       ],
-      undefined,
-      16 * 1024 * 1024,
-      async (id) => {
-        reads.push(id);
-        return [];
+      {
+        hydrationByteBudget: 16 * 1024 * 1024,
+        readChildSession: async (id) => {
+          reads.push(id);
+          return [];
+        },
       },
     );
     const output = host.mapToolCall({

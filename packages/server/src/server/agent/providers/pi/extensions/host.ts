@@ -42,9 +42,23 @@ interface Follower {
   rerun: boolean;
 }
 
+export interface PiExtensionHostOptions {
+  logger?: Pick<Logger, "warn">;
+  hydrationByteBudget?: number;
+  readChildSession?: typeof mapPiChildSession;
+  context?: PiExtensionSessionContext;
+  createChildFollower?: (id: string, file: string) => Pick<PiChildSessionFollower, "readNew">;
+}
+
 export class PiExtensionHost {
   private readonly sessions: Session[] = [];
+  private readonly logger?: Pick<Logger, "warn">;
   private remainingHydrationBytes: number;
+  private readonly readChildSession: typeof mapPiChildSession;
+  private readonly createChildFollower: (
+    id: string,
+    file: string,
+  ) => Pick<PiChildSessionFollower, "readNew">;
   private readonly followers = new Map<string, Follower>();
   /** Calls that launched a child and have no row of their own, by the call that has it. */
   private readonly launchRows = new Map<string, string>();
@@ -53,19 +67,13 @@ export class PiExtensionHost {
   private pollingExtensions = false;
   private closed = false;
 
-  constructor(
-    extensions: readonly PiExtension[],
-    private readonly logger?: Pick<Logger, "warn">,
-    hydrationByteBudget = Number.POSITIVE_INFINITY,
-    private readonly readChildSession: typeof mapPiChildSession = mapPiChildSession,
-    context: PiExtensionSessionContext = {},
-    private readonly createChildFollower: (
-      id: string,
-      file: string,
-    ) => Pick<PiChildSessionFollower, "readNew"> = (id, file) =>
-      new PiChildSessionFollower(id, file),
-  ) {
-    this.remainingHydrationBytes = hydrationByteBudget;
+  constructor(extensions: readonly PiExtension[], options: PiExtensionHostOptions = {}) {
+    this.logger = options.logger;
+    this.remainingHydrationBytes = options.hydrationByteBudget ?? Number.POSITIVE_INFINITY;
+    this.readChildSession = options.readChildSession ?? mapPiChildSession;
+    this.createChildFollower =
+      options.createChildFollower ?? ((id, file) => new PiChildSessionFollower(id, file));
+    const context = options.context ?? {};
     for (const extension of extensions) {
       const adapter = this.safe(extension.id, "createSession", () =>
         extension.createSession(context),
@@ -106,7 +114,6 @@ export class PiExtensionHost {
       if (options.rerunIfBusy) follower.rerun = true;
       return follower.inFlight;
     }
-    let finished = false;
     const run = (async () => {
       try {
         do {
@@ -114,14 +121,11 @@ export class PiExtensionHost {
           await this.readFollowerOnce(id, follower);
         } while (follower.rerun && !this.closed && this.onFollowEvent);
       } finally {
-        finished = true;
         follower.inFlight = undefined;
         follower.rerun = false;
       }
     })();
-    if (!finished) {
-      follower.inFlight = run;
-    }
+    follower.inFlight = run;
     return run;
   }
 
@@ -152,10 +156,7 @@ export class PiExtensionHost {
           if (this.closed || !this.onFollowEvent) return;
           this.onFollowEvent(event);
         }
-        for (const event of await output.hydration) {
-          if (this.closed || !this.onFollowEvent) return;
-          this.onFollowEvent(event);
-        }
+        await output.hydration;
       }
     } finally {
       this.pollingExtensions = false;
