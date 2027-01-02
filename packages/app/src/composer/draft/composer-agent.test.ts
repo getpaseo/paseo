@@ -24,17 +24,22 @@ function model(provider: string, id: string, isDefault = false): AgentModelDefin
 }
 
 /** The host: two providers with catalogs, and one that is ready but lists no models. */
+const providers = new Map([
+  ["claude", definition("claude", "default")],
+  ["codex", definition("codex", "auto")],
+  ["opencode", definition("opencode", "build")],
+]);
+const models = new Map([
+  ["claude", [model("claude", "sonnet", true)]],
+  ["codex", [model("codex", "gpt-5.4", true), model("codex", "gpt-5.5")]],
+  ["opencode", []],
+]);
 const catalog: AgentFormCatalog = {
-  selectableProviders: new Map([
-    ["claude", definition("claude", "default")],
-    ["codex", definition("codex", "auto")],
-    ["opencode", definition("opencode", "build")],
-  ]),
-  models: new Map([
-    ["claude", [model("claude", "sonnet", true)]],
-    ["codex", [model("codex", "gpt-5.4", true), model("codex", "gpt-5.5")]],
-    ["opencode", []],
-  ]),
+  hasSnapshot: true,
+  selectableProviders: providers,
+  resolvableProviders: providers,
+  models,
+  providerModelsByProvider: models,
   providerPreferences: () => undefined,
 };
 

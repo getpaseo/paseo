@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { JsonValue, ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type { MaterializedAgentProfile } from "@/agent-profiles";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { TextReplacement } from "@/composer/types";
 import type { DraftAgentControlsProps } from "@/composer/agent-controls";
@@ -281,12 +282,19 @@ export function useLiveAgentInputDraft(draftKey: string): AgentInputDraft {
 export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDraft {
   const composerOptions = input.composer ?? null;
   const workingDir = composerOptions?.lockedWorkingDir?.trim() || "";
+  const applyProfileOptionsRef = useRef<
+    ((profile: { provider: string; options: ProviderOptions }) => void) | null
+  >(null);
+  const handleProfileApplied = useCallback((profile: MaterializedAgentProfile) => {
+    applyProfileOptionsRef.current?.({ provider: profile.provider, options: profile.options });
+  }, []);
   const formState = useAgentFormState({
     workingDir,
     serverId: composerOptions?.initialServerId ?? null,
     initialValues: composerOptions?.initialValues,
     isVisible: composerOptions?.isVisible ?? false,
     isCreateFlow: true,
+    onProfileApplied: handleProfileApplied,
   });
   const draftKey = useMemo(
     () =>
@@ -355,15 +363,10 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     modelId: effectiveModelId,
     thinkingOptionId: effectiveThinkingOptionId,
     initialOptions: composerOptions?.initialProviderOptions,
+    onUserOptionEdit: formState.clearPendingProfile,
   });
+  applyProfileOptionsRef.current = applyProfileOptions;
 
-  const applyDraftAgentProfile = useCallback(
-    (profile: Parameters<typeof formState.applyProfileFromUser>[0]) => {
-      formState.applyProfileFromUser(profile);
-      applyProfileOptions({ provider: profile.provider, options: profile.options });
-    },
-    [applyProfileOptions, formState],
-  );
   const setDraftThinking = useCallback(
     (thinkingOptionId: string) =>
       formState.setThinkingOptionFromUser(thinkingOptionId, retainLegacyUltracode()),
@@ -411,7 +414,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
         optionControls: draftOptionControls,
         options: draftShownOptions,
         onSetOption: setDraftOption,
-        onApplyAgentProfile: applyDraftAgentProfile,
+        onApplyAgentProfile: formState.applyProfileFromUser,
         context: composerOptions.context ?? "draft",
         metadata,
         onSetMetadata: setMetadata,
@@ -429,7 +432,6 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     draftShownOptions,
     setDraftOption,
     setDraftThinking,
-    applyDraftAgentProfile,
     formState,
     metadata,
     setMetadata,
