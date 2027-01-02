@@ -1141,41 +1141,47 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
           expect.objectContaining({ type: "assistant_message", text: "LIVE CANCELED" }),
         );
 
-      // 3. Import + running 0 ms after session/load response.
+      // 3. Import + running 0 ms after session/load response (into a fresh manager/storage with no active owner).
       const persistence = host1.manager.getAgent(agent.id)!.persistence!;
       await setLoadMode({
         title: "Renamed Import",
         state: { state: "running" },
         liveRow: "LIVE IMPORT",
       });
-      const imported = await host1.manager.importProviderSession({
-        provider: host1.providerId,
-        cwd: directory,
-        providerHandleId: persistence.sessionId,
-        workspaceId: "",
-        assertWorkspaceActive: async () => {},
-      });
-      await expect
-        .poll(() => findSubagentById(host1.manager, imported.id, "child-1"), POLL_OPTIONS)
-        .toMatchObject({
-          id: "child-1",
-          title: "Renamed Import",
-          status: "running",
-          subtitle: null,
+      const importHost = await createHostedManager(runtime1, "acp-post-load-live");
+      try {
+        const imported = await importHost.manager.importProviderSession({
+          provider: importHost.providerId,
+          cwd: directory,
+          providerHandleId: persistence.sessionId,
+          workspaceId: "",
+          assertWorkspaceActive: async () => {},
         });
-      await expect
-        .poll(
-          () =>
-            subagentTimelineItems({
-              manager: host1.manager,
-              agentId: imported.id,
-              subagentId: "child-1",
-            }),
-          POLL_OPTIONS,
-        )
-        .toContainEqual(
-          expect.objectContaining({ type: "assistant_message", text: "LIVE IMPORT" }),
-        );
+        await expect
+          .poll(() => findSubagentById(importHost.manager, imported.id, "child-1"), POLL_OPTIONS)
+          .toMatchObject({
+            id: "child-1",
+            title: "Renamed Import",
+            status: "running",
+            subtitle: null,
+          });
+        await expect
+          .poll(
+            () =>
+              subagentTimelineItems({
+                manager: importHost.manager,
+                agentId: imported.id,
+                subagentId: "child-1",
+              }),
+            POLL_OPTIONS,
+          )
+          .toContainEqual(
+            expect.objectContaining({ type: "assistant_message", text: "LIVE IMPORT" }),
+          );
+      } finally {
+        await closeManagerAgents(importHost.manager);
+        await importHost.plugins.shutdown();
+      }
 
       // Seed agent in storage with child-1 stored as "running" (simulating daemon crash without close).
       await setLoadMode({
