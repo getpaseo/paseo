@@ -4170,6 +4170,50 @@ describe("PiRpcAgentClient", () => {
     ]);
   });
 
+  test("hides internal Paseo extension commands from Paseo slash commands", async () => {
+    const { pi, session } = await createSession();
+    const extensionPath = pi.recordedLaunches[0]!.extensionPaths![0]!;
+    const loaded = await loadPaseoExtensionListeners(extensionPath, null);
+    expect(loaded.commands.length).toBeGreaterThan(0);
+
+    pi.latestSession().commands = [
+      ...loaded.commands.map((name) => ({
+        name,
+        description: `Internal Paseo ${name} bridge`,
+        source: "extension" as const,
+      })),
+      { name: "review", description: "Review changes", source: "extension" },
+      { name: "fix-tests", description: "Fix tests", source: "prompt" },
+      { name: "skill:docs", description: "Read docs", source: "skill" },
+    ];
+
+    const commands = await session.listCommands();
+    const names = commands.map((command) => command.name);
+    expect(names).toEqual(["compact", "autocompact", "review", "fix-tests", "skill:docs"]);
+    for (const internalCommand of loaded.commands) {
+      expect(names).not.toContain(internalCommand);
+    }
+  });
+
+  test("keeps user prompt commands whose name matches an internal Paseo extension command", async () => {
+    const { pi, session } = await createSession();
+    pi.latestSession().commands = [
+      {
+        name: "paseo_tree",
+        description: "Internal Paseo tree navigation bridge",
+        source: "extension",
+      },
+      { name: "paseo_tree", description: "User tree prompt", source: "prompt" },
+    ];
+
+    await expect(session.listCommands()).resolves.toContainEqual({
+      name: "paseo_tree",
+      description: "User tree prompt",
+      argumentHint: "",
+      kind: "command",
+    });
+  });
+
   test("lists Pi compact even when RPC get_commands omits built-in slash commands", async () => {
     const { pi, session } = await createSession();
     pi.latestSession().commands = [

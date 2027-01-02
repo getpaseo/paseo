@@ -265,6 +265,7 @@ test(
         });
 
         const result = await client.listCommands({ agentId: agent.id });
+        const names = result.commands.map((command) => command.name);
         expect(result.commands).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
@@ -277,6 +278,8 @@ test(
             }),
           ]),
         );
+        expect(names).not.toContain("paseo_tree");
+        expect(names).not.toContain("paseo_capture_entries");
       });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
