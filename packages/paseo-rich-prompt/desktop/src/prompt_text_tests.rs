@@ -1336,17 +1336,27 @@ fn shared_lru_cache_enforces_entry_and_byte_bounds_and_lru_order() {
     assert_eq!(MAX_CACHE_ENTRIES, 64);
     assert_eq!(MAX_CACHE_BYTES, 16 * 1024 * 1024);
 
-    // Byte cap: test with a compact budget and short documents (~1.5 KiB each).
-    let byte_budget = 4_096;
-    let mut byte_cache = SharedPromptLayoutCache::new(MAX_CACHE_ENTRIES, byte_budget);
-    let body = "a".repeat(1_500);
+    // Byte cap: test with a compact budget sized from one real entry's retained capacity.
+    let body = "a".repeat(600);
     let big1 = make_doc(&format!("1{body}"));
     let big2 = make_doc(&format!("2{body}"));
     let big3 = make_doc(&format!("3{body}"));
+    let mut probe = SharedPromptLayoutCache::new(MAX_CACHE_ENTRIES, usize::MAX);
+    probe.insert(make_key(&big1), big1.clone());
+    let one_entry_bytes = probe.total_bytes();
+    assert!(
+        one_entry_bytes > big1.source.len(),
+        "capacity accounting ({one_entry_bytes}) must exceed raw source length ({})",
+        big1.source.len()
+    );
+    let byte_budget = one_entry_bytes * 2 + 1;
+    let mut byte_cache = SharedPromptLayoutCache::new(MAX_CACHE_ENTRIES, byte_budget);
     byte_cache.insert(make_key(&big1), big1.clone());
     byte_cache.insert(make_key(&big2), big2.clone());
+    assert_eq!(byte_cache.len(), 2);
     assert!(byte_cache.total_bytes() <= byte_budget);
     byte_cache.insert(make_key(&big3), big3.clone());
+    assert_eq!(byte_cache.len(), 2);
     assert!(byte_cache.total_bytes() <= byte_budget);
     assert!(
         byte_cache
@@ -1414,6 +1424,34 @@ fn shared_lru_cache_is_safe_under_hash_collisions() {
     assert!(cache.get_verified(&shared_key, tok_src, &[]).is_none());
     // Unknown source with colliding hash -> must miss.
     assert!(cache.get_verified(&shared_key, "charlie", &[]).is_none());
+}
+
+#[test]
+fn shared_lru_cache_reuses_entry_when_yoga_shrinks_prompt_to_measured_width() {
+    let grid = FixedGrid(10.0);
+    let style = PromptTextStyle::default();
+    let mut cache = SharedPromptLayoutCache::new(MAX_CACHE_ENTRIES, MAX_CACHE_BYTES);
+
+    // 320px offered width with 10px glyphs and a word that leaves 20px slack (290px actual).
+    let source = "x".repeat(58);
+    let doc = Arc::new(layout_prompt_text(&source, &[], Vec::new(), 20.0, Some(295.0), &grid));
+    assert_eq!(doc.lines.len(), 2);
+    assert_eq!(doc.width, 290.0);
+
+    let offered_key = PromptLayoutKey::new(doc.content_hash, Some(295.0), &style, "Inter");
+    cache.insert(offered_key, doc.clone());
+
+    // Shrunk to measured width (290px): must hit the cached layout.
+    let shrunk_key = PromptLayoutKey::new(doc.content_hash, Some(290.0), &style, "Inter");
+    assert!(Arc::ptr_eq(
+        &cache.get_verified(&shrunk_key, &source, &[]).expect("shrunk width hit"),
+        &doc
+    ));
+    // Narrower than measured width (200px) or wider than offered width (400px): must miss.
+    let narrower_key = PromptLayoutKey::new(doc.content_hash, Some(200.0), &style, "Inter");
+    assert!(cache.get_verified(&narrower_key, &source, &[]).is_none());
+    let wider_key = PromptLayoutKey::new(doc.content_hash, Some(400.0), &style, "Inter");
+    assert!(cache.get_verified(&wider_key, &source, &[]).is_none());
 }
 
 #[gpui::test]

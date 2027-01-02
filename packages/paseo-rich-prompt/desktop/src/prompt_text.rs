@@ -123,6 +123,18 @@ impl PromptLayoutKey {
             line_height_bits: style.effective_line_height().to_bits(),
         }
     }
+
+    fn matches_typography(&self, other: &Self) -> bool {
+        self.content_hash == other.content_hash
+            && self.font_family == other.font_family
+            && self.default_font == other.default_font
+            && self.font_size_bits == other.font_size_bits
+            && self.line_height_bits == other.line_height_bits
+    }
+
+    fn wrap_width(&self) -> Option<f32> {
+        normalize_wrap_width(Some(f32::from_bits(self.width_bits)))
+    }
 }
 
 struct SharedCacheEntry {
@@ -157,11 +169,33 @@ impl SharedPromptLayoutCache {
         source: &str,
         tokens: &[ResolvedToken],
     ) -> Option<Arc<LaidOutPrompt>> {
-        let pos = self.entries.iter().rposition(|entry| {
-            entry.key == *key
-                && entry.doc.source.as_ref() == source
-                && entry.doc.tokens.as_slice() == tokens
-        })?;
+        let req_width = key.wrap_width();
+        let pos = self
+            .entries
+            .iter()
+            .rposition(|entry| {
+                entry.key == *key
+                    && entry.doc.source.as_ref() == source
+                    && entry.doc.tokens.as_slice() == tokens
+            })
+            .or_else(|| {
+                // Yoga may shrink a prompt to its measured width when lines leave slack under
+                // an at-most constraint; any layout with `doc.width <= req <= offered` wraps
+                // identically (skipping clamped pills below `MAX_PILL_WIDTH`).
+                let req = req_width?;
+                self.entries.iter().rposition(|entry| {
+                    if !entry.key.matches_typography(key)
+                        || entry.doc.source.as_ref() != source
+                        || entry.doc.tokens.as_slice() != tokens
+                    {
+                        return false;
+                    }
+                    let offered = entry.key.wrap_width().unwrap_or(f32::INFINITY);
+                    let pill_width_unchanged =
+                        tokens.is_empty() || req >= crate::core::MAX_PILL_WIDTH;
+                    pill_width_unchanged && entry.doc.width <= req && req <= offered
+                })
+            })?;
         let entry = self.entries.remove(pos)?;
         let doc = entry.doc.clone();
         self.entries.push_back(entry);
@@ -173,7 +207,7 @@ impl SharedPromptLayoutCache {
             doc.highlights.is_empty(),
             "shared geometry cache entries must not retain highlights"
         );
-        let estimated_bytes = estimate_layout_bytes(&doc);
+        let estimated_bytes = estimate_layout_bytes(&key, &doc);
         if self.max_entries == 0 || estimated_bytes > self.max_bytes {
             return;
         }
@@ -212,20 +246,23 @@ impl SharedPromptLayoutCache {
     }
 }
 
-fn estimate_layout_bytes(doc: &LaidOutPrompt) -> usize {
-    let mut bytes = std::mem::size_of::<LaidOutPrompt>()
+fn estimate_layout_bytes(key: &PromptLayoutKey, doc: &LaidOutPrompt) -> usize {
+    let mut bytes = std::mem::size_of::<SharedCacheEntry>()
+        + key.font_family.capacity()
+        + key.default_font.capacity()
+        + std::mem::size_of::<LaidOutPrompt>()
         + doc.source.len()
-        + doc.tokens.len() * std::mem::size_of::<ResolvedToken>()
-        + doc.highlights.len() * std::mem::size_of::<HighlightSpan>()
-        + doc.lines.len() * std::mem::size_of::<LaidOutLine>();
+        + doc.tokens.capacity() * std::mem::size_of::<ResolvedToken>()
+        + doc.highlights.capacity() * std::mem::size_of::<HighlightSpan>()
+        + doc.lines.capacity() * std::mem::size_of::<LaidOutLine>();
     for tok in &doc.tokens {
-        bytes += tok.encoded_id.len()
-            + tok.label.len()
-            + tok.text.len()
-            + tok.title.as_deref().map_or(0, str::len);
+        bytes += tok.encoded_id.capacity()
+            + tok.label.capacity()
+            + tok.text.capacity()
+            + tok.title.as_ref().map_or(0, String::capacity);
     }
     for line in &doc.lines {
-        bytes += line.runs.len() * std::mem::size_of::<LaidOutRun>();
+        bytes += line.runs.capacity() * std::mem::size_of::<LaidOutRun>();
     }
     bytes
 }
@@ -274,14 +311,22 @@ fn layout_prompt_with_gpui(
         style.effective_font_size(),
         style.text_color,
     );
-    Arc::new(layout_prompt_text_with_wrapper(
+    let mut laid = layout_prompt_text_with_wrapper(
         source,
         tokens,
         Vec::new(),
         style.effective_line_height(),
         wrap_width,
         &mut backend,
-    ))
+    );
+    // Reclaim spare Vec capacity (e.g. 4-slot single-run Vecs across thousands of lines)
+    // before retaining in the shared LRU cache.
+    for line in &mut laid.lines {
+        line.runs.shrink_to_fit();
+    }
+    laid.lines.shrink_to_fit();
+    laid.tokens.shrink_to_fit();
+    Arc::new(laid)
 }
 
 pub(crate) fn get_or_layout_shared_prompt(
