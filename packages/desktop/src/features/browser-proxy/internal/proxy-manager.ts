@@ -148,6 +148,12 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     return entry.boundPartitions.size > 0;
   }
 
+  function publishReadyIfUsable(entry: HostProxyEntry): void {
+    if (!entry.disposed && hasBoundSession(entry) && entry.mux && !entry.mux.isClosed()) {
+      setEntryStatus(entry, "ready", null);
+    }
+  }
+
   function setEntryStatus(
     entry: HostProxyEntry,
     status: BrowserProxyStatus,
@@ -340,9 +346,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
       }
     });
 
-    if (hasBoundSession(entry)) {
-      setEntryStatus(entry, "ready", null);
-    }
+    publishReadyIfUsable(entry);
     return mux;
   }
 
@@ -547,9 +551,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
       const bound = await bindSession(entry, profileSlug, partition, socksPort, releaseGeneration);
       if (bound) {
         await ensureTunnelConnected(entry);
-        if (hasBoundSession(entry) && entry.mux && !entry.mux.isClosed()) {
-          setEntryStatus(entry, "ready", null);
-        }
+        publishReadyIfUsable(entry);
       }
     } catch (error) {
       if (!entry.disposed) {
