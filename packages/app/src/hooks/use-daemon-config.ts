@@ -24,6 +24,15 @@ function daemonConfigQueryInput(serverId: string | null): HostQueriesInput<Mutab
   };
 }
 
+/** The config alone, for readers that only need to look something up on a host. */
+export function useDaemonConfigData(
+  serverId: string | null,
+  enabled = true,
+): MutableDaemonConfig | null {
+  const configQuery = useHostQuery({ ...daemonConfigQueryInput(serverId), enabled });
+  return configQuery.data ?? null;
+}
+
 export function useDaemonConfig(serverId: string | null): UseDaemonConfigResult {
   const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId ?? "");

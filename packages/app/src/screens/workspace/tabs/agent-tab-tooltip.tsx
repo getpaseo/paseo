@@ -1,6 +1,7 @@
 import React from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useActiveAgentProfile } from "@/agent-profiles";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
 import { useSessionStore } from "@/stores/session-store";
 import { formatCompactTimeAgoAsProse } from "@/utils/time";
@@ -31,6 +32,12 @@ export function AgentTabTooltipBody({
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId) ?? null;
     return state.agentLastActivity.get(agentId) ?? agent?.lastActivityAt ?? null;
   });
+  const storedProfile = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId) ?? null;
+    return agent?.profile ?? null;
+  });
+  const activeProfile = useActiveAgentProfile({ serverId, stored: storedProfile });
   const compactActivity = useCompactTimeAgo(lastActivityAt);
   const activity = formatCompactTimeAgoAsProse(compactActivity);
 
@@ -40,11 +47,27 @@ export function AgentTabTooltipBody({
         {truncateTitle(title)}
       </Text>
       <View style={styles.tooltipAgentMetadata}>
-        <Text style={styles.tooltipAgentId}>{agentId.slice(0, 7)}</Text>
+        {activeProfile ? (
+          <>
+            <Text style={styles.tooltipAgentProfileName} numberOfLines={1} ellipsizeMode="tail">
+              {activeProfile.name}
+            </Text>
+            <Text style={styles.tooltipAgentSeparator} numberOfLines={1}>
+              ·
+            </Text>
+          </>
+        ) : null}
+        <Text style={styles.tooltipAgentId} numberOfLines={1}>
+          {agentId.slice(0, 7)}
+        </Text>
         {activity ? (
           <>
-            <Text style={styles.tooltipAgentSeparator}>·</Text>
-            <Text style={styles.tooltipAgentActivity}>{activity}</Text>
+            <Text style={styles.tooltipAgentSeparator} numberOfLines={1}>
+              ·
+            </Text>
+            <Text style={styles.tooltipAgentActivity} numberOfLines={1}>
+              {activity}
+            </Text>
           </>
         ) : null}
       </View>
@@ -65,16 +88,26 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
+    minWidth: 0,
+  },
+  tooltipAgentProfileName: {
+    minWidth: 0,
+    flexShrink: 1,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   tooltipAgentId: {
+    flexShrink: 0,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },
   tooltipAgentSeparator: {
+    flexShrink: 0,
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.sm,
   },
   tooltipAgentActivity: {
+    flexShrink: 0,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },

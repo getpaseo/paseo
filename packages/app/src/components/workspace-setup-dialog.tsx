@@ -133,6 +133,7 @@ function buildCreateAgentOptions({
     effectiveModeId: string;
     effectiveModelId: string | null;
     effectiveThinkingOptionId: string | null;
+    selectedProfileId?: string;
     selectedSystemPrompt: string;
   };
   text: string;
@@ -151,6 +152,7 @@ function buildCreateAgentOptions({
     ...(composerState.effectiveThinkingOptionId
       ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
       : {}),
+    ...(composerState.selectedProfileId ? { profileId: composerState.selectedProfileId } : {}),
     ...(composerState.selectedSystemPrompt
       ? { systemPrompt: composerState.selectedSystemPrompt }
       : {}),

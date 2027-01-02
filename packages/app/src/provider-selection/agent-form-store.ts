@@ -79,6 +79,7 @@ function buildApplyProfileAction(
   const provider = profile.provider as AgentProvider;
   return {
     type: "APPLY_PROFILE_FROM_USER",
+    profileId: profile.profileId,
     provider,
     modelId: profile.modelId,
     modeId: profile.modeId,
@@ -92,7 +93,14 @@ function buildApplyProfileAction(
 
 export function openAgentForm(catalog: () => AgentFormCatalog): AgentFormStore {
   let state: AgentFormReducerState = {
-    form: { provider: null, modeId: "", model: "", thinkingOptionId: "", systemPrompt: "" },
+    form: {
+      provider: null,
+      modeId: "",
+      model: "",
+      thinkingOptionId: "",
+      profileId: "",
+      systemPrompt: "",
+    },
     userModified: INITIAL_USER_MODIFIED,
     resolution: INITIAL_AGENT_FORM_RESOLUTION,
     pendingProfile: null,

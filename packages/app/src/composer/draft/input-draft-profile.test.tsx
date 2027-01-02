@@ -121,6 +121,7 @@ const GEMINI_READY: ProviderSnapshotEntry = {
 };
 
 const DIRECTOR_PROFILE: MaterializedAgentProfile = {
+  profileId: "director",
   provider: "gemini",
   modelId: "gemini-neon",
   modeId: "full-access",
@@ -130,6 +131,7 @@ const DIRECTOR_PROFILE: MaterializedAgentProfile = {
 };
 
 const CLAUDE_PLAN_PROFILE: MaterializedAgentProfile = {
+  profileId: "claude-plan",
   provider: "claude",
   modelId: "opus-5.5",
   modeId: "plan",
@@ -139,6 +141,7 @@ const CLAUDE_PLAN_PROFILE: MaterializedAgentProfile = {
 };
 
 const CODEX_PROFILE: MaterializedAgentProfile = {
+  profileId: "codex-fast",
   provider: "codex",
   modelId: "gpt-5.4",
   modeId: "full-access",
@@ -275,6 +278,7 @@ describe("pending agent profile selection in draft composer", () => {
         selectedModel: "gemini-neon",
         selectedMode: "full-access",
         selectedThinkingOptionId: "high",
+        selectedProfileId: "director",
         selectedSystemPrompt: "You are the director.",
         providerOptions: { grounding: true },
         isModelLoading: false,
@@ -336,6 +340,7 @@ describe("pending agent profile selection in draft composer", () => {
         selectedModel: "gemini-neon",
         selectedMode: "full-access",
         selectedThinkingOptionId: "high",
+        selectedProfileId: "director",
         selectedSystemPrompt: "You are the director.",
         providerOptions: { grounding: true },
         isModelLoading: false,
@@ -373,6 +378,7 @@ describe("pending agent profile selection in draft composer", () => {
         selectedModel: "gemini-neon",
         selectedMode: "full-access",
         selectedThinkingOptionId: "high",
+        selectedProfileId: "director",
         selectedSystemPrompt: "You are the director.",
         providerOptions: { grounding: true },
         isModelLoading: false,

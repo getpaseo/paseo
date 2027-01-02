@@ -64,6 +64,7 @@ export interface UseAgentFormStateResult {
   setModelFromUser: (modelId: string) => void;
   selectedThinkingOptionId: string;
   setThinkingOptionFromUser: (thinkingOptionId: string, retainedOptions?: ProviderOptions) => void;
+  selectedProfileId: string;
   selectedSystemPrompt: string;
   workingDir: string;
   providerDefinitions: AgentProviderDefinition[];
@@ -508,6 +509,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       setModelFromUser,
       selectedThinkingOptionId: formState.thinkingOptionId,
       setThinkingOptionFromUser,
+      selectedProfileId: formState.profileId,
       selectedSystemPrompt: formState.systemPrompt,
       workingDir,
       providerDefinitions,
@@ -539,6 +541,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       formState.modeId,
       formState.model,
       formState.thinkingOptionId,
+      formState.profileId,
       formState.systemPrompt,
       workingDir,
       setModeFromUser,

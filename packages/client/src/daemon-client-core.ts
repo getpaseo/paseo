@@ -900,6 +900,8 @@ export interface AgentProviderSwitchTarget {
   modeId?: string | null;
   thinkingOptionId?: string | null;
   providerOptions?: Record<string, unknown>;
+  /** Host profile the switch applies. The host adopts it only when its system prompt matches the chat's. */
+  profileId?: string;
 }
 
 export interface SendMessageOptions {
@@ -2108,9 +2110,10 @@ function buildFetchAgentsRequest(
 
 /** Callers can pass a wider object, whose other fields would change what the request does. */
 function pickProviderSwitchTarget(target: AgentProviderSwitchTarget): AgentProviderSwitchTarget {
-  const { provider, model, modeId, thinkingOptionId, providerOptions } = target;
+  const { provider, model, modeId, thinkingOptionId, providerOptions, profileId } = target;
   return {
     provider,
+    ...(profileId !== undefined ? { profileId } : {}),
     ...(model !== undefined ? { model } : {}),
     ...(modeId !== undefined ? { modeId } : {}),
     ...(thinkingOptionId !== undefined ? { thinkingOptionId } : {}),

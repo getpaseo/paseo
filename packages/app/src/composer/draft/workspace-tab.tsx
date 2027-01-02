@@ -54,6 +54,7 @@ interface AutoSubmitConfig {
   model: string | null;
   thinkingOptionId: string | null;
   providerOptions: Record<string, unknown>;
+  profileId: string | null;
   systemPrompt: string | null;
 }
 
@@ -64,6 +65,7 @@ function resolveAutoSubmitConfig(
     model?: string | null;
     thinkingOptionId?: string | null;
     providerOptions?: Record<string, unknown>;
+    profileId?: string | null;
     systemPrompt?: string | null;
   } | null,
 ): AutoSubmitConfig | null {
@@ -74,6 +76,7 @@ function resolveAutoSubmitConfig(
     model: pending.model ?? null,
     thinkingOptionId: pending.thinkingOptionId ?? null,
     providerOptions: pending.providerOptions ?? {},
+    profileId: pending.profileId ?? null,
     systemPrompt: pending.systemPrompt ?? null,
   };
 }
@@ -114,6 +117,7 @@ function resolveDraftCreateConfig(input: {
     effectiveModeId: string;
     effectiveModelId: string | null;
     effectiveThinkingOptionId: string | null;
+    selectedProfileId: string;
     selectedSystemPrompt: string;
     providerOptions: Record<string, unknown> | undefined;
   };
@@ -131,6 +135,7 @@ function resolveDraftCreateConfig(input: {
     thinkingOptionId:
       autoSubmitConfig?.thinkingOptionId ?? (composerState.effectiveThinkingOptionId || undefined),
     providerOptions: autoSubmitConfig?.providerOptions ?? composerState.providerOptions,
+    profileId: autoSubmitConfig?.profileId ?? (composerState.selectedProfileId || undefined),
     systemPrompt:
       autoSubmitConfig?.systemPrompt ?? (composerState.selectedSystemPrompt || undefined),
   });
@@ -152,6 +157,7 @@ async function submitDraftCreateRequest(input: {
     effectiveModeId: string;
     effectiveModelId: string | null;
     effectiveThinkingOptionId: string | null;
+    selectedProfileId: string;
     selectedSystemPrompt: string;
     providerOptions: Record<string, unknown> | undefined;
     metadata: Record<string, JsonValue>;
@@ -277,6 +283,7 @@ function buildDraftInitialValues(input: {
     modeId: input.initialSetup.modeId,
     model: input.initialSetup.model,
     thinkingOptionId: input.initialSetup.thinkingOptionId,
+    profileId: input.initialSetup.profileId,
     systemPrompt: input.initialSetup.systemPrompt,
   };
 }

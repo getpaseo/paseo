@@ -932,6 +932,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     ...(agent.runtimeInfo !== undefined ? { runtimeInfo: agent.runtimeInfo } : {}),
     ...(agent.lastError ? { lastError: agent.lastError } : {}),
     title: agent.title,
+    ...(agent.profile ? { profile: agent.profile } : {}),
     labels: agent.labels,
     metadata: agent.metadata ?? {},
     ...(agent.background ? { background: true } : {}),

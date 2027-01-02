@@ -6,6 +6,8 @@ import {
 import type { ComposerTextSource } from "./text-source";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
+import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { hasPromptCommandCandidate, type PromptSelection } from "@/rich-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -1680,13 +1682,33 @@ function ComposerContentImpl({
             }
             if (stagedProviderSwitch) {
               // A failure is kept as failed startup settings, which the error slot renders.
-              await settleCommittedProviderSwitch({
+              const settled = await settleCommittedProviderSwitch({
                 serverId,
                 agentId: targetAgentId,
                 sentDraft: stagedProviderSwitch,
                 committedProvider: agent?.provider ?? null,
                 client,
               });
+              if (
+                settled.applied &&
+                stagedProviderSwitch.snapshot.profileId &&
+                agent &&
+                agent.profile?.id !== stagedProviderSwitch.snapshot.profileId
+              ) {
+                const stagedProfile = queryClient
+                  .getQueryData<MutableDaemonConfig>(daemonConfigQueryKey(serverId))
+                  ?.agentProfiles?.find(
+                    (entry) => entry.id === stagedProviderSwitch.snapshot.profileId,
+                  );
+                if (stagedProfile) {
+                  toast.show(
+                    t("modelSelector.profileSettingsAppliedWithoutPrompt", {
+                      name: stagedProfile.name,
+                    }),
+                    { variant: "info" },
+                  );
+                }
+              }
             }
           },
           onProviderSwitchQueued: () => {
@@ -1707,10 +1729,12 @@ function ComposerContentImpl({
     appSettings.sendBehavior,
     client,
     onAttentionPromptSend,
+    queryClient,
     serverId,
     setSendError,
     supportsForgeSearch,
     t,
+    toast,
   ]);
 
   useLayoutEffect(() => {

@@ -419,4 +419,19 @@ describe("AgentConfigSession", () => {
     expect(settled).toBe(true);
     expect(delivered).toEqual(["agent_update", "set_agent_thinking_response"]);
   });
+
+  test("apply: forwards profileId in the same patch as the other config fields", async () => {
+    const { subsystem, operations } = makeSubsystem();
+
+    await subsystem.handleAgentConfigApplyRequest({
+      type: "agent.config.apply.request",
+      agentId: "agent-1",
+      config: { modelId: "opus-5", profileId: "dev" },
+      requestId: "req-1",
+    });
+
+    expect(operations.calls).toEqual([
+      { agentId: "agent-1", patch: { modelId: "opus-5", profileId: "dev" } },
+    ]);
+  });
 });

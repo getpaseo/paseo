@@ -14,9 +14,14 @@
  * a profile contains, and how it reaches a live agent versus a draft, stays in
  * here.
  */
-export type { AgentProfile } from "@getpaseo/protocol/messages";
+export type { AgentProfile, AgentProfileRef } from "@getpaseo/protocol/messages";
 export type { MaterializedAgentProfile } from "./internal/materialize-profile";
 export type { AgentProfileSeed } from "./internal/profile-form-model";
+export {
+  resolveActiveAgentProfile,
+  useActiveAgentProfile,
+  type ResolvedAgentProfile,
+} from "./internal/use-active-agent-profile";
 export { useAgentProfileEditor, type AgentProfileEditorControls } from "./agent-profile-editor";
 export { useAgentProfiles } from "./internal/use-agent-profiles";
 export {

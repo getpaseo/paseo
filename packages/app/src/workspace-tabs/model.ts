@@ -10,6 +10,7 @@ export interface WorkspaceDraftTabSetup {
   model: string | null;
   thinkingOptionId: string | null;
   providerOptions: Record<string, unknown>;
+  profileId?: string | null;
   systemPrompt?: string | null;
 }
 

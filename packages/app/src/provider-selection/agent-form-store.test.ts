@@ -55,6 +55,7 @@ const GEMINI_MODELS: AgentModelDefinition[] = [
 ];
 
 const DIRECTOR: MaterializedAgentProfile = {
+  profileId: "director",
   provider: "gemini",
   modelId: "gemini-neon",
   modeId: "full-access",
@@ -144,6 +145,7 @@ describe("openAgentForm pending profile lifecycle", () => {
         model: "gemini-neon",
         modeId: "full-access",
         thinkingOptionId: "high",
+        profileId: "director",
         systemPrompt: "You are the director.",
       },
     });
