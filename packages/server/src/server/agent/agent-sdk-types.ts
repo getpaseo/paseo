@@ -180,6 +180,11 @@ export type AgentStreamEvent =
   | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
   /** Full replacement of the metrics shown for the session. An empty list clears them. */
   | { type: "session_metrics_updated"; provider: AgentProvider; metrics: AgentMetric[] }
+  /**
+   * Provider-suggested next user prompt for the composer. `null` clears any active suggestion.
+   * Clients read this from the agent snapshot; the event itself is not sent on the wire.
+   */
+  | { type: "prompt_suggestion_updated"; provider: AgentProvider; text: string | null }
   | {
       type: "mode_changed";
       provider: AgentProvider;

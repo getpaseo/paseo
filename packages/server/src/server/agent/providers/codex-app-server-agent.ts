@@ -2836,6 +2836,28 @@ const ThreadTokenUsageUpdatedNotificationSchema = z
   })
   .passthrough();
 
+const ThreadPredictionResultSchema = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("completed"),
+      text: z.string().nullable().optional(),
+    })
+    .passthrough(),
+  z
+    .object({
+      type: z.literal("failed"),
+    })
+    .passthrough(),
+]);
+
+const ThreadPredictionUpdatedNotificationSchema = z
+  .object({
+    threadId: z.string().optional(),
+    sourceTurnId: z.string().optional(),
+    result: ThreadPredictionResultSchema,
+  })
+  .passthrough();
+
 const ItemTextDeltaNotificationSchema = z
   .object({
     threadId: z.string().optional(),
@@ -3123,6 +3145,12 @@ type ParsedCodexNotification =
     }
   | { kind: "diff_updated"; diff: string; threadId: string | null }
   | { kind: "token_usage_updated"; tokenUsage: unknown; threadId: string | null }
+  | {
+      kind: "prediction_updated";
+      threadId: string | null;
+      sourceTurnId: string | null;
+      text: string | null;
+    }
   | { kind: "rate_limits_updated"; rateLimits: unknown; threadId: null }
   | { kind: "agent_message_delta"; itemId: string; delta: string; threadId: string | null }
   | { kind: "reasoning_delta"; itemId: string; delta: string; threadId: string | null }
@@ -3412,6 +3440,28 @@ const CodexNotificationSchema = z.union([
       }),
     ),
   z.object({ method: z.literal("thread/tokenUsage/updated"), params: z.unknown() }).transform(
+    ({ method, params }): ParsedCodexNotification => ({
+      kind: "invalid_payload",
+      method,
+      params,
+    }),
+  ),
+  z
+    .object({
+      method: z.literal("thread/prediction/updated"),
+      params: ThreadPredictionUpdatedNotificationSchema,
+    })
+    .transform(({ params }): ParsedCodexNotification => {
+      const rawText = params.result.type === "completed" ? (params.result.text ?? null) : null;
+      const trimmed = rawText?.trim() ?? "";
+      return {
+        kind: "prediction_updated",
+        threadId: params.threadId ?? null,
+        sourceTurnId: params.sourceTurnId ?? null,
+        text: trimmed.length > 0 ? trimmed : null,
+      };
+    }),
+  z.object({ method: z.literal("thread/prediction/updated"), params: z.unknown() }).transform(
     ({ method, params }): ParsedCodexNotification => ({
       kind: "invalid_payload",
       method,
@@ -4122,6 +4172,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private acceptedTurnId: string | null = null;
   private foregroundSettlementCount = 0;
   private currentTurnId: string | null = null;
+  private lastCompletedTurnId: string | null = null;
   private turnPromptOutcome: "unobserved" | "accepted" | { rejection: string } = "unobserved";
   private pendingForegroundTurnIdentification: {
     foregroundTurnId: string;
@@ -7306,6 +7357,9 @@ export class CodexAppServerAgentSession implements AgentSession {
       case "thread_rolled_back":
         this.handleThreadRolledBackNotification(parsed);
         return true;
+      case "prediction_updated":
+        this.handlePredictionUpdatedNotification(parsed);
+        return true;
       default:
         return false;
     }
@@ -7843,6 +7897,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       return;
     }
     this.markCurrentThreadSaved(parsed.threadId);
+    this.lastCompletedTurnId = null;
     this.confirmNativeTurn(parsed.turnId);
     if (this.resolveForegroundSettlement !== null) {
       this.getTurnTerminalRecord(parsed.turnId).interruptAccepted = true;
@@ -7915,6 +7970,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.terminalProcessIdsByTurnId.delete(this.currentTurnId);
     }
     if (parsed.status === "failed") {
+      this.lastCompletedTurnId = null;
       const error = parsed.errorMessage ?? "Codex turn failed";
       this.settleStreamRetry({ status: "failed", error });
       this.emitEvent({
@@ -7924,9 +7980,11 @@ export class CodexAppServerAgentSession implements AgentSession {
         ...(parsed.errorCode ? { code: parsed.errorCode } : {}),
       });
     } else if (parsed.status === "interrupted") {
+      this.lastCompletedTurnId = null;
       this.finishInterruptedTurn();
       return;
     } else if (typeof this.turnPromptOutcome === "object") {
+      this.lastCompletedTurnId = null;
       const error = this.turnPromptOutcome.rejection || DEFAULT_HOOK_REJECTION;
       this.settleStreamRetry({ status: "failed", error });
       this.emitEvent({
@@ -7935,6 +7993,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         error,
       });
     } else {
+      this.lastCompletedTurnId = this.currentTurnId;
       this.settleStreamRetry({ status: "completed" });
       if (this.planModeEnabled && this.latestPlanResult?.text) {
         this.emitSyntheticPlanApprovalRequest(this.latestPlanResult.text);
@@ -8128,6 +8187,33 @@ export class CodexAppServerAgentSession implements AgentSession {
         usage: this.latestUsage,
       });
     }
+  }
+
+  private handlePredictionUpdatedNotification(
+    parsed: Extract<ParsedCodexNotification, { kind: "prediction_updated" }>,
+  ): void {
+    if (
+      parsed.threadId !== null &&
+      this.currentThreadId !== null &&
+      parsed.threadId !== this.currentThreadId
+    ) {
+      return;
+    }
+    if (this.activeForegroundTurnId !== null || this.currentTurnId !== null) {
+      return;
+    }
+    if (
+      parsed.sourceTurnId !== null &&
+      this.lastCompletedTurnId !== null &&
+      parsed.sourceTurnId !== this.lastCompletedTurnId
+    ) {
+      return;
+    }
+    this.emitEvent({
+      type: "prompt_suggestion_updated",
+      provider: CODEX_PROVIDER,
+      text: parsed.text,
+    });
   }
 
   private resolveContextCompactionTrigger(itemId?: string): "auto" | "manual" | undefined {

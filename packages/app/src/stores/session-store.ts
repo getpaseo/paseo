@@ -104,6 +104,8 @@ export interface Agent {
   lastUsage?: AgentUsage;
   /** What the provider reports about the session, as label and value rows. */
   sessionMetrics?: AgentMetric[];
+  /** Provider-suggested next user prompt after a completed turn. */
+  promptSuggestion?: string | null;
   lastError?: string | null;
   title: string | null;
   cwd: string;

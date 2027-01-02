@@ -11310,6 +11310,63 @@ process.stdin.on("data", (chunk) => {
     });
   });
 
+  test("emits prompt_suggestion_updated for completed thread predictions and drops stale ones", async () => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await asInternals(session).handleNotification("turn/started", {
+      threadId: "test-thread",
+      turn: { id: "turn-1" },
+    });
+    // Prediction arriving while a turn is active is ignored.
+    await asInternals(session).handleNotification("thread/prediction/updated", {
+      threadId: "test-thread",
+      sourceTurnId: "turn-0",
+      result: { type: "completed", text: "Stale while running" },
+    });
+    await asInternals(session).handleNotification("turn/completed", {
+      threadId: "test-thread",
+      turn: { id: "turn-1", status: "completed", error: null },
+    });
+    // Foreign thread prediction does not leak into this session.
+    await asInternals(session).handleNotification("thread/prediction/updated", {
+      threadId: "other-thread",
+      sourceTurnId: "turn-1",
+      result: { type: "completed", text: "Foreign thread suggestion" },
+    });
+    // Stale sourceTurnId after completion is ignored.
+    await asInternals(session).handleNotification("thread/prediction/updated", {
+      threadId: "test-thread",
+      sourceTurnId: "turn-0",
+      result: { type: "completed", text: "Stale old turn" },
+    });
+    // Matching completed prediction is emitted trimmed.
+    await asInternals(session).handleNotification("thread/prediction/updated", {
+      threadId: "test-thread",
+      sourceTurnId: "turn-1",
+      result: { type: "completed", text: "  Run the unit tests  " },
+    });
+    // Empty or failed predictions emit null to clear any previous suggestion.
+    await asInternals(session).handleNotification("thread/prediction/updated", {
+      threadId: "test-thread",
+      sourceTurnId: "turn-1",
+      result: { type: "completed", text: null },
+    });
+    await asInternals(session).handleNotification("thread/prediction/updated", {
+      threadId: "test-thread",
+      sourceTurnId: "turn-1",
+      result: { type: "failed" },
+    });
+
+    const suggestionEvents = events.filter((event) => event.type === "prompt_suggestion_updated");
+    expect(suggestionEvents).toEqual([
+      { type: "prompt_suggestion_updated", provider: "codex", text: "Run the unit tests" },
+      { type: "prompt_suggestion_updated", provider: "codex", text: null },
+      { type: "prompt_suggestion_updated", provider: "codex", text: null },
+    ]);
+  });
+
   test("streams Codex assistant message deltas and does not replay completed text", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];

@@ -1195,6 +1195,11 @@ export const AgentSnapshotPayloadSchema = z.object({
   usageScopeKey: z.string().optional(),
   lastUsage: AgentUsageSchema.optional(),
   sessionMetrics: z.array(AgentMetricSchema).optional(),
+  /**
+   * Provider-suggested next user prompt after a completed turn (for example Codex Composer
+   * predictions). Absent from daemons that predate it; `null` or omitted when none is active.
+   */
+  promptSuggestion: z.string().nullable().optional(),
   lastError: z.string().optional(),
   title: z.string().nullable(),
   labels: z.record(z.string(), z.string()).default({}),

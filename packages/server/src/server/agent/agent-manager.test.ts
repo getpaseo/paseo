@@ -16755,6 +16755,55 @@ test("session metrics reach the agent snapshot, stay off the stream, and survive
   await restarted.closeAgent(agent.id);
 });
 
+test("prompt suggestions reach the agent snapshot, stay off the stream, and clear on new turn", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-prompt-suggestion-"));
+  const client = new SessionRecordingAgentClient();
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const events: AgentManagerEvent[] = [];
+  manager.subscribe((event) => events.push(event), { agentId: agent.id, replayState: false });
+  const updatedAtBefore = manager.getAgent(agent.id)!.updatedAt.getTime();
+
+  client.sessions[0].pushEvent({
+    type: "prompt_suggestion_updated",
+    provider: "codex",
+    text: "  Run the unit tests  ",
+  });
+  await manager.flush();
+
+  expect(toAgentPayload(manager.getAgent(agent.id)!).promptSuggestion).toBe("Run the unit tests");
+  expect(manager.getAgent(agent.id)!.updatedAt.getTime()).toBe(updatedAtBefore);
+  expect(events.filter((event) => event.type === "agent_stream")).toEqual([]);
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      type: "agent_state",
+      agent: expect.objectContaining({ promptSuggestion: "Run the unit tests" }),
+    }),
+  );
+
+  client.sessions[0].pushEvent({
+    type: "turn_started",
+    provider: "codex",
+    turnId: "turn-next",
+  });
+  await manager.flush();
+
+  expect(toAgentPayload(manager.getAgent(agent.id)!).promptSuggestion).toBeUndefined();
+
+  // Predictions arriving while running are ignored.
+  client.sessions[0].pushEvent({
+    type: "prompt_suggestion_updated",
+    provider: "codex",
+    text: "Ignored while running",
+  });
+  await manager.flush();
+  expect(toAgentPayload(manager.getAgent(agent.id)!).promptSuggestion).toBeUndefined();
+
+  await manager.closeAgent(agent.id);
+});
+
 test("commandMayHaveChangedExternalState matches remote-state commands", () => {
   // GitHub PR operations (remote, no local file changes)
   expect(commandMayHaveChangedExternalState("gh pr merge 123")).toBe(true);

@@ -1352,6 +1352,7 @@ test("agent handles expose the observed snapshot through readonly properties", a
     pendingPermissions: [{ id: "permission-sdk", provider: "codex", name: "shell", kind: "tool" }],
     activeTurn: { turnId: "turn-sdk", startedAt: "2026-05-16T00:05:00.000Z" },
     lastUsage: { inputTokens: 120, outputTokens: 45, totalCostUsd: 0.02 },
+    promptSuggestion: "Run the unit tests",
     lastError: "provider exited",
     features: [{ type: "toggle", id: "web-search", label: "Web search", value: true }],
     runtimeInfo: { provider: "codex", sessionId: "session-sdk", model: "gpt-5.4" },
@@ -1381,6 +1382,7 @@ test("agent handles expose the observed snapshot through readonly properties", a
     startedAt: "2026-05-16T00:05:00.000Z",
   });
   expect(agent.lastUsage).toEqual({ inputTokens: 120, outputTokens: 45, totalCostUsd: 0.02 });
+  expect(agent.promptSuggestion).toBe("Run the unit tests");
   expect(agent.lastError).toBe("provider exited");
   expect(agent.features).toEqual([
     { type: "toggle", id: "web-search", label: "Web search", value: true },
