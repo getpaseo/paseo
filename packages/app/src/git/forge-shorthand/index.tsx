@@ -22,14 +22,15 @@ export function ForgeShorthandProvider({
   // other workspace field changes, and a new context value re-renders every Markdown message.
   const webHost = forgeWeb?.host;
   const referenceRepository = forgeWeb?.referenceRepository;
+  const scheme = forgeWeb?.scheme;
   const value = useMemo(
     () =>
       createForgeShorthand({
         forge,
         remoteUrl,
-        forgeWeb: webHost ? { host: webHost, referenceRepository } : null,
+        forgeWeb: webHost ? { host: webHost, referenceRepository, scheme } : null,
       }),
-    [forge, remoteUrl, webHost, referenceRepository],
+    [forge, remoteUrl, webHost, referenceRepository, scheme],
   );
   return <ForgeShorthandContext.Provider value={value}>{children}</ForgeShorthandContext.Provider>;
 }

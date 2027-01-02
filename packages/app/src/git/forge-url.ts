@@ -65,7 +65,7 @@ export function buildForgeChecksUrl(forge: string, changeRequestUrl: string): st
 }
 
 interface ForgeWebLocation {
-  /** "http" only for a self-hosted http:// remote; every other remote browses over https. */
+  /** http for a self-hosted http remote, or a self-hosted SSH/scp remote when http is published; https otherwise. */
   scheme: "http" | "https";
   host: string;
   /** Non-default port for a self-hosted http(s) origin, or undefined. */
@@ -110,7 +110,10 @@ function resolveForgeWebLocation(
     !isCloudHost && (location.transport === "http" || location.transport === "https")
       ? location.port
       : undefined;
-  const scheme = !isCloudHost && location.transport === "http" ? "http" : "https";
+  let scheme = !isCloudHost ? (forgeWeb?.scheme ?? "https") : "https";
+  if (!isCloudHost && (location.transport === "http" || location.transport === "https")) {
+    scheme = location.transport;
+  }
   return { scheme, host: webHost, port, repo: location.path };
 }
 
