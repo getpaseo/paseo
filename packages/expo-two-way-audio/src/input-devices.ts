@@ -32,6 +32,14 @@ export interface AudioInputNativeModule {
   addListener(eventName: string, listener: (ev: never) => void): EventSubscription;
 }
 
+type InputDeviceSelectionModule = AudioInputNativeModule &
+  Required<
+    Pick<
+      AudioInputNativeModule,
+      "getInputDevices" | "getActiveInputDevice" | "switchDictationInput"
+    >
+  >;
+
 const UNSUPPORTED_ROUTE_STATE: AudioInputRouteState = {
   activeDevice: null,
   switching: false,
@@ -47,7 +55,9 @@ const NOOP_SUBSCRIPTION: EventSubscription = {
  * Runtime feature check so OTA JS updates running on iOS or older Android binaries
  * degrade cleanly without throwing on missing native methods or arity mismatches.
  */
-export function isInputDeviceSelectionSupportedOn(nativeModule: AudioInputNativeModule): boolean {
+export function isInputDeviceSelectionSupportedOn(
+  nativeModule: AudioInputNativeModule,
+): nativeModule is InputDeviceSelectionModule {
   // COMPAT(dictationInputDeviceChooser): added after v0.23.3, remove after 2027-07-01 once
   // Android binaries include input device selection (iOS remains capability-gated via this check).
   return (
@@ -61,7 +71,7 @@ export function getInputDevicesOn(nativeModule: AudioInputNativeModule): AudioIn
   if (!isInputDeviceSelectionSupportedOn(nativeModule)) {
     return [];
   }
-  return nativeModule.getInputDevices!();
+  return nativeModule.getInputDevices();
 }
 
 export function getActiveInputDeviceOn(
@@ -70,7 +80,7 @@ export function getActiveInputDeviceOn(
   if (!isInputDeviceSelectionSupportedOn(nativeModule)) {
     return null;
   }
-  return nativeModule.getActiveInputDevice!();
+  return nativeModule.getActiveInputDevice();
 }
 
 export function resolveInputDeviceOn(
@@ -112,7 +122,7 @@ export function switchDictationInputOn(
   if (!isInputDeviceSelectionSupportedOn(nativeModule)) {
     return Promise.resolve(UNSUPPORTED_ROUTE_STATE);
   }
-  return nativeModule.switchDictationInput!(inputDeviceId);
+  return nativeModule.switchDictationInput(inputDeviceId);
 }
 
 export function addExpoTwoWayAudioEventListenerOn<

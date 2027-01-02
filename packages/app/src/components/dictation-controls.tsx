@@ -165,6 +165,15 @@ export function DictationOverlay({
   );
 }
 
+interface DictationInputDeviceMenuItemProps {
+  device: DictationAudioInputDevice;
+  selected: boolean;
+  isPending: boolean;
+  showInUse: boolean;
+  useMobileBuiltInIcon: boolean;
+  onSelectDevice: (deviceId: string | null) => void;
+}
+
 function DictationInputDeviceMenuItem({
   device,
   selected,
@@ -172,14 +181,7 @@ function DictationInputDeviceMenuItem({
   showInUse,
   useMobileBuiltInIcon,
   onSelectDevice,
-}: {
-  device: DictationAudioInputDevice;
-  selected: boolean;
-  isPending: boolean;
-  showInUse: boolean;
-  useMobileBuiltInIcon: boolean;
-  onSelectDevice: (deviceId: string | null) => void;
-}) {
+}: DictationInputDeviceMenuItemProps) {
   const { t } = useTranslation();
   const leading = useMemo(
     () => renderMenuDeviceIcon({ kind: device.kind, useMobileBuiltInIcon }),
