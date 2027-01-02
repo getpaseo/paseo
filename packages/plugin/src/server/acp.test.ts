@@ -21,6 +21,7 @@ import type {
   SavePluginImageInput,
 } from "./provider.js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import {
@@ -34,7 +35,6 @@ import {
   type AcpTransformer,
   type AcpErrorContext,
   type AcpTurnEndContext,
-  type AcpVendorUpdate,
 } from "./acp.js";
 
 const temporaryDirectories: string[] = [];
@@ -16544,14 +16544,27 @@ describe("ACP session.can_stop_runtime", () => {
 });
 
 describe("ACP vendor session_state", () => {
-  type SessionStateUpdate = Extract<AcpVendorUpdate, { type: "session_state" }>;
-  type WithoutType<Update> = Update extends unknown ? Omit<Update, "type"> : never;
-  type SessionState = WithoutType<SessionStateUpdate>;
+  const backgroundActive = z.boolean().optional();
+  const sessionStateSchema = z.union([
+    z.object({ state: z.literal("running"), backgroundActive }),
+    z.object({
+      state: z.literal("idle"),
+      stopReason: z.enum(["end_turn", "cancelled"]).optional(),
+      backgroundActive,
+    }),
+    z.object({
+      state: z.literal("idle"),
+      stopReason: z.literal("error"),
+      error: z.object({ message: z.string() }).optional(),
+      backgroundActive,
+    }),
+  ]);
+  type SessionState = z.infer<typeof sessionStateSchema>;
 
   const reportsState: AcpTransformer = {
     notification({ method, params }) {
       if (method === "_vendor/state") {
-        return { type: "session_state", ...(params as unknown as SessionState) };
+        return { type: "session_state", ...sessionStateSchema.parse(params) };
       }
       if (method === "_vendor/usage") return { type: "usage", usage: { outputTokens: 7 } };
       if (method !== "_vendor/note") return null;
