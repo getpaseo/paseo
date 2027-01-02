@@ -35,7 +35,20 @@ describe("attachment file types", () => {
 
   it("does not offer SVG in the image picker extension list", () => {
     expect(new Set(RASTER_IMAGE_FILE_EXTENSIONS)).toEqual(
-      new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "avif", "tif", "tiff"]),
+      new Set([
+        "png",
+        "jpg",
+        "jpeg",
+        "gif",
+        "webp",
+        "bmp",
+        "heic",
+        "heif",
+        "avif",
+        "tif",
+        "tiff",
+        "ico",
+      ]),
     );
   });
 

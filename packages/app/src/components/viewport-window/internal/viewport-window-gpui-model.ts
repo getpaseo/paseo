@@ -121,7 +121,7 @@ export function createGpuiViewportWindowModel(
   }
 
   function scheduleUpdate(): void {
-    if (scheduledFrame !== null) return;
+    if (!scrollNode || scheduledFrame !== null) return;
     scheduledFrame = scheduler.requestFrame(() => {
       scheduledFrame = null;
       runUpdate();

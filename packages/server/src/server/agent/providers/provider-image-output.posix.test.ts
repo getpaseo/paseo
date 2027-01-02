@@ -12,6 +12,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 let materializeProviderImage: typeof import("./provider-image-output.js").materializeProviderImage;
+let materializeProviderImageBytes: typeof import("./provider-image-output.js").materializeProviderImageBytes;
 
 describe.skipIf(process.platform === "win32")("materializeProviderImage", () => {
   const originalPaseoHome = process.env.PASEO_HOME;
@@ -21,7 +22,8 @@ describe.skipIf(process.platform === "win32")("materializeProviderImage", () => 
     testHome = mkdtempSync(path.join(os.tmpdir(), "paseo-provider-images-posix-"));
     process.env.PASEO_HOME = testHome;
     vi.resetModules();
-    ({ materializeProviderImage } = await import("./provider-image-output.js"));
+    ({ materializeProviderImage, materializeProviderImageBytes } =
+      await import("./provider-image-output.js"));
   });
 
   afterEach(() => {
@@ -50,6 +52,12 @@ describe.skipIf(process.platform === "win32")("materializeProviderImage", () => 
     expect(existsSync(materialized.path)).toBe(true);
     expect(statSync(attachmentDir).mode & 0o777).toBe(0o700);
     expect(statSync(materialized.path).mode & 0o777).toBe(0o600);
+
+    const fromBytes = await materializeProviderImageBytes({
+      bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      mimeType: "image/png",
+    });
+    expect(statSync(fromBytes.path).mode & 0o777).toBe(0o600);
   });
   test("rejects a cached attachment directory replaced with a symlink", async () => {
     const image = { data: "c3ltbGluayByZWdyZXNzaW9u", mimeType: "image/png" };

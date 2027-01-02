@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { AgentPersistenceHandle, AgentSession } from "../../agent-sdk-types.js";
-import { withStoredClaudePromptSnapshot } from "../../../persistence-hooks.js";
+import { withStoredClaudePersistenceMetadata } from "../../../persistence-hooks.js";
 import { AgentManager } from "../../agent-manager.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { buildDefaultPaseoSystemPrompt } from "../../system-prompt.js";
@@ -519,7 +519,7 @@ describe("Claude prompt snapshot on resume", () => {
     const harness = createHarness();
     const first = await createAndRun(harness, { plugin: ["Plugin A"] });
     // resume_agent_request with an old handle and no stored record of the session.
-    const fromClient = withStoredClaudePromptSnapshot(first, null);
+    const fromClient = withStoredClaudePersistenceMetadata(first, null);
     await resumeAndRun(harness, fromClient, { plugin: ["Plugin A"] });
 
     expect(launchPrompts(harness)).toEqual([kept("Plugin A"), rerendered("Plugin A")]);

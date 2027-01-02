@@ -10832,6 +10832,7 @@ export class AgentManager {
       const mcpAuthToken = this.mcpTokenRegistry.issue(launchContext.agentId);
       return withRuntimePaseoMcpServer({
         config: merged,
+        agentId: launchContext.agentId,
         mcpBaseUrl: this.mcpBaseUrl,
         mcpAuthToken,
       });

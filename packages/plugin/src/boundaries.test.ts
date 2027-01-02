@@ -1225,6 +1225,97 @@ describe("worktree manager SDK boundary", () => {
   });
 });
 
+describe("plugin attachments and tool call images SDK boundary", () => {
+  it("types binary attachments.saveImage on server and provider contexts and ToolCallImage on tool_call items", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginAttachments,
+        PluginServerContext,
+        SavePluginImageInput,
+        SavedPluginImage,
+      } from "@getpaseo/plugin/server";
+      import type {
+        PluginAttachments as ProviderPluginAttachments,
+        ProviderConnectRequest,
+        ProviderRegistration,
+        ProviderTimelineItem,
+        SavePluginImageInput as ProviderSavePluginImageInput,
+        SavedPluginImage as ProviderSavedPluginImage,
+        ToolCallImage,
+      } from "@getpaseo/plugin/server/provider";
+
+      export async function saveFromServer(server: PluginServerContext): Promise<SavedPluginImage> {
+        const attachments: PluginAttachments = server.attachments;
+        const input: SavePluginImageInput = {
+          data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+          mimeType: "image/png",
+        };
+        // @ts-expect-error attachments handle is read-only
+        server.attachments = attachments;
+        // @ts-expect-error data must be raw Uint8Array bytes, never a base64 string
+        await attachments.saveImage({ data: "iVBORw0KGgo=", mimeType: "image/png" });
+        return await attachments.saveImage(input);
+      }
+
+      export function createProvider(): ProviderRegistration {
+        return {
+          id: "image-example",
+          label: "Image Example",
+          async connect(request: ProviderConnectRequest) {
+            const attachments: ProviderPluginAttachments | undefined = request.attachments;
+            const input: ProviderSavePluginImageInput = {
+              data: new Uint8Array([1, 2, 3]),
+              mimeType: "image/webp",
+            };
+            const saved: ProviderSavedPluginImage | undefined = await attachments?.saveImage(input);
+            // @ts-expect-error request.attachments is read-only
+            request.attachments = attachments;
+            const image: ToolCallImage = {
+              source: saved?.path ?? "/tmp/example.webp",
+              mimeType: saved?.mimeType,
+              alt: "Preview",
+            };
+            const validItem: ProviderTimelineItem = {
+              id: "call-1",
+              type: "tool_call",
+              callId: "call-1",
+              name: "screenshot",
+              status: "completed",
+              error: null,
+              detail: { type: "read", filePath: image.source },
+              images: [image],
+            };
+            const invalidInlineItem: ProviderTimelineItem = {
+              id: "call-2",
+              type: "tool_call",
+              callId: "call-2",
+              name: "screenshot",
+              status: "completed",
+              error: null,
+              detail: { type: "read", filePath: "/tmp/example.png" },
+              // @ts-expect-error inline base64 variants are not part of ToolCallImage
+              images: [{ type: "inline", data: "AAAA", mimeType: "image/png" }],
+            };
+            void validItem;
+            void invalidInlineItem;
+            return {
+              version: 1,
+              capabilities: [],
+              async send() {},
+              onEvent() {
+                return () => {};
+              },
+              async close() {},
+            };
+          },
+        };
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});
+
 describe("plugin notifications SDK boundary", () => {
   it("types server notification sends and client tap handlers with capabilities and cleanup", () => {
     expect(

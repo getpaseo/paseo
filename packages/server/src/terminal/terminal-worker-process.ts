@@ -5,6 +5,7 @@ import { chmodSync, closeSync, existsSync, openSync, rmSync, writeSync } from "n
 import { createServer, type Server, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { currentBootId } from "../server/pid-lock.js";
+import { shouldAutoStartScriptEntry } from "../server/internal-process/index.js";
 import { PRIVATE_FILE_MODE } from "../server/private-files.js";
 import { createNodePtyBackend } from "./pty/index.js";
 import { createTerminalManager } from "./terminal-manager.js";
@@ -816,8 +817,14 @@ function runWorker(argv: string[]): void {
   });
 }
 
-if (process.argv.includes(LAUNCH_ARG)) {
-  runLauncher(process.argv.slice(2));
-} else {
-  runWorker(process.argv.slice(2));
+export function runTerminalWorkerEntry(argv: string[] = process.argv.slice(2)): void {
+  if (argv.includes(LAUNCH_ARG)) {
+    runLauncher(argv);
+  } else {
+    runWorker(argv);
+  }
+}
+
+if (shouldAutoStartScriptEntry(import.meta.url)) {
+  runTerminalWorkerEntry();
 }

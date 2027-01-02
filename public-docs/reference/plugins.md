@@ -1401,6 +1401,34 @@ its data.
 code reads as `host.id`. `label` is the host name that `paseo.hosts.list()` reports. Each app can
 rename its saved hosts, so a client's `host.label` may differ.
 
+## Attachments {#attachments}
+
+Call `server.attachments.saveImage({ data, mimeType })`—or `request.attachments?.saveImage(...)`
+inside a provider's `connect(request)`—to store raw raster image bytes in Paseo's private
+content-addressed attachment store (`<PASEO_HOME>/paseo-attachments/`):
+
+```ts
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+
+export default async function contribute(server: PluginServerContext) {
+  // Pass raw Uint8Array bytes; Paseo hashes, deduplicates, and writes atomically (0600 on POSIX).
+  const saved = await server.attachments.saveImage({
+    data: pngBytes,
+    mimeType: "image/png",
+  });
+  // saved: { path: string; mimeType: string }
+  return () => {};
+}
+```
+
+- `data`: `Uint8Array` of encoded raster image bytes (non-empty, at most `128 MiB`). Transferred
+  as binary bytes over worker IPC without base64 encoding.
+- `mimeType`: supported raster MIME type (`image/png`, `image/jpeg`, `image/gif`, `image/webp`,
+  `image/bmp`, `image/tiff`, `image/avif`, `image/heic`, `image/heif`, `image/x-icon`).
+  `image/svg+xml` and non-raster types reject the promise.
+- Returns `{ path, mimeType }` with the canonical host file path and normalized MIME type, ready
+  to attach to a `tool_call` item's `images` field (`ToolCallImage`).
+
 ## Notifications {#notifications}
 
 **Requires Paseo 0.18.** Call `server.notifications.send()` from a server hook, RPC handler, or background watcher—or `notifications.send()` from an [agent tool](#attach-tools-to-agents) via `AgentToolContext`—to notify the user on their active desktop/web client or via mobile push when away.

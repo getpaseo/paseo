@@ -52,10 +52,10 @@ const ClaudeUsageWindowSchema = z.object({
   resets_at: z.string().nullish(),
 });
 
-// Model- and surface-scoped weekly limits live in a `limits[]` array rather than a
-// top-level `seven_day_<model>` key. Entries are validated one at a time (see
-// scopedLimitsFromResponse) so a single malformed or newly-shaped entry cannot take down
-// the windows that already parsed from the top-level keys.
+// Model- and surface-scoped weekly limits (and on some accounts, unscoped session and
+// weekly limits) live in a `limits[]` array. Entries are validated one at a time in
+// `parseLimits` so a single malformed or newly-shaped entry cannot take down the windows
+// that already parsed from the top-level keys or other `limits[]` entries.
 const ClaudeScopeLabelSchema = z
   .object({ id: z.string().nullish(), display_name: z.string().nullish() })
   .nullish();
@@ -155,16 +155,35 @@ interface ScopedLimit {
   resetsAt: string | null;
 }
 
-// Windows that describe no particular model or surface.
+// Windows that describe no particular model or surface. `kind` is the same window's `limits[]`
+// entry, which some accounts now get instead of the top-level key.
 const UNSCOPED_WINDOWS: ReadonlyArray<{
   field: "five_hour" | "seven_day";
+  kind: "session" | "weekly_all";
   id: string;
   label: string;
   shortLabel: string;
+  durationSeconds: number;
   summary: boolean;
 }> = [
-  { field: "five_hour", id: "five_hour", label: "Session", shortLabel: "5h", summary: true },
-  { field: "seven_day", id: "weekly", label: "Weekly", shortLabel: "wk", summary: true },
+  {
+    field: "five_hour",
+    kind: "session",
+    id: "five_hour",
+    label: "Session",
+    shortLabel: "5h",
+    durationSeconds: 5 * 3600,
+    summary: true,
+  },
+  {
+    field: "seven_day",
+    kind: "weekly_all",
+    id: "weekly",
+    label: "Weekly",
+    shortLabel: "wk",
+    durationSeconds: 7 * 86400,
+    summary: true,
+  },
 ];
 
 // Scoped windows from before `limits[]` existed. Declaring the dimension here is what
@@ -294,10 +313,22 @@ function legacyScopedLimits(resp: ClaudeUsageResponse): ScopedLimit[] {
   return limits;
 }
 
-function unscopedWindows(resp: ClaudeUsageResponse): UsageWindow[] {
+/** The first parsed `limits[]` entry of `kind` that carries a percent, as a top-level window. */
+function unscopedWindowFromLimits(
+  limits: readonly ClaudeLimit[],
+  kind: "session" | "weekly_all",
+): z.infer<typeof ClaudeUsageWindowSchema> | null {
+  for (const entry of limits) {
+    if (entry.kind !== kind || entry.percent == null) continue;
+    return { utilization: entry.percent, resets_at: entry.resets_at ?? null };
+  }
+  return null;
+}
+
+function unscopedWindows(resp: ClaudeUsageResponse, limits: readonly ClaudeLimit[]): UsageWindow[] {
   const windows: UsageWindow[] = [];
   for (const spec of UNSCOPED_WINDOWS) {
-    const window = resp[spec.field];
+    const window = resp[spec.field] ?? unscopedWindowFromLimits(limits, spec.kind);
     if (!window) continue;
     windows.push(
       windowFromUsedPct({
@@ -306,7 +337,7 @@ function unscopedWindows(resp: ClaudeUsageResponse): UsageWindow[] {
         shortLabel: spec.shortLabel,
         summary: spec.summary,
         utilizationPct: window.utilization,
-        durationSeconds: spec.field === "five_hour" ? 5 * 3600 : 7 * 86400,
+        durationSeconds: spec.durationSeconds,
         resetsAt: window.resets_at ?? null,
         tone: toneFromUsedPct(window.utilization),
       }),
@@ -696,39 +727,43 @@ function extraUsageBalances(extraUsage: ClaudeUsageResponse["extra_usage"]) {
 }
 
 /**
- * Scoped limits carried by `limits[]`.
- *
- * Entries are validated one at a time so a single malformed or newly-shaped entry
- * cannot fail the whole response and take the windows that already parsed with it.
+ * Validate `limits[]` entries once at the boundary so a single malformed or newly-shaped
+ * entry cannot fail the whole response and take valid windows with it.
  */
-function scopedLimitsFromResponse(limits: ClaudeUsageResponse["limits"]): ScopedLimit[] {
+function parseLimits(limits: ClaudeUsageResponse["limits"]): ClaudeLimit[] {
   if (!limits) return [];
 
-  const parsed: ScopedLimit[] = [];
+  const parsed: ClaudeLimit[] = [];
   for (const entry of limits) {
     const result = ClaudeLimitSchema.safeParse(entry);
     if (!result.success) {
       console.warn({ err: result.error }, "Skipping unparseable Claude usage limit entry");
       continue;
     }
-    if (result.data.kind !== SCOPED_WEEKLY_KIND) continue;
-
-    const limit = scopedLimitFromEntry(result.data);
-    if (!limit) {
-      console.warn("Skipping scoped Claude usage limit with no resolvable scope name");
-      continue;
-    }
-    parsed.push(limit);
+    parsed.push(result.data);
   }
   return parsed;
 }
 
+function scopedLimitsFromParsed(limits: readonly ClaudeLimit[]): ScopedLimit[] {
+  const scoped: ScopedLimit[] = [];
+  for (const entry of limits) {
+    if (entry.kind !== SCOPED_WEEKLY_KIND) continue;
+
+    const limit = scopedLimitFromEntry(entry);
+    if (!limit) {
+      console.warn("Skipping scoped Claude usage limit with no resolvable scope name");
+      continue;
+    }
+    scoped.push(limit);
+  }
+  return scoped;
+}
+
 function usageWindows(resp: ClaudeUsageResponse): UsageWindow[] {
-  const scoped = reconcileScopedLimits(
-    legacyScopedLimits(resp),
-    scopedLimitsFromResponse(resp.limits),
-  );
-  const windows = [...unscopedWindows(resp), ...scopedWindows(scoped)];
+  const limits = parseLimits(resp.limits);
+  const scoped = reconcileScopedLimits(legacyScopedLimits(resp), scopedLimitsFromParsed(limits));
+  const windows = [...unscopedWindows(resp, limits), ...scopedWindows(scoped)];
   if (windows.length > 0) return windows;
   const summaryWindow = extraUsageSummaryWindow(resp.extra_usage);
   return summaryWindow ? [summaryWindow] : [];

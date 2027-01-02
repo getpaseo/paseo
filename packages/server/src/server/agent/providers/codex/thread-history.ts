@@ -97,7 +97,13 @@ const CodexItemsPageSchema = z
 
 const CodexLatestTurnPageSchema = z.object({
   threadId: z.string().optional(),
-  data: z.array(z.object({ id: z.string().optional(), status: z.unknown().optional() })),
+  data: z.array(
+    z.object({
+      id: z.string().optional(),
+      status: z.unknown().optional(),
+      completedAt: z.unknown().optional(),
+    }),
+  ),
 });
 
 /** Codex builds before 0.143 report no history mode; their threads are legacy. */
@@ -116,7 +122,8 @@ async function readThreadMetadata(client: CodexThreadHistoryClient, threadId: st
 
 function readHistoryStatus(
   threadStatus: unknown,
-  latestTurnStatus?: unknown,
+  latestTurn?: { status?: unknown; completedAt?: unknown },
+  latestTurnNotBefore?: number,
 ): CodexHistoryStatus | null {
   if (
     typeof threadStatus === "object" &&
@@ -126,9 +133,18 @@ function readHistoryStatus(
   ) {
     return "running";
   }
+  // Turn completion times are in Unix seconds. Ignore a recorded turn that
+  // finished before the follow-up was submitted.
+  if (
+    latestTurnNotBefore !== undefined &&
+    typeof latestTurn?.completedAt === "number" &&
+    latestTurn.completedAt < latestTurnNotBefore
+  ) {
+    return null;
+  }
   // An unloaded thread can contain an unfinished rollout. Only the runtime
   // status proves that it is still working.
-  switch (latestTurnStatus) {
+  switch (latestTurn?.status) {
     case "completed":
       return "completed";
     case "failed":
@@ -148,7 +164,7 @@ function readHistoryStatus(
 export async function readCodexThreadHistory(
   client: CodexThreadHistoryClient,
   threadId: string,
-  options?: { readLatestTurn?: boolean; verifyReply?: boolean },
+  options?: { readLatestTurn?: boolean; latestTurnNotBefore?: number; verifyReply?: boolean },
 ): Promise<CodexThreadHistoryRead> {
   const metadata = await readThreadMetadata(client, threadId);
   if (metadata.historyMode === "paginated") {
@@ -159,7 +175,11 @@ export async function readCodexThreadHistory(
       status:
         active ??
         (options?.readLatestTurn
-          ? ((await readLatestTurnStatus(client, threadId))?.latest ?? null)
+          ? ((
+              await readLatestTurnStatus(client, threadId, {
+                latestTurnNotBefore: options.latestTurnNotBefore,
+              })
+            )?.latest ?? null)
           : null),
     };
   }
@@ -173,9 +193,18 @@ export async function readCodexThreadHistory(
       `then unarchive the agent.`,
   );
   const { thread } = CodexLegacyThreadReadSchema.parse(response);
-  const status = readHistoryStatus(thread.status, thread.turns.at(-1)?.status);
+  const latestTurnStatus = readHistoryStatus(thread.status, thread.turns.at(-1));
+  const status = readHistoryStatus(
+    thread.status,
+    thread.turns.at(-1),
+    options?.latestTurnNotBefore,
+  );
   return {
-    rows: readLegacyRows(thread.turns, status, thread.id === undefined || thread.id === threadId),
+    rows: readLegacyRows(
+      thread.turns,
+      latestTurnStatus,
+      thread.id === undefined || thread.id === threadId,
+    ),
     status,
   };
 }
@@ -183,24 +212,25 @@ export async function readCodexThreadHistory(
 async function readLatestTurnStatus(
   client: CodexThreadHistoryClient,
   threadId: string,
-  expectedTurnId?: string,
-  previousId?: string,
+  options?: { expectedTurnId?: string; previousId?: string; latestTurnNotBefore?: number },
 ): Promise<TurnStatuses | null> {
   try {
     const response = await client.request("thread/turns/list", {
       threadId,
-      limit: previousId ? 2 : 1,
+      limit: options?.previousId ? 2 : 1,
       sortDirection: "desc",
       itemsView: "notLoaded",
     });
     const page = CodexLatestTurnPageSchema.parse(response);
     if (page.threadId !== undefined && page.threadId !== threadId) return null;
-    if (expectedTurnId !== undefined && page.data[0]?.id !== expectedTurnId) return null;
+    if (options?.expectedTurnId !== undefined && page.data[0]?.id !== options.expectedTurnId) {
+      return null;
+    }
     return {
-      latest: readHistoryStatus(undefined, page.data[0]?.status),
+      latest: readHistoryStatus(undefined, page.data[0], options?.latestTurnNotBefore),
       previous:
-        previousId && page.data[1]?.id === previousId
-          ? readHistoryStatus(undefined, page.data[1].status)
+        options?.previousId && page.data[1]?.id === options.previousId
+          ? readHistoryStatus(undefined, page.data[1])
           : null,
     };
   } catch {
@@ -229,7 +259,7 @@ function* readLegacyRows(
                 latest: sameThread ? status : null,
                 previous:
                   sameThread && previousId && turns.at(-2)?.id === previousId
-                    ? readHistoryStatus(undefined, turns.at(-2)?.status)
+                    ? readHistoryStatus(undefined, turns.at(-2))
                     : null,
               })
             : undefined,
@@ -260,11 +290,14 @@ async function* readPaginatedHistory(
         const entry: CodexHistoryRow = {
           item: row.item,
           turnId: row.turnId,
-          startedAt: row.startedAtMs,
+          // Point-in-time subAgentActivity items carry only completedAtMs (occurred_at_ms).
+          startedAt:
+            row.startedAtMs ??
+            (isCodexItemType(row.item, "subAgentActivity") ? row.completedAtMs : row.startedAtMs),
           completedAt: row.completedAtMs,
           inFlight: row.completedAtMs == null,
         };
-        if (verifyReply && entry.inFlight && isAgentMessage(row.item))
+        if (verifyReply && entry.inFlight && isCodexItemType(row.item, "agentMessage"))
           unfinishedReplyTurn = row.turnId;
         if (verifyReply && row === page.data.at(-1)) pending = entry;
         else yield entry;
@@ -284,17 +317,17 @@ async function* readPaginatedHistory(
         : async (previousId) =>
             previousId && previousId === unfinishedReplyTurn
               ? null
-              : readLatestTurnStatus(client, threadId, turnId, previousId);
+              : readLatestTurnStatus(client, threadId, { expectedTurnId: turnId, previousId });
     yield pending;
   }
 }
 
-function isAgentMessage(item: unknown): boolean {
+function isCodexItemType(item: unknown, expected: string): boolean {
   return (
     typeof item === "object" &&
     item !== null &&
     "type" in item &&
-    normalizeCodexThreadItemType(item.type) === "agentMessage"
+    normalizeCodexThreadItemType(item.type) === expected
   );
 }
 

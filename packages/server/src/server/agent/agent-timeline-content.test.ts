@@ -291,4 +291,75 @@ describe("agent timeline content", () => {
     expect(kept.every(([, val]) => val.length === 50)).toBe(true);
     expect(limitAgentTimelineItemContent(denseItem)).toBe(denseItem);
   });
+
+  test("preserves intact tool_call.images when detail and metadata exceed the 64 KiB budget", () => {
+    const images = [
+      {
+        source: `/tmp/paseo-attachments/${"a".repeat(64)}.png`,
+        mimeType: "image/png",
+        alt: "Rendered diagram",
+      },
+      {
+        source: `/tmp/paseo-attachments/${"b".repeat(64)}.webp`,
+        mimeType: "image/webp",
+      },
+    ];
+    const limited = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "img-budget-1",
+      name: "read",
+      status: "completed",
+      error: null,
+      detail: { type: "read", filePath: "/tmp/diagram.png", content: "x".repeat(90_000) },
+      metadata: { trace: "m".repeat(30_000) },
+      images,
+    });
+    if (limited.type !== "tool_call") throw new Error("expected tool_call");
+    expect(serializedBytes(limited)).toBeLessThanOrEqual(64 * 1024);
+    expect(AgentTimelineItemPayloadSchema.safeParse(limited).success).toBe(true);
+    expect(limited.images).toEqual(images);
+    expect(limitAgentTimelineItemContent(limited)).toBe(limited);
+  });
+
+  test("truncates extreme image alt or drops trailing images whole without slicing source or mimeType", () => {
+    const source = `/tmp/paseo-attachments/${"c".repeat(64)}.png`;
+    const withHugeAlt = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "img-huge-alt",
+      name: "capture",
+      status: "completed",
+      error: null,
+      detail: { type: "read", filePath: source },
+      images: [{ source, mimeType: "image/png", alt: "A".repeat(80_000) }],
+    });
+    if (withHugeAlt.type !== "tool_call") throw new Error("expected tool_call");
+    expect(serializedBytes(withHugeAlt)).toBeLessThanOrEqual(64 * 1024);
+    expect(AgentTimelineItemPayloadSchema.safeParse(withHugeAlt).success).toBe(true);
+    expect(withHugeAlt.images).toHaveLength(1);
+    expect(withHugeAlt.images?.[0]?.source).toBe(source);
+    expect(withHugeAlt.images?.[0]?.mimeType).toBe("image/png");
+    expect(withHugeAlt.images?.[0]?.alt?.length ?? 0).toBeLessThan(80_000);
+
+    const manyImages = Array.from({ length: 1_000 }, (_, index) => ({
+      source: `/tmp/paseo-attachments/${String(index).padStart(64, "0")}.png`,
+      mimeType: "image/png",
+    }));
+    const withManyImages = limitAgentTimelineItemContent({
+      type: "tool_call",
+      callId: "img-many",
+      name: "capture",
+      status: "completed",
+      error: null,
+      detail: { type: "read", filePath: "/tmp/batch" },
+      images: manyImages,
+    });
+    if (withManyImages.type !== "tool_call") throw new Error("expected tool_call");
+    expect(serializedBytes(withManyImages)).toBeLessThanOrEqual(64 * 1024);
+    expect(AgentTimelineItemPayloadSchema.safeParse(withManyImages).success).toBe(true);
+    expect(withManyImages.images && withManyImages.images.length).toBeGreaterThan(0);
+    expect(withManyImages.images && withManyImages.images.length).toBeLessThan(1_000);
+    for (let i = 0; i < (withManyImages.images?.length ?? 0); i += 1) {
+      expect(withManyImages.images?.[i]).toEqual(manyImages[i]);
+    }
+  });
 });

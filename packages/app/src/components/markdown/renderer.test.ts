@@ -1781,13 +1781,16 @@ it.each([false, true])(
   (compact) => {
     const theme = {
       ...darkTheme,
+      fontFamily: { ...darkTheme.fontFamily, mono: "Menlo" },
       fontSize: { ...darkTheme.fontSize, code: 13, content: 17, base: 16 },
     };
     const { markdownStyle } = createMarkdownStyles(theme, { compact, blockGap: 16 });
     const bodySize = compact ? theme.fontSize.base : theme.fontSize.content;
     expect(markdownStyle.code).not.toHaveProperty("fontSize");
     expect(markdownStyle.code).toHaveProperty("fontScale", theme.fontSize.code / bodySize);
+    expect(markdownStyle.code?.fontFamily).toBe("Menlo");
     expect(markdownStyle.codeBlock?.fontSize).toBe(theme.fontSize.code);
+    expect(markdownStyle.codeBlock?.fontFamily).toBe("Menlo");
   },
 );
 

@@ -117,7 +117,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
     expect(disabledAuth.status).toBe(404);
   });
 
-  test("binds callerAgentId, paseoToolPolicy, and agent-caller-policy from the per-agent token without query params and rejects mismatched callerAgentId", async () => {
+  test("scopes injected loopback MCP URL per agent, binds caller from the per-agent token, and rejects mismatched or unauthenticated callerAgentId", async () => {
     const workdir = await makeWorkdir();
     const launches: Array<{ provider: string; config: AgentSessionConfig }> = [];
     const baseClients = createTestAgentClients();
@@ -168,12 +168,22 @@ describe("Agent MCP per-agent capability token authentication", () => {
     expect(tokenB).toBeTruthy();
     expect(tokenA).not.toBe(tokenB);
 
-    // Injected URL omits ?callerAgentId= and carries the per-agent bearer token.
+    const expectedUrlA = `http://127.0.0.1:${daemon.port}/_internal/mcp/agents?callerAgentId=${encodeURIComponent(agentA.id)}`;
+    const expectedUrlB = `http://127.0.0.1:${daemon.port}/_internal/mcp/agents?callerAgentId=${encodeURIComponent(agentB.id)}`;
+
+    // Each agent gets a distinct callerAgentId-scoped loopback URL alongside its per-agent bearer token.
     const launchA = launches[0]?.config.mcpServers?.paseo;
+    const launchB = launches[1]?.config.mcpServers?.paseo;
+    expect(expectedUrlA).not.toBe(expectedUrlB);
     expect(launchA).toEqual({
       type: "http",
-      url: `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`,
+      url: expectedUrlA,
       headers: { Authorization: `Bearer ${tokenA!}` },
+    });
+    expect(launchB).toEqual({
+      type: "http",
+      url: expectedUrlB,
+      headers: { Authorization: `Bearer ${tokenB!}` },
     });
 
     // Stored agent records must never contain capability tokens or internal paseo MCP server.
@@ -188,26 +198,38 @@ describe("Agent MCP per-agent capability token authentication", () => {
       expect(content).not.toContain("/_internal/mcp/agents");
     }
 
-    // Mismatched ?callerAgentId= is rejected with 403 Forbidden.
-    const mismatched = await fetch(
-      `http://127.0.0.1:${daemon.port}/_internal/mcp/agents?callerAgentId=${agentB.id}`,
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          Authorization: `Bearer ${tokenA!}`,
-        },
-        body: MCP_INIT_BODY,
-      },
-    );
-    expect(mismatched.status).toBe(403);
+    // ?callerAgentId= alone never grants access without a valid token.
+    const unauthenticatedScoped = await fetch(expectedUrlA, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: MCP_INIT_BODY,
+    });
+    expect(unauthenticatedScoped.status).toBe(401);
 
-    // Connecting with ONLY Bearer <tokenA> (no query string) binds callerAgentId=agentA.id,
+    // Mismatched ?callerAgentId= is rejected with 403 Forbidden (both directions).
+    const mismatchedAB = await fetch(expectedUrlB, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        Authorization: `Bearer ${tokenA!}`,
+      },
+      body: MCP_INIT_BODY,
+    });
+    expect(mismatchedAB.status).toBe(403);
+
+    const mismatchedBA = await fetch(expectedUrlA, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        Authorization: `Bearer ${tokenB!}`,
+      },
+      body: MCP_INIT_BODY,
+    });
+    expect(mismatchedBA.status).toBe(403);
+
+    // Connecting to the injected scoped URL with the matching per-agent token works cleanly,
     // applies claude's paseoToolPolicy (list_hosts disabled), and enforces agent-caller-policy.
-    const mcpA = await connectMcpClient(
-      `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`,
-      tokenA!,
-    );
+    const mcpA = await connectMcpClient(expectedUrlA, tokenA!);
     try {
       const { tools } = await mcpA.listTools();
       const toolNames = tools.map((tool) => tool.name);
@@ -240,6 +262,18 @@ describe("Agent MCP per-agent capability token authentication", () => {
       expect(JSON.stringify(escalateSelf.content)).toMatch(/mode|ceiling|plan/i);
     } finally {
       await mcpA.close();
+    }
+
+    // Connecting with ONLY Bearer <tokenA> (no query string) still binds callerAgentId=agentA.id.
+    const mcpAUnscoped = await connectMcpClient(
+      `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`,
+      tokenA!,
+    );
+    try {
+      const { tools } = await mcpAUnscoped.listTools();
+      expect(tools.map((tool) => tool.name)).not.toContain("list_hosts");
+    } finally {
+      await mcpAUnscoped.close();
     }
   });
 

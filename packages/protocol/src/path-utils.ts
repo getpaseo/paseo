@@ -32,7 +32,7 @@ export type ParsedLocalImagePath =
       canonical: string;
     };
 
-function decodeFileUriComponentOnce(value: string): string {
+export function decodeFileUriComponentOnce(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {

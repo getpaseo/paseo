@@ -638,6 +638,18 @@ function readClaudePromptSnapshot(
   return null;
 }
 
+/** The model Claude Code last reported for a configured model, such as the `sonnet` alias. */
+interface ClaudeResolvedModel {
+  configured: string | null;
+  resolved: string;
+}
+
+function readClaudeResolvedModel(value: unknown): ClaudeResolvedModel | null {
+  if (!isObjectRecord(value) || typeof value.resolved !== "string" || !value.resolved) return null;
+  if (value.configured !== null && typeof value.configured !== "string") return null;
+  return { configured: value.configured, resolved: value.resolved };
+}
+
 export interface ClaudeContentChunk {
   type: string;
   [key: string]: unknown;
@@ -2995,8 +3007,8 @@ class ClaudeAgentSession implements AgentSession {
   private readonly turnNamespace = randomUUID();
   private nextTurnOrdinal = 1;
   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
-  private lastOptionsModel: string | null = null;
   private lastRuntimeModel: string | null = null;
+  private resolvedModel: ClaudeResolvedModel | null = null;
   private readonly resultMeter = new ClaudeResultMeter();
   private compactionMarkerOpen = false;
   private queryRestartNeeded = false;
@@ -3059,6 +3071,11 @@ class ClaudeAgentSession implements AgentSession {
         handle.metadata?.claudePromptSnapshot,
         handle.sessionId,
       );
+      const storedResolvedModel = readClaudeResolvedModel(handle.metadata?.claudeResolvedModel);
+      this.resolvedModel =
+        storedResolvedModel?.configured === (this.config.model ?? null)
+          ? storedResolvedModel
+          : null;
     } else {
       this.claudeSessionId = null;
       this.persistence = null;
@@ -3106,6 +3123,17 @@ class ClaudeAgentSession implements AgentSession {
     );
   }
 
+  private currentResolvedModel(): ClaudeResolvedModel | null {
+    return this.resolvedModel?.configured === (this.config.model ?? null)
+      ? this.resolvedModel
+      : null;
+  }
+
+  /** The last resolved model stays on show until a new query's init reports its own. */
+  private displayModel(): string | null {
+    return this.currentResolvedModel()?.resolved ?? this.config.model ?? null;
+  }
+
   async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
     if (this.cachedRuntimeInfo) {
       return { ...this.cachedRuntimeInfo };
@@ -3114,7 +3142,7 @@ class ClaudeAgentSession implements AgentSession {
     const info: AgentRuntimeInfo = {
       provider: "claude",
       sessionId: this.claudeSessionId,
-      model: this.lastOptionsModel ?? this.config.model ?? null,
+      model: this.displayModel(),
       modeId: this.currentMode ?? null,
       ...(this.independentUltracode &&
       this.config.thinkingOptionId === CLAUDE_ULTRACODE_THINKING_OPTION_ID
@@ -3435,7 +3463,6 @@ class ClaudeAgentSession implements AgentSession {
     const previousUltracode = this.resolveUltracodeSetting();
     const previousQuery = this.query;
     const previousModel = this.config.model;
-    const previousLastOptionsModel = this.lastOptionsModel;
     const previousThinkingOptionId = this.config.thinkingOptionId;
     const previousQueryRestartNeeded = this.queryRestartNeeded;
     const reconciledThinking = this.resolveReconciledThinkingOption(normalizedModelId);
@@ -3452,7 +3479,6 @@ class ClaudeAgentSession implements AgentSession {
       }
     } catch (error) {
       this.config.model = previousModel;
-      this.lastOptionsModel = previousLastOptionsModel;
       this.config.thinkingOptionId = previousThinkingOptionId;
       this.queryRestartNeeded = previousQueryRestartNeeded;
       this.cachedRuntimeInfo = null;
@@ -3487,12 +3513,12 @@ class ClaudeAgentSession implements AgentSession {
     this.contextUsage.setInitialContextWindowMaxTokens(
       this.catalog.resolveCapabilities(this.config.model).contextWindowMaxTokens,
     );
-    this.lastOptionsModel = normalizedModelId;
     this.lastRuntimeModel = null;
+    this.resolvedModel = null;
     this.cachedRuntimeInfo = null;
     // Model change affects persistence metadata, so invalidate cached handle.
     this.persistence = null;
-    return { model: this.lastOptionsModel ?? this.config.model ?? null };
+    return { model: this.displayModel() };
   }
 
   private resolveReconciledThinkingOption(modelId: string | null): string | null | undefined {
@@ -3779,14 +3805,19 @@ class ClaudeAgentSession implements AgentSession {
     if (!this.claudeSessionId) {
       return null;
     }
-    // A resumed session's config carries the handle's metadata, receipt included. Only the
-    // session's own receipt describes the current conversation.
+    // A resumed session's config carries the handle's metadata, receipt and resolved model
+    // included. Only the session's own values describe the current conversation.
     const {
       providerOptions: _providerOptions,
       pluginAppendSystemPrompt: _pluginAppendSystemPrompt,
       claudePromptSnapshot: _configPromptSnapshot,
+      claudeResolvedModel: _configResolvedModel,
       ...persistedConfig
-    } = this.config as ClaudeAgentConfig & { claudePromptSnapshot?: unknown };
+    } = this.config as ClaudeAgentConfig & {
+      claudePromptSnapshot?: unknown;
+      claudeResolvedModel?: unknown;
+    };
+    const resolvedModel = this.currentResolvedModel();
     const promptSnapshot =
       this.promptSnapshot?.sessionId === this.claudeSessionId ? this.promptSnapshot : null;
     this.persistence = {
@@ -3796,6 +3827,7 @@ class ClaudeAgentSession implements AgentSession {
       metadata: {
         ...persistedConfig,
         ...(promptSnapshot ? { claudePromptSnapshot: { ...promptSnapshot } } : {}),
+        ...(resolvedModel ? { claudeResolvedModel: { ...resolvedModel } } : {}),
       },
     };
     return this.persistence;
@@ -4898,7 +4930,6 @@ class ClaudeAgentSession implements AgentSession {
     if (this.config.model) {
       base.model = this.config.model;
     }
-    this.lastOptionsModel = base.model ?? null;
     if (this.claudeSessionId && !this.pendingFreshSessionId) {
       base.resume = this.claudeSessionId;
     }
@@ -5673,17 +5704,8 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   // Claude reports the reason before the result. A retry can still recover.
-  private trackTurnError(
-    message: SDKMessage,
-    turnId: string | null,
-    events: AgentStreamEvent[],
-  ): void {
-    if (message.type === "result") {
-      const pending = this.pendingErrorCode;
-      this.pendingErrorCode = undefined;
-      const failure = events.find((event) => event.type === "turn_failed");
-      if (failure && pending && pending.turnId === turnId) failure.code ??= pending.code;
-    } else if (
+  private trackTurnError(message: SDKMessage, turnId: string | null): void {
+    if (
       turnId &&
       message.type === "rate_limit_event" &&
       message.rate_limit_info.status === "rejected"
@@ -5697,6 +5719,12 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
+  private takePendingTurnErrorCode(turnId: string | null): string | undefined {
+    const pending = this.pendingErrorCode;
+    this.pendingErrorCode = undefined;
+    return turnId !== null && pending?.turnId === turnId ? pending.code : undefined;
+  }
+
   private async buildPumpedMessageEvents(
     message: SDKMessage,
     messageIdHint: string | null,
@@ -5704,12 +5732,16 @@ class ClaudeAgentSession implements AgentSession {
   ): Promise<AgentStreamEvent[]> {
     const query = this.query;
     const turnId = this.turnIdFor(owner);
+    const isSidechain = readClaudeParentToolUseId(message) !== null;
+    const pendingErrorCode =
+      !isSidechain && message.type === "result" ? this.takePendingTurnErrorCode(turnId) : undefined;
     const messageEvents = await this.translateMessageToEvents(message, {
       suppressAssistantText: true,
       suppressReasoning: true,
+      pendingErrorCode,
     });
     if (this.closed || this.query !== query || this.turnIdFor(owner) !== turnId) return [];
-    const assistantTimelineEvents = readClaudeParentToolUseId(message)
+    const assistantTimelineEvents = isSidechain
       ? []
       : this.timelineAssembler
           .consume({
@@ -5726,8 +5758,8 @@ class ClaudeAgentSession implements AgentSession {
               }) satisfies AgentStreamEvent,
           );
 
-    if (!readClaudeParentToolUseId(message)) {
-      this.trackTurnError(message, turnId, messageEvents);
+    if (!isSidechain) {
+      this.trackTurnError(message, turnId);
       if (message.type === "assistant" && message.error) {
         this.withheldErrorReply.push(...assistantTimelineEvents.map((event) => event.item));
         return messageEvents;
@@ -5847,6 +5879,7 @@ class ClaudeAgentSession implements AgentSession {
     options?: {
       suppressAssistantText?: boolean;
       suppressReasoning?: boolean;
+      pendingErrorCode?: string;
     },
   ): Promise<AgentStreamEvent[]> {
     const parentToolUseId = readClaudeParentToolUseId(message);
@@ -5912,7 +5945,7 @@ class ClaudeAgentSession implements AgentSession {
         await this.appendStreamEventEvents(message, events, options);
         break;
       case "result":
-        this.appendResultEvents(message, events);
+        this.appendResultEvents(message, events, options);
         break;
       default:
         break;
@@ -6291,12 +6324,13 @@ class ClaudeAgentSession implements AgentSession {
   private appendResultEvents(
     message: Extract<SDKMessage, { type: "result" }>,
     events: AgentStreamEvent[],
+    options?: { pendingErrorCode?: string },
   ): void {
     const metrics = this.resultMeter.observe(
       message,
       this.lastRuntimeModel ?? this.config.model ?? null,
     );
-    this.appendTurnOutcomeEvents(message, metrics.turn, events);
+    this.appendTurnOutcomeEvents(message, metrics.turn, events, options?.pendingErrorCode);
     if (metrics.session?.length) {
       events.push({
         type: "session_metrics_updated",
@@ -6306,15 +6340,80 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
+  private readUncheckedAutoModeWarnings(
+    message: Extract<SDKResultMessage, { subtype: "success" }>,
+    pendingErrorCode: string | undefined,
+  ): string[] | null {
+    if (
+      message.api_error_status != null ||
+      pendingErrorCode !== undefined ||
+      this.withheldErrorReply.length > 0 ||
+      !message.permission_denials?.some((denial) => Boolean(denial.auto_mode_unchecked))
+    ) {
+      return null;
+    }
+
+    // The CLI includes runtime warnings on this success variant even though the public
+    // SDKResultSuccess type omits `errors` so `"errors" in result` still narrows to SDKResultError.
+    const errors = "errors" in message ? message.errors : undefined;
+    if (errors === undefined) {
+      return [];
+    }
+    if (!Array.isArray(errors)) {
+      return null;
+    }
+
+    const tag = "[auto_mode_unchecked]";
+    const warnings: string[] = [];
+    for (const error of errors) {
+      if (typeof error !== "string") {
+        return null;
+      }
+      const trimmed = error.trim();
+      if (trimmed.length <= tag.length || !trimmed.endsWith(tag)) {
+        return null;
+      }
+      warnings.push(trimmed);
+    }
+    return warnings;
+  }
+
+  private appendTurnFailedEvents(
+    usage: AgentUsage | undefined,
+    errorMessage: string,
+    events: AgentStreamEvent[],
+    pendingErrorCode: string | undefined,
+  ): void {
+    if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
+    events.push(...this.sidechainTracker.finishAll("failed"));
+    const failure = this.buildTurnFailedEvent(errorMessage);
+    if (pendingErrorCode) failure.code ??= pendingErrorCode;
+    events.push(failure);
+  }
+
   private appendTurnOutcomeEvents(
     message: Extract<SDKMessage, { type: "result" }>,
     turnMetrics: AgentMetric[],
     events: AgentStreamEvent[],
+    pendingErrorCode?: string,
   ): void {
     const usage = this.convertUsage(message);
-    // Claude Code reports a turn that stopped on an API error (a usage limit, an overloaded or
-    // rejected request) as `success` with `is_error`, carrying the error text in `result`.
-    if (message.subtype === "success" && message.is_error) {
+    if (message.subtype !== "success") {
+      this.releaseWithheldErrorReply(events);
+      const errorMessage =
+        "errors" in message && Array.isArray(message.errors) && message.errors.length > 0
+          ? message.errors.join("\n")
+          : "Claude run failed";
+      this.appendTurnFailedEvents(usage, errorMessage, events, pendingErrorCode);
+      return;
+    }
+
+    // A success result can carry is_error for either an API failure or an unchecked tool denial.
+    // Only the latter carries ordinary assistant text in result.
+    const uncheckedWarnings = message.is_error
+      ? this.readUncheckedAutoModeWarnings(message, pendingErrorCode)
+      : [];
+    if (uncheckedWarnings === null) {
       const withheld = this.withheldErrorReply;
       this.withheldErrorReply = [];
       const resultText = typeof message.result === "string" ? message.result.trim() : "";
@@ -6322,48 +6421,49 @@ class ClaudeAgentSession implements AgentSession {
         .map((item) => (item.type === "assistant_message" ? item.text : ""))
         .join("\n")
         .trim();
-      if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
-      events.push(...this.sidechainTracker.finishAll("failed"));
-      events.push(this.buildTurnFailedEvent(resultText || withheldText || "Claude run failed"));
+      this.appendTurnFailedEvents(
+        usage,
+        resultText || withheldText || "Claude run failed",
+        events,
+        pendingErrorCode,
+      );
       return;
     }
+
     const releasedErrorReply = this.withheldErrorReply.length > 0;
     this.releaseWithheldErrorReply(events);
-    if (message.subtype === "success") {
-      events.push(...this.sidechainTracker.finishAll("completed"));
-      // Built-in slash commands (e.g. /voice, /usage, "Unknown command: …")
-      // run client-side in the Claude CLI with no model turn — output_tokens
-      // is 0 and the user-visible text is carried in `result`. Surface it only
-      // when the turn has not already emitted assistant text so zero-token
-      // accounting from provider gateways does not duplicate streamed output.
-      const resultText = typeof message.result === "string" ? message.result.trim() : "";
-      const outputTokens = message.usage?.output_tokens;
-      if (
-        resultText.length > 0 &&
-        outputTokens === 0 &&
-        !this.activeTurnHasAssistantText &&
-        !releasedErrorReply
-      ) {
-        events.push({
-          type: "timeline",
-          provider: "claude",
-          item: {
-            type: "assistant_message",
-            text: resultText,
-            messageId: message.uuid,
-          },
-        });
-      }
-      events.push({ type: "turn_completed", provider: "claude", usage, metrics: turnMetrics });
-      return;
+    events.push(...this.sidechainTracker.finishAll("completed"));
+    // Built-in slash commands (e.g. /voice, /usage, "Unknown command: …")
+    // run client-side in the Claude CLI with no model turn — output_tokens
+    // is 0 and the user-visible text is carried in `result`. Surface it only
+    // when the turn has not already emitted assistant text so zero-token
+    // accounting from provider gateways does not duplicate streamed output.
+    const resultText = typeof message.result === "string" ? message.result.trim() : "";
+    const outputTokens = message.usage?.output_tokens;
+    if (
+      resultText.length > 0 &&
+      outputTokens === 0 &&
+      !this.activeTurnHasAssistantText &&
+      !releasedErrorReply
+    ) {
+      events.push({
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "assistant_message",
+          text: resultText,
+          messageId: message.uuid,
+        },
+      });
     }
-    const errorMessage =
-      "errors" in message && Array.isArray(message.errors) && message.errors.length > 0
-        ? message.errors.join("\n")
-        : "Claude run failed";
-    if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
-    events.push(...this.sidechainTracker.finishAll("failed"));
-    events.push(this.buildTurnFailedEvent(errorMessage));
+    for (const warning of uncheckedWarnings) {
+      events.push({
+        type: "timeline",
+        provider: "claude",
+        item: { type: "notification", level: "warning", message: warning },
+      });
+    }
+    events.push({ type: "turn_completed", provider: "claude", usage, metrics: turnMetrics });
   }
 
   private releaseWithheldErrorReply(events: AgentStreamEvent[]): void {
@@ -6464,6 +6564,8 @@ class ClaudeAgentSession implements AgentSession {
       );
       this.claudeSessionId = newSessionId;
       this.pendingFreshSessionId = null;
+      this.resolvedModel = null;
+      this.cachedRuntimeInfo = null;
       threadStartedSessionId = newSessionId;
       notice = this.createClaudeSessionChangedNotice(existingSessionId, newSessionId);
     }
@@ -6485,9 +6587,16 @@ class ClaudeAgentSession implements AgentSession {
         "Captured runtime model from SDK init",
       );
       if (normalizedRuntimeModel) {
-        this.lastOptionsModel = normalizedRuntimeModel;
-      } else if (!this.lastOptionsModel) {
-        this.lastOptionsModel = this.config.model ?? null;
+        const configured = this.config.model ?? null;
+        this.resolvedModel =
+          normalizedRuntimeModel !== configured
+            ? {
+                configured,
+                resolved: normalizedRuntimeModel,
+              }
+            : null;
+      } else {
+        this.resolvedModel = null;
       }
       this.lastRuntimeModel = message.model;
       this.cachedRuntimeInfo = null;

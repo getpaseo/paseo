@@ -628,6 +628,7 @@ interface WorkspaceSessionOptions {
     newName: string,
   ) => Promise<{ previousBranch: string | null; currentBranch: string | null }>;
   generateWorkspaceName?: () => Promise<GeneratedWorkspaceName | null>;
+  pluginRuntime?: SessionOptions["pluginRuntime"];
   onWarn?: (fields: unknown) => void;
 }
 function createSessionForWorkspaceTests(options: WorkspaceSessionOptions = {}): TestSession {
@@ -786,6 +787,7 @@ function createSessionForWorkspaceTests(options: WorkspaceSessionOptions = {}): 
         dispose: () => {},
       }),
       github: options.github,
+      pluginRuntime: options.pluginRuntime,
       workspaceGitService,
       workspaceAutoName: new WorkspaceAutoName({
         agentManager,
@@ -13652,7 +13654,9 @@ test("fetch_agents_request supports query, workspaceId, cwd, and accurate totalC
   }
 });
 
-function setupProjectlessSessionHarness() {
+function setupProjectlessSessionHarness(options?: {
+  pluginRuntime?: SessionOptions["pluginRuntime"];
+}) {
   const tempHome = realpathSync(mkdtempSync(path.join(tmpdir(), "session-managed-dir-")));
   const ownedRepo = path.join(tempHome, "owned-repo");
   mkdirSync(ownedRepo, { recursive: true });
@@ -13693,6 +13697,7 @@ function setupProjectlessSessionHarness() {
     registeredProviders: ["codex"],
     databaseAgentStorage: agentStorage,
     generateWorkspaceName,
+    pluginRuntime: options?.pluginRuntime,
     onMessageToSource: (source, message) => {
       const list = emittedBySource.get(source) ?? [];
       list.push(message);
@@ -14082,6 +14087,78 @@ test("legacy clients do not receive open_project descriptors, subscribed agent e
       project: null,
       error: null,
     });
+  } finally {
+    await session.cleanup();
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("legacy clients are refused before provisioning if workspace.create.before rewrites source to managed_directory", async () => {
+  const pluginRuntime: NonNullable<SessionOptions["pluginRuntime"]> = {
+    before: async (name, request) =>
+      name === "workspace.create.before"
+        ? ({ ...request, source: { kind: "managed_directory" } } as typeof request)
+        : request,
+    emit: () => {},
+    hasWorktreeManager: () => false,
+    createWorktree: async () => null,
+    removeWorktree: async () => null,
+    restoreWorktree: async () => null,
+  };
+  const {
+    tempHome,
+    ownedRepo,
+    ownedWorkspace,
+    workspaces,
+    emittedBySource,
+    session,
+    capableSource,
+    legacySource,
+  } = setupProjectlessSessionHarness({ pluginRuntime });
+
+  try {
+    const idempotencyKey = "hook-rewrite-after-upgrade";
+    await session.handleMessage(
+      {
+        type: "workspace.create.request",
+        requestId: "req-hook-rewrite-legacy",
+        idempotencyKey,
+        source: { kind: "directory", path: ownedRepo },
+      },
+      legacySource,
+    );
+
+    const response = findByType(
+      emittedBySource.get(legacySource) ?? [],
+      "workspace.create.response",
+    );
+    expect(response?.payload).toMatchObject({
+      requestId: "req-hook-rewrite-legacy",
+      workspace: null,
+      error: "Projectless workspaces require a newer client",
+    });
+    expect(Array.from(workspaces.keys())).toEqual([ownedWorkspace.workspaceId]);
+
+    // The refusal happened before provisioning, so the same key succeeds once the client is updated.
+    await session.handleMessage(
+      {
+        type: "workspace.create.request",
+        requestId: "req-hook-rewrite-capable",
+        idempotencyKey,
+        source: { kind: "directory", path: ownedRepo },
+      },
+      capableSource,
+    );
+    const upgradedResponse = findByType(
+      emittedBySource.get(capableSource) ?? [],
+      "workspace.create.response",
+    );
+    expect(upgradedResponse?.payload).toMatchObject({
+      requestId: "req-hook-rewrite-capable",
+      error: null,
+      workspace: { projectId: null },
+    });
+    expect(workspaces.has(upgradedResponse!.payload.workspace!.id)).toBe(true);
   } finally {
     await session.cleanup();
     rmSync(tempHome, { recursive: true, force: true });

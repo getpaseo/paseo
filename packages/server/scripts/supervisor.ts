@@ -52,6 +52,16 @@ interface SupervisorGracefulShutdownMessage {
 
 export type SupervisorLifecycleLog = (message: string, fields?: Record<string, unknown>) => void;
 
+export interface SupervisorWorkerLaunchInput {
+  readonly scriptPath: string;
+  readonly args: string[];
+  readonly env?: NodeJS.ProcessEnv;
+  readonly extraExecArgv: string[];
+  readonly detached: boolean;
+  readonly stdio: ["ignore", "pipe", "pipe", "ipc"];
+  readonly windowsHide: boolean;
+}
+
 interface SupervisorOptions {
   name: string;
   startupMessage: string;
@@ -60,6 +70,7 @@ interface SupervisorOptions {
   workerEnv?: NodeJS.ProcessEnv;
   workerExecArgv?: string[];
   fork?: typeof fork;
+  launchWorker?: (input: SupervisorWorkerLaunchInput) => ChildProcess;
   onWorkerReady?: (message: {
     listen: string;
     serverId: string;
@@ -346,13 +357,26 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     // Providers must stay alive until the worker has captured restart recovery.
     const detached = process.platform !== "win32";
     writeLifecycleLog("Spawning worker", { workerEntry });
-    child = forkProcess(workerEntry, workerArgs, {
+    const launchInput: SupervisorWorkerLaunchInput = {
+      scriptPath: workerEntry,
+      args: workerArgs,
+      env: workerEnv,
+      extraExecArgv: workerExecArgv,
       detached,
       stdio: ["ignore", "pipe", "pipe", "ipc"],
-      env: workerEnv,
-      execArgv: workerExecArgv,
       windowsHide: true,
-    });
+    };
+    const launchWorker =
+      options.launchWorker ??
+      ((input: SupervisorWorkerLaunchInput) =>
+        forkProcess(input.scriptPath, input.args, {
+          detached: input.detached,
+          stdio: input.stdio,
+          env: input.env,
+          execArgv: input.extraExecArgv,
+          windowsHide: input.windowsHide,
+        }));
+    child = launchWorker(launchInput);
 
     const currentChild = child;
     let reachedReady = false;

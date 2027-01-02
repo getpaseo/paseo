@@ -4,7 +4,7 @@ import type {
   WorkspaceDescriptorPayload,
 } from "./messages.js";
 
-const PROJECTLESS_CLIENT_REQUIRED_ERROR = "Projectless workspaces require a newer client";
+export const PROJECTLESS_CLIENT_REQUIRED_ERROR = "Projectless workspaces require a newer client";
 
 function hasProject(workspace: WorkspaceDescriptorPayload): boolean {
   return workspace.projectId !== null;

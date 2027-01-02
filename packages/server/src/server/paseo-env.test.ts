@@ -1,7 +1,6 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 import {
   applyWindowsNoDefaultCurrentDirectoryInExePath,
-  buildSelfNodeCommand,
   createExternalCommandProcessEnv,
   createExternalProcessEnv,
   createPaseoInternalEnv,
@@ -102,35 +101,6 @@ describe("paseo env contract", () => {
     expect(env.PASEO_SUPERVISED).toBeUndefined();
   });
 
-  test("builds self node command with Electron node mode", () => {
-    const command = buildSelfNodeCommand(["script.js"], {
-      CUSTOM: "value",
-    });
-
-    expect(command.command).toBe(process.execPath);
-    expect(command.args).toEqual(["script.js"]);
-    expect(command.env[ELECTRON_RUN_AS_NODE]).toBe("1");
-    expect(command.env.CUSTOM).toBe("value");
-    expect(command.env.ELECTRON_NO_ATTACH_CONSOLE).toBeUndefined();
-    expect(command.env.PASEO_DESKTOP_MANAGED).toBeUndefined();
-    expect(command.env[PASEO_NODE_ENV]).toBeUndefined();
-    expect(command.env.PASEO_SUPERVISED).toBeUndefined();
-  });
-
-  test("builds self node command env from the given env, not the daemon env", () => {
-    vi.stubEnv("PASEO_TEST_DAEMON_ONLY", "daemon");
-    try {
-      const command = buildSelfNodeCommand(["script.js"], { CUSTOM: "value", REMOVED: undefined });
-
-      expect(command.env.PASEO_TEST_DAEMON_ONLY).toBeUndefined();
-      expect(command.env.REMOVED).toBeUndefined();
-      expect(command.env.CUSTOM).toBe("value");
-      expect(command.env[ELECTRON_RUN_AS_NODE]).toBe("1");
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
   test("does not add Electron node mode for non-execPath commands", () => {
     const env = createExternalCommandProcessEnv("node", baseEnv, {
       ELECTRON_RUN_AS_NODE: "1",
@@ -227,42 +197,6 @@ describe("paseo env contract", () => {
 
       expect(env.ARGV0).toBe("/custom/argv0");
       expect(env.PATH).toBe("/usr/bin");
-    },
-  );
-
-  test.runIf(process.platform === "linux")(
-    "strips AppImage runtime vars from buildSelfNodeCommand",
-    () => {
-      const appDir = "/tmp/.mount_Paseo-selfnode";
-      const saved = {
-        APPIMAGE: process.env.APPIMAGE,
-        APPDIR: process.env.APPDIR,
-        ARGV0: process.env.ARGV0,
-        OWD: process.env.OWD,
-        PATH: process.env.PATH,
-      };
-      process.env.APPIMAGE = "/home/user/app/Paseo-x86_64.AppImage";
-      process.env.APPDIR = appDir;
-      process.env.ARGV0 = "/home/user/app/Paseo-x86_64.AppImage";
-      process.env.OWD = "/home/user";
-      process.env.PATH = `${appDir}:/usr/bin`;
-
-      try {
-        const command = buildSelfNodeCommand(["worker.js"]);
-        expect("APPIMAGE" in command.env).toBe(false);
-        expect("APPDIR" in command.env).toBe(false);
-        expect("ARGV0" in command.env).toBe(false);
-        expect("OWD" in command.env).toBe(false);
-        expect(command.env.PATH).toBe("/usr/bin");
-      } finally {
-        for (const [key, value] of Object.entries(saved)) {
-          if (value === undefined) {
-            delete process.env[key];
-          } else {
-            process.env[key] = value;
-          }
-        }
-      }
     },
   );
 });

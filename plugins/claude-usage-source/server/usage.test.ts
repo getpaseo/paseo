@@ -650,6 +650,151 @@ describe("Claude usage source scoped weekly limits", () => {
     ]);
   });
 
+  // Regression for #13735: the card vanished from the sidebar summary when the response
+  // carried the session and weekly windows only in limits[].
+  it("reads the session and weekly windows from limits[] when the top-level keys are null", async () => {
+    const { provider } = claudeProvider({
+      five_hour: null,
+      seven_day: null,
+      limits: [
+        { kind: "session", percent: 6, resets_at: "2026-06-01T21:00:00Z", scope: null },
+        { kind: "weekly_all", percent: 23, resets_at: "2026-06-04T00:00:00Z", scope: null },
+        fableLimit(),
+      ],
+    });
+
+    const usage = await provider.fetchUsage();
+
+    expect(
+      usage.windows.map((window) => [window.id, window.usedPct, window.summary ?? false]),
+    ).toEqual([
+      ["five_hour", 6, true],
+      ["weekly", 23, true],
+      ["weekly_model_fable", 0, false],
+    ]);
+  });
+
+  it("prefers present top-level keys over limits[] and falls back only for null ones", async () => {
+    const { provider } = claudeProvider({
+      five_hour: null,
+      seven_day: { utilization: 23, resets_at: "2026-06-04T00:00:00Z" },
+      limits: [
+        { kind: "session", percent: 0, resets_at: null, scope: null },
+        { kind: "session", percent: 88, resets_at: "2026-06-01T22:00:00Z", scope: null },
+        { kind: "weekly_all", percent: 99, resets_at: "2026-06-05T00:00:00Z", scope: null },
+      ],
+    });
+
+    const usage = await provider.fetchUsage();
+
+    expect(usage.windows).toEqual([
+      expect.objectContaining({
+        id: "five_hour",
+        label: "Session",
+        shortLabel: "5h",
+        usedPct: 0,
+        resetsAt: null,
+        durationSeconds: 5 * 3600,
+        summary: true,
+      }),
+      expect.objectContaining({
+        id: "weekly",
+        label: "Weekly",
+        shortLabel: "wk",
+        usedPct: 23,
+        resetsAt: "2026-06-04T00:00:00Z",
+        durationSeconds: 7 * 86400,
+        summary: true,
+      }),
+    ]);
+  });
+
+  it("combines limits[] unscoped windows with model-scoped windows without duplicating legacy keys", async () => {
+    const { provider } = claudeProvider({
+      five_hour: null,
+      seven_day: null,
+      seven_day_opus: { utilization: 10, resets_at: "2026-06-04T00:00:00Z" },
+      limits: [
+        { kind: "session", percent: 12, resets_at: "2026-06-01T21:00:00Z", scope: null },
+        { kind: "weekly_all", percent: 34, resets_at: "2026-06-04T00:00:00Z", scope: null },
+        fableLimit({
+          percent: 15,
+          scope: { model: { id: "sonnet", display_name: "Sonnet" }, surface: null },
+        }),
+        fableLimit({
+          percent: 40,
+          scope: { model: { id: "opus", display_name: "Opus" }, surface: null },
+        }),
+      ],
+    });
+
+    const usage = await provider.fetchUsage();
+
+    expect(
+      usage.windows.map((window) => [
+        window.id,
+        window.label,
+        window.usedPct,
+        window.summary ?? false,
+      ]),
+    ).toEqual([
+      ["five_hour", "Session", 12, true],
+      ["weekly", "Weekly", 34, true],
+      ["weekly_model_opus", "Weekly · Opus", 40, false],
+      ["weekly_model_sonnet", "Weekly · Sonnet", 15, false],
+    ]);
+  });
+
+  it("skips malformed and null-percent unscoped limits[] entries without suppressing extra usage", async () => {
+    const { provider } = claudeProvider({
+      five_hour: null,
+      seven_day: null,
+      limits: [
+        { percent: "not-a-kind" },
+        { kind: "session", percent: null, resets_at: null, scope: null },
+        { kind: "weekly_all", percent: null, resets_at: null, scope: null },
+      ],
+      extra_usage: {
+        is_enabled: true,
+        monthly_limit: 500_000,
+        used_credits: 150_000,
+        currency: "USD",
+      },
+    });
+
+    const usage = await provider.fetchUsage();
+
+    expect(usage.windows).toEqual([
+      expect.objectContaining({
+        id: "extra_usage_monthly",
+        usedPct: 30,
+        summary: true,
+      }),
+    ]);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("parses valid unscoped limits[] entries that follow malformed or null-percent entries", async () => {
+    const { provider } = claudeProvider({
+      five_hour: null,
+      seven_day: null,
+      limits: [
+        { percent: "not-a-kind" },
+        { kind: "session", percent: null, resets_at: null, scope: null },
+        { kind: "session", percent: 18, resets_at: "2026-06-01T21:00:00Z", scope: null },
+        { kind: "weekly_all", percent: 42, resets_at: "2026-06-04T00:00:00Z", scope: null },
+      ],
+    });
+
+    const usage = await provider.fetchUsage();
+
+    expect(usage.windows.map((window) => [window.id, window.usedPct])).toEqual([
+      ["five_hour", 18],
+      ["weekly", 42],
+    ]);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
   it("labels a surface-scoped limit from its surface name", async () => {
     const { provider } = claudeProvider({
       seven_day: { utilization: 23, resets_at: "2026-06-04T00:00:00Z" },

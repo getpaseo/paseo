@@ -24,10 +24,18 @@
   UIFontDescriptorSymbolicTraits traits = blockFont.fontDescriptor.symbolicTraits;
   UIFontWeight weight = (traits & UIFontDescriptorTraitBold) ? UIFontWeightBold : UIFontWeightRegular;
 
-  CGFloat codeFontSize = _config.codeFontSize > 0 ? _config.codeFontSize : blockStyle.fontSize * _config.codeFontScale;
-
-  // Both sizes above are unscaled; apply the same multiplier as the surrounding block font.
-  CGFloat fontScale = context.allowFontScaling ? RCTFontSizeMultiplierWithMax(context.maxFontSizeMultiplier) : 1.0;
+  // Explicit code.fontSize is unscaled and needs the surrounding block's font scale multiplier.
+  // Relative code.fontScale scales blockFont.pointSize, which already includes that multiplier.
+  CGFloat codeFontSize;
+  CGFloat fontScale;
+  if (_config.codeFontSize > 0) {
+    codeFontSize = _config.codeFontSize;
+    fontScale = context.allowFontScaling ? RCTFontSizeMultiplierWithMax(context.maxFontSizeMultiplier) : 1.0;
+  } else {
+    CGFloat relativeScale = _config.codeFontScale > 0 ? _config.codeFontScale : 1.0;
+    codeFontSize = blockFont.pointSize * relativeScale;
+    fontScale = 1.0;
+  }
 
   NSString *codeFontFamily = _config.codeFontFamily;
   UIFont *codeFont;

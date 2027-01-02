@@ -1,6 +1,7 @@
 import {
   negotiateProviderCapabilities,
   requireProviderCapabilities,
+  type PluginAttachments,
   type ProviderConfigChanges,
   type ProviderConfigState,
   type ProviderOptionControl,
@@ -10,6 +11,7 @@ import {
   type ProviderPersistence,
   type ProviderRegistration,
   type ProviderSessionConfig,
+  type ToolCallImage,
 } from "@getpaseo/plugin/server/provider";
 import { randomUUID } from "node:crypto";
 import { providerResultKind } from "../shared/provider-result.js";
@@ -56,6 +58,15 @@ interface ExampleSession {
   activeTurnId: string | null;
 }
 
+// Minimal valid 1x1 transparent PNG used by the `/preview` example command.
+const EXAMPLE_PREVIEW_PNG = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x02, 0x00,
+  0x00, 0x05, 0x00, 0x01, 0x7a, 0x5e, 0xab, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+  0xae, 0x42, 0x60, 0x82,
+]);
+
 export function createDirectExampleProvider(): ProviderRegistration {
   return {
     id: "direct-example",
@@ -64,12 +75,18 @@ export function createDirectExampleProvider(): ProviderRegistration {
     icon: "icon.svg",
     async connect(request) {
       if (!request.versions.includes(1)) throw new Error("Provider protocol version 1 is required");
-      return createConnection(negotiateProviderCapabilities(request.capabilities, CAPABILITIES));
+      return createConnection(
+        negotiateProviderCapabilities(request.capabilities, CAPABILITIES),
+        request.attachments,
+      );
     },
   };
 }
 
-function createConnection(capabilities: readonly string[]): ProviderConnection {
+function createConnection(
+  capabilities: readonly string[],
+  attachments?: PluginAttachments,
+): ProviderConnection {
   const listeners = new Set<(event: ProviderEvent) => void>();
   const sessions = new Map<string, ExampleSession>();
   const archived = new Set<string>();
@@ -86,7 +103,7 @@ function createConnection(capabilities: readonly string[]): ProviderConnection {
       if (closed) throw new Error("Provider connection is closed");
       validateAdmission(input, { sessions, capabilities });
       queueMicrotask(() => {
-        if (!closed) dispatch(input, { sessions, archived, emit, capabilities });
+        if (!closed) dispatch(input, { sessions, archived, emit, capabilities, attachments });
       });
     },
     onEvent(listener) {
@@ -127,6 +144,7 @@ interface ExampleState {
   archived: Set<string>;
   emit(event: ProviderEvent): void;
   capabilities: readonly string[];
+  attachments?: PluginAttachments;
 }
 
 function dispatch(input: ProviderInput, state: ExampleState): void {
@@ -225,7 +243,10 @@ function openSession(
   state.emit({
     type: "session.commands",
     sessionId: input.sessionId,
-    commands: [{ name: "reset", description: "Reset the example provider state" }],
+    commands: [
+      { name: "reset", description: "Reset the example provider state" },
+      { name: "preview", description: "Emit an example tool call with a saved image preview" },
+    ],
   });
   if (input.history === "replay" && input.persistence) {
     state.emit({
@@ -262,6 +283,10 @@ function promptSession(
   }
 
   if (input.prompt.input.type === "command") {
+    if (input.prompt.input.name === "preview") {
+      void emitPreviewToolCall(input, session, state);
+      return;
+    }
     if (input.prompt.input.name !== "reset") {
       state.emit({
         type: "session.prompt_result",
@@ -358,6 +383,57 @@ function promptSession(
     });
   }
   session.activeTurnId = null;
+}
+
+async function emitPreviewToolCall(
+  input: Extract<ProviderInput, { type: "session.prompt" }>,
+  session: ExampleSession,
+  state: ExampleState,
+): Promise<void> {
+  session.turn += 1;
+  const turnId = `turn-${session.turn}`;
+  const callId = `preview-${session.turn}`;
+  state.emit({
+    type: "session.prompt_result",
+    sessionId: input.sessionId,
+    clientMessageId: input.prompt.clientMessageId,
+    result: { type: "turn", turnId },
+  });
+  state.emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "started" });
+  const images: ToolCallImage[] = [];
+  if (state.attachments) {
+    try {
+      const saved = await state.attachments.saveImage({
+        data: EXAMPLE_PREVIEW_PNG,
+        mimeType: "image/png",
+      });
+      images.push({ source: saved.path, mimeType: saved.mimeType, alt: "Example preview" });
+    } catch (error) {
+      state.emit({
+        type: "session.turn",
+        sessionId: input.sessionId,
+        turnId,
+        state: "failed",
+        error: { message: error instanceof Error ? error.message : String(error) },
+      });
+      return;
+    }
+  }
+  state.emit({
+    type: "timeline.item",
+    sessionId: input.sessionId,
+    item: {
+      type: "tool_call",
+      id: callId,
+      callId,
+      name: "capture_preview",
+      status: "completed",
+      error: null,
+      detail: { type: "unknown", input: { command: "preview" }, output: null },
+      ...(images.length > 0 ? { images } : {}),
+    },
+  });
+  state.emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "completed" });
 }
 
 function publishChild(parentSessionId: string, turn: number, state: ExampleState): void {

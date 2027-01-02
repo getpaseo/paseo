@@ -8,6 +8,7 @@ import type {
   UserMessageAuthorSchema,
 } from "./messages.js";
 import type { ProviderInstanceSettingsSnapshot } from "./provider-config.js";
+import type { ToolCallImageSchema } from "./raster-image.js";
 import type { z } from "zod";
 
 export type AgentProvider = string;
@@ -382,6 +383,9 @@ export type ToolCallDetail =
       output: unknown;
     };
 
+/** Host file path (workspace file or `$PASEO_HOME/paseo-attachments/<64-hex>.<ext>`) or `https://` URL. Never `data:` or `http://`. */
+export type ToolCallImage = z.infer<typeof ToolCallImageSchema>;
+
 interface ToolCallBase {
   /** Set when the row is a delivered agent message rather than a provider tool call. */
   agentMessage?: AgentMessage;
@@ -393,6 +397,7 @@ interface ToolCallBase {
   /** Set when the call is to an MCP tool. */
   mcp?: McpToolIdentity;
   detail: ToolCallDetail;
+  images?: ToolCallImage[];
   metadata?: Record<string, unknown>;
 }
 

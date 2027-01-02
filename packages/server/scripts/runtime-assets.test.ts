@@ -79,7 +79,11 @@ describe("server runtime-assets manifest", () => {
         "src/terminal/ghostty-vt/wasm/ghostty-callbacks.wasm",
         "wasm-cb",
       );
-      await writeFixture(packageRoot, "src/terminal/terminal-ts-loader.mjs", "export {};\n");
+      await writeFixture(
+        packageRoot,
+        "src/server/internal-process/internal/ts-extension-loader.mjs",
+        "export {};\n",
+      );
       await writeFixture(packageRoot, "../../skills/paseo/SKILL.md", "# Paseo\n");
       await writeFixture(packageRoot, "scripts/mcp-stdio-socket-bridge-cli.mjs", "export {};\n");
 
@@ -123,7 +127,10 @@ describe("server runtime-assets manifest", () => {
       ).toBe("wasm-cb");
       expect(
         await readFile(
-          path.join(packageRoot, "dist/server/terminal/terminal-ts-loader.mjs"),
+          path.join(
+            packageRoot,
+            "dist/server/server/internal-process/internal/ts-extension-loader.mjs",
+          ),
           "utf8",
         ),
       ).toBe("export {};\n");
@@ -189,7 +196,7 @@ describe("server runtime-assets manifest", () => {
       "src/server/agent/providers/opencode/bridge-plugin.mjs",
       "src/server/agent/providers/opencode/v2/bridge-plugin.mjs",
       "src/server/agent/providers/opencode/v2/state.mjs",
-      "src/terminal/terminal-ts-loader.mjs",
+      "src/server/internal-process/internal/ts-extension-loader.mjs",
     ]);
     expect(relDirs).toEqual(["../../plugins"]);
   });

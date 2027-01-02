@@ -3,12 +3,22 @@ import {
   type AgentModePermissionTier,
   type JsonValue,
   type McpToolIdentity,
+  type ToolCallImage,
 } from "@getpaseo/protocol/agent-types";
 import { z, type ZodType } from "zod";
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
+import { ToolCallImageSchema } from "@getpaseo/protocol/raster-image";
+import type { PluginAttachments, SavePluginImageInput, SavedPluginImage } from "./attachments.js";
 
-export type { McpToolIdentity, ProviderConfigField };
+export type {
+  McpToolIdentity,
+  PluginAttachments,
+  ProviderConfigField,
+  SavePluginImageInput,
+  SavedPluginImage,
+  ToolCallImage,
+};
 
 export const PROVIDER_PROTOCOL_VERSION = 1 as const;
 
@@ -299,6 +309,11 @@ export interface ProviderConnectRequest {
   clientInfo?: ProviderClientInfo;
   versions: readonly number[];
   capabilities: readonly string[];
+  /**
+   * Host-owned binary attachment storage capability. Always injected by the Paseo host and plugin
+   * worker; optional so standalone provider unit tests can omit it.
+   */
+  readonly attachments?: PluginAttachments;
 }
 
 export interface ProviderConnection {
@@ -808,6 +823,7 @@ type ProviderToolCallItem = ProviderTimelineIdentity & {
   /** Set when the call is to an MCP tool. */
   mcp?: McpToolIdentity;
   detail: ProviderToolCallDetail;
+  images?: ToolCallImage[];
   metadata?: Readonly<Record<string, JsonValue>>;
 } & (
     | { status: "running" | "completed" | "canceled"; error: null }
@@ -1588,6 +1604,7 @@ const toolCallBaseShape = {
   name: z.string(),
   mcp: mcpToolIdentitySchema.optional(),
   detail: toolCallDetailSchema,
+  images: z.array(ToolCallImageSchema).optional(),
   metadata: jsonObjectSchema.optional(),
 };
 const timelineItemSchema: z.ZodType<ProviderTimelineItem> = z.union([

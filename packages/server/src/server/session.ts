@@ -49,7 +49,11 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { relative } from "node:path";
 import { isAbsolute } from "node:path";
-import { CreationService, type CreatedAgent } from "./creation/index.js";
+import {
+  CreationService,
+  PreProvisionRejectionError,
+  type CreatedAgent,
+} from "./creation/index.js";
 import type {
   AgentActiveTurnBehavior,
   CreationSnapshot,
@@ -83,6 +87,7 @@ import {
   ArchivedWorkspaceHead,
   LiveHeartbeatCollection,
   serializeAgentStreamEvent,
+  getPluginRpcLogFields,
   type AgentSnapshotPayload,
   type AgentAttachment,
   type FirstAgentContext,
@@ -122,7 +127,7 @@ import {
   isStoredAgentProviderAvailable,
   resolveStoredAgentUpdatedAt,
   toAgentPersistenceHandle,
-  withStoredClaudePromptSnapshot,
+  withStoredClaudePersistenceMetadata,
 } from "./persistence-hooks.js";
 import {
   ensureAgentLoaded,
@@ -153,8 +158,12 @@ import {
 import { toWireDaemonConfig, type DaemonConfigStore } from "./daemon-config-store.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
+import { scheduleLongTimeout } from "@getpaseo/protocol/long-timeout";
 import { workspaceStatusForClient } from "./workspace-waiting-status-compat.js";
-import { workspaceProjectlessForClient } from "./workspace-projectless-compat.js";
+import {
+  PROJECTLESS_CLIENT_REQUIRED_ERROR,
+  workspaceProjectlessForClient,
+} from "./workspace-projectless-compat.js";
 import {
   resolveManagedWorkspaceScope,
   resolveManagedWorkspaceScopeAsync,
@@ -3200,7 +3209,10 @@ export class Session {
           return;
         }
         const err = error instanceof Error ? error : new Error(String(error));
-        this.sessionLogger.error({ err }, "Error handling message");
+        this.sessionLogger.error(
+          { err, requestType: msg.type, ...getPluginRpcLogFields(msg) },
+          "Error handling message",
+        );
 
         const requestId =
           "requestId" in msg && typeof msg.requestId === "string" ? msg.requestId : undefined;
@@ -6007,6 +6019,15 @@ export class Session {
       ) {
         throw new Error("Session is not authorized to create an agent");
       }
+      // COMPAT(projectlessWorkspaces): added in v0.22.0, remove after 2027-06-10 once client floor >= v0.22.0.
+      // Refuse before admission: a failure while provisioning is recorded as an unknown outcome,
+      // which would keep the same key failing after the client is updated.
+      const supportsProjectless = source
+        ? this.supportsForSource(CLIENT_CAPS.projectlessWorkspaces, source)
+        : this.supports(CLIENT_CAPS.projectlessWorkspaces);
+      if (!supportsProjectless && (await this.isProjectlessWorkspaceSource(request.source))) {
+        throw new Error(PROJECTLESS_CLIENT_REQUIRED_ERROR);
+      }
       const agentInput = request.agent;
       const preResolvedAgentPrompt = agentInput
         ? await resolveAgentPrompt({
@@ -6039,6 +6060,7 @@ export class Session {
                   : request.firstAgentContext,
               },
               id,
+              supportsProjectless,
             );
             const workspace = await this.workspaceRegistry.get(descriptor.id);
             return {
@@ -6430,7 +6452,7 @@ export class Session {
       let snapshot: ManagedAgent;
       try {
         snapshot = await this.agentManager.resumeAgentFromPersistence(
-          withStoredClaudePromptSnapshot(handle, matched?.record.persistence),
+          withStoredClaudePersistenceMetadata(handle, matched?.record.persistence),
           effectiveOverrides,
           undefined,
           {
@@ -8539,9 +8561,21 @@ export class Session {
     };
   }
 
+  private async isProjectlessWorkspaceSource(
+    source: Extract<SessionInboundMessage, { type: "workspace.create.request" }>["source"],
+  ): Promise<boolean> {
+    if (source.kind === "managed_directory") return true;
+    if (source.kind !== "directory") return false;
+    return this.workspaceProvisioning.isProjectlessDirectory(
+      expandTilde(source.path),
+      source.projectId,
+    );
+  }
+
   private async createRequestedWorkspace(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
-    workspaceId?: string,
+    workspaceId: string | undefined,
+    supportsProjectless: boolean,
   ): Promise<WorkspaceDescriptorPayload> {
     if (request.internal)
       throw new Error(
@@ -8561,6 +8595,12 @@ export class Session {
       );
       // Launch uses the caller's agent input, so naming must read the same selection.
       creationRequest = { ...transformed, type, requestId, agent: request.agent };
+      if (
+        !supportsProjectless &&
+        (await this.isProjectlessWorkspaceSource(creationRequest.source))
+      ) {
+        throw new PreProvisionRejectionError(PROJECTLESS_CLIENT_REQUIRED_ERROR);
+      }
     }
     if (creationRequest.firstAgentContext && request.agent?.images?.length) {
       // Attach derived naming data after the public workspace hook has validated its result.
@@ -11309,9 +11349,9 @@ export class Session {
 
     const agentId = resolved.agentId;
     const abortController = new AbortController();
-    const hasTimeout = typeof timeoutMs === "number" && timeoutMs > 0;
-    const timeoutHandle = hasTimeout
-      ? setTimeout(() => {
+    const hasTimeout = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0;
+    const cancelTimeout = hasTimeout
+      ? scheduleLongTimeout(() => {
           abortController.abort("timeout");
         }, timeoutMs)
       : null;
@@ -11409,9 +11449,7 @@ export class Session {
         payload: { requestId, status: "timeout", final, error: null, lastMessage: null },
       });
     } finally {
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
+      cancelTimeout?.();
     }
   }
 

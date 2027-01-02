@@ -265,6 +265,7 @@ function WorkspaceHeaderMenuCollapsedDesktop({
   const openInEditorMenu = useWorkspaceOpenInEditorMenuPage({
     serverId: workspace.serverId,
     cwd: collapsedAccessories.cwd,
+    workspaceId: workspace.workspaceId,
     projectId: collapsedAccessories.projectId,
     activeFile: collapsedAccessories.activeFile,
   });

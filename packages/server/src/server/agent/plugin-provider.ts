@@ -40,6 +40,7 @@ import {
   type ProviderSubsessionStatus,
   type ProviderContent,
   type ProviderTimelineItem,
+  type PluginAttachments,
 } from "@getpaseo/plugin/server/provider";
 import type {
   AgentCapabilityFlags,
@@ -96,6 +97,10 @@ import { LaunchWrapUnsupportedError } from "./provider-options.js";
 import { composeAgentSystemPrompt } from "./system-prompt.js";
 import { preapprovedMcpTools } from "./tool-policy.js";
 import type { RegisteredProviderDefinition } from "./provider-registry.js";
+import {
+  materializeProviderImageBytes,
+  sanitizeToolCallImages,
+} from "./providers/provider-image-output.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
@@ -107,6 +112,21 @@ import {
 } from "./provider-instances/index.js";
 
 let cachedPluginClientInfo: ProviderClientInfo | null = null;
+
+const IN_PROCESS_PLUGIN_ATTACHMENTS: PluginAttachments = {
+  saveImage(input) {
+    if (!input || !(input.data instanceof Uint8Array)) {
+      return Promise.reject(new Error("Image attachment data must be a Uint8Array"));
+    }
+    if (typeof input.mimeType !== "string") {
+      return Promise.reject(new Error("Image attachment mimeType must be a string"));
+    }
+    return materializeProviderImageBytes({
+      bytes: input.data,
+      mimeType: input.mimeType,
+    });
+  },
+};
 
 function resolvePluginClientInfo(): ProviderClientInfo {
   if (!cachedPluginClientInfo) {
@@ -662,6 +682,7 @@ class ProviderRuntime {
       clientInfo: resolvePluginClientInfo(),
       versions: [PROVIDER_PROTOCOL_VERSION],
       capabilities: PROVIDER_CAPABILITIES,
+      attachments: IN_PROCESS_PLUGIN_ATTACHMENTS,
     });
     if (this.closed || generation !== this.generation) {
       await rawConnection.close().catch(() => undefined);
@@ -982,8 +1003,9 @@ class ProviderRuntimeSession {
   }
 
   async canStopRuntime(): Promise<boolean> {
+    // A failed or closed session has no work left to protect, so its binding can be released.
+    if (this.terminal || this.runtime.isClosed) return true;
     if (
-      this.terminal ||
       this.prompts.size ||
       this.activeTurnIds.size ||
       !this.capabilities.includes("session.can_stop_runtime")
@@ -2856,6 +2878,14 @@ function mapTimelineItem(
       version: item.version,
       data: item.data,
     };
+  }
+  if (item.type === "tool_call") {
+    const { id: _id, revertToken: _rt, images: rawImages, ...rest } = item;
+    const images = sanitizeToolCallImages(rawImages);
+    if (images === undefined) {
+      return rest as AgentTimelineItem;
+    }
+    return { ...rest, images } as AgentTimelineItem;
   }
   return withoutIdentity as AgentTimelineItem;
 }

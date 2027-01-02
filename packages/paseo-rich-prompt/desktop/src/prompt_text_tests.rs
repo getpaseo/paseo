@@ -2032,3 +2032,399 @@ fn inline_pill_alignment_matches_exact_shaped_advance_on_short_and_huge_prompts(
         .sum();
     assert_eq!(huge_bytes + 1, huge.len());
 }
+
+#[gpui::test]
+fn plain_text_and_inline_pill_glyphs_share_identical_baseline_on_single_and_multi_line_prompts(
+    cx: &mut TestAppContext,
+) {
+    let font_size = 15.0f32;
+    let lh = 21.0f32;
+    let text_color: gpui::Hsla = gpui::rgba(0xfafafaff).into();
+    let accent_fg: gpui::Hsla = gpui::rgba(0x7ccba0ff).into();
+    let file_fg: gpui::Hsla = gpui::rgba(0x93c5fdff).into();
+    let ref_color: gpui::Hsla = gpui::rgba(0xffaa33ff).into();
+
+    let mut style = PromptTextStyle {
+        font_family: "normal".to_string(),
+        font_size,
+        line_height: lh,
+        text_color,
+        ..Default::default()
+    };
+    style.pill_theme.accent_fg = accent_fg;
+    style.pill_theme.file_fg = file_fg;
+
+    // Host renders `PromptTextElement` beside a standard GPUI text sibling inside an underlined
+    // container so GPUI's own `ShapedLine::paint` and `WrappedLine::paint` emit real scene
+    // underlines at `origin.y + (line_height - ascent - descent)/2 + ascent + descent * k`
+    // (observed directly via `window.painted_underlines()` with zero test-only paint hooks).
+    struct UnderlinedBaselineHost {
+        tag: i32,
+        width: f32,
+        source: Arc<str>,
+        tokens: Arc<Vec<crate::core::ResolvedToken>>,
+        highlights_json: Arc<str>,
+        active_index: i32,
+        style: PromptTextStyle,
+        registry: Arc<PromptTextRegistry>,
+        layout_cache: Rc<RefCell<Option<crate::prompt_text::CachedLayout>>>,
+        ref_color: gpui::Hsla,
+    }
+
+    impl Render for UnderlinedBaselineHost {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let ts = cx.text_system().clone();
+            let resolved_font = react_native_gpui::host_component::resolve_font(
+                &self.style.font_family,
+                &effective_default_font_family(),
+            );
+            div()
+                .flex()
+                .flex_row()
+                .underline()
+                .w(px(self.width + 200.0))
+                .h(px(120.0))
+                .child(
+                    div().w(px(self.width)).h(px(120.0)).child(PromptTextElement {
+                        tag: self.tag,
+                        source: self.source.clone(),
+                        tokens: self.tokens.clone(),
+                        content_hash: crate::text_core::prompt_content_hash(
+                            &self.source,
+                            &self.tokens,
+                        ),
+                        highlights_json: self.highlights_json.clone(),
+                        active_index: self.active_index,
+                        style: self.style.clone(),
+                        registry: self.registry.clone(),
+                        text_system: ts,
+                        layout_cache: self.layout_cache.clone(),
+                    }),
+                )
+                .child(
+                    div()
+                        .w(px(200.0))
+                        .h(px(120.0))
+                        .font(resolved_font)
+                        .text_size(px(self.style.effective_font_size()))
+                        .line_height(px(self.style.effective_line_height()))
+                        .text_color(self.ref_color)
+                        .child("epic"),
+                )
+        }
+    }
+
+    fn collect_scene_underlines(
+        scene: &gpui::Scene,
+        scale: f32,
+        out: &mut Vec<(f32, f32, f32, gpui::Hsla)>,
+    ) {
+        for u in &scene.underlines {
+            out.push((
+                u.bounds.origin.x.0 / scale,
+                u.bounds.origin.y.0 / scale,
+                u.bounds.size.width.0 / scale,
+                u.color,
+            ));
+        }
+        // `gpui-fast` splits rounded `overflow_hidden()` subtrees (such as pill bodies) into
+        // `tile_size == 0` clip-group `LayerFrame` scenes whose coordinates stay in window space.
+        for frame in &scene.layers.frames {
+            if frame.tile_size == 0 {
+                if let Some(child) = frame.content.scene() {
+                    collect_scene_underlines(child, scale, out);
+                }
+            }
+        }
+    }
+
+    // 1. Verify `build_pill_content` applies the resolved GPUI font (never raw `"normal"`).
+    let expected_font = react_native_gpui::host_component::resolve_font(
+        &style.font_family,
+        &effective_default_font_family(),
+    );
+    assert_ne!(
+        expected_font.family.as_ref(),
+        "normal",
+        "resolve_font must normalize CSS 'normal' to the platform default font"
+    );
+
+    // 2. Single-line exact repro: `/plan epic` alongside a standard GPUI text sibling at y=0.
+    let single_src = "/plan epic";
+    let single_tokens = resolve_tokens_json(
+        single_src,
+        &tokens_json_for(single_src, &[("plan", "command", "/plan", "/plan", None)]),
+    );
+    let single_reg = Arc::new(PromptTextRegistry::default());
+    let single_window = cx.add_window({
+        let reg = single_reg.clone();
+        let st = style.clone();
+        move |_window, _cx| UnderlinedBaselineHost {
+            tag: 301,
+            width: 400.0,
+            source: Arc::from(single_src),
+            tokens: Arc::new(single_tokens),
+            highlights_json: Arc::from("[]"),
+            active_index: -1,
+            style: st,
+            registry: reg,
+            layout_cache: Rc::new(RefCell::new(None)),
+            ref_color,
+        }
+    });
+    let single_visual = VisualTestContext::from_window(single_window.into(), cx);
+    single_visual.run_until_parked();
+
+    {
+        let doc = single_reg.layout_of(301).expect("mounted single-line prompt");
+        let mut pill_el = crate::prompt_text::build_pill_content(
+            301,
+            &doc,
+            &style,
+            single_reg.selection(),
+            0,
+            400.0,
+        )
+        .expect("pill element");
+        let pill_div = pill_el
+            .downcast_mut::<gpui::Stateful<gpui::Div>>()
+            .expect("pill wrapper should be Stateful<Div>");
+        assert_eq!(
+            pill_div.style().text.font_family.as_deref(),
+            Some(expected_font.family.as_ref()),
+            "pill wrapper must apply resolved font family instead of raw style.font_family"
+        );
+    }
+
+    let (single_underlines, single_quads) = single_window
+        .update(cx, |_, window, _| {
+            let scale = window.scale_factor();
+            let mut underlines = Vec::new();
+            collect_scene_underlines(window.painted_scene(), scale, &mut underlines);
+            let quads: Vec<(f32, f32, f32, f32, gpui::Background)> = window
+                .painted_quads()
+                .into_iter()
+                .map(|q| {
+                    (
+                        q.bounds.origin.x.0 / scale,
+                        q.bounds.origin.y.0 / scale,
+                        q.bounds.size.width.0 / scale,
+                        q.bounds.size.height.0 / scale,
+                        q.background,
+                    )
+                })
+                .collect();
+            (underlines, quads)
+        })
+        .unwrap();
+
+    let plain_y = single_underlines
+        .iter()
+        .find(|(_, _, _, c)| *c == text_color)
+        .map(|(_, y, _, _)| *y)
+        .expect("expected painted plain text underline from ShapedLine::paint");
+    let pill_y = single_underlines
+        .iter()
+        .find(|(_, _, _, c)| *c == accent_fg)
+        .map(|(_, y, _, _)| *y)
+        .expect("expected painted /plan pill underline inside rounded-clip layer");
+    let ref_y = single_underlines
+        .iter()
+        .find(|(_, _, _, c)| *c == ref_color)
+        .map(|(_, y, _, _)| *y)
+        .expect("expected painted standard GPUI text underline");
+
+    // Plain text rendered by `ShapedLine::paint` must land at the exact same vertical baseline
+    // as both the `/plan` pill label and the standard GPUI text sibling.
+    assert!(
+        (plain_y - pill_y).abs() < 0.01,
+        "rendered plain text underline y ({plain_y}) must match /plan pill underline y ({pill_y})"
+    );
+    assert!(
+        (plain_y - ref_y).abs() < 0.01,
+        "rendered plain text underline y ({plain_y}) must match standard GPUI text underline y ({ref_y})"
+    );
+
+    // Pill chip quad must sit symmetrically centered inside [0, lh].
+    let accent_bg = gpui::Background::from(style.pill_theme.accent_bg);
+    let (_, pill_box_y, _, pill_box_h, _) = single_quads
+        .iter()
+        .find(|(_, _, _, _, bg)| *bg == accent_bg)
+        .copied()
+        .expect("expected /plan pill background quad");
+    assert!(
+        (pill_box_y - (lh - pill_box_h) * 0.5).abs() < 0.01,
+        "pill chip top ({pill_box_y}) must center pill height ({pill_box_h}) inside line_height ({lh})"
+    );
+
+    // 3. Multi-line prompt with command, file, and skill pills + Chat Find highlights on both lines.
+    let multi_src = "/plan epic\nCheck @\"src/file.ts\" /delegate go!";
+    let multi_tokens = resolve_tokens_json(
+        multi_src,
+        &tokens_json_for(
+            multi_src,
+            &[
+                ("plan", "command", "/plan", "/plan", None),
+                ("src/file.ts", "file", "file.ts", "@\"src/file.ts\"", Some("src/file.ts")),
+                ("delegate", "skill", "/delegate", "/delegate", None),
+            ],
+        ),
+    );
+    let epic_start = multi_src.find("epic").unwrap();
+    let go_start = multi_src.find("go!").unwrap();
+    let multi_hl_json = serde_json::json!([
+        {
+            "startUtf16": byte_to_utf16(multi_src, epic_start),
+            "endUtf16": byte_to_utf16(multi_src, epic_start + 4),
+        },
+        {
+            "startUtf16": byte_to_utf16(multi_src, go_start),
+            "endUtf16": byte_to_utf16(multi_src, go_start + 3),
+        },
+    ])
+    .to_string();
+
+    let multi_reg = Arc::new(PromptTextRegistry::default());
+    let multi_window = cx.add_window({
+        let reg = multi_reg.clone();
+        let st = style.clone();
+        move |_window, _cx| UnderlinedBaselineHost {
+            tag: 302,
+            width: 500.0,
+            source: Arc::from(multi_src),
+            tokens: Arc::new(multi_tokens),
+            highlights_json: Arc::from(multi_hl_json),
+            active_index: 1,
+            style: st,
+            registry: reg,
+            layout_cache: Rc::new(RefCell::new(None)),
+            ref_color,
+        }
+    });
+    let multi_visual = VisualTestContext::from_window(multi_window.into(), cx);
+    multi_visual.run_until_parked();
+
+    let (multi_underlines, multi_quads) = multi_window
+        .update(cx, |_, window, _| {
+            let scale = window.scale_factor();
+            let mut raw = Vec::new();
+            collect_scene_underlines(window.painted_scene(), scale, &mut raw);
+            let underlines: Vec<(f32, gpui::Hsla)> = raw.into_iter().map(|(_, y, _, c)| (y, c)).collect();
+            let quads: Vec<(f32, f32, gpui::Background)> = window
+                .painted_quads()
+                .into_iter()
+                .map(|q| (q.bounds.origin.y.0 / scale, q.bounds.size.height.0 / scale, q.background))
+                .collect();
+            (underlines, quads)
+        })
+        .unwrap();
+
+    let line0_plain_y = multi_underlines
+        .iter()
+        .find(|(y, c)| *c == text_color && *y < lh)
+        .map(|(y, _)| *y)
+        .expect("line 0 plain text underline");
+    let line0_pill_y = multi_underlines
+        .iter()
+        .find(|(y, c)| *c == accent_fg && *y < lh)
+        .map(|(y, _)| *y)
+        .expect("line 0 /plan pill underline");
+    let line1_plain_ys: Vec<f32> = multi_underlines
+        .iter()
+        .filter(|(y, c)| *c == text_color && *y >= lh)
+        .map(|(y, _)| *y)
+        .collect();
+    let line1_file_pill_y = multi_underlines
+        .iter()
+        .find(|(y, c)| *c == file_fg && *y >= lh)
+        .map(|(y, _)| *y)
+        .expect("line 1 file pill underline");
+    let line1_skill_pill_y = multi_underlines
+        .iter()
+        .find(|(y, c)| *c == accent_fg && *y >= lh)
+        .map(|(y, _)| *y)
+        .expect("line 1 /delegate pill underline");
+
+    assert!(!line1_plain_ys.is_empty(), "expected line 1 plain text underlines");
+    assert!(
+        (line0_plain_y - line0_pill_y).abs() < 0.01,
+        "line 0 plain ({line0_plain_y}) must match line 0 pill ({line0_pill_y})"
+    );
+    for plain_y in &line1_plain_ys {
+        assert!(
+            (*plain_y - line1_file_pill_y).abs() < 0.01,
+            "line 1 plain ({plain_y}) must match line 1 file pill ({line1_file_pill_y})"
+        );
+        assert!(
+            (*plain_y - line1_skill_pill_y).abs() < 0.01,
+            "line 1 plain ({plain_y}) must match line 1 skill pill ({line1_skill_pill_y})"
+        );
+    }
+    assert!(
+        ((line1_plain_ys[0] - line0_plain_y) - lh).abs() < 0.01,
+        "line 1 baseline must step by exact line_height ({lh}), got {}",
+        line1_plain_ys[0] - line0_plain_y
+    );
+
+    // Search highlights on line 0 (`epic`) and line 1 (`go!`) must span [row_y, row_y + lh].
+    let match_bg = gpui::Background::from(style.pill_theme.match_bg);
+    let active_bg = gpui::Background::from(style.pill_theme.active_match_bg);
+    assert!(
+        multi_quads
+            .iter()
+            .any(|(y, h, bg)| (*y - 0.0).abs() < 0.01 && (*h - lh).abs() < 0.01 && *bg == match_bg),
+        "line 0 match highlight must span [0, {lh}]"
+    );
+    assert!(
+        multi_quads
+            .iter()
+            .any(|(y, h, bg)| (*y - lh).abs() < 0.01 && (*h - lh).abs() < 0.01 && *bg == active_bg),
+        "line 1 active highlight must span [{lh}, {}]",
+        lh * 2.0
+    );
+}
+
+#[test]
+fn kerning_tight_pill_label_width_covers_line_wrapper_sum_without_truncation() {
+    // Models a kerning-tight label like `/plan` where shaped advance (33.2px) is narrower than
+    // GPUI `LineWrapper::truncate_line`'s unkerned char-width sum (34.4px). Pill width must
+    // cover the ceiled max (35px) + horizontal padding so `text_ellipsis()` never fires.
+    struct KerningTightLabelBackend;
+    impl crate::text_core::LineWrapBackend for KerningTightLabelBackend {
+        fn wrap_plain_line(&mut self, _line: &str, _max_width: f32) -> Vec<usize> {
+            Vec::new()
+        }
+        fn measure_chars_width(&mut self, text: &str) -> f32 {
+            if text == "/plan" {
+                34.4
+            } else {
+                text.chars().count() as f32 * 8.0
+            }
+        }
+        fn measure_exact_advance(&self, text: &str) -> f32 {
+            if text == "/plan" {
+                33.2
+            } else {
+                text.chars().count() as f32 * 8.0
+            }
+        }
+    }
+
+    let source = "/plan epic";
+    let tokens = resolve_tokens_json(
+        source,
+        &tokens_json_for(source, &[("plan", "command", "/plan", "/plan", None)]),
+    );
+    let mut backend = KerningTightLabelBackend;
+    let laid = layout_prompt_text_with_wrapper(source, &tokens, Vec::new(), 21.0, Some(400.0), &mut backend);
+    let (_, _, pill_w, _) = pill_bounds(&laid, 0);
+    let expected = PILL_PADDING_X * 2.0 + 35.0;
+    assert_eq!(
+        pill_w, expected,
+        "pill width ({pill_w}) must cover ceiled max(shaped, char_sum) + padding ({expected})"
+    );
+}

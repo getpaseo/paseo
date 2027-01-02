@@ -76,8 +76,8 @@ import {
 } from "./lifecycle/index.js";
 import { fork } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
+import { spawnInternalIpcWorker } from "../internal-process/index.js";
 import pLimit, { type LimitFunction } from "p-limit";
 import type pino from "pino";
 import {
@@ -114,6 +114,7 @@ import {
 import { PluginSessionSocket } from "./session-socket.js";
 import { InternalPluginChild } from "./internal-child.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
+import { materializeProviderImageBytes } from "../agent/providers/provider-image-output.js";
 import {
   PluginNotificationDispatcher,
   type PluginNotificationDelivery,
@@ -448,34 +449,11 @@ export interface PluginPaseoSessionHost {
   ): Promise<PluginNotificationDelivery>;
 }
 
-function resolveWorkerUrl(): URL {
-  return new URL(
-    import.meta.url.endsWith(".ts") ? "./plugin-process.ts" : "./plugin-process.js",
-    import.meta.url,
-  );
-}
-
-function resolveWorkerExecArgv(): string[] {
-  if (!import.meta.url.endsWith(".ts")) return [];
-  const loaderUrl = new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href;
-  const importSource = [
-    'import { register } from "node:module";',
-    'import { pathToFileURL } from "node:url";',
-    `register(${JSON.stringify(loaderUrl)}, pathToFileURL("./"));`,
-  ].join(" ");
-  return [
-    "--experimental-strip-types",
-    "--import",
-    `data:text/javascript,${encodeURIComponent(importSource)}`,
-  ];
-}
-
 export function spawnPluginChild(forkChild: typeof fork = fork): PluginChild {
-  return forkChild(fileURLToPath(resolveWorkerUrl()), [], {
-    execArgv: resolveWorkerExecArgv(),
-    serialization: "advanced",
+  return spawnInternalIpcWorker({
+    role: "plugin-process",
     stdio: ["ignore", "pipe", "pipe", "ipc"],
-    windowsHide: true,
+    forkImpl: forkChild,
   }) as PluginChild;
 }
 
@@ -968,11 +946,12 @@ export class PluginRuntime {
         new Error(`Plugin provider connection timed out: ${pluginId}.${providerId}`),
       );
     }, REQUEST_TIMEOUT_MS);
+    const { attachments: _attachments, ...wireRequest } = request;
     void send(loaded.child, {
       type: "provider.connect",
       providerId,
       connectionId,
-      request,
+      request: wireRequest,
     }).catch((error) => {
       clearTimeout(timeout);
       this.abandonProviderConnect(loaded, connectionId, state, error);
@@ -1923,6 +1902,9 @@ export class PluginRuntime {
               resolve(message);
             } else if (message.type === "fatal") {
               fail(new Error(message.error));
+            } else if (message.type === "attachment.save_image") {
+              // A server entry may await an image save before becoming ready.
+              void this.handleAttachmentSaveImage(child, message);
             } else if (message.type === "notification.send") {
               // A server entry may await a send, so this cannot wait for the plugin to be ready.
               void this.handleNotificationSend(pluginId, child, message);
@@ -2185,6 +2167,33 @@ export class PluginRuntime {
       return true;
     }
     return false;
+  }
+
+  private async handleAttachmentSaveImage(
+    child: PluginChild,
+    message: Extract<PluginProcessMessage, { type: "attachment.save_image" }>,
+  ): Promise<void> {
+    try {
+      const image = await materializeProviderImageBytes({
+        bytes: message.data,
+        mimeType: message.mimeType,
+      });
+      if (child.connected) {
+        await send(child, {
+          type: "attachment.saved_image",
+          requestId: message.requestId,
+          image,
+        }).catch(() => undefined);
+      }
+    } catch (error) {
+      if (child.connected) {
+        await send(child, {
+          type: "attachment.error",
+          requestId: message.requestId,
+          error: describeError(error),
+        }).catch(() => undefined);
+      }
+    }
   }
 
   private async handleNotificationSend(

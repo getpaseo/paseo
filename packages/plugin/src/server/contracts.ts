@@ -6,6 +6,7 @@ import type { AccessAuthenticatorRegistration, PluginAccount, PluginCallOrigin }
 import type { ProviderRegistration } from "./provider.js";
 import type { UsageSourceRegistration } from "./usage.js";
 import type { PluginLifecycleRegistration } from "./lifecycle.js";
+import type { PluginAttachments } from "./attachments.js";
 import type { PluginNotifications } from "./notifications.js";
 import type { TunnelProviderRegistration } from "./tunnel.js";
 import type { WorktreeManagerRegistration } from "./worktree.js";
@@ -112,6 +113,7 @@ export interface PluginServerContext extends PluginLifecycleRegistration {
   registerWorktreeManager(manager: WorktreeManagerRegistration): () => void;
   registerTunnelProvider(provider: TunnelProviderRegistration): () => void;
   registerAccessAuthenticator(authenticator: AccessAuthenticatorRegistration): () => void;
+  readonly attachments: PluginAttachments;
   notifications: PluginNotifications;
 }
 

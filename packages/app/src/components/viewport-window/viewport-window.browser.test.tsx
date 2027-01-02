@@ -426,7 +426,16 @@ describe("ViewportWindow (gpui retained panel activity)", () => {
 
     container.style.width = "200px";
     render(<ResizableList />);
-    await nextFrames(3);
+    // Wait for react-native-web's initial ResizeObserver -> UIManager.measure onLayout batch to
+    // populate regionLayouts, content height, and cell heights, then flush the single animation
+    // frame those initial layouts schedule before spying on width-only resizes.
+    await layoutDelivery(
+      container,
+      (entry) => Math.round(entry.borderBoxSize[0].inlineSize) === 200,
+    );
+    expect(leadingLayoutEvents).toBeGreaterThan(0);
+    expect(rowsLayoutEvents).toBeGreaterThan(0);
+    await nextFrames(1);
     expect(byId("item-0")).not.toBeNull();
 
     const rafSpy = vi.spyOn(window, "requestAnimationFrame");

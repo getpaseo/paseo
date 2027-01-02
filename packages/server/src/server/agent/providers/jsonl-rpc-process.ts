@@ -21,6 +21,8 @@ const STOP_WORK_TIMEOUT_MS = 5_000;
 class JsonlRpcRequestTimeout extends Error {}
 
 const STDERR_BUFFER_LIMIT = 8192;
+const STDIN_ERROR_EXIT_GRACE_MS = 100;
+const STDERR_DRAIN_GRACE_MS = 100;
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2_000;
 const FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
 
@@ -94,12 +96,16 @@ export class JsonlRpcProcess {
   private readonly messageSubscribers = new Set<(message: Record<string, unknown>) => void>();
   private readonly exitSubscribers = new Set<(exit: JsonlRpcExit) => void>();
   private stderrBuffer = "";
+  private stderrEnded = false;
   private nextRequestId = 1;
   private readonly closeController = new AbortController();
   private streamFailure: ProviderStreamLimitError | null = null;
+  private stdinGrace: { timer: NodeJS.Timeout; done: () => void; promise: Promise<void> } | null =
+    null;
+  private pendingExitDrain: { finalize: () => void; cancel: () => void } | null = null;
   private exited = false;
   private stopTimedOut = false;
-  private closing: Promise<void> | null = null;
+  private termination: Promise<void> | null = null;
   private readonly frameDecoder: JsonlFrameDecoder;
 
   constructor(private readonly options: JsonlRpcProcessOptions) {
@@ -131,25 +137,36 @@ export class JsonlRpcProcess {
         this.stderrBuffer = this.stderrBuffer.slice(-STDERR_BUFFER_LIMIT);
       }
     });
+    const onStderrEnd = () => {
+      this.stderrEnded = true;
+      this.pendingExitDrain?.finalize();
+    };
+    this.child.stderr.once("end", onStderrEnd);
+    this.child.stderr.once("close", onStderrEnd);
+    this.child.once("close", onStderrEnd);
     this.child.stdin.on("error", (error) => {
       this.handleStdinError(error);
     });
+    this.child.stdin.on("close", () => {
+      if (!this.exited) {
+        this.handleStdinError(new Error(`${this.diagnosticName} stdin closed`));
+      }
+    });
     this.child.on("error", (error) => {
+      const finishGrace = this.clearStdinGrace();
       this.failAll(error instanceof Error ? error : new Error(String(error)));
+      if (finishGrace && this.child.pid !== undefined) {
+        void this.startTermination();
+      }
+      finishGrace?.();
     });
     this.child.on("exit", (code, signal) => {
-      this.exited = true;
-      const error =
-        this.streamFailure ??
-        new Error(
-          `${this.diagnosticName} process exited with code ${code ?? "null"} and signal ${signal ?? "null"}\n${this.stderrBuffer}`.trim(),
-        );
-      const exit = { code, signal, error, stopTimedOut: this.stopTimedOut };
-      for (const subscriber of this.exitSubscribers) {
-        subscriber(exit);
-      }
-      this.failAll(error);
+      this.handleChildExit(code, signal);
     });
+  }
+
+  private get isDisposed(): boolean {
+    return this.closed.aborted || this.stdinGrace !== null || this.exited;
   }
 
   /** Aborts with the error that made the transport unusable, even before child exit. */
@@ -175,7 +192,7 @@ export class JsonlRpcProcess {
     command: { type: string; [key: string]: unknown },
     timeoutMs?: number | null,
   ): { id: string; promise: Promise<unknown> } {
-    if (this.closed.aborted) {
+    if (this.isDisposed) {
       return {
         id: "",
         promise: Promise.reject(new Error(`${this.diagnosticName} process is closed`)),
@@ -190,6 +207,7 @@ export class JsonlRpcProcess {
     const startedAt = Date.now();
     const promise = new Promise<unknown>((resolve, reject) => {
       const timer = createRequestTimeout(requestTimeoutMs, () => {
+        if (this.isDisposed) return;
         this.pending.delete(id);
         reject(
           new JsonlRpcRequestTimeout(
@@ -247,7 +265,7 @@ export class JsonlRpcProcess {
       // A dying child breaks its stdin pipe a fraction before it emits `exit`, which
       // fails this request and starts a termination. Wait for that termination to reach
       // an answer rather than refusing a stop the runtime went on to honor.
-      await this.closing?.catch(() => undefined);
+      await this.waitForShutdown();
       if (!this.exited) {
         throw error;
       }
@@ -258,17 +276,17 @@ export class JsonlRpcProcess {
     this.stopTimedOut = true;
     // Keep pending requests alive until exit so the session observes the intentional
     // retirement before a pending prompt reports an unrelated transport failure.
-    this.closing ??= this.terminate().finally(() => {
-      this.closing = null;
+    this.termination ??= this.terminate().finally(() => {
+      this.termination = null;
     });
-    await this.closing;
+    await this.termination;
     if (!this.exited) {
       throw new Error(`${this.diagnosticName} process did not exit after Stop timed out`);
     }
   }
 
   send(message: Record<string, unknown>): void {
-    if (this.closed.aborted) {
+    if (this.isDisposed) {
       return;
     }
     if (this.child.stdin.destroyed || !this.child.stdin.writable) {
@@ -283,11 +301,38 @@ export class JsonlRpcProcess {
   }
 
   async close(error = new Error(`${this.diagnosticName} process is closed`)): Promise<void> {
-    if (this.closing) return this.closing;
-    if (this.closed.aborted) return;
+    if (this.stopTimedOut && this.termination) {
+      return this.termination;
+    }
+    const finishGrace = this.clearStdinGrace();
+    if (this.termination) {
+      finishGrace?.();
+      return this.termination;
+    }
+    if (this.closed.aborted && !finishGrace) {
+      this.pendingExitDrain?.finalize();
+      return;
+    }
     this.failAll(error);
-    this.closing = this.terminate();
-    await this.closing;
+    this.pendingExitDrain?.finalize();
+    const termination = this.startTermination();
+    finishGrace?.();
+    await termination;
+  }
+
+  private startTermination(): Promise<void> {
+    if (this.exited) {
+      return Promise.resolve();
+    }
+    this.termination ??= this.terminate();
+    return this.termination;
+  }
+
+  private async waitForShutdown(): Promise<void> {
+    if (this.stdinGrace) {
+      await this.stdinGrace.promise;
+    }
+    await this.termination?.catch(() => undefined);
   }
 
   private async terminate(): Promise<void> {
@@ -336,6 +381,7 @@ export class JsonlRpcProcess {
         ? this.pending.get(message.id)
         : undefined;
     if (pending) {
+      if (this.isDisposed) return;
       this.settleRequest(pending, message as unknown as JsonlRpcResponse & { id: string });
       return;
     }
@@ -365,13 +411,88 @@ export class JsonlRpcProcess {
     pending.resolve(response.data);
   }
 
-  private handleStdinError(error: unknown): void {
-    if (this.closed.aborted) {
+  private handleChildExit(code: number | null, signal: NodeJS.Signals | null): void {
+    if (this.exited) {
       return;
     }
-    const err = error instanceof Error ? error : new Error(String(error));
+    this.exited = true;
+    this.clearStdinGrace()?.();
+    this.clearPendingTimers();
+
+    const finalize = () => {
+      this.pendingExitDrain?.cancel();
+      const error =
+        this.streamFailure ??
+        new Error(
+          `${this.diagnosticName} process exited with code ${code ?? "null"} and signal ${signal ?? "null"}\n${this.stderrBuffer}`.trim(),
+        );
+      const exit: JsonlRpcExit = { code, signal, error, stopTimedOut: this.stopTimedOut };
+      for (const subscriber of this.exitSubscribers) {
+        subscriber(exit);
+      }
+      this.failAll(error);
+    };
+
+    if (
+      this.streamFailure ||
+      this.stderrEnded ||
+      this.child.stderr.readableEnded ||
+      this.child.stderr.destroyed
+    ) {
+      finalize();
+      return;
+    }
+
+    // `exit` can arrive before stderr finishes draining (for example across the Linux
+    // proxy). Wait briefly for stderr EOF / child close so startup diagnostics are
+    // preserved, bounded in case a descendant keeps stderr open.
+    const timer = setTimeout(finalize, STDERR_DRAIN_GRACE_MS);
+    const cancel = () => {
+      clearTimeout(timer);
+      this.pendingExitDrain = null;
+    };
+    this.pendingExitDrain = { finalize, cancel };
+  }
+
+  private handleStdinError(cause: unknown): void {
+    if (this.isDisposed || this.termination) {
+      return;
+    }
+    const err = cause instanceof Error ? cause : new Error(String(cause));
     this.options.logger.warn({ err }, `${this.diagnosticName} stdin write failed`);
-    void this.close(err);
+    // A dying child can break its stdin pipe just before `exit` delivers its status and stderr.
+    // Stop accepting writes immediately and give `exit` a brief grace window before failing.
+    this.clearPendingTimers();
+    let done!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    const timer = setTimeout(() => {
+      const finishGrace = this.clearStdinGrace();
+      this.failAll(err);
+      void this.startTermination();
+      finishGrace?.();
+    }, STDIN_ERROR_EXIT_GRACE_MS);
+    this.stdinGrace = { timer, done, promise };
+  }
+
+  private clearStdinGrace(): (() => void) | null {
+    if (!this.stdinGrace) {
+      return null;
+    }
+    const { timer, done } = this.stdinGrace;
+    clearTimeout(timer);
+    this.stdinGrace = null;
+    return done;
+  }
+
+  private clearPendingTimers(): void {
+    for (const pending of this.pending.values()) {
+      if (pending.timer) {
+        clearTimeout(pending.timer);
+        pending.timer = null;
+      }
+    }
   }
 
   private failAll(error: Error): void {

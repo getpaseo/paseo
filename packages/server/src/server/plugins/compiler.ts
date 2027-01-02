@@ -1,6 +1,7 @@
 import { type ChildProcess, fork } from "node:child_process";
 import pLimit, { type LimitFunction } from "p-limit";
 import { ZodError } from "zod";
+import { spawnInternalIpcWorker } from "../internal-process/index.js";
 import type * as build from "./compiler-build.js";
 import type { PluginManifest } from "./manifest.js";
 import type { CompilerReply } from "./compiler-worker.js";
@@ -30,24 +31,6 @@ interface TaskResult {
 const IDLE_TIMEOUT_MS = 1_000;
 // Each worker holds a TypeScript heap and daemons run under a memory cap: do not scale with CPUs.
 const DEFAULT_POOL_SIZE = 2;
-const source = import.meta.url.endsWith(".ts");
-const workerUrl = new URL(
-  source ? "./compiler-worker.ts" : "./compiler-worker.js",
-  import.meta.url,
-);
-const workerExecArgv = source
-  ? [
-      "--experimental-strip-types",
-      "--import",
-      `data:text/javascript,${encodeURIComponent(
-        [
-          'import { register } from "node:module";',
-          'import { pathToFileURL } from "node:url";',
-          `register(${JSON.stringify(new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href)}, pathToFileURL("./"));`,
-        ].join(" "),
-      )}`,
-    ]
-  : [];
 
 interface CompilerProcess {
   child: ChildProcess;
@@ -136,11 +119,10 @@ class CompilerSlot {
   }
 
   private startWorker(): CompilerProcess {
-    const child = this.forkWorker(workerUrl, [], {
-      execArgv: workerExecArgv,
-      serialization: "advanced",
+    const child = spawnInternalIpcWorker({
+      role: "compiler-worker",
       stdio: ["ignore", "inherit", "inherit", "ipc"],
-      windowsHide: true,
+      forkImpl: this.forkWorker,
     });
     const exited = new Promise<void>((resolve) => {
       child.once("exit", () => resolve());

@@ -21,6 +21,7 @@ import type {
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type {
   AccessAuthenticatorRegistration,
+  PluginAttachments,
   PluginHandlerContext,
   PluginNotificationSendInput,
   PluginNotificationSendResult,
@@ -30,6 +31,8 @@ import type {
   PluginWorktreeCreateInput,
   PluginWorktreeRemoveRequest,
   PluginWorktreeRestoreRequest,
+  SavePluginImageInput,
+  SavedPluginImage,
   TunnelProviderRegistration,
   WorktreeManagerRegistration,
 } from "@getpaseo/plugin/server";
@@ -41,7 +44,7 @@ import {
   PluginSubscriptionHandlers,
   type PluginSubscriptionHandler,
 } from "./subscription-handlers.js";
-import { fileURLToPath } from "node:url";
+import { shouldAutoStartScriptEntry } from "../internal-process/index.js";
 import type { ZodType } from "zod";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
@@ -154,6 +157,45 @@ function validateProviderInstallation(
     throw new Error(`Invalid installation update callback for plugin provider ${id}`);
 }
 
+function createPendingHostRequests<Result>() {
+  const pending = new Map<
+    string,
+    { resolve: (value: Result) => void; reject: (error: Error) => void }
+  >();
+  return {
+    request(dispatch: (requestId: string) => void): Promise<Result> {
+      const requestId = randomUUID();
+      return new Promise<Result>((resolve, reject) => {
+        pending.set(requestId, { resolve, reject });
+        try {
+          dispatch(requestId);
+        } catch (error) {
+          pending.delete(requestId);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+    },
+    resolve(requestId: string, value: Result): void {
+      const entry = pending.get(requestId);
+      if (!entry) return;
+      pending.delete(requestId);
+      entry.resolve(value);
+    },
+    reject(requestId: string, error: string): void {
+      const entry = pending.get(requestId);
+      if (!entry) return;
+      pending.delete(requestId);
+      entry.reject(new Error(error));
+    },
+    rejectAll(reason: string): void {
+      for (const entry of pending.values()) {
+        entry.reject(new Error(reason));
+      }
+      pending.clear();
+    },
+  };
+}
+
 export interface PluginWorkerChannel {
   send(message: PluginProcessMessage, callback?: () => void): void;
   onMessage(handler: (message: PluginProcessRequest) => void): () => void;
@@ -217,13 +259,8 @@ export function createPluginWorker(options: {
   >();
   const pendingProviderConnections = new Map<string, { tombstoned: boolean }>();
   const installationRequests = new Map<string, AbortController>();
-  const notificationRequests = new Map<
-    string,
-    {
-      resolve: (result: PluginNotificationSendResult) => void;
-      reject: (error: Error) => void;
-    }
-  >();
+  const attachmentRequests = createPendingHostRequests<SavedPluginImage>();
+  const notificationRequests = createPendingHostRequests<PluginNotificationSendResult>();
   let cleanup: (() => void | Promise<void>) | null = null;
   let daemonClient: DaemonClient | null = null;
   let paseo: PaseoApi | null = null;
@@ -478,6 +515,28 @@ export function createPluginWorker(options: {
     };
   }
 
+  const attachments: PluginAttachments = {
+    saveImage(input: SavePluginImageInput): Promise<SavedPluginImage> {
+      if (stopping) {
+        return Promise.reject(new Error("Plugin is stopping"));
+      }
+      if (!input || !(input.data instanceof Uint8Array)) {
+        return Promise.reject(new Error("Image attachment data must be a Uint8Array"));
+      }
+      if (typeof input.mimeType !== "string") {
+        return Promise.reject(new Error("Image attachment mimeType must be a string"));
+      }
+      return attachmentRequests.request((requestId) => {
+        send({
+          type: "attachment.save_image",
+          requestId,
+          data: input.data,
+          mimeType: input.mimeType,
+        });
+      });
+    },
+  };
+
   const notifications: PluginNotifications = {
     send(input: PluginNotificationSendInput): Promise<PluginNotificationSendResult> {
       if (stopping) {
@@ -489,9 +548,7 @@ export function createPluginWorker(options: {
       } catch (error) {
         return Promise.reject(error instanceof Error ? error : new Error(String(error)));
       }
-      const requestId = randomUUID();
-      return new Promise<PluginNotificationSendResult>((resolve, reject) => {
-        notificationRequests.set(requestId, { resolve, reject });
+      return notificationRequests.request((requestId) => {
         send({
           type: "notification.send",
           requestId,
@@ -629,7 +686,7 @@ export function createPluginWorker(options: {
     pendingProviderConnections.set(message.connectionId, pending);
     let connection: ProviderConnection;
     try {
-      connection = await provider.connect(message.request);
+      connection = await provider.connect({ ...message.request, attachments });
     } catch (error) {
       pendingProviderConnections.delete(message.connectionId);
       if (pending.tombstoned || stopping) return;
@@ -823,6 +880,7 @@ export function createPluginWorker(options: {
       registerAuthenticationSource: auth.register,
       authentication: auth.authentication,
       registerSettings,
+      attachments,
       notifications,
       addHook: hooks.addHook,
       on: hooks.on,
@@ -901,9 +959,8 @@ export function createPluginWorker(options: {
     }
     await Promise.allSettled(closingTunnels);
     tunnelProviders.clear();
-    for (const pending of notificationRequests.values())
-      pending.reject(new Error("Plugin is stopping"));
-    notificationRequests.clear();
+    attachmentRequests.rejectAll("Plugin is stopping");
+    notificationRequests.rejectAll("Plugin is stopping");
     worktreeManager = null;
     for (const controller of accessAuthRequests.values()) {
       controller.abort(new Error("Plugin is stopping"));
@@ -1135,6 +1192,23 @@ export function createPluginWorker(options: {
     return "invalid" in context ? { invalid: context.invalid } : context;
   }
 
+  function handleAttachmentMessage(
+    message: PluginProcessRequest,
+  ): message is Extract<
+    PluginProcessRequest,
+    { type: "attachment.saved_image" | "attachment.error" }
+  > {
+    if (message.type !== "attachment.saved_image" && message.type !== "attachment.error") {
+      return false;
+    }
+    if (message.type === "attachment.saved_image") {
+      attachmentRequests.resolve(message.requestId, message.image);
+    } else {
+      attachmentRequests.reject(message.requestId, message.error);
+    }
+    return true;
+  }
+
   function handleNotificationMessage(
     message: PluginProcessRequest,
   ): message is Extract<
@@ -1144,11 +1218,11 @@ export function createPluginWorker(options: {
     if (message.type !== "notification.result" && message.type !== "notification.error") {
       return false;
     }
-    const pending = notificationRequests.get(message.requestId);
-    if (!pending) return true;
-    notificationRequests.delete(message.requestId);
-    if (message.type === "notification.result") pending.resolve(message.result);
-    else pending.reject(new Error(message.error));
+    if (message.type === "notification.result") {
+      notificationRequests.resolve(message.requestId, message.result);
+    } else {
+      notificationRequests.reject(message.requestId, message.error);
+    }
     return true;
   }
 
@@ -1204,6 +1278,19 @@ export function createPluginWorker(options: {
     void shutdown();
   }
 
+  function handleHostReplyMessage(message: PluginProcessRequest): message is Extract<
+    PluginProcessRequest,
+    {
+      type:
+        | "attachment.saved_image"
+        | "attachment.error"
+        | "notification.result"
+        | "notification.error";
+    }
+  > {
+    return handleAttachmentMessage(message) || handleNotificationMessage(message);
+  }
+
   function handleMessage(rawMessage: unknown): void {
     const parsed = PluginProcessRequestSchema.safeParse(rawMessage);
     if (!parsed.success) {
@@ -1225,7 +1312,7 @@ export function createPluginWorker(options: {
       void shutdown();
       return;
     }
-    if (handleNotificationMessage(message)) return;
+    if (handleHostReplyMessage(message)) return;
     if (auth.receive(message)) return;
     if (stopping) {
       rejectWhileStopping(message);
@@ -1642,7 +1729,7 @@ export function createPluginWorker(options: {
   return { shutdown };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+export function startPluginProcess(): void {
   let worker: ReturnType<typeof createPluginWorker> | null = null;
   let closedByShutdown = false;
   const handlers = new Set<(message: PluginProcessRequest) => void>();
@@ -1682,4 +1769,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     if (worker) for (const handler of handlers) handler(raw as PluginProcessRequest);
   });
+}
+
+if (shouldAutoStartScriptEntry(import.meta.url)) {
+  startPluginProcess();
 }

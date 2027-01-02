@@ -9,6 +9,7 @@ import type {
   PluginCallOrigin,
   PluginHookAgent,
   PluginNotificationSendResult,
+  SavedPluginImage,
   TunnelEvent,
   TunnelProviderStatus,
   TunnelTarget,
@@ -334,7 +335,7 @@ export type PluginProcessRequest =
       type: "provider.connect";
       providerId: string;
       connectionId: string;
-      request: ProviderConnectRequest;
+      request: Omit<ProviderConnectRequest, "attachments">;
     }
   | {
       type: "provider.send";
@@ -343,6 +344,8 @@ export type PluginProcessRequest =
       input: ProviderInput;
     }
   | { type: "provider.close"; connectionId: string }
+  | { type: "attachment.saved_image"; requestId: string; image: SavedPluginImage }
+  | { type: "attachment.error"; requestId: string; error: string }
   | { type: "notification.result"; requestId: string; result: PluginNotificationSendResult }
   | { type: "notification.error"; requestId: string; error: string }
   | { type: "shutdown" }
@@ -409,6 +412,7 @@ export type PluginProcessMessage =
     }
   | { type: "provider.event"; connectionId: string; event: ProviderEvent }
   | { type: "provider.closed"; connectionId: string; error?: string }
+  | { type: "attachment.save_image"; requestId: string; data: Uint8Array; mimeType: string }
   | { type: "notification.send"; requestId: string; input: unknown }
   | { type: "paseo_frame"; data: string | Uint8Array; isBinary: boolean; callScopeId?: string }
   | { type: "paseo_close"; callScopeId?: string };
@@ -780,6 +784,25 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
     z.object({ type: z.literal("provider.close"), connectionId: z.string().min(1) }).strict(),
     z
       .object({
+        type: z.literal("attachment.saved_image"),
+        requestId: z.string().min(1),
+        image: z
+          .object({
+            path: z.string().min(1),
+            mimeType: z.string().min(1),
+          })
+          .strict(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("attachment.error"),
+        requestId: z.string().min(1),
+        error: z.string(),
+      })
+      .strict(),
+    z
+      .object({
         type: z.literal("notification.result"),
         requestId: z.string().min(1),
         result: z.discriminatedUnion("status", [
@@ -942,6 +965,14 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         type: z.literal("provider.closed"),
         connectionId: z.string().min(1),
         error: z.string().optional(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("attachment.save_image"),
+        requestId: z.string().min(1),
+        data: z.instanceof(Uint8Array),
+        mimeType: z.string(),
       })
       .strict(),
     z

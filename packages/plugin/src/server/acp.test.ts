@@ -12,11 +12,13 @@ import {
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 import type {
+  PluginAttachments,
   ProviderCapability,
   ProviderConnection,
   ProviderEvent,
   ProviderInput,
   ProviderPermissionResponse,
+  SavePluginImageInput,
 } from "./provider.js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -3218,6 +3220,11 @@ async function openReplaySession(
   return { connection, events };
 }
 
+/** A prompt the agent wrote to wake itself, which it asks clients not to show. */
+function hiddenUserChunk(text: string): SessionUpdate {
+  return { ...userChunk(text), _meta: { hideFromScrollback: true } };
+}
+
 function timelineProjection(events: ProviderEvent[]): Array<Record<string, string>> {
   return events.flatMap((event) => {
     if (event.type !== "timeline.item") return [];
@@ -3336,6 +3343,60 @@ describe("ACP session history replay", () => {
     } finally {
       await connection.close();
     }
+  });
+
+  it("drops replayed chunks marked hideFromScrollback without merging the rows around them", async () => {
+    const { connection, events } = await openReplaySession(
+      [
+        { ...userChunk("first question"), _meta: { hideFromScrollback: false } },
+        hiddenUserChunk("background task finished"),
+        userChunk("second question"),
+        textChunk("checking", "agent_thought_chunk"),
+        hiddenUserChunk("background task finished"),
+        textChunk("still checking", "agent_thought_chunk"),
+        textChunk("one"),
+        hiddenUserChunk("background task finished"),
+        textChunk("two"),
+      ],
+      "replay",
+    );
+    try {
+      const rows = timelineProjection(events);
+      expect(rows.map(({ type, text }) => ({ type, text }))).toEqual([
+        { type: "user_message", text: "first question" },
+        { type: "user_message", text: "second question" },
+        { type: "reasoning", text: "checking" },
+        { type: "reasoning", text: "still checking" },
+        { type: "assistant_message", text: "one" },
+        { type: "assistant_message", text: "two" },
+      ]);
+      expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("keeps a live chunk marked hideFromScrollback out of the timeline and splits the reply there", async () => {
+    const { connection, events } = await openExtensionSession({
+      harness: {
+        promptUpdates: () => [
+          textChunk("before"),
+          hiddenUserChunk("background task finished"),
+          textChunk("after"),
+        ],
+      },
+    });
+
+    await sendPrompt(connection, "turn-1");
+    await turnEnded(events, "acp:turn-1");
+
+    const rows = timelineProjection(events);
+    expect(rows.map(({ type, text }) => ({ type, text }))).toEqual([
+      { type: "user_message", text: "turn-1" },
+      { type: "assistant_message", text: "before" },
+      { type: "assistant_message", text: "after" },
+    ]);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
   });
 
   it("does not duplicate the live prompt echo when the agent echoes it as a user chunk", async () => {
@@ -3536,15 +3597,15 @@ it("rewrites the session-ready, notification and configure-commit config snapsho
   }
 });
 
-describe("compaction items from a transformer", () => {
-  const compaction: AcpTransformer = {
-    notification(notification) {
-      if (notification.method !== "vendor/compaction") return null;
-      const { status } = notification.params as { status: "loading" | "completed" };
-      return { type: "timeline", item: { type: "compaction", id: "compaction-1", status } };
-    },
-  };
+const compaction: AcpTransformer = {
+  notification(notification) {
+    if (notification.method !== "vendor/compaction") return null;
+    const { status } = notification.params as { status: "loading" | "completed" };
+    return { type: "timeline", item: { type: "compaction", id: "compaction-1", status } };
+  },
+};
 
+describe("compaction items from a transformer", () => {
   /** Runs a prompt during which the agent reports `statuses`, then ends it as told. */
   async function compactDuringPrompt(
     statuses: ReadonlyArray<"loading" | "completed">,
@@ -15896,5 +15957,586 @@ describe("ACP permission ownership, auto-accept, elicitations, and post-prompt u
         event.type === "session.permission_resolved" &&
         event.permissionId === childEvent.request.id,
     );
+  });
+
+  it("extracts ContentBlock::Image and raster BlobResourceContents, skips SVG, and preserves FIFO order", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const pngBase64 = Buffer.from(pngBytes).toString("base64");
+    const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x01, 0x02, 0x03, 0x04]);
+    const webpBase64 = Buffer.from(webpBytes).toString("base64");
+    const savedInputs: SavePluginImageInput[] = [];
+    let releaseFirstSave!: () => void;
+    const firstSaveGate = new Promise<void>((resolve) => {
+      releaseFirstSave = resolve;
+    });
+    let saveCount = 0;
+
+    const attachments: PluginAttachments = {
+      async saveImage(input) {
+        savedInputs.push({ data: new Uint8Array(input.data), mimeType: input.mimeType });
+        saveCount += 1;
+        if (saveCount === 1) {
+          await firstSaveGate;
+        }
+        return {
+          path: `/tmp/paseo-attachments/img-${saveCount}.${input.mimeType === "image/webp" ? "webp" : "png"}`,
+          mimeType: input.mimeType,
+        };
+      },
+    };
+
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call-img-1",
+            title: "Screenshot",
+            kind: "execute",
+            status: "completed",
+            content: [
+              {
+                type: "content",
+                content: { type: "image", data: pngBase64, mimeType: "image/png" },
+              },
+              {
+                type: "content",
+                content: {
+                  type: "resource",
+                  resource: { uri: "file:///tmp/frame.webp", blob: webpBase64 },
+                },
+              },
+              {
+                type: "content",
+                content: {
+                  type: "image",
+                  data: Buffer.from("<svg/>").toString("base64"),
+                  mimeType: "image/svg+xml",
+                },
+              },
+              {
+                type: "content",
+                content: {
+                  type: "resource",
+                  resource: {
+                    uri: "file:///tmp/logo.svg",
+                    blob: Buffer.from("<svg/>").toString("base64"),
+                    mimeType: "image/svg+xml",
+                  },
+                },
+              },
+            ],
+          },
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Captured both images." },
+          },
+        });
+        queueMicrotask(releaseFirstSave);
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message"], attachments });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "img-fifo-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "capture" }] },
+      },
+    });
+    await waitForEvent(
+      events,
+      (event) => event.type === "session.turn" && event.state === "completed",
+    );
+
+    expect(savedInputs).toHaveLength(2);
+    expect(Array.from(savedInputs[0]!.data)).toEqual(Array.from(pngBytes));
+    expect(savedInputs[0]!.mimeType).toBe("image/png");
+    expect(Array.from(savedInputs[1]!.data)).toEqual(Array.from(webpBytes));
+    expect(savedInputs[1]!.mimeType).toBe("image/webp");
+
+    const timelineEvents = events.filter(
+      (event): event is Extract<ProviderEvent, { type: "timeline.item" }> =>
+        event.type === "timeline.item",
+    );
+    const toolIndex = timelineEvents.findIndex(
+      (event) => event.item.type === "tool_call" && event.item.callId === "call-img-1",
+    );
+    const assistantIndex = timelineEvents.findIndex(
+      (event) => event.item.type === "assistant_message",
+    );
+    expect(toolIndex).toBeGreaterThanOrEqual(0);
+    expect(assistantIndex).toBeGreaterThan(toolIndex);
+    expect(timelineEvents[toolIndex]?.item).toMatchObject({
+      type: "tool_call",
+      callId: "call-img-1",
+      status: "completed",
+      images: [
+        { source: "/tmp/paseo-attachments/img-1.png", mimeType: "image/png" },
+        { source: "/tmp/paseo-attachments/img-2.webp", mimeType: "image/webp" },
+      ],
+    });
+  });
+
+  it("deduplicates unchanged image updates and emits images: [] when updated content clears previous images", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02]);
+    const pngBase64 = Buffer.from(pngBytes).toString("base64");
+    const savedInputs: SavePluginImageInput[] = [];
+    const attachments: PluginAttachments = {
+      async saveImage(input) {
+        savedInputs.push({ data: new Uint8Array(input.data), mimeType: input.mimeType });
+        return {
+          path: "/tmp/paseo-attachments/dedup.png",
+          mimeType: input.mimeType,
+        };
+      },
+    };
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const imageContent = [
+          {
+            type: "content",
+            content: { type: "image", data: pngBase64, mimeType: "image/png" },
+          },
+        ];
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call-dedup",
+            title: "Capture",
+            status: "in_progress",
+            content: imageContent,
+          },
+        });
+        // Identical unchanged update: must neither re-save nor re-emit.
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call-dedup",
+            status: "in_progress",
+            content: imageContent,
+          },
+        });
+        // Status change with unchanged content: reuses saved image without re-saving.
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call-dedup",
+            status: "completed",
+            content: imageContent,
+          },
+        });
+        // Repeated identical completed update: must neither re-save nor re-emit.
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call-dedup",
+            status: "completed",
+          },
+        });
+        // Subsequent replacement with text-only content must emit explicit images: [] to clear.
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call-dedup",
+            status: "completed",
+            content: [{ type: "content", content: { type: "text", text: "cleared" } }],
+          },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message"], attachments });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "img-dedup-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "capture" }] },
+      },
+    });
+    await waitForEvent(
+      events,
+      (event) => event.type === "session.turn" && event.state === "completed",
+    );
+
+    expect(savedInputs).toHaveLength(1);
+    expect(Array.from(savedInputs[0]!.data)).toEqual(Array.from(pngBytes));
+    expect(savedInputs[0]!.mimeType).toBe("image/png");
+    const toolRows = events.filter(
+      (event): event is Extract<ProviderEvent, { type: "timeline.item" }> =>
+        event.type === "timeline.item" &&
+        event.item.type === "tool_call" &&
+        event.item.callId === "call-dedup",
+    );
+    expect(toolRows).toHaveLength(3);
+    expect(toolRows[0]?.item).toMatchObject({
+      status: "running",
+      images: [{ source: "/tmp/paseo-attachments/dedup.png", mimeType: "image/png" }],
+    });
+    expect(toolRows[1]?.item).toMatchObject({
+      status: "completed",
+      images: [{ source: "/tmp/paseo-attachments/dedup.png", mimeType: "image/png" }],
+    });
+    expect(toolRows[2]?.item).toMatchObject({
+      status: "completed",
+      images: [],
+    });
+  });
+
+  it("recovers cleanly when saveImage fails without failing the tool call or dropping sibling images", async () => {
+    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]).toString("base64");
+    const webpBase64 = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x02]).toString("base64");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let calls = 0;
+    const attachments: PluginAttachments = {
+      async saveImage(input) {
+        calls += 1;
+        if (calls === 1) {
+          throw new Error("disk full");
+        }
+        return { path: "/tmp/paseo-attachments/second.webp", mimeType: input.mimeType };
+      },
+    };
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call-recover",
+            title: "Capture",
+            status: "completed",
+            content: [
+              {
+                type: "content",
+                content: { type: "image", data: pngBase64, mimeType: "image/png" },
+              },
+              {
+                type: "content",
+                content: { type: "image", data: webpBase64, mimeType: "image/webp" },
+              },
+            ],
+          },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      const connection = await runAcpProvider({
+        id: "sdk-acp",
+        label: "SDK ACP",
+        connector: harness.connector,
+      }).connect({ versions: [1], capabilities: ["prompt.message"], attachments });
+      onTestFinished(() => connection.close());
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "img-recover-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "capture" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+
+      const toolRow = events.find(
+        (event): event is Extract<ProviderEvent, { type: "timeline.item" }> =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.callId === "call-recover",
+      );
+      expect(toolRow?.item).toMatchObject({
+        type: "tool_call",
+        callId: "call-recover",
+        status: "completed",
+        error: null,
+        images: [{ source: "/tmp/paseo-attachments/second.webp", mimeType: "image/webp" }],
+      });
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("disk full"));
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
+describe("ACP session.can_stop_runtime", () => {
+  const backgroundJobRow: AcpTransformer = {
+    notification(notification) {
+      if (notification.method !== "vendor/tool") return null;
+      const { status } = notification.params as { status: "running" | "completed" };
+      return {
+        type: "timeline",
+        item: {
+          type: "tool_call",
+          id: "vendor-tool-1",
+          callId: "vendor-tool-1",
+          name: "background_job",
+          status,
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      };
+    },
+  };
+
+  async function openStoppableSession(options: ExtensionProviderOptions = {}) {
+    const provider = await openExtensionSession({
+      capabilities: [...EXTENSION_HOST_CAPABILITIES, "session.can_stop_runtime"],
+      ...options,
+    });
+    let probes = 0;
+    async function canStop(): Promise<boolean> {
+      const requestId = `can-stop-${++probes}`;
+      await provider.connection.send({
+        type: "session.can_stop_runtime",
+        requestId,
+        sessionId: "session-1",
+      });
+      const reply = await waitForEvent(
+        provider.events,
+        (event) => event.type === "session.can_stop_runtime" && event.requestId === requestId,
+      );
+      if (reply.type !== "session.can_stop_runtime") throw new Error("Unexpected reply");
+      return reply.canStop;
+    }
+    return { ...provider, canStop };
+  }
+
+  const itemArrived = (events: ProviderEvent[], id: string, status: string) =>
+    waitForEvent(
+      events,
+      (event) =>
+        event.type === "timeline.item" &&
+        event.item.id === id &&
+        "status" in event.item &&
+        event.item.status === status,
+    );
+
+  it("offers the capability and allows stopping an idle session", async () => {
+    const { connection, events, canStop } = await openStoppableSession();
+
+    expect(connection.capabilities).toContain("session.can_stop_runtime");
+    expect(events.find((event) => event.type === "session.opened")).toMatchObject({
+      capabilities: expect.arrayContaining(["session.can_stop_runtime"]),
+    });
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  it("refuses while a prompt is running", async () => {
+    const { connection, events, agent, canStop } = await openStoppableSession({
+      harness: holdPrompts,
+    });
+    await sendPrompt(connection, "turn-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+
+    await expect(canStop()).resolves.toBe(false);
+
+    agent().respond(heldPrompt(agent()), { stopReason: "end_turn" });
+    await turnEnded(events, "acp:turn-1");
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  it.each([
+    {
+      name: "a tool permission",
+      method: "session/request_permission",
+      params: {
+        sessionId: "connector-session",
+        toolCall: { toolCallId: "tool-1", title: "Edit file", status: "pending" },
+        options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+      },
+    },
+    {
+      name: "an elicitation",
+      method: "elicitation/create",
+      params: {
+        sessionId: "connector-session",
+        message: "Continue?",
+        mode: "form",
+        requestedSchema: {
+          type: "object",
+          properties: { answer: { type: "string", title: "Answer" } },
+        },
+      },
+    },
+  ])("refuses while $name is waiting for the user", async ({ method, params }) => {
+    const { connection, events, agent, canStop } = await openStoppableSession();
+    const answered = agent().request(method, params);
+    await expect.poll(() => permissionRequests(events)).toHaveLength(1);
+
+    await expect(canStop()).resolves.toBe(false);
+
+    await connection.send({
+      type: "session.permission",
+      sessionId: "session-1",
+      permissionId: permissionRequests(events)[0]!.id,
+      response: { behavior: "deny" },
+    });
+    await answered;
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  it("answers while a replacement prompt is still waiting for the running one to stop", async () => {
+    const { connection, events, agent, canStop } = await openStoppableSession({
+      harness: holdPrompts,
+    });
+    await sendPrompt(connection, "turn-1");
+    await expect.poll(() => heldPrompt(agent())).toBeTruthy();
+    // The agent never answers session/cancel here, so this prompt stays queued behind the first.
+    await sendPrompt(connection, "turn-2");
+
+    await expect(canStop()).resolves.toBe(false);
+    expect(events.filter((event) => event.type === "session.turn")).toMatchObject([
+      { turnId: "acp:turn-1", state: "started" },
+    ]);
+
+    agent().respond(heldPrompt(agent()), { stopReason: "cancelled" });
+    await waitForEvent(
+      events,
+      (event) => event.type === "session.turn" && event.turnId === "acp:turn-2",
+    );
+  });
+
+  it("answers while a configuration change is being applied", async () => {
+    const changeRequested = Promise.withResolvers<() => void>();
+    const configOptions = [
+      {
+        id: "verbosity",
+        name: "Verbosity",
+        type: "select",
+        currentValue: "low",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ];
+    const { connection, events, canStop } = await openStoppableSession({
+      harness: {
+        configOptions,
+        handleRequest(instance, request) {
+          if (request.method !== "session/set_config_option") return false;
+          changeRequested.resolve(() => instance.respond(request, { configOptions }));
+          return true;
+        },
+      },
+    });
+    await connection.send({
+      type: "session.configure",
+      requestId: "configure",
+      sessionId: "session-1",
+      changes: { settings: { verbosity: "high" } },
+    });
+    const applyChange = await changeRequested.promise;
+
+    await expect(canStop()).resolves.toBe(false);
+
+    applyChange();
+    await waitForEvent(
+      events,
+      (event) => event.type === "request.completed" && event.requestId === "configure",
+    );
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  it.each([
+    { name: "a compaction", method: "vendor/compaction", id: "compaction-1", running: "loading" },
+    {
+      name: "a transformer tool row",
+      method: "vendor/tool",
+      id: "vendor-tool-1",
+      running: "running",
+    },
+  ])("refuses while $name is unfinished between turns", async ({ method, id, running }) => {
+    const { events, agent, canStop } = await openStoppableSession({
+      transformers: [compaction, backgroundJobRow],
+    });
+    agent().notify(method, { status: running });
+    await itemArrived(events, id, running);
+
+    await expect(canStop()).resolves.toBe(false);
+
+    agent().notify(method, { status: "completed" });
+    await itemArrived(events, id, "completed");
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  const backgroundTool = (toolCallId: string, status: "in_progress" | "completed") => ({
+    sessionUpdate: "tool_call",
+    toolCallId,
+    title: toolCallId,
+    status,
+  });
+  const holdsTurnExceptDaemons: AcpOptions = {
+    deferTurnOnRunningTools: { keepsTurnOpen: (toolCall) => toolCall.title !== "daemon" },
+  };
+
+  it("refuses while a tool that holds turns open is running between turns", async () => {
+    const { events, agent, canStop } = await openStoppableSession({
+      acpOptions: holdsTurnExceptDaemons,
+    });
+    notifySession(agent(), backgroundTool("job", "in_progress"));
+    await itemArrived(events, "job", "running");
+
+    await expect(canStop()).resolves.toBe(false);
+
+    notifySession(agent(), backgroundTool("job", "completed"));
+    await itemArrived(events, "job", "completed");
+    await expect(canStop()).resolves.toBe(true);
+  });
+
+  it.each([
+    { name: "a tool the provider lets turns end over", acpOptions: holdsTurnExceptDaemons },
+    { name: "a provider that never holds turns for tools", acpOptions: undefined },
+  ])("allows stopping over $name", async ({ acpOptions }) => {
+    const { events, agent, canStop } = await openStoppableSession({ acpOptions });
+    notifySession(agent(), backgroundTool("daemon", "in_progress"));
+    await itemArrived(events, "daemon", "running");
+
+    await expect(canStop()).resolves.toBe(true);
   });
 });
