@@ -651,3 +651,108 @@ test("a refused connection is the only probe failure that clears a binding", asy
   expect(isRefused(inconclusive)).toBe(false);
   expect(isRefused(undefined)).toBe(false);
 });
+
+test("a shared plugin context hook survives transient and persistent bridge timeouts", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-shared-bridge-timeout-"));
+  let contextRequests = 0;
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    response.writeHead(200, { "Content-Type": "application/json", Connection: "close" });
+    if (url.pathname.endsWith("/context")) {
+      contextRequests += 1;
+      response.end(JSON.stringify({ tools: ["echo"] }));
+      return;
+    }
+    // The install manifest request is the only other bridge call in this test.
+    response.end(
+      JSON.stringify({
+        tools: [
+          {
+            name: "echo",
+            description: "echo",
+            inputSchema: { type: "object", properties: { value: { type: "string" } } },
+          },
+        ],
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const bridge = new OpenCodeBridge({ paseoHome: home, logger: createTestLogger() });
+  const hooks: Array<(input: TestContext) => Promise<void>> = [];
+  let rpc: Record<string, (input: Binding) => Promise<unknown>> = {};
+  let dispose: (() => Promise<void>) | undefined;
+  const realFetch = globalThis.fetch;
+  let failuresRemaining = 0;
+  let alwaysFail = false;
+  try {
+    const pluginPath = fileURLToPath(await bridge.materializeV2Plugin());
+    const module = await import(pathToFileURL(path.join(pluginPath, "server.js")).href);
+    dispose = await module.default.setup({
+      options: {},
+      location: { directory: home },
+      provider: { reload: async () => {} },
+      model: { reload: async () => {} },
+      agent: { reload: async () => {} },
+      command: { reload: async () => {} },
+      skill: { reload: async () => {} },
+      rpc: {
+        register: async (_definition: unknown, handlers: typeof rpc) => {
+          rpc = handlers;
+          return { dispose: async () => {} };
+        },
+      },
+      tool: {
+        transform: async (fn: (editor: { add(item: TestTool): void }) => void) => {
+          fn({ add: () => {} });
+          return { dispose: async () => {} };
+        },
+      },
+      session: {
+        context: async () => [],
+        get: async () => ({ parentID: "" }),
+        hook: async (name: string, fn: (input: TestContext) => Promise<void>) => {
+          if (name === "context") hooks.push(fn);
+          return { dispose: async () => {} };
+        },
+      },
+    });
+    await expect(
+      rpc.bind({ sessionID: "paseo", baseUrl: `http://127.0.0.1:${port}`, token: "test-token" }),
+    ).resolves.toEqual(BOUND_WITHOUT_MCP);
+
+    // Simulate the daemon event loop stalling past the bridge's fetch timeout:
+    // the fetch itself rejects with the same TimeoutError AbortSignal.timeout raises.
+    globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+      const url = String((args[0] as URL | Request)?.url ?? args[0]);
+      if (url.includes("/context") && (alwaysFail || failuresRemaining > 0)) {
+        if (failuresRemaining > 0) failuresRemaining -= 1;
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }
+      return realFetch(...args);
+    }) as typeof fetch;
+
+    // One transient timeout must be retried instead of killing the turn.
+    failuresRemaining = 1;
+    const afterRetry = { sessionID: "paseo", tools: { paseo_echo: {}, native: {} }, system: [] };
+    for (const hook of hooks) await hook(afterRetry);
+    expect(Object.keys(afterRetry.tools)).toEqual(["paseo_echo", "native"]);
+    expect(contextRequests).toBe(1);
+
+    // A stall outlasting every retry must fall back to the last known scope
+    // instead of throwing out of the hook and aborting the turn.
+    alwaysFail = true;
+    const afterFallback = { sessionID: "paseo", tools: { paseo_echo: {}, native: {} }, system: [] };
+    for (const hook of hooks) await hook(afterFallback);
+    expect(Object.keys(afterFallback.tools)).toEqual(["paseo_echo", "native"]);
+    expect(contextRequests).toBe(1);
+  } finally {
+    globalThis.fetch = realFetch;
+    await dispose?.();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    await rm(home, { recursive: true, force: true });
+  }
+});
