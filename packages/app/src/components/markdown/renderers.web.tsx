@@ -28,6 +28,7 @@ import { useForgeShorthand } from "@/git/forge-shorthand";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useOpenLinkMenu } from "./link-menu";
+import { parseHeadingFragment } from "./heading-link";
 import { LinkModeContext } from "./link-mode";
 import { hasLinkTooltipContent, LinkTooltipBody, resolveLinkTooltip } from "./link-tooltip";
 import { FencedCodeBlock, useRenderedCodeFence } from "./fence";
@@ -163,17 +164,21 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
   const pressableProps = usePressableLinkProps(anchorProps.style);
   // Selection copy pastes a link Paseo recognized as the text the reply showed.
   const recognized = isRecognizedLink(link);
+  const isHeadingAnchor = link.sourceType === "markdown" && parseHeadingFragment(link.url) !== null;
   const copyAnchorProps = useMemo(() => {
+    const cleaned = isHeadingAnchor
+      ? { ...anchorProps, target: undefined, rel: undefined }
+      : anchorProps;
     const base =
-      hasTooltipContent && anchorProps.title !== undefined
+      hasTooltipContent && cleaned.title !== undefined
         ? {
-            ...anchorProps,
+            ...cleaned,
             title: undefined,
-            [MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE]: anchorProps.title,
+            [MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE]: cleaned.title,
           }
-        : anchorProps;
+        : cleaned;
     return recognized ? { ...base, [MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE]: "true" } : base;
-  }, [anchorProps, hasTooltipContent, recognized]);
+  }, [anchorProps, hasTooltipContent, isHeadingAnchor, recognized]);
   const openLinkMenu = useOpenLinkMenu();
   const handleContextMenu = useStableEvent((event: MouseEvent) => {
     const point = { x: event.pageX, y: event.pageY };
