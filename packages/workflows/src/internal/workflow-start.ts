@@ -104,8 +104,16 @@ function mapInputs(
   workflow: WorkflowIR,
   start: ResolveWorkflowStartInput,
 ): Record<string, JsonValue> {
-  const scope = startScope(workflow, start.event, start.inputs ?? {});
-  const mapped = evaluateExprMap(start.trigger.inputs ?? {}, scope);
+  const provided = start.inputs ?? {};
+  const triggerInputs = start.trigger.inputs;
+  if (triggerInputs === undefined) {
+    return {};
+  }
+  const unprovided = Object.fromEntries(
+    Object.entries(triggerInputs).filter(([name]) => !Object.hasOwn(provided, name)),
+  );
+  const scope = startScope(workflow, start.event, provided);
+  const mapped = evaluateExprMap(unprovided, scope);
   return Object.fromEntries(Object.entries(mapped).filter(([, value]) => value !== null));
 }
 

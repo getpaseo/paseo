@@ -802,25 +802,10 @@ states:
 
   /** A store that runs the armed hook right after the matching `settleStepAttempt` commits. */
   const afterSettlement = (matches: (input: SettleStepAttemptInput) => boolean = () => true) => {
-    const memory = createMemoryWorkflowStore();
-    let armed: (() => Promise<void>) | undefined;
-    const store: WorkflowStore = {
-      ...memory,
-      async settleStepAttempt(input) {
-        const result = await memory.settleStepAttempt(input);
-        if (matches(input)) {
-          const hook = armed;
-          armed = undefined;
-          await hook?.();
-        }
-        return result;
-      },
-    };
+    const hooked = interleave(createMemoryWorkflowStore(), "settleStepAttempt");
     return {
-      store,
-      arm: (hook: () => Promise<void>) => {
-        armed = hook;
-      },
+      store: hooked.store,
+      arm: (hook: () => Promise<void>) => hooked.armAfter(hook, matches),
     };
   };
 
@@ -947,8 +932,7 @@ states:
   /** A store that runs the armed hook just before a failure is recorded. */
   const beforeFailureWrite = () => {
     const hooked = interleave(createMemoryWorkflowStore(), "settleStepAttempt");
-    const isFailure = (input: unknown) =>
-      (input as SettleStepAttemptInput).attempt.status === "failed";
+    const isFailure = (input: SettleStepAttemptInput) => input.attempt.status === "failed";
     return { store: hooked.store, arm: (hook: () => Promise<void>) => hooked.arm(hook, isFailure) };
   };
 
@@ -1141,7 +1125,7 @@ states:
       async () => {
         await host.engine.pause(run.id);
       },
-      (input) => (input as SettleStepAttemptInput).expectedTargetRunId !== undefined,
+      (input) => input.expectedTargetRunId !== undefined,
     );
     await host.report(target!.id, "approved");
 

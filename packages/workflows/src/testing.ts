@@ -822,8 +822,12 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       if (run === undefined) {
         throw new Error(`run "${input.runId}" not found`);
       }
-      const nextCount = (run.loopCounts[input.stepId] ?? 0) + 1;
-      run.loopCounts[input.stepId] = nextCount;
+      const existingCount = run.loopCounts[input.stepId] ?? 0;
+      const live = run.status === "running" || run.status === "waiting";
+      const nextCount = live ? existingCount + 1 : existingCount;
+      if (live) {
+        run.loopCounts[input.stepId] = nextCount;
+      }
       const attempt = addAttempt(run, input.stepId, nextCount, input.now);
       admit(run, attempt, input.limits, input.now);
       return cloneAttempt(attempt);

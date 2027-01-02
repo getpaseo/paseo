@@ -1390,11 +1390,7 @@ function compileSchemaInput(schema: z.ZodType | JsonSchema): JsonSchema {
 function compileExprRecord(
   record: Readonly<Record<string, ExprInput>>,
 ): Readonly<Record<string, ExprNode>> {
-  const out: Record<string, ExprNode> = {};
-  for (const [key, value] of Object.entries(record)) {
-    out[key] = toExprNode(value);
-  }
-  return out;
+  return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, toExprNode(value)]));
 }
 
 function compileStringExprRecord(

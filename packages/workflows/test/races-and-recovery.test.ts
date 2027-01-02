@@ -90,11 +90,9 @@ function createCi(onEvent?: () => Promise<void>): WorkflowIntegration {
 const attemptsOf = (run: { attempts: readonly { stepId: string; status: string }[] }) =>
   run.attempts.map(({ stepId, status }) => [stepId, status]);
 
-const isCompletion = (input: unknown) =>
-  (input as SettleStepAttemptInput).attempt.status === "completed";
+const isCompletion = (input: SettleStepAttemptInput) => input.attempt.status === "completed";
 
-const isGateExpiry = (input: unknown) =>
-  (input as SettleStepAttemptInput).gate?.status === "expired";
+const isGateExpiry = (input: SettleStepAttemptInput) => input.gate?.status === "expired";
 
 describe("delivering an event", () => {
   it("resumes the waits on it and starts nothing", async () => {
@@ -564,7 +562,7 @@ states:
       async () => {
         throw new Error("database offline");
       },
-      (input) => (input as SettleStepAttemptInput).expectedTargetRunId !== undefined,
+      (input) => input.expectedTargetRunId !== undefined,
     );
 
     expect(await host.report(target!.id, "approved")).toMatchObject({ status: "succeeded" });

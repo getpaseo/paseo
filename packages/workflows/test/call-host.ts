@@ -75,31 +75,59 @@ export function createHost(
 
 export type Host = ReturnType<typeof createHost>;
 
-/** A store that runs `before` ahead of the first matching call of `method` made while armed. */
-export function interleave<Method extends keyof WorkflowStore>(
-  store: WorkflowStore,
-  method: Method,
-) {
-  let before: ((...args: unknown[]) => Promise<void>) | undefined;
-  let matches: (...args: unknown[]) => boolean = () => true;
-  const original = (store[method] as (...args: unknown[]) => Promise<unknown>).bind(store);
-  const wrapped = {
+type StoreMethodName = {
+  [K in keyof WorkflowStore]-?: NonNullable<WorkflowStore[K]> extends (
+    ...args: never[]
+  ) => Promise<unknown>
+    ? K
+    : never;
+}[keyof WorkflowStore];
+
+type StoreMethodArgs<M extends StoreMethodName> =
+  NonNullable<WorkflowStore[M]> extends (...args: infer A) => Promise<unknown> ? A : never;
+
+/** A store that runs hooks before or after the first matching call of `method` made while armed. */
+export function interleave<Method extends StoreMethodName>(store: WorkflowStore, method: Method) {
+  type Args = StoreMethodArgs<Method>;
+  let before: ((...args: Args) => Promise<void>) | undefined;
+  let beforeMatches: (...args: Args) => boolean = () => true;
+  let after: ((...args: Args) => Promise<void>) | undefined;
+  let afterMatches: (...args: Args) => boolean = () => true;
+  const original = store[method];
+  if (typeof original !== "function") {
+    throw new Error(`store method "${method}" is not implemented`);
+  }
+  const wrapped: WorkflowStore = {
     ...store,
-    async [method](...args: unknown[]) {
-      let hook: typeof before;
-      if (matches(...args)) {
-        hook = before;
+    [method]: async (...args: Args) => {
+      let beforeHook: typeof before;
+      if (before !== undefined && beforeMatches(...args)) {
+        beforeHook = before;
         before = undefined;
       }
-      await hook?.(...args);
-      return original(...args);
+      await beforeHook?.(...args);
+      const result: unknown = await Reflect.apply(original, store, args);
+      let afterHook: typeof after;
+      if (after !== undefined && afterMatches(...args)) {
+        afterHook = after;
+        after = undefined;
+      }
+      await afterHook?.(...args);
+      return result;
     },
-  } as WorkflowStore;
+  };
   return {
     store: wrapped,
-    arm(hook: (...args: unknown[]) => Promise<void>, when: typeof matches = () => true) {
+    arm(hook: (...args: Args) => Promise<void>, when: (...args: Args) => boolean = () => true) {
       before = hook;
-      matches = when;
+      beforeMatches = when;
+    },
+    armAfter(
+      hook: (...args: Args) => Promise<void>,
+      when: (...args: Args) => boolean = () => true,
+    ) {
+      after = hook;
+      afterMatches = when;
     },
   };
 }

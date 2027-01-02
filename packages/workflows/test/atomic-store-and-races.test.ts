@@ -4,11 +4,15 @@ import {
   type IntegrationStepEventResult,
   type SettleStepAttemptInput,
   type WorkflowIntegration,
-  type WorkflowStore,
 } from "../src/index.js";
-import { createFakeAgentRunner, createMemoryWorkflowStore } from "../src/testing.js";
+import {
+  createFakeAgentRunner,
+  createFakeGateSink,
+  createMemoryWorkflowStore,
+} from "../src/testing.js";
 import { compileWorkflowYaml } from "../src/yaml.js";
 import { caller, createHost, event, interleave, review } from "./call-host.js";
+import { createLeaseRecorder } from "./lease-recorder.js";
 
 const twoSteps = `
 id: two
@@ -135,26 +139,6 @@ function createCi(): WorkflowIntegration {
             : { status: "still_waiting" };
         },
       },
-    },
-  };
-}
-
-/** Wraps a store method to run `after` once right after the original call resolves. */
-function afterStoreCall<Method extends keyof WorkflowStore>(store: WorkflowStore, method: Method) {
-  const hooks: (() => Promise<void>)[] = [];
-  const original = (store[method] as (...args: unknown[]) => Promise<unknown>).bind(store);
-  const wrapped = {
-    ...store,
-    async [method](...args: unknown[]) {
-      const result = await original(...args);
-      await hooks.shift()?.();
-      return result;
-    },
-  } as WorkflowStore;
-  return {
-    store: wrapped,
-    arm(hook: () => Promise<void>) {
-      hooks.push(hook);
     },
   };
 }
@@ -297,10 +281,10 @@ describe("atomic cancellation and execution id tracking", () => {
 
 describe("atomic step settlement without late-route stranding or null gate outputs", () => {
   it("never strands a sleep step when pause and resume interleave around agent completion", async () => {
-    const hooked = afterStoreCall(createMemoryWorkflowStore(), "settleStepAttempt");
+    const hooked = interleave(createMemoryWorkflowStore(), "settleStepAttempt");
     const host = createHost([agentThenSleep], { store: hooked.store });
     const run = await host.engine.start({ workflowId: "sleepy_next" });
-    hooked.arm(async () => {
+    hooked.armAfter(async () => {
       await host.engine.pause(run.id);
       await host.engine.resume(run.id);
     });
@@ -314,11 +298,11 @@ describe("atomic step settlement without late-route stranding or null gate outpu
   });
 
   it("preserves gate.choice and gate.actor when pause and resume race with resolveGate", async () => {
-    const hooked = afterStoreCall(createMemoryWorkflowStore(), "settleStepAttempt");
+    const hooked = interleave(createMemoryWorkflowStore(), "settleStepAttempt");
     const host = createHost([gateToOutput], { store: hooked.store });
     const run = await host.engine.start({ workflowId: "gate_out" });
     await host.engine.pause(run.id);
-    hooked.arm(async () => {
+    hooked.armAfter(async () => {
       await host.engine.resume(run.id);
     });
 
@@ -457,11 +441,11 @@ states:
   });
 
   it("does not fire onGateExpired when pause lands before tick expires the gate", async () => {
-    const hooked = afterStoreCall(createMemoryWorkflowStore(), "loadRun");
+    const hooked = interleave(createMemoryWorkflowStore(), "loadRun");
     const host = createHost([gateToOutput], { store: hooked.store });
     const run = await host.engine.start({ workflowId: "gate_out" });
     host.clock.advance(60_000);
-    hooked.arm(async () => {
+    hooked.armAfter(async () => {
       await host.engine.pause(run.id);
     });
 
@@ -471,15 +455,168 @@ states:
     expect(host.gates.expired).toEqual([]);
     expect(await host.store.listOpenGates({ runId: run.id })).toHaveLength(1);
   });
+
+  it("wakes waiting callers and promotes queued runs even when onGateResolved rejects", async () => {
+    const gatedCallee = `
+id: gated_callee
+inputs: { pr: { type: string, required: true } }
+key: "pr:\${{ inputs.pr }}"
+on_conflict: { active: queue, success: replace }
+on:
+  - event: workflow.call
+    next: ask
+  - event: manual.run
+    next: ask
+states:
+  ask:
+    kind: gate
+    title: Approve?
+    timeout: 1m
+    choices: [{ id: yes, label: Yes }]
+    on: { yes: { finish: success, outcome: approved } }
+    on_timeout: { finish: skipped, outcome: timed_out }
+`;
+    const gatedCaller = `
+id: gated_caller
+on: [{ event: manual.run, next: call_it }]
+states:
+  call_it:
+    kind: workflow
+    workflow: gated_callee
+    inputs: { pr: "1" }
+    on:
+      approved: { finish: success, outcome: saw_approved }
+      timed_out: { finish: skipped, outcome: saw_timeout }
+    on_error: { finish: failed, reason: call_failed }
+`;
+    const baseGates = createFakeGateSink();
+    const flakyGates = {
+      ...baseGates,
+      async onGateResolved() {
+        throw new Error("slack webhook failed");
+      },
+    };
+    const host = createHost([gatedCallee, gatedCaller], { engine: { gates: flakyGates } });
+    const callerRun = await host.engine.start({ workflowId: "gated_caller" });
+    const [first] = await host.runsOf("gated_callee");
+    const queued = await host.engine.start({ workflowId: "gated_callee", inputs: { pr: "1" } });
+    expect(queued.status).toBe("queued");
+
+    await expect(
+      host.engine.resolveGate(baseGates.opened[0]!.id, { choice: "yes" }),
+    ).rejects.toThrow("slack webhook failed");
+
+    expect((await host.load(first!.id)).status).toBe("succeeded");
+    expect(await host.load(callerRun.id)).toMatchObject({
+      status: "succeeded",
+      finishOutcome: "saw_approved",
+    });
+    expect((await host.load(queued.id)).status).toBe("waiting");
+  });
+
+  it("wakes waiting callers even when onGateExpired rejects during tick", async () => {
+    const gatedCallee = `
+id: gated_callee
+on: [{ event: workflow.call, next: ask }]
+states:
+  ask:
+    kind: gate
+    title: Approve?
+    timeout: 1m
+    choices: [{ id: yes, label: Yes }]
+    on: { yes: { finish: success, outcome: approved } }
+    on_timeout: { finish: skipped, outcome: timed_out }
+`;
+    const gatedCaller = `
+id: gated_caller
+on: [{ event: manual.run, next: call_it }]
+states:
+  call_it:
+    kind: workflow
+    workflow: gated_callee
+    on:
+      approved: { finish: success, outcome: saw_approved }
+      timed_out: { finish: skipped, outcome: saw_timeout }
+    on_error: { finish: failed, reason: call_failed }
+`;
+    const baseGates = createFakeGateSink();
+    const flakyGates = {
+      ...baseGates,
+      async onGateExpired() {
+        throw new Error("notification sink down");
+      },
+    };
+    const host = createHost([gatedCallee, gatedCaller], { engine: { gates: flakyGates } });
+    const callerRun = await host.engine.start({ workflowId: "gated_caller" });
+    host.clock.advance(60_000);
+
+    await expect(host.engine.tick()).rejects.toThrow("notification sink down");
+
+    expect(await host.load(callerRun.id)).toMatchObject({
+      status: "skipped",
+      finishOutcome: "saw_timeout",
+    });
+  });
+
+  it("does not execute an integration action if the run is replaced while minting auth", async () => {
+    const leases = createLeaseRecorder();
+    const slot = leases.auth("gh");
+    const duringMint: (() => Promise<void>)[] = [];
+    const executedInputs: unknown[] = [];
+    const gh: WorkflowIntegration = {
+      id: "gh",
+      auth: {
+        ...slot,
+        async mint(grant, ctx) {
+          const lease = await slot.mint(grant, ctx);
+          await duringMint.shift()?.();
+          return lease;
+        },
+      },
+      steps: {
+        act: {
+          inputSchema: { type: "object" },
+          outcomes: ["ok"],
+          async execute(input) {
+            executedInputs.push(input);
+            return { status: "completed", outcome: "ok" };
+          },
+        },
+      },
+    };
+    const keyedIntegration = `
+id: keyed_act
+inputs: { tag: { type: string, required: true } }
+key: shared
+on_conflict: replace
+on: [{ event: manual.run, next: act }]
+states:
+  act:
+    kind: gh.act
+    auth: { gh: {} }
+    input: { tag: "\${{ inputs.tag }}" }
+    on: { ok: success }
+`;
+    const host = createHost([keyedIntegration], { engine: { integrations: [gh] } });
+    duringMint.push(async () => {
+      await host.engine.start({ workflowId: "keyed_act", inputs: { tag: "new" } });
+    });
+
+    const first = await host.engine.start({ workflowId: "keyed_act", inputs: { tag: "old" } });
+
+    expect(first.status).toBe("cancelled");
+    expect(executedInputs).toEqual([{ tag: "new" }]);
+    expect(leases.active.size).toBe(0);
+  });
 });
 
 describe("single-worker crash recovery", () => {
   it("advances to the next step without re-executing a completed step after a crash", async () => {
     const memory = createMemoryWorkflowStore();
-    const crashAfterSettle = afterStoreCall(memory, "settleStepAttempt");
+    const crashAfterSettle = interleave(memory, "settleStepAttempt");
     const host = createHost([twoSteps], { store: crashAfterSettle.store });
     const run = await host.engine.start({ workflowId: "two" });
-    crashAfterSettle.arm(async () => {
+    crashAfterSettle.armAfter(async () => {
       throw new Error("worker crashed");
     });
 
@@ -491,11 +628,74 @@ describe("single-worker crash recovery", () => {
     expect(restarted.runner.requests.map((request) => request.stepId)).toEqual(["second"]);
   });
 
-  it("leaves no orphaned open gate if opening fails and leaves a waiting attempt if crash follows openGate", async () => {
+  it("opens exactly one gate on restart when a crash lands between beginStepAttempt and openGate", async () => {
     const memory = createMemoryWorkflowStore();
-    const crashAfterOpen = afterStoreCall(memory, "openGate");
+    const crashAfterBegin = interleave(memory, "beginStepAttempt");
+    const host = createHost([gateThenWork], { store: crashAfterBegin.store });
+    crashAfterBegin.armAfter(async () => {
+      throw new Error("worker crashed before openGate");
+    });
+
+    await expect(host.engine.start({ workflowId: "gate_work" })).rejects.toThrow(
+      "worker crashed before openGate",
+    );
+    const [stranded] = await memory.listRuns({ workflowId: "gate_work" });
+    expect(await memory.listOpenGates({ runId: stranded!.id })).toEqual([]);
+
+    const restarted = createHost([gateThenWork], { store: memory });
+    const recovered = await restarted.engine.advance(stranded!.id);
+    const openGates = await memory.listOpenGates({ runId: stranded!.id });
+    expect(recovered?.status).toBe("waiting");
+    expect(openGates).toHaveLength(1);
+    expect(restarted.gates.opened).toHaveLength(1);
+    expect(recovered?.attempts).toHaveLength(1);
+  });
+
+  it("recovers a sleep or branch step on restart when a crash lands right after beginStepAttempt", async () => {
+    const branchWf = `
+id: br
+on: [{ event: manual.run, next: decide }]
+states:
+  decide:
+    kind: branch
+    cases: [{ if: "true", next: nap }]
+    else: failed
+  nap: { kind: sleep, duration: 1m, on: { done: success } }
+`;
+    const memory = createMemoryWorkflowStore();
+    const crashAfterBegin = interleave(memory, "beginStepAttempt");
+    const host = createHost([branchWf], { store: crashAfterBegin.store });
+    crashAfterBegin.armAfter(async () => {
+      throw new Error("worker crashed after branch admission");
+    });
+    await expect(host.engine.start({ workflowId: "br" })).rejects.toThrow(
+      "worker crashed after branch admission",
+    );
+    const [run] = await memory.listRuns({ workflowId: "br" });
+
+    // Crash again right after sleep admission, then recover to completion.
+    const crashOnSleep = interleave(memory, "beginStepAttempt");
+    crashOnSleep.armAfter(async () => {
+      throw new Error("worker crashed after sleep admission");
+    });
+    const secondWorker = createHost([branchWf], { store: crashOnSleep.store });
+    await expect(secondWorker.engine.advance(run!.id)).rejects.toThrow(
+      "worker crashed after sleep admission",
+    );
+
+    const thirdWorker = createHost([branchWf], { store: memory });
+    const waiting = await thirdWorker.engine.advance(run!.id);
+    expect(waiting).toMatchObject({ status: "waiting", currentState: "nap" });
+    thirdWorker.clock.advance(60_000);
+    await thirdWorker.engine.tick();
+    expect((await thirdWorker.load(run!.id)).status).toBe("succeeded");
+  });
+
+  it("leaves a waiting attempt if crash follows openGate before onGateOpened", async () => {
+    const memory = createMemoryWorkflowStore();
+    const crashAfterOpen = interleave(memory, "openGate");
     const host = createHost([gateThenWork], { store: crashAfterOpen.store });
-    crashAfterOpen.arm(async () => {
+    crashAfterOpen.armAfter(async () => {
       throw new Error("worker crashed before onGateOpened");
     });
 
@@ -515,11 +715,11 @@ describe("single-worker crash recovery", () => {
 
   it("never wedges a resolved gate when a worker crashes right after resolveGate commits", async () => {
     const memory = createMemoryWorkflowStore();
-    const crashAfterResolve = afterStoreCall(memory, "settleStepAttempt");
+    const crashAfterResolve = interleave(memory, "settleStepAttempt");
     const host = createHost([gateThenWork], { store: crashAfterResolve.store });
     const run = await host.engine.start({ workflowId: "gate_work" });
     const gateId = host.gates.opened[0]!.id;
-    crashAfterResolve.arm(async () => {
+    crashAfterResolve.armAfter(async () => {
       throw new Error("worker crashed after resolveGate");
     });
 
@@ -606,6 +806,153 @@ describe("guarded bypassStep transitionState", () => {
 
     expect(await host.load(run.id)).toMatchObject({ status: "running", currentState: "other" });
     expect(host.runner.requests.map((request) => request.stepId)).toEqual(["work"]);
+  });
+
+  it("does not consume a loop visit when pause beats beginStepAttempt", async () => {
+    const hooked = interleave(createMemoryWorkflowStore(), "beginStepAttempt");
+    const host = createHost([looped], { store: hooked.store });
+    hooked.arm(async (input) => {
+      await host.engine.pause(input.runId);
+    });
+
+    const run = await host.engine.start({ workflowId: "looped" });
+    expect(run.status).toBe("paused");
+    expect(run.loopCounts).toEqual({});
+
+    const resumed = await host.engine.resume(run.id);
+    expect(resumed).toMatchObject({ status: "running", currentState: "work" });
+    expect(host.runner.requests.map((request) => request.stepId)).toEqual(["work"]);
+  });
+});
+
+describe("compiler, input override, workflow update, and concurrency fairness", () => {
+  it("refuses unquoted YAML dates as on_conflict policies", () => {
+    expect(() =>
+      compileWorkflowYaml(`
+id: bad_date
+on_conflict: 2026-01-01
+on: [{ event: manual.run, next: work }]
+states:
+  work: { kind: agent, prompt: work, on: { ok: success } }
+`),
+    ).toThrow(/on_conflict/u);
+  });
+
+  it("skips evaluating a trigger input mapping when the caller supplies that input", () => {
+    const workflow = compileWorkflowYaml(`
+id: override_cycle
+values:
+  a: "\${{ values.b }}"
+  b: "\${{ values.a }}"
+inputs:
+  pr: { type: string, required: true }
+on:
+  - event: manual.run
+    inputs:
+      pr: "\${{ values.a }}"
+    next: work
+states:
+  work: { kind: agent, prompt: work, on: { ok: success } }
+`);
+
+    const start = resolveWorkflowStart(workflow, {
+      trigger: workflow.on[0]!,
+      inputs: { pr: "42" },
+    });
+
+    expect(start.inputs).toEqual({ pr: "42" });
+  });
+
+  it("fails a waiting workflow call cleanly when the re-registered workflow removed that state", async () => {
+    const host = createHost([review, caller]);
+    const run = await host.engine.start({ workflowId: "caller" });
+    const replacement = compileWorkflowYaml(`
+id: caller
+on: [{ event: manual.run, next: other }]
+states:
+  other: { kind: agent, prompt: other, on: { ok: success } }
+`);
+    host.engine.registerWorkflow(replacement);
+
+    const updated = await host.engine.advance(run.id);
+
+    expect(updated).toMatchObject({
+      status: "failed",
+      terminalReason: 'unknown state "call_review"',
+    });
+  });
+
+  it("yields to a queued concurrency waiter before a looping step re-enters itself", async () => {
+    const order: string[] = [];
+    const responses = new Map<string, ("again" | "done")[]>([
+      ["run_2", ["again", "done"]],
+      ["run_3", ["done"]],
+    ]);
+    const runner = createFakeAgentRunner((request) => {
+      order.push(request.runId);
+      return { status: "running", executionId: request.executionId };
+    });
+    const concurrentLoop = `
+id: fair
+on: [{ event: manual.run, next: work }]
+states:
+  work:
+    kind: agent
+    prompt: work
+    concurrency: 1
+    max_loops: 3
+    outcomes: [again, done]
+    on: { again: work, done: success }
+    on_max_loops_exceeded: failed
+`;
+    const host = createHost([concurrentLoop], { engine: { runner } });
+    // Hold run_1 in flight while run_2 and run_3 queue behind concurrency: 1.
+    const first = await host.engine.start({ workflowId: "fair" });
+    const second = await host.engine.start({ workflowId: "fair" });
+    const third = await host.engine.start({ workflowId: "fair" });
+    expect(second.status).toBe("waiting");
+    expect(third.status).toBe("waiting");
+
+    runner.setHandler((request) => {
+      order.push(request.runId);
+      const outcome = responses.get(request.runId)?.shift() ?? "done";
+      return { status: "completed", outcome };
+    });
+    // Completing run_1 wakes run_2; run_2 synchronously loops (`again`) and must yield to run_3.
+    await host.engine.completeAgentStep({
+      runId: first.id,
+      executionId: first.attempts[0]!.executionId,
+      outcome: "done",
+    });
+
+    expect(order).toEqual([first.id, second.id, third.id, second.id]);
+    expect((await host.load(first.id)).status).toBe("succeeded");
+    expect((await host.load(second.id)).status).toBe("succeeded");
+    expect((await host.load(third.id)).status).toBe("succeeded");
+  });
+
+  it("still expires other timers in the same tick when one gate expiry callback rejects", async () => {
+    const baseGates = createFakeGateSink();
+    const flakyGates = {
+      ...baseGates,
+      async onGateExpired() {
+        throw new Error("sink down");
+      },
+    };
+    const sleeper = `
+id: sleeper
+on: [{ event: manual.run, next: nap }]
+states:
+  nap: { kind: sleep, duration: 1m, on: { done: success } }
+`;
+    const host = createHost([gateToOutput, sleeper], { engine: { gates: flakyGates } });
+    await host.engine.start({ workflowId: "gate_out" });
+    const sleepRun = await host.engine.start({ workflowId: "sleeper" });
+    host.clock.advance(60_000);
+
+    await expect(host.engine.tick()).rejects.toThrow("sink down");
+
+    expect((await host.load(sleepRun.id)).status).toBe("succeeded");
   });
 });
 
