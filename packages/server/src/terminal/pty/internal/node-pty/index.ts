@@ -1,7 +1,11 @@
 import * as defaultNodePty from "node-pty";
 import { signalProcessTree, type TreeKillTarget } from "../../../../utils/tree-kill.js";
 import { createPty, type PtyBackend } from "../lifecycle.js";
-import { assertPosixCommandExecutable, prepareNodePtySpawnCommand } from "./spawn-command.js";
+import {
+  assertPosixCommandExecutable,
+  prepareNodePtySpawnCommand,
+  type AssertPosixCommandExecutableInput,
+} from "./spawn-command.js";
 import { ensureNodePtySpawnHelperExecutable } from "./spawn-helper.js";
 
 const WINDOWS_PTY_START_POLL_MS = 10;
@@ -40,7 +44,7 @@ export interface CreateNodePtyBackendOptions {
   /** Override tree-kill helper (for unit testing). */
   signalTree?: (target: TreeKillTarget, signal: NodeJS.Signals) => Promise<void>;
   /** Override POSIX ENOENT pre-check (for unit testing with synthetic commands). */
-  checkPosixExecutable?: (command: string, cwd: string, env: Record<string, string>) => void;
+  checkPosixExecutable?: (input: AssertPosixCommandExecutableInput) => void;
   /** Override macOS spawn-helper hardening hook (for unit testing). */
   ensureSpawnHelper?: () => void;
   /** Override Windows ConPTY pid poll timing (for unit testing). */
@@ -79,15 +83,15 @@ export function createNodePtyBackend(options: CreateNodePtyBackendOptions = {}):
       }
 
       if (!windows) {
-        checkPosixExecutable(request.command, request.cwd, request.env);
+        checkPosixExecutable({ command: request.command, cwd: request.cwd, env: request.env });
       }
 
-      const prepared = prepareNodePtySpawnCommand(
-        request.command,
-        request.args,
-        request.env,
+      const prepared = prepareNodePtySpawnCommand({
+        command: request.command,
+        args: request.args,
+        env: request.env,
         platform,
-      );
+      });
 
       return createPty(request, (events) => {
         const spawnOptions: NodePtySpawnOptions = {

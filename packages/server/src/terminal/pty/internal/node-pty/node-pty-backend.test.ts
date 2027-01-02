@@ -312,39 +312,80 @@ describe("prepareNodePtySpawnCommand", () => {
   it("routes .cmd scripts through cmd.exe with metacharacter escaping on Windows", () => {
     const env = { ComSpec: "C:\\Windows\\System32\\cmd.exe" };
 
-    expect(prepareNodePtySpawnCommand("C:\\npm\\claude.cmd", ["--foo"], env, "win32")).toEqual({
+    expect(
+      prepareNodePtySpawnCommand({
+        command: "C:\\npm\\claude.cmd",
+        args: ["--foo"],
+        env,
+        platform: "win32",
+      }),
+    ).toEqual({
       command: "C:\\Windows\\System32\\cmd.exe",
       args: '/d /s /c "C:\\npm\\claude.cmd --foo"',
     });
-    expect(prepareNodePtySpawnCommand("C:\\npm\\claude.cmd", ["a & b | c"], env, "win32")).toEqual({
+    expect(
+      prepareNodePtySpawnCommand({
+        command: "C:\\npm\\claude.cmd",
+        args: ["a & b | c"],
+        env,
+        platform: "win32",
+      }),
+    ).toEqual({
       command: "C:\\Windows\\System32\\cmd.exe",
       args: '/d /s /c "C:\\npm\\claude.cmd ^"a^ ^&^ b^ ^|^ c^""',
     });
     expect(
-      prepareNodePtySpawnCommand("C:\\npm\\claude.cmd", ["100% done %PATH%"], env, "win32"),
+      prepareNodePtySpawnCommand({
+        command: "C:\\npm\\claude.cmd",
+        args: ["100% done %PATH%"],
+        env,
+        platform: "win32",
+      }),
     ).toEqual({
       command: "C:\\Windows\\System32\\cmd.exe",
       args: '/d /s /c "C:\\npm\\claude.cmd ^"100^%^ done^ ^%PATH^%^""',
     });
-    expect(prepareNodePtySpawnCommand("C:\\npm\\claude.cmd", ["a^b"], env, "win32")).toEqual({
+    expect(
+      prepareNodePtySpawnCommand({
+        command: "C:\\npm\\claude.cmd",
+        args: ["a^b"],
+        env,
+        platform: "win32",
+      }),
+    ).toEqual({
       command: "C:\\Windows\\System32\\cmd.exe",
       args: '/d /s /c "C:\\npm\\claude.cmd ^"a^^b^""',
     });
     expect(
-      prepareNodePtySpawnCommand("C:\\npm\\claude.cmd", ['say "hello" now'], env, "win32"),
+      prepareNodePtySpawnCommand({
+        command: "C:\\npm\\claude.cmd",
+        args: ['say "hello" now'],
+        env,
+        platform: "win32",
+      }),
     ).toEqual({
       command: "C:\\Windows\\System32\\cmd.exe",
       args: '/d /s /c "C:\\npm\\claude.cmd ^^^"say^^^ \\^^^"hello\\^^^"^^^ now^^^""',
     });
     expect(
-      prepareNodePtySpawnCommand("C:\\npm\\claude.cmd", ["line one\r\nline two"], env, "win32"),
+      prepareNodePtySpawnCommand({
+        command: "C:\\npm\\claude.cmd",
+        args: ["line one\r\nline two"],
+        env,
+        platform: "win32",
+      }),
     ).toEqual({
       command: "C:\\Windows\\System32\\cmd.exe",
       args: '/d /s /c "C:\\npm\\claude.cmd ^"line^ one^ line^ two^""',
     });
     const complexPrompt = 'multi\nline "quoted \\path\\" & piped | percent %VAR% ^caret';
     expect(
-      prepareNodePtySpawnCommand("C:\\npm\\claude.cmd", [complexPrompt], env, "win32"),
+      prepareNodePtySpawnCommand({
+        command: "C:\\npm\\claude.cmd",
+        args: [complexPrompt],
+        env,
+        platform: "win32",
+      }),
     ).toEqual({
       command: "C:\\Windows\\System32\\cmd.exe",
       args: '/d /s /c "C:\\npm\\claude.cmd ^^^"multi^^^ line^^^ \\^^^"quoted^^^ \\path\\\\\\^^^"^^^ ^^^&^^^ piped^^^ ^^^|^^^ percent^^^ ^^^%VAR^^^%^^^ ^^^^caret^^^""',
@@ -352,16 +393,37 @@ describe("prepareNodePtySpawnCommand", () => {
   });
 
   it("passes non-.cmd Windows executables and all POSIX commands as argv arrays", () => {
-    expect(prepareNodePtySpawnCommand("C:\\tools\\claude.exe", ["--foo"], {}, "win32")).toEqual({
+    expect(
+      prepareNodePtySpawnCommand({
+        command: "C:\\tools\\claude.exe",
+        args: ["--foo"],
+        env: {},
+        platform: "win32",
+      }),
+    ).toEqual({
       command: "C:\\tools\\claude.exe",
       args: ["--foo"],
     });
     const nastyPrompt = 'fix\n`git commit -m "wip"` & $HOME';
-    expect(prepareNodePtySpawnCommand("claude", [nastyPrompt], {}, "linux")).toEqual({
+    expect(
+      prepareNodePtySpawnCommand({
+        command: "claude",
+        args: [nastyPrompt],
+        env: {},
+        platform: "linux",
+      }),
+    ).toEqual({
       command: "claude",
       args: [nastyPrompt],
     });
-    expect(prepareNodePtySpawnCommand("claude", [nastyPrompt], {}, "darwin")).toEqual({
+    expect(
+      prepareNodePtySpawnCommand({
+        command: "claude",
+        args: [nastyPrompt],
+        env: {},
+        platform: "darwin",
+      }),
+    ).toEqual({
       command: "claude",
       args: [nastyPrompt],
     });
@@ -372,10 +434,18 @@ describe.runIf(isPlatform("linux", "darwin"))("assertPosixCommandExecutable", ()
   it("throws ENOENT for missing commands and untrimmed names", () => {
     const dir = createManagedTempDir("pty-posix-enoent-");
     expect(() =>
-      assertPosixCommandExecutable("paseo-missing-tool", dir, { PATH: "/paseo-empty" }),
+      assertPosixCommandExecutable({
+        command: "paseo-missing-tool",
+        cwd: dir,
+        env: { PATH: "/paseo-empty" },
+      }),
     ).toThrow(/ENOENT/);
     expect(() =>
-      assertPosixCommandExecutable(" node ", dir, { PATH: process.env.PATH ?? "" }),
+      assertPosixCommandExecutable({
+        command: " node ",
+        cwd: dir,
+        env: { PATH: process.env.PATH ?? "" },
+      }),
     ).toThrow(/ENOENT/);
   });
 
@@ -412,17 +482,33 @@ describe.runIf(isPlatform("linux", "darwin"))("assertPosixCommandExecutable", ()
     writeFileSync(cwdScript, "#!/bin/sh\nexit 0\n");
     chmodSync(cwdScript, 0o755);
 
-    expect(() => assertPosixCommandExecutable("./bin/tool", dir, {})).not.toThrow();
     expect(() =>
-      assertPosixCommandExecutable("tool", dir, { PATH: `bin${delimiter}/usr/bin` }),
+      assertPosixCommandExecutable({ command: "./bin/tool", cwd: dir, env: {} }),
     ).not.toThrow();
     expect(() =>
-      assertPosixCommandExecutable("cwd-tool", dir, { PATH: `${delimiter}/usr/bin` }),
+      assertPosixCommandExecutable({
+        command: "tool",
+        cwd: dir,
+        env: { PATH: `bin${delimiter}/usr/bin` },
+      }),
     ).not.toThrow();
-    expect(() => assertPosixCommandExecutable("cwd-tool", dir, { PATH: "" })).not.toThrow();
+    expect(() =>
+      assertPosixCommandExecutable({
+        command: "cwd-tool",
+        cwd: dir,
+        env: { PATH: `${delimiter}/usr/bin` },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertPosixCommandExecutable({ command: "cwd-tool", cwd: dir, env: { PATH: "" } }),
+    ).not.toThrow();
     // POSIX PATH lookup is case-sensitive: a lowercase/mixed-case `Path` must not shadow `PATH`.
     expect(() =>
-      assertPosixCommandExecutable("cwd-tool", dir, { Path: "", PATH: "/paseo-empty" }),
+      assertPosixCommandExecutable({
+        command: "cwd-tool",
+        cwd: dir,
+        env: { Path: "", PATH: "/paseo-empty" },
+      }),
     ).toThrow(/ENOENT/);
   });
 });

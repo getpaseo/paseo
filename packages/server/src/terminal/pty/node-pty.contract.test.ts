@@ -109,7 +109,7 @@ describePtyContract("node-pty backend contract", () => {
           'const report = () => console.log("SIZE=" + process.stdout.columns + "x" + process.stdout.rows); process.stdout.on("resize", report); setTimeout(report, 100); setInterval(() => {}, 1000);',
         ],
       }),
-      utf8Burst: (chunk, repeat) => ({
+      utf8Burst: ({ chunk, repeat }) => ({
         command: process.execPath,
         args: ["-e", `process.stdout.write(${JSON.stringify(chunk)}.repeat(${repeat}) + "END");`],
       }),

@@ -14,6 +14,13 @@ export interface LivePtyContractProgram extends PtyContractProgram {
   isAlive: () => Promise<boolean>;
 }
 
+export interface Utf8OutputAssertionInput {
+  raw: string;
+  stripped: string;
+  chunk: string;
+  repeat: number;
+}
+
 export interface PtyContractHarness {
   readonly backend: PtyBackend;
   readonly cwd: string;
@@ -22,14 +29,14 @@ export interface PtyContractHarness {
   /** Verifies burst-line output according to the backend's byte-stream vs ConPTY rendering model. */
   readonly assertManyLinesOutput: (stripped: string) => void;
   /** Verifies multibyte UTF-8 output according to the backend's rendering model. */
-  readonly assertUtf8Output: (raw: string, stripped: string, chunk: string, repeat: number) => void;
+  readonly assertUtf8Output: (input: Utf8OutputAssertionInput) => void;
   readonly programs: {
     forever(): LivePtyContractProgram;
     stubborn(): LivePtyContractProgram;
     manyLines(count: number): PtyContractProgram;
     exitWith(code: number): PtyContractProgram;
     reportSize(): PtyContractProgram;
-    utf8Burst(chunk: string, repeat: number): PtyContractProgram;
+    utf8Burst(input: { chunk: string; repeat: number }): PtyContractProgram;
     countStdin(targetBytes: number): PtyContractProgram;
     echoArgv(argv: readonly string[]): PtyContractProgram;
     missing(): PtyContractProgram;
@@ -49,13 +56,14 @@ const DEFAULT_CLOSE_BUDGET: PtyCloseBudget = {
   gracefulTimeoutMs: 2_000,
   forceTimeoutMs: 1_000,
 };
+const WAIT_TIMEOUT_MS = 15_000;
 
 function stripAnsi(text: string): string {
   return stripVTControlCharacters(text);
 }
 
-async function waitUntil(predicate: () => boolean, timeoutMs = 15_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
+async function waitUntil(predicate: () => boolean): Promise<boolean> {
+  const deadline = Date.now() + WAIT_TIMEOUT_MS;
   while (!predicate() && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -89,21 +97,16 @@ export function assertScreenRenderedManyLinesOutput(stripped: string): void {
   expect(lastIndex).toBeGreaterThan(finalLineIndex);
 }
 
-export function assertExactUtf8Output(
-  raw: string,
-  stripped: string,
-  chunk: string,
-  repeat: number,
-): void {
-  expect(raw).not.toContain("\ufffd");
-  expect(stripped).toContain(chunk);
-  expect(raw).toBe(chunk.repeat(repeat) + "END");
+export function assertExactUtf8Output(input: Utf8OutputAssertionInput): void {
+  expect(input.raw).not.toContain("\ufffd");
+  expect(input.stripped).toContain(input.chunk);
+  expect(input.raw).toBe(input.chunk.repeat(input.repeat) + "END");
 }
 
-export function assertScreenRenderedUtf8Output(raw: string, stripped: string, chunk: string): void {
-  expect(raw).not.toContain("\ufffd");
-  const firstChunkIndex = stripped.indexOf(chunk);
-  const endIndex = stripped.lastIndexOf("END");
+export function assertScreenRenderedUtf8Output(input: Utf8OutputAssertionInput): void {
+  expect(input.raw).not.toContain("\ufffd");
+  const firstChunkIndex = input.stripped.indexOf(input.chunk);
+  const endIndex = input.stripped.lastIndexOf("END");
   expect(firstChunkIndex).toBeGreaterThanOrEqual(0);
   expect(endIndex).toBeGreaterThan(firstChunkIndex);
 }
@@ -113,11 +116,13 @@ export function describePtyContract(
   createHarness: () => PtyContractHarness,
 ): void {
   describe(suiteName, () => {
-    function spawnProgram(
-      harness: PtyContractHarness,
-      program: PtyContractProgram,
-      overrides: { cols?: number; rows?: number } = {},
-    ): SpawnedContractSession {
+    function spawnProgram(input: {
+      harness: PtyContractHarness;
+      program: PtyContractProgram;
+      cols?: number;
+      rows?: number;
+    }): SpawnedContractSession {
+      const { harness, program } = input;
       let text = "";
       const exits: PtyExit[] = [];
       let afterExitChunks = 0;
@@ -134,8 +139,8 @@ export function describePtyContract(
         args: program.args,
         cwd: harness.cwd,
         env: harness.env,
-        cols: overrides.cols ?? 80,
-        rows: overrides.rows ?? 24,
+        cols: input.cols ?? 80,
+        rows: input.rows ?? 24,
         onOutput(data) {
           if (!returned) {
             callbackRanBeforeSpawnReturned = true;
@@ -177,7 +182,7 @@ export function describePtyContract(
     it("1. reports a positive pid once started and never invokes callbacks before spawn returns", async () => {
       const harness = createHarness();
       const program = harness.programs.forever();
-      const session = spawnProgram(harness, program);
+      const session = spawnProgram({ harness, program });
       try {
         await session.pty.started;
         expect(session.callbackRanBeforeSpawnReturned).toBe(false);
@@ -197,7 +202,7 @@ export function describePtyContract(
 
     it("2. delivers all output before reporting exit exactly once", async () => {
       const harness = createHarness();
-      const session = spawnProgram(harness, harness.programs.manyLines(4_000));
+      const session = spawnProgram({ harness, program: harness.programs.manyLines(4_000) });
       await session.exited;
 
       harness.assertManyLinesOutput(stripAnsi(session.text));
@@ -207,7 +212,7 @@ export function describePtyContract(
 
     it("3. reports exact exitCode with null signal and stays silent after exit", async () => {
       const harness = createHarness();
-      const session = spawnProgram(harness, harness.programs.exitWith(42));
+      const session = spawnProgram({ harness, program: harness.programs.exitWith(42) });
       await session.exited;
       await new Promise((resolve) => setTimeout(resolve, 150));
 
@@ -218,7 +223,7 @@ export function describePtyContract(
     it("4. applies resize issued immediately after spawn before started resolves", async () => {
       const harness = createHarness();
       const program = harness.programs.reportSize();
-      const session = spawnProgram(harness, program);
+      const session = spawnProgram({ harness, program });
       try {
         session.pty.resize(101, 33);
         const matched = await waitUntil(() => stripAnsi(session.text).includes("SIZE=101x33"));
@@ -231,7 +236,7 @@ export function describePtyContract(
 
     it("5. ignores write, resize, hangUp, and close after exit without throwing", async () => {
       const harness = createHarness();
-      const session = spawnProgram(harness, harness.programs.exitWith(0));
+      const session = spawnProgram({ harness, program: harness.programs.exitWith(0) });
       await session.exited;
 
       expect(() => session.pty.resize(90, 20)).not.toThrow();
@@ -247,7 +252,7 @@ export function describePtyContract(
     it("6. handles repeated hangUp immediately after spawn with one exit", async () => {
       const harness = createHarness();
       const program = harness.programs.forever();
-      const session = spawnProgram(harness, program);
+      const session = spawnProgram({ harness, program });
       try {
         session.pty.hangUp();
         session.pty.hangUp();
@@ -264,7 +269,7 @@ export function describePtyContract(
     it("7. deduplicates concurrent close calls and leaves the program gone on resolve", async () => {
       const harness = createHarness();
       const program = harness.programs.forever();
-      const session = spawnProgram(harness, program);
+      const session = spawnProgram({ harness, program });
       try {
         expect(await waitUntil(() => stripAnsi(session.text).includes("READY"))).toBe(true);
 
@@ -287,7 +292,7 @@ export function describePtyContract(
     it("8. escalates close on a stubborn program and proves the program is gone when close resolves", async () => {
       const harness = createHarness();
       const program = harness.programs.stubborn();
-      const session = spawnProgram(harness, program);
+      const session = spawnProgram({ harness, program });
       try {
         expect(await waitUntil(() => stripAnsi(session.text).includes("READY"))).toBe(true);
         expect(await program.isAlive()).toBe(true);
@@ -306,17 +311,25 @@ export function describePtyContract(
       const harness = createHarness();
       const chunk = "日本語🙂";
       const repeat = 8_000;
-      const session = spawnProgram(harness, harness.programs.utf8Burst(chunk, repeat));
+      const session = spawnProgram({
+        harness,
+        program: harness.programs.utf8Burst({ chunk, repeat }),
+      });
       await session.exited;
 
-      harness.assertUtf8Output(session.text, stripAnsi(session.text), chunk, repeat);
+      harness.assertUtf8Output({
+        raw: session.text,
+        stripped: stripAnsi(session.text),
+        chunk,
+        repeat,
+      });
     }, 20_000);
 
     it("10. delivers large input payloads intact", async () => {
       const harness = createHarness();
       const totalBytes = harness.largeInputBytes;
       const program = harness.programs.countStdin(totalBytes);
-      const session = spawnProgram(harness, program);
+      const session = spawnProgram({ harness, program });
       try {
         expect(await waitUntil(() => stripAnsi(session.text).includes("READY"))).toBe(true);
         session.pty.write("x".repeat(totalBytes));
@@ -334,7 +347,11 @@ export function describePtyContract(
     it("11. round-trips special characters and empty strings in args", async () => {
       const harness = createHarness();
       const argv = ["a b", 'q"q', "日", "&|^%", ""];
-      const session = spawnProgram(harness, harness.programs.echoArgv(argv), { cols: 300 });
+      const session = spawnProgram({
+        harness,
+        program: harness.programs.echoArgv(argv),
+        cols: 300,
+      });
       await session.exited;
 
       expect(stripAnsi(session.text)).toContain(JSON.stringify(argv));
@@ -346,7 +363,7 @@ export function describePtyContract(
 
       let thrownError: unknown = null;
       try {
-        spawnProgram(harness, program);
+        spawnProgram({ harness, program });
       } catch (error) {
         thrownError = error;
       }

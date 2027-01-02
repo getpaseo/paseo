@@ -14,7 +14,8 @@ export class TerminalCommandNotFoundError extends Error {
   }
 }
 
-export interface ResolveTerminalCommandOptions {
+export interface ResolveTerminalCommandInput {
+  command: string;
   platform?: NodeJS.Platform;
   resolveExecutable?: (name: string) => Promise<string | null>;
 }
@@ -24,14 +25,11 @@ export interface ResolveTerminalCommandOptions {
  * the real executable or `.cmd`/`.bat` path. On POSIX and when unresolved, returns the command
  * unchanged so the PTY backend enforces executability or reports the error directly.
  */
-export async function resolveTerminalCommand(
-  command: string,
-  options: ResolveTerminalCommandOptions = {},
-): Promise<string> {
-  const platform = options.platform ?? process.platform;
+export async function resolveTerminalCommand(input: ResolveTerminalCommandInput): Promise<string> {
+  const platform = input.platform ?? process.platform;
   if (platform !== "win32") {
-    return command;
+    return input.command;
   }
-  const resolveExecutable = options.resolveExecutable ?? findExecutable;
-  return (await resolveExecutable(command)) ?? command;
+  const resolveExecutable = input.resolveExecutable ?? findExecutable;
+  return (await resolveExecutable(input.command)) ?? input.command;
 }

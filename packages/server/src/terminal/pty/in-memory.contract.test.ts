@@ -136,7 +136,7 @@ describePtyContract("in-memory PTY backend contract", () => {
       manyLines: (count) => ({ command: "in-memory", args: ["manyLines", String(count)] }),
       exitWith: (code) => ({ command: "in-memory", args: ["exitWith", String(code)] }),
       reportSize: () => ({ command: "in-memory", args: ["reportSize"] }),
-      utf8Burst: (chunk, repeat) => ({
+      utf8Burst: ({ chunk, repeat }) => ({
         command: "in-memory",
         args: ["utf8Burst", chunk, String(repeat)],
       }),

@@ -505,7 +505,7 @@ export async function createTerminal(
   const activityTracker = new TerminalActivityTracker();
   const activityChangeListeners = new Set<(transition: TerminalActivityTransition) => void>();
 
-  const spawnCommand = command ? await resolveTerminalCommand(command) : resolvedShell;
+  const spawnCommand = command ? await resolveTerminalCommand({ command }) : resolvedShell;
   const spawnArgs = command ? args : [];
   const terminalEnv = buildTerminalEnvironment({
     shell: spawnCommand,

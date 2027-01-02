@@ -45,17 +45,20 @@ function createSpawnEnoentError(command: string): NodeJS.ErrnoException {
   return error;
 }
 
+export interface AssertPosixCommandExecutableInput {
+  command: string;
+  cwd: string;
+  env: Record<string, string>;
+}
+
 /**
  * On POSIX, `node-pty` spawns via `execve` inside its helper, so a missing program fails
  * asynchronously with exit code 1 (indistinguishable from a program like `false`).
  * Checking executability against the child's own `cwd` and `env.PATH` before spawning lets
  * `spawn()` fail synchronously with `ENOENT`.
  */
-export function assertPosixCommandExecutable(
-  command: string,
-  cwd: string,
-  env: Record<string, string>,
-): void {
+export function assertPosixCommandExecutable(input: AssertPosixCommandExecutableInput): void {
+  const { command, cwd, env } = input;
   if (!command) {
     throw createSpawnEnoentError(command);
   }
@@ -80,28 +83,33 @@ export function assertPosixCommandExecutable(
   throw createSpawnEnoentError(command);
 }
 
+export interface PrepareNodePtySpawnCommandInput {
+  command: string;
+  args: readonly string[];
+  env: Record<string, string | undefined>;
+  platform?: NodeJS.Platform;
+}
+
 /**
  * Prepares `command` and `args` for `node-pty.spawn()`.
  * On Windows, `.cmd`/`.bat` scripts cannot be launched directly by ConPTY's `CreateProcess`;
  * they are routed through `cmd.exe /d /s /c <quoted-line>`.
  */
 export function prepareNodePtySpawnCommand(
-  command: string,
-  args: readonly string[],
-  env: Record<string, string | undefined>,
-  platform: NodeJS.Platform = process.platform,
+  input: PrepareNodePtySpawnCommandInput,
 ): PreparedNodePtySpawnCommand {
-  if (platform === "win32" && isWindowsCommandScript(command, platform)) {
-    const line = windowsCommandLine(command, args.map(joinPromptLines), {
+  const platform = input.platform ?? process.platform;
+  if (platform === "win32" && isWindowsCommandScript(input.command, platform)) {
+    const line = windowsCommandLine(input.command, input.args.map(joinPromptLines), {
       commandScript: true,
     });
     return {
-      command: windowsCommandShell(env),
+      command: windowsCommandShell(input.env),
       args: `/d /s /c ${line}`,
     };
   }
   return {
-    command,
-    args: [...args],
+    command: input.command,
+    args: [...input.args],
   };
 }

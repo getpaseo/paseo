@@ -253,7 +253,8 @@ describe("createTerminal", () => {
 
   it("passes profile commands through untouched on non-Windows", async () => {
     const resolveExecutable = vi.fn(async () => "/usr/local/bin/claude");
-    const resolved = await resolveTerminalCommand("claude", {
+    const resolved = await resolveTerminalCommand({
+      command: "claude",
       platform: "linux",
       resolveExecutable,
     });
@@ -264,7 +265,8 @@ describe("createTerminal", () => {
   });
 
   it("keeps the original command when it cannot be resolved on Windows", async () => {
-    const resolved = await resolveTerminalCommand("claude", {
+    const resolved = await resolveTerminalCommand({
+      command: "claude",
       platform: "win32",
       resolveExecutable: async () => null,
     });
@@ -275,13 +277,15 @@ describe("createTerminal", () => {
 
   it("resolves .cmd and .exe paths on Windows while leaving cmd.exe quoting to the PTY backend", async () => {
     expect(
-      await resolveTerminalCommand("claude", {
+      await resolveTerminalCommand({
+        command: "claude",
         platform: "win32",
         resolveExecutable: async () => "C:\\npm\\claude.cmd",
       }),
     ).toBe("C:\\npm\\claude.cmd");
     expect(
-      await resolveTerminalCommand("claude", {
+      await resolveTerminalCommand({
+        command: "claude",
         platform: "win32",
         resolveExecutable: async () => "C:\\tools\\claude.exe",
       }),

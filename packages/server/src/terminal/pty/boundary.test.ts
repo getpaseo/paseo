@@ -37,6 +37,19 @@ function listProductionSourceFiles(): string[] {
     .sort();
 }
 
+function findProductionImportViolations(input: {
+  allowedPrefix: string;
+  pattern: RegExp;
+}): string[] {
+  return listProductionSourceFiles().filter((file) => {
+    if (file.startsWith(input.allowedPrefix)) {
+      return false;
+    }
+    const source = readFileSync(path.join(serverSrcRoot, file), "utf8");
+    return input.pattern.test(source);
+  });
+}
+
 const NODE_PTY_IMPORT_PATTERN =
   /(?:import\s+(?:type\s+)?[\s\S]*?\s+from\s+["']node-pty(?:\/[^"']*)?["']|export\s+(?:type\s+)?[\s\S]*?\s+from\s+["']node-pty(?:\/[^"']*)?["']|import\(\s*["']node-pty(?:\/[^"']*)?["']\s*\)|require\(\s*["']node-pty(?:\/[^"']*)?["']\s*\))/;
 
@@ -45,32 +58,20 @@ const PTY_INTERNAL_IMPORT_PATTERN =
 
 describe("terminal/pty module boundary", () => {
   it("restricts production node-pty imports to terminal/pty/internal/node-pty/", () => {
-    const violations: string[] = [];
-    for (const file of listProductionSourceFiles()) {
-      if (file.startsWith(allowedNodePtyPrefix)) {
-        continue;
-      }
-      const source = readFileSync(path.join(serverSrcRoot, file), "utf8");
-      if (NODE_PTY_IMPORT_PATTERN.test(source)) {
-        violations.push(file);
-      }
-    }
-
-    expect(violations).toEqual([]);
+    expect(
+      findProductionImportViolations({
+        allowedPrefix: allowedNodePtyPrefix,
+        pattern: NODE_PTY_IMPORT_PATTERN,
+      }),
+    ).toEqual([]);
   });
 
   it("forbids production imports into terminal/pty/internal/ from outside terminal/pty/", () => {
-    const violations: string[] = [];
-    for (const file of listProductionSourceFiles()) {
-      if (file.startsWith(ptyModulePrefix)) {
-        continue;
-      }
-      const source = readFileSync(path.join(serverSrcRoot, file), "utf8");
-      if (PTY_INTERNAL_IMPORT_PATTERN.test(source)) {
-        violations.push(file);
-      }
-    }
-
-    expect(violations).toEqual([]);
+    expect(
+      findProductionImportViolations({
+        allowedPrefix: ptyModulePrefix,
+        pattern: PTY_INTERNAL_IMPORT_PATTERN,
+      }),
+    ).toEqual([]);
   });
 });
