@@ -8167,14 +8167,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       const parentOne = session.getPendingPermissions();
       expect(parentOne.map((request) => request.title)).toEqual(["Parent tool 1"]);
+      const parentOneId = parentOne[0]?.id;
+      expect(parentOneId).toBeDefined();
       const parentOneReq = events.find(
         (event): event is Extract<AgentStreamEvent, { type: "permission_requested" }> =>
-          event.type === "permission_requested" && event.request.id === parentOne[0]!.id,
-      )!;
+          event.type === "permission_requested" && event.request.id === parentOneId,
+      );
       const childOneReq = events.find(
         (event): event is Extract<AgentStreamEvent, { type: "permission_requested" }> =>
           event.type === "permission_requested" && event.request.title === "Child tool 1",
-      )!;
+      );
+      if (!parentOneReq || !childOneReq) {
+        throw new Error("Expected both parent and child permission_requested events");
+      }
       expect(parentOneReq.turnId).toBeDefined();
       expect(childOneReq.turnId).toBeUndefined();
 
@@ -8197,9 +8202,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       const childTwo = session.getPendingPermissions();
       expect(childTwo.map((request) => request.title)).toEqual(["Child tool 2"]);
+      const childTwoId = childTwo[0]?.id;
+      expect(childTwoId).toBeDefined();
       await session.interrupt();
       await vi.waitFor(() => {
-        expect(pendingPermissionIds()).toEqual([childTwo[0]!.id]);
+        expect(pendingPermissionIds()).toEqual([childTwoId]);
       });
 
       await session.startTurn("cancel-child-wire");
