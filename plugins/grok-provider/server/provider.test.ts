@@ -41,8 +41,8 @@ interface FakeGrokSession {
   replay?: Array<{ method: string; params: unknown }>;
   /** History Grok is still sending after that answer, before it lists its commands. */
   afterLoad?: Array<{ method: string; params: unknown }>;
-  /** Sent once the session is ready, when the client next switches modes. */
-  afterReady?: Array<{ method: string; params: unknown }>;
+  /** Held until the test writes a `release` file beside the fake. */
+  held?: Array<{ method: string; params: unknown }>;
 }
 
 interface FakeGrok {
@@ -206,13 +206,17 @@ function fakeGrokSource(grok: FakeGrok): string {
             configOptions: custom?.configOptions ?? session.configOptions,
             ...(custom?.models ? { models: custom.models } : {}),
           });
+          if (custom?.held) {
+            const watcher = fs.watch(__dirname, () => {
+              if (!fs.existsSync(path.join(__dirname, "release"))) return;
+              watcher.close();
+              for (const note of custom.held) send(note);
+            });
+          }
           if (custom?.afterLoad) {
             for (const note of custom.afterLoad) send(note);
             update(params.sessionId, { sessionUpdate: "available_commands_update", availableCommands: [] });
           }
-        } else if (method === "session/set_mode" && sessionFor(params.sessionId)?.afterReady) {
-          reply({});
-          for (const note of sessionFor(params.sessionId).afterReady) send(note);
         } else if (method === "_x.ai/models/list" && grok.models) {
           reply({ result: grok.models });
         } else if (method === "_x.ai/interject" && grok.interject) {
@@ -2554,13 +2558,8 @@ describe("Grok Build subagents", () => {
       return session;
     }
 
-    async function sendHeldFrames(session: Awaited<ReturnType<typeof reload>>) {
-      await session.connection.send({
-        type: "session.configure",
-        requestId: "plan",
-        sessionId: "session",
-        changes: { mode: "plan" },
-      });
+    async function releaseHeldFrames(session: Awaited<ReturnType<typeof reload>>) {
+      await writeFile(path.join(session.directory, "release"), "");
       await session.until(
         "session.turn",
         (event) => event.sessionId === child && event.state !== "started",
@@ -2577,16 +2576,16 @@ describe("Grok Build subagents", () => {
 
     // Whether the subagent's history reaches Paseo before or after it settles the reload.
     it.each([
-      { arrives: "after", afterLoad: [], afterReady: [...childHistory, finishedAgain] },
-      { arrives: "before", afterLoad: childHistory, afterReady: [finishedAgain] },
+      { arrives: "after", afterLoad: [], held: [...childHistory, finishedAgain] },
+      { arrives: "before", afterLoad: childHistory, held: [finishedAgain] },
     ])(
       "keeps a finished subagent's history that arrives $arrives the session is ready",
-      async ({ afterLoad, afterReady }) => {
-        const session = await reload({ replay: parentHistory(finish), afterLoad, afterReady });
+      async ({ afterLoad, held }) => {
+        const session = await reload({ replay: parentHistory(finish), afterLoad, held });
 
         expect(turns(session.events)).toEqual(["started"]);
 
-        await sendHeldFrames(session);
+        await releaseHeldFrames(session);
 
         expect(turns(session.events)).toEqual(["started", "completed"]);
         expect(rows(session.events, child)).toMatchObject(childRows);
@@ -2649,10 +2648,10 @@ describe("Grok Build subagents", () => {
           said("user_message_chunk", "Background task finished", { hideFromScrollback: true }),
           said("agent_message_chunk", "All tests passed."),
         ],
-        afterReady: [finishedAgain],
+        held: [finishedAgain],
       });
 
-      await sendHeldFrames(session);
+      await releaseHeldFrames(session);
 
       expect(rows(session.events, child)).toMatchObject([
         { type: "user_message", text: "Run the tests in the background" },
