@@ -29,6 +29,47 @@ export interface OverviewToolCallGroup {
   isLoading: boolean;
 }
 
+type PaseoActionIdentity =
+  | { kind: "known"; toolName: PaseoToolName }
+  | { kind: "unknown"; label: string };
+
+function overviewPaseoActionKey(action: PaseoActionIdentity): string {
+  return action.kind === "known" ? `known:${action.toolName}` : `unknown:${action.label}`;
+}
+
+export function hasOverviewWork(summary: OverviewSummary): boolean {
+  return (
+    summary.paseoActions.length > 0 ||
+    summary.editedFileCount > 0 ||
+    summary.commandCount > 0 ||
+    summary.readFileCount > 0 ||
+    summary.searchCount > 0 ||
+    summary.otherToolCount > 0
+  );
+}
+
+export function isSameOverviewSummary(a: OverviewSummary, b: OverviewSummary): boolean {
+  if (
+    a.thoughtCount !== b.thoughtCount ||
+    a.editedFileCount !== b.editedFileCount ||
+    a.commandCount !== b.commandCount ||
+    a.readFileCount !== b.readFileCount ||
+    a.searchCount !== b.searchCount ||
+    a.otherToolCount !== b.otherToolCount ||
+    a.paseoActions.length !== b.paseoActions.length
+  ) {
+    return false;
+  }
+  return a.paseoActions.every((action, index) => {
+    const other = b.paseoActions[index];
+    return (
+      other !== undefined &&
+      action.count === other.count &&
+      overviewPaseoActionKey(action) === overviewPaseoActionKey(other)
+    );
+  });
+}
+
 function isSearchCall(name: string): boolean {
   return DIRECT_SEARCH_TOOL_SUFFIX_PATTERN.test(name);
 }
@@ -53,7 +94,7 @@ export function summarizeToolCalls(calls: readonly GroupableItem[]): OverviewSum
     const normalizedName = descriptor.name.trim().toLowerCase();
     const action = getPaseoToolAction(descriptor.name, descriptor.mcp);
     if (action) {
-      const key = action.kind === "known" ? `known:${action.toolName}` : `unknown:${action.label}`;
+      const key = overviewPaseoActionKey(action);
       const existing = paseoActionMap.get(key);
       if (existing) {
         existing.count += 1;
@@ -85,6 +126,8 @@ export function summarizeToolCalls(calls: readonly GroupableItem[]): OverviewSum
     paseoActions: [...paseoActionMap.values()],
   };
 }
+
+export const EMPTY_OVERVIEW_SUMMARY: OverviewSummary = summarizeToolCalls([]);
 
 export function buildOverviewGroup(run: ToolCallRun): OverviewToolCallGroup {
   const isLoading = run.calls.some((call) => {

@@ -26,20 +26,11 @@ import { resolveToolCallIcon } from "@/utils/tool-call-icon";
 import type { StreamItem, ThoughtItem, ToolCallItem } from "@/types/stream";
 import { describeToolCall } from "../grouping";
 import { useOverviewSummaryLabel } from "./label";
-import type { OverviewSummary, OverviewToolCallGroup } from "./model";
+import { EMPTY_OVERVIEW_SUMMARY, type OverviewToolCallGroup } from "./model";
 import { OverviewToolCallGroupSheet } from "./sheet";
 
 export const TOOL_CALL_RUN_DETAIL_MAX_HEIGHT = 400;
 const TOOL_CALL_GROUP_MAX_HEIGHT = 460;
-const EMPTY_SUMMARY: OverviewSummary = {
-  thoughtCount: 0,
-  editedFileCount: 0,
-  commandCount: 0,
-  readFileCount: 0,
-  searchCount: 0,
-  otherToolCount: 0,
-  paseoActions: [],
-};
 
 export interface ToolCallRunRowProps {
   item: Extract<StreamItem, { kind: "tool_call" | "thought" }>;
@@ -142,7 +133,7 @@ function useToolCallRunPresentation(input: {
     metadata: loneDescriptor.metadata,
     cwd,
   });
-  const aggregateSummary = useOverviewSummaryLabel(group?.summary ?? EMPTY_SUMMARY);
+  const aggregateSummary = useOverviewSummaryLabel(group?.summary ?? EMPTY_OVERVIEW_SUMMARY);
   return {
     loneDescriptor,
     lonePresentation,

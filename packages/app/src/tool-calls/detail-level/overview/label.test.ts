@@ -5,22 +5,32 @@ import {
 import { describe, expect, it } from "vitest";
 import { i18n, loadLocale } from "@/i18n/i18next";
 import { LANGUAGE_OPTIONS, type SupportedLocale } from "@/i18n/locales";
+import type { ToolCallItem } from "@/types/stream";
 import { formatOverviewSummaryLabel } from "./label";
-import type { OverviewSummary } from "./model";
-
-const EMPTY_SUMMARY: OverviewSummary = {
-  thoughtCount: 0,
-  editedFileCount: 0,
-  commandCount: 0,
-  readFileCount: 0,
-  searchCount: 0,
-  otherToolCount: 0,
-  paseoActions: [],
-};
+import { EMPTY_OVERVIEW_SUMMARY, type OverviewSummary, summarizeToolCalls } from "./model";
 
 const NON_ENGLISH_LOCALES = LANGUAGE_OPTIONS.map((option) => option.value).filter(
   (value): value is Exclude<SupportedLocale, "en"> => value !== "system" && value !== "en",
 );
+
+function paseoToolCall(id: string, name: string): ToolCallItem {
+  return {
+    kind: "tool_call",
+    id,
+    timestamp: new Date("2026-01-01T00:00:00.000Z"),
+    payload: {
+      source: "agent",
+      data: {
+        provider: "claude",
+        callId: id,
+        name,
+        status: "completed",
+        error: null,
+        detail: { type: "unknown", input: null, output: null },
+      },
+    },
+  };
+}
 
 describe("formatOverviewSummaryLabel", () => {
   it("derives English Paseo action labels directly from the protocol catalog", () => {
@@ -34,7 +44,7 @@ describe("formatOverviewSummaryLabel", () => {
 
   it("localizes Paseo action labels across every supported non-English locale", async () => {
     const summary: OverviewSummary = {
-      ...EMPTY_SUMMARY,
+      ...EMPTY_OVERVIEW_SUMMARY,
       readFileCount: 1,
       paseoActions: [
         { kind: "known", toolName: "get_agent_status", count: 1 },
@@ -61,7 +71,7 @@ describe("formatOverviewSummaryLabel", () => {
     const t = i18n.getFixedT("en");
     const result = formatOverviewSummaryLabel(
       {
-        ...EMPTY_SUMMARY,
+        ...EMPTY_OVERVIEW_SUMMARY,
         readFileCount: 1,
         paseoActions: [
           { kind: "known", toolName: "get_agent_status", count: 1 },
@@ -74,27 +84,32 @@ describe("formatOverviewSummaryLabel", () => {
     expect(result).toBe("Read 1 file, checked agent, and read agent activity ×2");
   });
 
-  it("falls back to lowercase raw labels for unknown Paseo tools without colliding with known tools", async () => {
+  it("keeps known catalog tools separate from unknown tools that share the same English label", async () => {
     await loadLocale("zh-CN");
     const t = i18n.getFixedT("zh-CN");
-    const result = formatOverviewSummaryLabel(
-      {
-        ...EMPTY_SUMMARY,
-        readFileCount: 1,
-        paseoActions: [
-          { kind: "unknown", label: "List worktrees", count: 1 },
-          { kind: "unknown", label: "toString", count: 2 },
-        ],
-      },
-      t,
-    );
+    const summary = summarizeToolCalls([
+      paseoToolCall("1", "mcp__paseo__list_agents"),
+      paseoToolCall("2", "mcp__paseo__listed_agents"),
+      paseoToolCall("3", "mcp__paseo__listed_agents"),
+      paseoToolCall("4", "mcp__paseo__toString"),
+    ]);
 
-    expect(result).toBe("读取了 1 个文件, list worktrees, 并 tostring ×2");
+    expect(summary.paseoActions).toEqual([
+      { kind: "known", toolName: "list_agents", count: 1 },
+      { kind: "unknown", label: "Listed agents", count: 2 },
+      { kind: "unknown", label: "Tostring", count: 1 },
+    ]);
+
+    expect(formatOverviewSummaryLabel(summary, t)).toBe(
+      `${t("toolCallGroup.paseoActions.list_agents")}, listed agents ×2, 并 tostring`,
+    );
   });
 
   it("returns the localized thought label when only reasoning is present", async () => {
     await loadLocale("zh-CN");
     const t = i18n.getFixedT("zh-CN");
-    expect(formatOverviewSummaryLabel({ ...EMPTY_SUMMARY, thoughtCount: 2 }, t)).toBe("已思考");
+    expect(formatOverviewSummaryLabel({ ...EMPTY_OVERVIEW_SUMMARY, thoughtCount: 2 }, t)).toBe(
+      "已思考",
+    );
   });
 });

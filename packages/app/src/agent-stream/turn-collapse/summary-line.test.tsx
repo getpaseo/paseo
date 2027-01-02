@@ -6,7 +6,10 @@ import { i18n } from "@/i18n/i18next";
 import { ar } from "@/i18n/resources/ar";
 import { en } from "@/i18n/resources/en";
 import { zhCN } from "@/i18n/resources/zh-CN";
-import type { OverviewSummary } from "@/tool-calls/detail-level/overview/model";
+import {
+  EMPTY_OVERVIEW_SUMMARY,
+  type OverviewSummary,
+} from "@/tool-calls/detail-level/overview/model";
 import type { TurnSummaryItem } from "@/types/stream";
 import { TurnSummaryLine } from "./summary-line";
 
@@ -22,13 +25,7 @@ function summaryItem(
     timestamp: new Date("2026-01-01T00:00:00.000Z"),
     expanded: false,
     tools: {
-      editedFileCount: 0,
-      commandCount: 0,
-      readFileCount: 0,
-      searchCount: 0,
-      otherToolCount: 0,
-      thoughtCount: 0,
-      paseoActions: [],
+      ...EMPTY_OVERVIEW_SUMMARY,
       ...tools,
     },
     ...overrides,
