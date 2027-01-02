@@ -94,6 +94,8 @@ describe("raster-image", () => {
     expect(getRasterImageMimeTypeFromPath("file:///tmp/logo%2esvg")).toBeNull();
     expect(getRasterImageMimeTypeFromPath("file:///tmp/chart.png%23draft.svg")).toBeNull();
     expect(getRasterImageMimeTypeFromPath("https://example.com/chart.png%23draft.svg")).toBeNull();
+    expect(getRasterImageMimeTypeFromPath("file:///tmp/shot.png%0a")).toBeNull();
+    expect(getRasterImageMimeTypeFromPath("https://example.com/shot.png%00")).toBeNull();
     expect(getRasterImageMimeTypeFromPath("\\\\.\\pipe\\shot.png")).toBeNull();
     expect(getRasterImageMimeTypeFromPath("http://example.com/a.png")).toBeNull();
     expect(getRasterImageMimeTypeFromPath("data:image/png;base64,AAAA")).toBeNull();
@@ -123,10 +125,19 @@ describe("raster-image", () => {
     expect(isSafeToolCallImageSource("/tmp/logo.svg")).toBe(false);
     expect(isSafeToolCallImageSource("/tmp/logo.SVG?v=1")).toBe(false);
     expect(isSafeToolCallImageSource("file:///tmp/logo%2esvg")).toBe(false);
+    expect(isSafeToolCallImageSource("file:///tmp/logo.svg%00")).toBe(false);
+    expect(isSafeToolCallImageSource("https://example.com/logo.svg%00")).toBe(false);
+    expect(isSafeToolCallImageSource("file:///tmp/shot.png%0a")).toBe(false);
+    expect(isSafeToolCallImageSource("https://example.com/shot.png%0d")).toBe(false);
     expect(isSafeToolCallImageSource("file:///tmp/chart.png%23draft.svg")).toBe(false);
     expect(isSafeToolCallImageSource("https://example.com/logo.svg?v=1")).toBe(false);
     expect(isSafeToolCallImageSource("https://example.com/logo%2Esvg")).toBe(false);
     expect(isSafeToolCallImageSource("https://example.com/chart.png%23draft.svg?v=1")).toBe(false);
+    expect(isSafeToolCallImageSource("C:\\tmp\\logo.svg.")).toBe(false);
+    expect(isSafeToolCallImageSource("\\\\?\\C:\\tmp\\logo.svg..")).toBe(false);
+    expect(isSafeToolCallImageSource("file:///C:/tmp/logo.svg%20")).toBe(false);
+    expect(isSafeToolCallImageSource("\\\\server\\share\\logo.svg. ")).toBe(false);
+    expect(isSafeToolCallImageSource("file://server/share/logo.svg%20")).toBe(false);
     expect(isSafeToolCallImageSource("\\\\.\\pipe\\foo")).toBe(false);
     expect(isSafeToolCallImageSource("file:/tmp/shot.png")).toBe(false);
   });

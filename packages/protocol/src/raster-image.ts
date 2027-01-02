@@ -85,12 +85,18 @@ function isDisallowedScheme(lower: string): boolean {
   );
 }
 
+interface ResolvedImageSource {
+  readonly path: string;
+  readonly isWindowsPath: boolean;
+}
+
 /**
  * Parses and validates a local path, `file:` URI, or `https://` URL once, rejecting control
- * characters, disallowed/unknown URI schemes, Win32 device paths, and malformed `file:` URIs.
- * Returns the normalized path component for extension inspection, or `null` if rejected.
+ * characters (both raw and percent-decoded), disallowed/unknown URI schemes, Win32 device paths,
+ * and malformed `file:` URIs. Returns the normalized path component for extension inspection, or
+ * `null` if rejected.
  */
-function resolveSafeImageSourcePath(source: string): string | null {
+function resolveSafeImageSourcePath(source: string): ResolvedImageSource | null {
   const trimmed = source.trim();
   if (!trimmed || hasDisallowedControlChar(trimmed)) {
     return null;
@@ -105,7 +111,8 @@ function resolveSafeImageSourcePath(source: string): string | null {
       if (parsed.protocol !== "https:" || parsed.hostname.length === 0) {
         return null;
       }
-      return decodeFileUriComponentOnce(parsed.pathname);
+      const decoded = decodeFileUriComponentOnce(parsed.pathname);
+      return hasDisallowedControlChar(decoded) ? null : { path: decoded, isWindowsPath: false };
     } catch {
       return null;
     }
@@ -118,10 +125,17 @@ function resolveSafeImageSourcePath(source: string): string | null {
   if (!parsed) {
     return null;
   }
-  const resolved = parsed.kind === "unc" ? parsed.canonical : parsed.path;
+  const rawResolved = parsed.kind === "unc" ? parsed.canonical : parsed.path;
   // `file:` URIs already stripped query/fragment before decoding, so literal decoded `#`/`?`
   // characters remain part of the filename; plain paths still strip trailing query/fragment syntax.
-  return isFileUri ? resolved : stripLocalImageQueryAndFragment(resolved);
+  const resolved = isFileUri ? rawResolved : stripLocalImageQueryAndFragment(rawResolved);
+  if (hasDisallowedControlChar(resolved)) {
+    return null;
+  }
+  return {
+    path: resolved,
+    isWindowsPath: parsed.kind === "drive" || parsed.kind === "unc",
+  };
 }
 
 /**
@@ -152,11 +166,11 @@ export function normalizeRasterImageMimeType(mimeType: string | null | undefined
  * Rejects `http://`, `data:`, `blob:`, `javascript:`, unknown schemes, device paths, and `.svg`.
  */
 export function getRasterImageMimeTypeFromPath(filePath: string): string | null {
-  const resolvedPath = resolveSafeImageSourcePath(filePath);
-  if (resolvedPath === null) {
+  const resolved = resolveSafeImageSourcePath(filePath);
+  if (resolved === null) {
     return null;
   }
-  const ext = getBasenameExtension(resolvedPath);
+  const ext = getBasenameExtension(resolved.path);
   return Object.hasOwn(RASTER_IMAGE_MIME_TYPE_BY_EXTENSION, ext)
     ? RASTER_IMAGE_MIME_TYPE_BY_EXTENSION[ext]!
     : null;
@@ -168,6 +182,13 @@ export function getRasterImageMimeTypeFromPath(filePath: string): string | null 
  * unknown URI schemes, Win32 device paths, malformed `file:` URIs, and `.svg` paths.
  */
 export function isSafeToolCallImageSource(source: string): boolean {
-  const resolvedPath = resolveSafeImageSourcePath(source);
-  return resolvedPath !== null && getBasenameExtension(resolvedPath) !== ".svg";
+  const resolved = resolveSafeImageSourcePath(source);
+  if (resolved === null) {
+    return false;
+  }
+  // Windows strips trailing dots and ASCII spaces from path components on drive and UNC paths.
+  const pathForSvgCheck = resolved.isWindowsPath
+    ? resolved.path.replace(/[. ]+$/, "")
+    : resolved.path;
+  return getBasenameExtension(pathForSvgCheck) !== ".svg";
 }
