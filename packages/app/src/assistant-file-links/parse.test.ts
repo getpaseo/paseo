@@ -101,6 +101,53 @@ describe("parseFileProtocolUrl", () => {
       lineStart: 12,
       lineEnd: 20,
     });
+    expect(parseFileProtocolUrl("file:///C:/src/Test.java#L11")).toEqual({
+      raw: "file:///C:/src/Test.java#L11",
+      path: "C:/src/Test.java",
+      lineStart: 11,
+      lineEnd: undefined,
+    });
+  });
+
+  it.each([
+    ["file:///C:/src/Test.java:11", "C:/src/Test.java", 11, undefined],
+    ["file:///C:/src/Test.java:11:5", "C:/src/Test.java", 11, undefined],
+    ["file:///C:/src/Test.java:11-20", "C:/src/Test.java", 11, 20],
+    ["file:///C:/src/Test.java:11:5-20:8", "C:/src/Test.java", 11, 20],
+    ["file:///C:/path/to/my%20file.java:11:5", "C:/path/to/my file.java", 11, undefined],
+    ["file:///C%3A/src/Test.java:11", "C:/src/Test.java", 11, undefined],
+    ["file:///Users/a/file.ts:10:2", "/Users/a/file.ts", 10, undefined],
+    ["file://server/share/file.ts:10", "/share/file.ts", 10, undefined],
+  ])("parses colon line suffix on %s", (raw, path, lineStart, lineEnd) => {
+    expect(parseFileProtocolUrl(raw)).toEqual({
+      raw,
+      path,
+      lineStart,
+      lineEnd,
+    });
+  });
+
+  it.each([
+    ["file:///C:/11", "C:/11", undefined],
+    ["file:///C:/", "C:/", undefined],
+    ["file:///C:/:11", "C:/:11", undefined],
+    ["file:///Users/a/foo:bar.ts", "/Users/a/foo:bar.ts", undefined],
+    ["file:///Users/a/2026-01-01T12:30:00.log", "/Users/a/2026-01-01T12:30:00.log", undefined],
+    ["file:///Users/a/dir:12/file.ts", "/Users/a/dir:12/file.ts", undefined],
+    ["file:///Users/a/foo%3A12", "/Users/a/foo:12", undefined],
+    ["file:///Users/a/foo%3A12:5", "/Users/a/foo:12", 5],
+    ["file:///Users/a/foo:12#L5", "/Users/a/foo:12", 5],
+    ["file:///Users/a/:10", "/Users/a/:10", undefined],
+    ["file:///Users/a/foo:12#section", "/Users/a/foo:12", undefined],
+    ["file:///Users/a/foo:0", "/Users/a/foo:0", undefined],
+    ["file:///Users/a/foo:20-10", "/Users/a/foo:20-10", undefined],
+  ])("preserves drive colons and literal colons in %s", (raw, path, lineStart) => {
+    expect(parseFileProtocolUrl(raw)).toEqual({
+      raw,
+      path,
+      lineStart,
+      lineEnd: undefined,
+    });
   });
 
   it("rejects non-file URLs and invalid ranges", () => {
@@ -648,6 +695,8 @@ describe("slash-prefixed drive links in Windows workspaces", () => {
     ["/E:/demo/repo/docs/guide.md:12", "E:/demo/repo/docs/guide.md", 12],
     ["E:/demo/repo/tools/tool.vbs", "E:/demo/repo/tools/tool.vbs", undefined],
     ["file:///E:/demo/repo/tools/tool.vbs", "E:/demo/repo/tools/tool.vbs", undefined],
+    ["file:///E:/demo/repo/src/Test.java:11", "E:/demo/repo/src/Test.java", 11],
+    ["file:///E:/demo/repo/src/Test.java:11:5", "E:/demo/repo/src/Test.java", 11],
   ])("resolves %s to the workspace read target", (href, path, lineStart) => {
     const workspaceRoot = "E:\\demo\\repo";
     const target = parseAssistantFileLink(href, {
