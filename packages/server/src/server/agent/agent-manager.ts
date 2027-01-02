@@ -650,6 +650,17 @@ export interface SubscribeOptions {
 
 type ProviderSubagentStreamEvent = Extract<AgentStreamEvent, { type: "provider_subagent" }>;
 
+/** The child history to bring into a timeline that initialization did not already fill. */
+function replayedSubagentEvents(
+  session: AgentSession,
+  timeline: "created" | "kept" | "imported",
+  providerImport: ProviderImportRegistration | undefined,
+): readonly ProviderSubagentStreamEvent[] {
+  if (providerImport) return providerImport.subagents;
+  if (timeline !== "kept") return [];
+  return session.replayedSubagents?.() ?? [];
+}
+
 interface ProviderHistory {
   entries: TimelineEntry[];
   subagents: ProviderSubagentStreamEvent[];
@@ -683,6 +694,7 @@ interface ImportAgentSessionInput {
 
 interface ProviderImportRegistration {
   history: readonly TimelineEntry[];
+  subagents: readonly ProviderSubagentStreamEvent[];
   assertWorkspaceActive: ImportAgentSessionInput["assertWorkspaceActive"];
 }
 
@@ -1685,7 +1697,6 @@ export class AgentManager {
     Promise<LiveAgentCommandsResult>
   >();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
-  private readonly preSubscribeSubagentIds = new Map<string, Set<string>>();
   private readonly runtimeCleanupIdentities = new WeakMap<
     AgentSession,
     { readonly openedAt: number }
@@ -3485,6 +3496,7 @@ export class AgentManager {
         workspaceId: input.workspaceId,
         providerImport: {
           history: importedEntries,
+          subagents: imported.providerSubagentEvents ?? [],
           assertWorkspaceActive: input.assertWorkspaceActive,
         },
         sessionMetrics: imported.sessionMetrics,
@@ -3493,12 +3505,6 @@ export class AgentManager {
         publishWhenReady: true,
       });
       this.syncAgentMcpTokenAfterLaunch(resolvedAgentId, providerLaunchConfig);
-      for (const update of await this.providerSubagents.applyBatch(
-        agent.id,
-        imported.providerSubagentEvents ?? [],
-      )) {
-        this.publishProviderSubagent(update);
-      }
       return agent;
     } finally {
       if (!handedToRegistration) {
@@ -4281,10 +4287,7 @@ export class AgentManager {
       if (result.kind === "unpublished") {
         this.logger.error({ err: result.error, agentId }, "Failed to publish provider history");
       }
-      await this.applyProviderSubagentHistory(agentId, history.subagents, {
-        dispatch: true,
-        allowSeededBeforeReplay: true,
-      });
+      await this.applyProviderSubagentHistory(agentId, history.subagents, { dispatch: true });
       if (history.sessionMetrics !== undefined) {
         agent.sessionMetrics = history.sessionMetrics;
       }
@@ -8119,13 +8122,11 @@ export class AgentManager {
       await this.persistSnapshot(managed);
       this.assertAgentRegistrationActive(managed);
       this.emitState(managed, { persist: "changes" });
-      if (timelineInit.kind === "kept") {
-        const storedChildren = await this.timeline.listChildren(resolvedAgentId);
-        this.preSubscribeSubagentIds.set(
-          resolvedAgentId,
-          new Set(storedChildren.map((child) => child.subagentId)),
-        );
-      }
+      await this.importReplayedSubagents(
+        resolvedAgentId,
+        replayedSubagentEvents(session, timelineInit.kind, options.providerImport),
+      );
+      this.assertAgentRegistrationActive(managed);
       this.subscribeToSession(managed);
       for (const request of heldRequests) {
         const { provider } = request;
@@ -8338,51 +8339,37 @@ export class AgentManager {
   private async applyProviderSubagentHistory(
     agentId: string,
     events: readonly ProviderSubagentStreamEvent[],
-    options: { dispatch: boolean; allowSeededBeforeReplay?: boolean },
+    options: { dispatch: boolean },
   ): Promise<void> {
-    const applied = await this.providerSubagents.applyHistory(agentId, events);
-    for (const update of applied) {
+    for (const update of await this.providerSubagents.applyHistory(agentId, events)) {
       if (options.dispatch) this.dispatch({ type: "provider_subagent", event: update });
     }
-    if (!options.allowSeededBeforeReplay) return;
+  }
 
-    const storedBeforeSubscribe = this.preSubscribeSubagentIds.get(agentId);
-    if (!storedBeforeSubscribe) return;
-    this.preSubscribeSubagentIds.delete(agentId);
+  /**
+   * Children a session replayed are history, so they land before its live events: ones never
+   * stored are added, and ones still stored as running take the replay's settled state.
+   */
+  private async importReplayedSubagents(
+    agentId: string,
+    replayed: readonly ProviderSubagentStreamEvent[],
+  ): Promise<void> {
+    if (replayed.length === 0) return;
+    const stored = await this.providerSubagents.list(agentId, { includeArchived: true });
+    await this.applyProviderSubagentHistory(agentId, replayed, { dispatch: true });
 
-    const appliedIds = new Set(
-      applied.map((update) => (update.type === "upsert" ? update.subagent.id : update.subagentId)),
-    );
-    const candidateIds = new Set<string>();
-    for (const entry of events) {
-      const id = entry.event.id;
-      if (storedBeforeSubscribe.has(id) || appliedIds.has(id)) continue;
-      candidateIds.add(id);
+    const settlements: ProviderSubagentStreamEvent[] = [];
+    for (const child of stored) {
+      if (child.status !== "running") continue;
+      for (const { type, provider, event } of replayed.toReversed()) {
+        if (event.type !== "upsert" || event.id !== child.id || !event.status) continue;
+        const { id, status, subtitle } = event;
+        settlements.push({ type, provider, event: { type: "upsert", id, status, subtitle } });
+        break;
+      }
     }
-
-    for (const subagentId of candidateIds) {
-      const descriptor = await this.providerSubagents.get(agentId, subagentId);
-      if (!descriptor) continue;
-      const page = await this.timeline.fetch(
-        { agentId, subagentId },
-        { direction: "tail", limit: 1 },
-      );
-      if (page.rows.length > 0) continue;
-      // Preserve the newer live status/subtitle already recorded on the seeded
-      // descriptor while backfilling missing metadata and replayed timeline rows.
-      const childEvents: ProviderSubagentStreamEvent[] = [];
-      for (const entry of events) {
-        if (entry.event.id !== subagentId) continue;
-        if (entry.event.type !== "upsert") {
-          childEvents.push(entry);
-          continue;
-        }
-        const { status: _status, subtitle: _subtitle, ...metadata } = entry.event;
-        childEvents.push({ type: entry.type, provider: entry.provider, event: metadata });
-      }
-      for (const update of await this.providerSubagents.applyBatch(agentId, childEvents)) {
-        if (options.dispatch) this.dispatch({ type: "provider_subagent", event: update });
-      }
+    for (const update of await this.providerSubagents.applyBatch(agentId, settlements)) {
+      this.publishProviderSubagent(update);
     }
   }
 
@@ -8515,7 +8502,6 @@ export class AgentManager {
 
   /** What a previous session of the agent left in this process; its saved history stays. */
   private discardRuntimeState(agentId: string): void {
-    this.preSubscribeSubagentIds.delete(agentId);
     const agent = this.agents.get(agentId);
     if (agent) {
       agent.turnCallers.clear();

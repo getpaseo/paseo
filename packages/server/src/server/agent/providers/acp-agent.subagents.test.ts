@@ -231,6 +231,116 @@ async function setupPeer(
   };
 }
 
+const childUpsert = (state: Record<string, unknown>, title = "Child"): PeerAction => ({
+  kind: "update",
+  sessionId: "root-1",
+  update: { sessionUpdate: "subagent_update", sessionId: "c1", title, state },
+});
+
+const userPrompt = (messageId: string): PeerAction => ({
+  kind: "update",
+  sessionId: "root-1",
+  update: {
+    sessionUpdate: "user_message_chunk",
+    messageId,
+    content: { type: "text", text: "hello" },
+  },
+});
+
+const parentReply = (messageId: string): PeerAction => ({
+  kind: "update",
+  sessionId: "root-1",
+  update: {
+    sessionUpdate: "agent_message_chunk",
+    messageId,
+    content: { type: "text", text: "On it" },
+  },
+});
+
+const childResult: PeerAction = {
+  kind: "update",
+  sessionId: "c1",
+  update: {
+    sessionUpdate: "session_message",
+    messageId: "m-child",
+    senderSessionId: "c1",
+    recipientSessionId: "root-1",
+    content: [{ type: "text", text: "Child result" }],
+  },
+};
+
+/** One stored chat opened by successive daemons: each `restart()` is a new manager over it. */
+async function setupDaemon(scenario: PeerScenario) {
+  const peer = await setupPeer(scenario);
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(peer.dir, "agents"), logger);
+  const backend = new DeferredTimelineBackend();
+  const managers: AgentManager[] = [];
+  const restart = () => {
+    const manager = new AgentManager({
+      clients: { "acp-subagent-peer": peer.client },
+      registry: storage,
+      logger,
+      timeline: new AgentTimeline(backend),
+    });
+    managers.push(manager);
+    return manager;
+  };
+  cleanups.push(async () => {
+    await Promise.allSettled(
+      managers.flatMap((manager) => manager.listAgents().map((a) => manager.closeAgent(a.id))),
+    );
+    await storage.flush().catch(() => undefined);
+  });
+
+  return {
+    peer,
+    restart,
+    async createChat(manager: AgentManager) {
+      const agent = await manager.createAgent(
+        { provider: "acp-subagent-peer", cwd: peer.dir },
+        undefined,
+        { workspaceId: undefined },
+      );
+      return agent.id;
+    },
+    /** What the next `session/load` replays. */
+    async replay(onLoad: PeerAction[]) {
+      scenario.onLoad = onLoad;
+      await writeFile(path.join(peer.dir, "scenario.json"), JSON.stringify(scenario));
+    },
+    async reopen(agentId: string) {
+      await storage.flush();
+      const manager = restart();
+      await ensureAgentLoaded(agentId, { agentManager: manager, agentStorage: storage, logger });
+      await manager.flush();
+      return manager;
+    },
+    liveSession(manager: AgentManager, agentId: string) {
+      return manager.getAgent(agentId)?.session as ACPAgentSession;
+    },
+    async childRows(manager: AgentManager, agentId: string) {
+      const page = await manager.fetchProviderSubagentTimeline(agentId, "c1");
+      return page.rows.map((row) => row.item);
+    },
+    /** Delivers an update once the provider session is open but before anything subscribes. */
+    updateBeforeSubscribe(update: Record<string, unknown>) {
+      const resume = peer.client.resumeSession.bind(peer.client);
+      vi.spyOn(peer.client, "resumeSession").mockImplementationOnce(async (...args) => {
+        const session = await resume(...args);
+        await session.sessionUpdate({ sessionId: "root-1", update: update as never });
+        return session;
+      });
+    },
+  };
+}
+
+const childResultRow = {
+  type: "assistant_message",
+  messageId: "m-child",
+  text: "Child result",
+};
+
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 4_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -864,7 +974,7 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     expect(timelineEvents(events).some((e) => e.item.type === "assistant_message")).toBe(false);
   });
 
-  test("preserves replayed provider_subagent history on session/load and emits live post-load unconfirmed upsert", async () => {
+  test("keeps replayed children as history and emits nothing live for them on session/load", async () => {
     const peer = await setupPeer({
       loadSession: true,
       onLoad: [
@@ -909,13 +1019,10 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
       nativeHandle: "root-1",
     });
 
-    const history: AgentStreamEvent[] = [];
-    for await (const event of session.streamHistory()) {
-      history.push(event);
-    }
-
-    const replayedSubagents = subagentEvents(history);
-    expect(replayedSubagents[0]).toMatchObject({
+    // Replayed children are readable without consuming the history.
+    expect(session.replayedSubagents()).toEqual(session.replayedSubagents());
+    const replayed = session.replayedSubagents();
+    expect(replayed[0]).toMatchObject({
       type: "provider_subagent",
       event: {
         type: "upsert",
@@ -926,34 +1033,20 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
         subtitle: "State unknown",
       },
     });
-    expect(
-      replayedSubagents.some(
-        (e) =>
-          e.event.type === "timeline" &&
-          e.event.id === "c1" &&
-          e.event.item.type === "assistant_message" &&
-          e.event.item.text === "Done reading",
-      ),
-    ).toBe(true);
+    expect(replayed.map((entry) => entry.event)).toContainEqual({
+      type: "timeline",
+      id: "c1",
+      item: { type: "assistant_message", messageId: "m1", text: "Done reading" },
+    });
 
-    // Subscribing after load delivers the live reconciliation upsert bypassing applyHistory.
     const liveEvents = collectEvents(session);
-    expect(subagentEvents(liveEvents)).toEqual([
-      {
-        type: "provider_subagent",
-        provider: "acp-subagent-peer",
-        event: {
-          type: "upsert",
-          id: "c1",
-          parentSubagentId: null,
-          title: "Read two files",
-          description: "general-purpose",
-          cwd: peer.dir,
-          status: "completed",
-          subtitle: "State unknown",
-        },
-      },
-    ]);
+    expect(subagentEvents(liveEvents)).toEqual([]);
+
+    const history: AgentStreamEvent[] = [];
+    for await (const event of session.streamHistory()) {
+      history.push(event);
+    }
+    expect(subagentEvents(history)).toEqual(replayed);
 
     // Bare post-load live update clears subtitle without blanking title/description.
     await session.sessionUpdate({
@@ -964,17 +1057,19 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
         state: { state: "idle", stopReason: "end_turn" },
       } as never,
     });
-    expect(subagentEvents(liveEvents).at(-1)).toEqual({
-      type: "provider_subagent",
-      provider: "acp-subagent-peer",
-      event: {
-        type: "upsert",
-        id: "c1",
-        parentSubagentId: null,
-        status: "completed",
-        subtitle: null,
+    expect(subagentEvents(liveEvents)).toEqual([
+      {
+        type: "provider_subagent",
+        provider: "acp-subagent-peer",
+        event: {
+          type: "upsert",
+          id: "c1",
+          parentSubagentId: null,
+          status: "completed",
+          subtitle: null,
+        },
       },
-    });
+    ]);
   });
 
   test("settles active children as Disconnected on close and keeps canStopRuntime false while active", async () => {
@@ -1114,7 +1209,7 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
     ]);
   });
 
-  test("preserves full interleaved parent reply text (A -> B -> A) without duplicate rows or dropped suffix", async () => {
+  test("shows whole messages at once and appends a late chunk as its own row during a turn", async () => {
     const peer = await setupPeer({ sessionId: "root-1", holdPrompt: true });
     const session = await peer.createSession();
     const events = collectEvents(session);
@@ -1155,7 +1250,15 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
         content: { type: "text", text: "!" },
       } as never,
     });
-    // Non-message update flushes both whole messages in order.
+    const notifications = () =>
+      timelineEvents(events)
+        .map((e) => e.item)
+        .filter((item) => item.type === "notification");
+    expect(notifications()).toEqual([
+      { type: "notification", level: "info", message: "From Scout:\nHello" },
+      { type: "notification", level: "info", message: "Notice" },
+    ]);
+    // A boundary flushes the late chunk.
     await session.sessionUpdate({
       sessionId: "root-1",
       update: {
@@ -1165,442 +1268,261 @@ describe("ACP v1 subagents in built-in ACPAgentSession", () => {
       } as never,
     });
 
-    expect(
-      timelineEvents(events)
-        .map((e) => e.item)
-        .filter((item) => item.type === "notification"),
-    ).toEqual([
-      { type: "notification", level: "info", message: "From Scout:\nHello!" },
+    expect(notifications()).toEqual([
+      { type: "notification", level: "info", message: "From Scout:\nHello" },
       { type: "notification", level: "info", message: "Notice" },
+      { type: "notification", level: "info", message: "From Scout:\n!" },
     ]);
   });
 
-  test("preserves full interleaved background reply (A -> B -> A) after prompt return while sender is still running", async () => {
+  test.each([
+    { when: "during the parent's turn", holdPrompt: true },
+    { when: "after the parent's turn", holdPrompt: false },
+  ])(
+    "shows a still-running child's mid-run message without another frame $when",
+    async ({ holdPrompt }) => {
+      const peer = await setupPeer({ sessionId: "root-1", holdPrompt });
+      const session = await peer.createSession();
+      const events = collectEvents(session);
+      if (holdPrompt) {
+        await session.startTurn("go");
+      } else {
+        await session.run("go");
+      }
+      await session.sessionUpdate({
+        sessionId: "root-1",
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "c1",
+          title: "Scout",
+          state: { state: "running" },
+        } as never,
+      });
+
+      await session.sessionUpdate({
+        sessionId: "root-1",
+        update: {
+          sessionUpdate: "session_message",
+          messageId: "progress",
+          senderSessionId: "c1",
+          recipientSessionId: "root-1",
+          content: [{ type: "text", text: "Halfway" }],
+        } as never,
+      });
+
+      expect(timelineEvents(events).map((e) => e.item)).toContainEqual({
+        type: "notification",
+        level: "info",
+        message: "From Scout:\nHalfway",
+      });
+    },
+  );
+
+  test("appends late chunks and rewrites of a child's prompt without losing text", async () => {
     const peer = await setupPeer({ sessionId: "root-1" });
     const session = await peer.createSession();
     const events = collectEvents(session);
-
-    await session.run("launch bg");
+    const childRows = () =>
+      subagentEvents(events).flatMap((e) => (e.event.type === "timeline" ? [e.event.item] : []));
+    const toChild = (update: Record<string, unknown>) =>
+      session.sessionUpdate({ sessionId: "c1", update: update as never });
     await session.sessionUpdate({
       sessionId: "root-1",
       update: {
         sessionUpdate: "subagent_update",
         sessionId: "c1",
-        title: "Scout",
         state: { state: "running" },
       } as never,
     });
-    await session.sessionUpdate({
-      sessionId: "root-1",
-      update: {
-        sessionUpdate: "session_message",
-        messageId: "bg-a",
-        senderSessionId: "c1",
-        recipientSessionId: "root-1",
-        content: [{ type: "text", text: "Hello" }],
-      } as never,
+    await toChild({
+      sessionUpdate: "session_message",
+      messageId: "task",
+      senderSessionId: "root-1",
+      recipientSessionId: "c1",
+      content: [{ type: "text", text: "Read a." }],
     });
-    await session.sessionUpdate({
-      sessionId: "root-1",
-      update: {
-        sessionUpdate: "session_message",
-        messageId: "bg-b",
-        content: [{ type: "text", text: "Side note" }],
-      } as never,
-    });
-    await session.sessionUpdate({
-      sessionId: "root-1",
-      update: {
+    for (const text of [" Then", " b."]) {
+      await toChild({
         sessionUpdate: "session_message_chunk",
-        messageId: "bg-a",
-        content: { type: "text", text: "!" },
-      } as never,
-    });
-    // Sender becomes idle -> flushes bg-a whole with the "!" suffix intact.
-    await session.sessionUpdate({
-      sessionId: "root-1",
-      update: {
-        sessionUpdate: "subagent_update",
-        sessionId: "c1",
-        state: { state: "idle", stopReason: "end_turn" },
-      } as never,
-    });
-
-    expect(
-      timelineEvents(events)
-        .map((e) => e.item)
-        .filter((item) => item.type === "notification"),
-    ).toEqual([
-      { type: "notification", level: "info", message: "Side note" },
-      { type: "notification", level: "info", message: "From Scout:\nHello!" },
-    ]);
-  });
-
-  test("handles bare post-load live update arriving before first subscribe", async () => {
-    const peer = await setupPeer({
-      loadSession: true,
-      onLoad: [
-        {
-          kind: "update",
-          sessionId: "root-1",
-          update: {
-            sessionUpdate: "subagent_update",
-            sessionId: "c1",
-            title: "Pre-subscribe child",
-            description: "general-purpose",
-            state: { state: "running" },
-          },
-        },
-      ],
-    });
-
-    const session = await peer.resumeSession({
-      provider: "acp-subagent-peer",
-      sessionId: "root-1",
-      nativeHandle: "root-1",
-    });
-
-    // Deterministically process the bare post-load idle frame before subscribing.
-    await session.sessionUpdate({
-      sessionId: "root-1",
-      update: {
-        sessionUpdate: "subagent_update",
-        sessionId: "c1",
-        state: { state: "idle", stopReason: "end_turn" },
-      } as never,
-    });
-
-    const events = collectEvents(session);
-    expect(subagentEvents(events)).toEqual([
-      {
-        type: "provider_subagent",
-        provider: "acp-subagent-peer",
-        event: {
-          type: "upsert",
-          id: "c1",
-          parentSubagentId: null,
-          title: "Pre-subscribe child",
-          description: "general-purpose",
-          cwd: peer.dir,
-          status: "completed",
-          subtitle: null,
-        },
-      },
-    ]);
-  });
-
-  test("reconciles a child left running in shared timeline storage to State unknown via live post-load upsert", async () => {
-    const logger = createTestLogger();
-    const peer = await setupPeer({
-      loadSession: true,
-      onLoad: [
-        {
-          kind: "update",
-          sessionId: "root-1",
-          update: {
-            sessionUpdate: "subagent_update",
-            sessionId: "c1",
-            title: "Previously running",
-            description: "general-purpose",
-            state: { state: "running" },
-          },
-        },
-      ],
-    });
-
-    const storage = new AgentStorage(path.join(peer.dir, "agents"), logger);
-    const backend = new DeferredTimelineBackend();
-    const firstManager = new AgentManager({
-      clients: { "acp-subagent-peer": peer.client },
-      registry: storage,
-      logger,
-      timeline: new AgentTimeline(backend),
-    });
-    const nextManager = new AgentManager({
-      clients: { "acp-subagent-peer": peer.client },
-      registry: storage,
-      logger,
-      timeline: new AgentTimeline(backend),
-    });
-    const closeAll = async () => {
-      const closures: Promise<void>[] = [];
-      for (const a of firstManager.listAgents()) closures.push(firstManager.closeAgent(a.id));
-      for (const a of nextManager.listAgents()) closures.push(nextManager.closeAgent(a.id));
-      await Promise.allSettled(closures);
-      await storage.flush().catch(() => undefined);
-    };
-    cleanups.push(closeAll);
-
-    const firstSession = await firstManager.createAgent(
-      { provider: "acp-subagent-peer", cwd: peer.dir },
-      undefined,
-      { workspaceId: undefined },
-    );
-    const liveSession = firstManager.getAgent(firstSession.id)?.session as ACPAgentSession;
-    expect(liveSession).toBeDefined();
-
-    await liveSession!.sessionUpdate({
-      sessionId: "root-1",
-      update: {
-        sessionUpdate: "subagent_update",
-        sessionId: "c1",
-        title: "Previously running",
-        description: "general-purpose",
-        state: { state: "running" },
-      } as never,
-    });
-    await firstManager.flush();
-    await storage.flush();
-    expect((await firstManager.getProviderSubagent(firstSession.id, "c1"))?.status).toBe("running");
-
-    // Simulate reload on a fresh AgentManager reusing the same shared DeferredTimelineBackend.
-    await ensureAgentLoaded(firstSession.id, {
-      agentManager: nextManager,
-      agentStorage: storage,
-      logger,
-    });
-    await nextManager.flush();
-    expect(await nextManager.getProviderSubagent(firstSession.id, "c1")).toMatchObject({
-      id: "c1",
-      title: "Previously running",
-      status: "completed",
-      subtitle: "State unknown",
-    });
-  });
-
-  test("reconcileProviderHistory restores unseen child title, tool link, and timeline after post-load reconciliation upsert", async () => {
-    const logger = createTestLogger();
-    const peer = await setupPeer({
-      loadSession: true,
-      onLoad: [
-        {
-          kind: "update",
-          sessionId: "root-1",
-          update: {
-            sessionUpdate: "user_message_chunk",
-            messageId: "u-new",
-            content: { type: "text", text: "External prompt" },
-          },
-        },
-        {
-          kind: "update",
-          sessionId: "root-1",
-          update: {
-            sessionUpdate: "subagent_update",
-            sessionId: "c-unseen",
-            title: "External child",
-            description: "general-purpose",
-            state: { state: "idle", stopReason: "end_turn" },
-          },
-        },
-        {
-          kind: "update",
-          sessionId: "root-1",
-          update: {
-            sessionUpdate: "tool_call",
-            toolCallId: "spawn-unseen",
-            title: "Launch External child",
-            status: "completed",
-            content: [{ type: "session", sessionId: "c-unseen" }],
-          },
-        },
-        {
-          kind: "update",
-          sessionId: "c-unseen",
-          update: {
-            sessionUpdate: "session_message",
-            messageId: "m-unseen",
-            senderSessionId: "c-unseen",
-            recipientSessionId: "root-1",
-            content: [{ type: "text", text: "External result" }],
-          },
-        },
-      ],
-    });
-
-    const storage = new AgentStorage(path.join(peer.dir, "agents"), logger);
-    const backend = new DeferredTimelineBackend();
-    const firstManager = new AgentManager({
-      clients: { "acp-subagent-peer": peer.client },
-      registry: storage,
-      logger,
-      timeline: new AgentTimeline(backend),
-    });
-    const nextManager = new AgentManager({
-      clients: { "acp-subagent-peer": peer.client },
-      registry: storage,
-      logger,
-      timeline: new AgentTimeline(backend),
-    });
-    const closeAll = async () => {
-      const closures: Promise<void>[] = [];
-      for (const a of firstManager.listAgents()) closures.push(firstManager.closeAgent(a.id));
-      for (const a of nextManager.listAgents()) closures.push(nextManager.closeAgent(a.id));
-      await Promise.allSettled(closures);
-      await storage.flush().catch(() => undefined);
-    };
-    cleanups.push(closeAll);
-
-    const firstSession = await firstManager.createAgent(
-      { provider: "acp-subagent-peer", cwd: peer.dir },
-      undefined,
-      { workspaceId: undefined },
-    );
-    await firstManager.flush();
-    await storage.flush();
-    expect(await firstManager.getProviderSubagent(firstSession.id, "c-unseen")).toBeNull();
-
-    await ensureAgentLoaded(firstSession.id, {
-      agentManager: nextManager,
-      agentStorage: storage,
-      logger,
-    });
-    await nextManager.flush();
-
-    expect(await nextManager.reconcileProviderHistory(firstSession.id)).toEqual({
-      kind: "appended",
-    });
-    await nextManager.flush();
-
-    expect(await nextManager.getProviderSubagent(firstSession.id, "c-unseen")).toMatchObject({
-      id: "c-unseen",
-      title: "External child",
-      description: "general-purpose",
-      toolCallId: "spawn-unseen",
-      status: "completed",
-      subtitle: "State unknown",
-    });
-    const childPage = await nextManager.fetchProviderSubagentTimeline(firstSession.id, "c-unseen");
-    expect(childPage.rows.map((row) => row.item)).toEqual([
-      {
-        type: "assistant_message",
-        messageId: "m-unseen",
-        text: "External result",
-      },
-    ]);
-  });
-
-  test("reconcileProviderHistory restores unseen child timeline even when a bare post-load idle update cleared subtitle", async () => {
-    const logger = createTestLogger();
-    const peer = await setupPeer({
-      loadSession: true,
-      onLoad: [
-        {
-          kind: "update",
-          sessionId: "root-1",
-          update: {
-            sessionUpdate: "user_message_chunk",
-            messageId: "u-new-idle",
-            content: { type: "text", text: "External prompt" },
-          },
-        },
-        {
-          kind: "update",
-          sessionId: "root-1",
-          update: {
-            sessionUpdate: "subagent_update",
-            sessionId: "c-idle-unseen",
-            title: "External child",
-            description: "general-purpose",
-            state: { state: "running" },
-          },
-        },
-        {
-          kind: "update",
-          sessionId: "c-idle-unseen",
-          update: {
-            sessionUpdate: "session_message",
-            messageId: "m-idle-unseen",
-            senderSessionId: "c-idle-unseen",
-            recipientSessionId: "root-1",
-            content: [{ type: "text", text: "Completed before subscribe" }],
-          },
-        },
-      ],
-    });
-
-    // Wrap resumeSession so the bare post-load idle update runs before AgentManager subscribes.
-    const origResume = peer.client.resumeSession.bind(peer.client);
-    const resumeSpy = vi
-      .spyOn(peer.client, "resumeSession")
-      .mockImplementationOnce(async (...args) => {
-        const session = await origResume(...args);
-        await session.sessionUpdate({
-          sessionId: "root-1",
-          update: {
-            sessionUpdate: "subagent_update",
-            sessionId: "c-idle-unseen",
-            state: { state: "idle", stopReason: "end_turn" },
-          } as never,
-        });
-        return session;
+        messageId: "task",
+        content: { type: "text", text },
       });
-
-    const storage = new AgentStorage(path.join(peer.dir, "agents"), logger);
-    const backend = new DeferredTimelineBackend();
-    const firstManager = new AgentManager({
-      clients: { "acp-subagent-peer": peer.client },
-      registry: storage,
-      logger,
-      timeline: new AgentTimeline(backend),
+    }
+    await toChild({
+      sessionUpdate: "plan",
+      entries: [],
     });
-    const nextManager = new AgentManager({
-      clients: { "acp-subagent-peer": peer.client },
-      registry: storage,
-      logger,
-      timeline: new AgentTimeline(backend),
-    });
-    const closeAll = async () => {
-      const closures: Promise<void>[] = [];
-      for (const a of firstManager.listAgents()) closures.push(firstManager.closeAgent(a.id));
-      for (const a of nextManager.listAgents()) closures.push(nextManager.closeAgent(a.id));
-      await Promise.allSettled(closures);
-      await storage.flush().catch(() => undefined);
-      resumeSpy.mockRestore();
-    };
-    cleanups.push(closeAll);
-
-    const firstSession = await firstManager.createAgent(
-      { provider: "acp-subagent-peer", cwd: peer.dir },
-      undefined,
-      { workspaceId: undefined },
-    );
-    await firstManager.flush();
-    await storage.flush();
-
-    await ensureAgentLoaded(firstSession.id, {
-      agentManager: nextManager,
-      agentStorage: storage,
-      logger,
-    });
-    await nextManager.flush();
-    expect(await nextManager.getProviderSubagent(firstSession.id, "c-idle-unseen")).toMatchObject({
-      status: "completed",
-      subtitle: null,
+    await toChild({
+      sessionUpdate: "session_message",
+      messageId: "task",
+      content: [{ type: "text", text: "Read only c." }],
     });
 
-    expect(await nextManager.reconcileProviderHistory(firstSession.id)).toEqual({
-      kind: "appended",
-    });
-    await nextManager.flush();
-
-    expect(await nextManager.getProviderSubagent(firstSession.id, "c-idle-unseen")).toMatchObject({
-      id: "c-idle-unseen",
-      title: "External child",
-      description: "general-purpose",
-      status: "completed",
-      subtitle: null,
-    });
-    const childPage = await nextManager.fetchProviderSubagentTimeline(
-      firstSession.id,
-      "c-idle-unseen",
-    );
-    expect(childPage.rows.map((row) => row.item)).toEqual([
-      {
-        type: "assistant_message",
-        messageId: "m-idle-unseen",
-        text: "Completed before subscribe",
-      },
+    expect(childRows().filter((item) => item.type === "user_message")).toEqual([
+      { type: "user_message", messageId: "task", text: "Read a." },
+      { type: "user_message", messageId: "task", text: " Then b." },
+      { type: "user_message", messageId: "task", text: "Read only c." },
     ]);
+  });
+
+  test("reopening a chat imports a child Paseo never stored, with its messages", async () => {
+    const daemon = await setupDaemon({ loadSession: true, onPrompt: [parentReply("a1")] });
+    const first = daemon.restart();
+    const agentId = await daemon.createChat(first);
+    await first.runAgent(agentId, "hello");
+    await first.flush();
+    // The agent replays its own prompt ids, as claude-agent-acp does.
+    await daemon.replay([
+      userPrompt("agent-own-id"),
+      parentReply("a1"),
+      childUpsert({ state: "idle", stopReason: "end_turn" }),
+      childResult,
+    ]);
+
+    const next = await daemon.reopen(agentId);
+
+    expect(await next.getProviderSubagent(agentId, "c1")).toMatchObject({
+      title: "Child",
+      status: "completed",
+      subtitle: "State unknown",
+    });
+    expect(await daemon.childRows(next, agentId)).toEqual([childResultRow]);
+    expect((await next.reconcileProviderHistory(agentId)).kind).toBe("diverged");
+    expect(await daemon.childRows(next, agentId)).toEqual([childResultRow]);
+  });
+
+  test.each([
+    {
+      stored: "failed",
+      live: { state: "idle", stopReason: "refusal" },
+      expected: { status: "failed", subtitle: null },
+    },
+    {
+      stored: "canceled",
+      live: { state: "idle", stopReason: "cancelled" },
+      expected: { status: "canceled", subtitle: null },
+    },
+    {
+      stored: "completed",
+      live: { state: "idle", stopReason: "end_turn" },
+      expected: { status: "completed", subtitle: null },
+    },
+    // A daemon that stopped without closing the chat left the child running.
+    {
+      stored: "running",
+      live: { state: "running" },
+      expected: { status: "completed", subtitle: "State unknown" },
+    },
+  ])("reopening a chat with a child stored as $stored", async ({ live, expected }) => {
+    const daemon = await setupDaemon({ loadSession: true });
+    const first = daemon.restart();
+    const agentId = await daemon.createChat(first);
+    const update = childUpsert(live).update!;
+    await daemon
+      .liveSession(first, agentId)
+      .sessionUpdate({ sessionId: "root-1", update: update as never });
+    await first.flush();
+    await daemon.replay([childUpsert(live)]);
+
+    const next = await daemon.reopen(agentId);
+
+    expect(await next.getProviderSubagent(agentId, "c1")).toMatchObject(expected);
+  });
+
+  test("keeps a child's newer title when Reload appends replayed history", async () => {
+    const daemon = await setupDaemon({ loadSession: true, onPrompt: [parentReply("a1")] });
+    const first = daemon.restart();
+    const agentId = await daemon.createChat(first);
+    await first.runAgent(agentId, "hello");
+    await first.flush();
+    const [prompt] = (await first.fetchTimeline(agentId)).rows;
+    if (prompt?.item.type !== "user_message" || !prompt.item.messageId) {
+      throw new Error("Expected the submitted prompt");
+    }
+    await daemon.replay([
+      userPrompt(prompt.item.messageId),
+      parentReply("a1"),
+      childUpsert({ state: "idle", stopReason: "end_turn" }),
+      userPrompt("prompt-from-elsewhere"),
+      parentReply("a2"),
+    ]);
+    const next = await daemon.reopen(agentId);
+    await daemon.liveSession(next, agentId).sessionUpdate({
+      sessionId: "root-1",
+      update: { sessionUpdate: "subagent_update", sessionId: "c1", title: "Renamed" } as never,
+    });
+    await next.flush();
+
+    expect(await next.reconcileProviderHistory(agentId)).toEqual({ kind: "appended" });
+    await next.flush();
+
+    expect((await next.getProviderSubagent(agentId, "c1"))?.title).toBe("Renamed");
+  });
+
+  test("applies a live update received during load on top of the replay", async () => {
+    const daemon = await setupDaemon({ loadSession: true });
+    const first = daemon.restart();
+    const agentId = await daemon.createChat(first);
+    await daemon.replay([childUpsert({ state: "running" }), childResult]);
+    daemon.updateBeforeSubscribe({
+      sessionUpdate: "subagent_update",
+      sessionId: "c1",
+      state: { state: "idle", stopReason: "end_turn" },
+    });
+
+    const next = await daemon.reopen(agentId);
+
+    expect(await next.getProviderSubagent(agentId, "c1")).toMatchObject({
+      title: "Child",
+      status: "completed",
+      subtitle: null,
+    });
+    expect(await daemon.childRows(next, agentId)).toEqual([childResultRow]);
+  });
+
+  test("keeps a child's message to the parent that arrives during load", async () => {
+    const daemon = await setupDaemon({ loadSession: true });
+    const first = daemon.restart();
+    const agentId = await daemon.createChat(first);
+    await daemon.replay([childUpsert({ state: "running" })]);
+    daemon.updateBeforeSubscribe(childResult.update!);
+
+    const next = await daemon.reopen(agentId);
+
+    const rows = (await next.fetchTimeline(agentId)).rows.map((row) => row.item);
+    expect(rows).toContainEqual({
+      type: "notification",
+      level: "info",
+      message: "From Child:\nChild result",
+    });
+  });
+
+  test("applies a live update on top of the replay when importing a chat", async () => {
+    const daemon = await setupDaemon({
+      loadSession: true,
+      onLoad: [userPrompt("u1"), childUpsert({ state: "running" }), childResult],
+    });
+    daemon.updateBeforeSubscribe({
+      sessionUpdate: "subagent_update",
+      sessionId: "c1",
+      state: { state: "idle", stopReason: "end_turn" },
+    });
+    const manager = daemon.restart();
+
+    const imported = await manager.importProviderSession({
+      provider: "acp-subagent-peer",
+      providerHandleId: "root-1",
+      cwd: daemon.peer.dir,
+      workspaceId: "ws-imported",
+      assertWorkspaceActive: async () => {},
+    });
+    await manager.flush();
+
+    expect(await manager.getProviderSubagent(imported.id, "c1")).toMatchObject({
+      title: "Child",
+      status: "completed",
+      subtitle: null,
+    });
+    expect(await daemon.childRows(manager, imported.id)).toEqual([childResultRow]);
   });
 });

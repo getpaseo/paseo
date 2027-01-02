@@ -601,6 +601,11 @@ export interface AgentSession {
     options?: { timelineOwner: true },
   ): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
+  /**
+   * Child events this session's load replayed, as history rather than live activity.
+   * Reading them consumes nothing.
+   */
+  replayedSubagents?(): Extract<AgentStreamEvent, { type: "provider_subagent" }>[];
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
   getAvailableModes(): Promise<AgentMode[]>;
   getCurrentMode(): Promise<string | null>;

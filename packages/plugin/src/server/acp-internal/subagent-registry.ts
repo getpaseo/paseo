@@ -1,12 +1,6 @@
 import path from "node:path";
 
-export type AcpSubagentPhase = "live" | "replaying";
-
 export type AcpSubagentStatus = "running" | "completed" | "failed" | "canceled";
-
-export interface AcpSubagentCapabilities {
-  cancel: boolean;
-}
 
 export interface AcpSubagentStateError {
   code?: number;
@@ -21,19 +15,12 @@ export interface AcpSubagentStatePatch {
   [key: string]: unknown;
 }
 
-export interface AcpSubagentCapabilitiesPatch {
-  cancel?: Record<string, unknown> | null;
-  [key: string]: unknown;
-}
-
 export interface AcpSubagentUpdateInput {
   sessionId: string;
   title?: string | null;
   description?: string | null;
-  capabilities?: AcpSubagentCapabilitiesPatch | null;
   state?: AcpSubagentStatePatch | null;
   cwd?: string | null;
-  additionalDirectories?: readonly string[] | null;
 }
 
 export interface AcpSubagentRecord {
@@ -43,12 +30,8 @@ export interface AcpSubagentRecord {
   readonly description: string | null;
   readonly cwd: string | null;
   readonly effectiveCwd: string | null;
-  readonly additionalDirectories: readonly string[] | null;
-  readonly effectiveAdditionalDirectories: readonly string[];
-  readonly capabilities: AcpSubagentCapabilities;
   readonly status: AcpSubagentStatus;
   readonly subtitle: string | null;
-  readonly hasConfirmedLiveState: boolean;
   readonly isActive: boolean;
   readonly toolCallId: string | null;
   readonly displayLabel: string;
@@ -70,29 +53,14 @@ export type AcpSubagentStateEffect =
   | { type: "mark_open_tool_calls_canceled"; sessionId: string }
   | { type: "emit_error"; sessionId: string; message: string };
 
-export type AcpSubagentUpdateResult =
-  | { kind: "ignored"; reason: "unknown_parent" | "cycle_or_reparent" }
-  | {
-      kind: "opened";
-      child: AcpSubagentRecord;
-      phase: AcpSubagentPhase;
-      upsertPatch: AcpSubagentUpsertPatch;
-      effects: AcpSubagentStateEffect[];
-    }
-  | {
-      kind: "updated";
-      child: AcpSubagentRecord;
-      phase: AcpSubagentPhase;
-      metadataChanged: boolean;
-      stateChanged: boolean;
-      capabilitiesChanged: boolean;
-      upsertPatch: AcpSubagentUpsertPatch | null;
-      descendantPatches: AcpSubagentUpsertPatch[];
-      effects: AcpSubagentStateEffect[];
-    };
+export interface AcpSubagentUpdateResult {
+  /** Child rows to upsert, the updated child first. */
+  upserts: AcpSubagentUpsertPatch[];
+  effects: AcpSubagentStateEffect[];
+}
 
 export interface AcpSubagentSettlement {
-  child: AcpSubagentRecord;
+  childSessionId: string;
   upsertPatch: AcpSubagentUpsertPatch;
 }
 
@@ -103,16 +71,12 @@ interface MutableSubagentEntry {
   description: string | null;
   cwd: string | null;
   effectiveCwd: string | null;
-  additionalDirectories: string[] | null;
-  effectiveAdditionalDirectories: string[];
-  capabilities: AcpSubagentCapabilities;
   status: AcpSubagentStatus;
   subtitle: string | null;
   hasConfirmedLiveState: boolean;
   isActive: boolean;
   toolCallId: string | null;
   lastErrorKey: string | null;
-  replayedDuringLoad: boolean;
 }
 
 const STATE_UNKNOWN_SUBTITLE = "State unknown";
@@ -138,32 +102,12 @@ function snapshotEntry(entry: MutableSubagentEntry): AcpSubagentRecord {
     description: entry.description,
     cwd: entry.cwd,
     effectiveCwd: entry.effectiveCwd,
-    additionalDirectories: entry.additionalDirectories ? [...entry.additionalDirectories] : null,
-    effectiveAdditionalDirectories: [...entry.effectiveAdditionalDirectories],
-    capabilities: { ...entry.capabilities },
     status: entry.status,
     subtitle: entry.subtitle,
-    hasConfirmedLiveState: entry.hasConfirmedLiveState,
     isActive: entry.isActive,
     toolCallId: entry.toolCallId,
     displayLabel: formatDisplayLabel(entry),
   };
-}
-
-function mapCapabilitiesPatch(patch: AcpSubagentCapabilitiesPatch | null): AcpSubagentCapabilities {
-  if (patch === null || typeof patch !== "object") {
-    return { cancel: false };
-  }
-  const cancel = patch.cancel;
-  return { cancel: cancel !== null && cancel !== undefined && typeof cancel === "object" };
-}
-
-function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -175,142 +119,45 @@ export interface AcpSubagentRegistryOptions {
 }
 
 /**
- * Instance-owned tracker for ACP v1 child sessions, directory inheritance,
- * replay/live phase separation, capabilities, and work-state transitions.
+ * State of one session's ACP v1 child sessions: identity, cwd inheritance,
+ * replay/live phase, and work-state transitions.
  */
 export class AcpSubagentRegistry {
   private readonly onWarning?: (message: string) => void;
   private rootSessionId: string | null = null;
   private rootCwd: string | null = null;
-  private rootAdditionalDirectories: string[] = [];
-  private phase: AcpSubagentPhase = "live";
+  private replaying = false;
   private readonly children = new Map<string, MutableSubagentEntry>();
 
   constructor(options: AcpSubagentRegistryOptions = {}) {
     this.onWarning = options.onWarning;
   }
 
-  get currentPhase(): AcpSubagentPhase {
-    return this.phase;
+  get isReplaying(): boolean {
+    return this.replaying;
   }
 
-  setRootSessionId(
-    rootSessionId: string,
-    rootCwd?: string | null,
-    rootAdditionalDirectories?: readonly string[],
-  ): void {
-    if (this.rootSessionId !== null && this.rootSessionId !== rootSessionId) {
-      this.children.clear();
-      this.phase = "live";
-    }
+  setRoot(rootSessionId: string, rootCwd: string | null): void {
     this.rootSessionId = rootSessionId;
-    if (rootCwd !== undefined) {
-      this.rootCwd = rootCwd && path.isAbsolute(rootCwd) ? rootCwd : null;
-    }
-    if (rootAdditionalDirectories !== undefined) {
-      this.rootAdditionalDirectories = rootAdditionalDirectories.filter((dir) =>
-        path.isAbsolute(dir),
-      );
-    }
-    this.recomputeAllDescendants();
-  }
-
-  updateRootDirectories(
-    rootCwd?: string | null,
-    rootAdditionalDirectories?: readonly string[],
-  ): AcpSubagentUpsertPatch[] {
-    if (rootCwd !== undefined) {
-      if (rootCwd === null) {
-        this.rootCwd = null;
-      } else if (this.validateAbsolutePath(rootCwd, "root cwd")) {
-        this.rootCwd = rootCwd;
-      }
-    }
-    if (rootAdditionalDirectories !== undefined) {
-      const validated = this.validateAdditionalDirectories(rootAdditionalDirectories, "root");
-      if (validated !== undefined) {
-        this.rootAdditionalDirectories = validated;
-      }
-    }
-    return this.recomputeAllDescendants();
-  }
-
-  beginLoad(rootSessionId?: string, rootCwd?: string | null): void {
-    if (rootSessionId !== undefined) {
-      this.setRootSessionId(rootSessionId, rootCwd);
-    }
-    this.discardLiveStateAndCapabilities();
-    for (const entry of this.children.values()) {
-      entry.replayedDuringLoad = false;
-    }
-    this.phase = "replaying";
-  }
-
-  beginResume(rootSessionId?: string, rootCwd?: string | null): void {
-    if (rootSessionId !== undefined) {
-      this.setRootSessionId(rootSessionId, rootCwd);
-    }
-    this.discardLiveStateAndCapabilities();
-    this.phase = "live";
-  }
-
-  discardLiveStateAndCapabilities(): void {
-    for (const entry of this.children.values()) {
-      entry.capabilities = { cancel: false };
-      entry.isActive = false;
-      entry.hasConfirmedLiveState = false;
-      entry.status = "completed";
-      entry.subtitle = STATE_UNKNOWN_SUBTITLE;
-      entry.lastErrorKey = null;
-    }
+    this.rootCwd = rootCwd && path.isAbsolute(rootCwd) ? rootCwd : null;
   }
 
   /**
-   * Ends the `session/load` replay phase and returns children announced during
-   * replay (or left unconfirmed) that have not received a live state snapshot.
+   * `session/load` replay is history: children it announces stay completed with
+   * an unknown state until a live update reports otherwise.
    */
-  endLoad(): AcpSubagentSettlement[] {
-    this.phase = "live";
-    const unconfirmed: AcpSubagentSettlement[] = [];
-    for (const entry of this.children.values()) {
-      if (entry.hasConfirmedLiveState) continue;
-      if (
-        !entry.replayedDuringLoad &&
-        entry.status === "completed" &&
-        entry.subtitle === STATE_UNKNOWN_SUBTITLE
-      ) {
-        continue;
-      }
-      entry.status = "completed";
-      entry.subtitle = STATE_UNKNOWN_SUBTITLE;
-      entry.isActive = false;
-      entry.replayedDuringLoad = false;
-      unconfirmed.push({
-        child: snapshotEntry(entry),
-        upsertPatch: {
-          id: entry.nativeSessionId,
-          parentSubagentId: this.parentSubagentIdFor(entry),
-          ...(entry.title !== null ? { title: entry.title } : {}),
-          ...(entry.description !== null ? { description: entry.description } : {}),
-          ...(entry.effectiveCwd !== null ? { cwd: entry.effectiveCwd } : {}),
-          ...(entry.toolCallId !== null ? { toolCallId: entry.toolCallId } : {}),
-          status: "completed",
-          subtitle: STATE_UNKNOWN_SUBTITLE,
-        },
-      });
-    }
-    return unconfirmed;
+  beginReplay(): void {
+    this.replaying = true;
   }
 
-  abortLoad(): void {
-    this.discardLiveStateAndCapabilities();
-    this.phase = "live";
+  endReplay(): void {
+    this.replaying = false;
   }
 
-  onDisconnect(): AcpSubagentSettlement[] {
+  /** Settles active children; their live state can no longer be observed. */
+  disconnect(): AcpSubagentSettlement[] {
     const settlements: AcpSubagentSettlement[] = [];
     for (const entry of this.children.values()) {
-      entry.capabilities = { cancel: false };
       if (!entry.isActive) continue;
       entry.isActive = false;
       entry.hasConfirmedLiveState = false;
@@ -318,7 +165,7 @@ export class AcpSubagentRegistry {
       entry.subtitle = DISCONNECTED_SUBTITLE;
       entry.lastErrorKey = null;
       settlements.push({
-        child: snapshotEntry(entry),
+        childSessionId: entry.nativeSessionId,
         upsertPatch: {
           id: entry.nativeSessionId,
           parentSubagentId: this.parentSubagentIdFor(entry),
@@ -343,10 +190,6 @@ export class AcpSubagentRegistry {
     return entry ? snapshotEntry(entry) : undefined;
   }
 
-  getChildren(): AcpSubagentRecord[] {
-    return Array.from(this.children.values(), snapshotEntry);
-  }
-
   hasActiveChildren(): boolean {
     for (const entry of this.children.values()) {
       if (entry.isActive) return true;
@@ -357,12 +200,6 @@ export class AcpSubagentRegistry {
   getEffectiveCwd(sessionId: string): string | null {
     if (this.isRoot(sessionId)) return this.rootCwd;
     return this.children.get(sessionId)?.effectiveCwd ?? null;
-  }
-
-  getEffectiveAdditionalDirectories(sessionId: string): string[] {
-    if (this.isRoot(sessionId)) return [...this.rootAdditionalDirectories];
-    const entry = this.children.get(sessionId);
-    return entry ? [...entry.effectiveAdditionalDirectories] : [];
   }
 
   linkToolCallId(
@@ -388,7 +225,7 @@ export class AcpSubagentRegistry {
   ): AcpSubagentUpdateResult {
     if (!this.isKnownSession(outerSessionId)) {
       this.onWarning?.(`Ignoring subagent_update from unknown parent session '${outerSessionId}'`);
-      return { kind: "ignored", reason: "unknown_parent" };
+      return { upserts: [], effects: [] };
     }
 
     const existing = this.children.get(update.sessionId);
@@ -402,58 +239,36 @@ export class AcpSubagentRegistry {
       this.onWarning?.(
         `Rejecting subagent_update cycle or reparent for '${update.sessionId}' under '${outerSessionId}'`,
       );
-      return { kind: "ignored", reason: "cycle_or_reparent" };
+      return { upserts: [], effects: [] };
     }
 
     return this.openNewChild(outerSessionId, update);
   }
 
-  reset(): void {
-    this.rootSessionId = null;
-    this.rootCwd = null;
-    this.rootAdditionalDirectories = [];
-    this.phase = "live";
-    this.children.clear();
-  }
-
   private openNewChild(
     parentNativeSessionId: string,
     update: AcpSubagentUpdateInput,
-  ): Extract<AcpSubagentUpdateResult, { kind: "opened" }> {
-    const parentEffectiveCwd = this.getEffectiveCwd(parentNativeSessionId);
-    const parentEffectiveDirs = this.getEffectiveAdditionalDirectories(parentNativeSessionId);
-
+  ): AcpSubagentUpdateResult {
     const entry: MutableSubagentEntry = {
       nativeSessionId: update.sessionId,
       parentNativeSessionId,
       title: null,
       description: null,
       cwd: null,
-      effectiveCwd: parentEffectiveCwd,
-      additionalDirectories: null,
-      effectiveAdditionalDirectories: parentEffectiveDirs,
-      capabilities: { cancel: false },
+      effectiveCwd: this.getEffectiveCwd(parentNativeSessionId),
       status: "completed",
       subtitle: STATE_UNKNOWN_SUBTITLE,
       hasConfirmedLiveState: false,
       isActive: false,
       toolCallId: null,
       lastErrorKey: null,
-      replayedDuringLoad: this.phase === "replaying",
     };
 
     const metadata = this.applyMetadataPatch(entry, update);
     const effects: AcpSubagentStateEffect[] = [];
-
-    if (this.phase === "live") {
-      if ("capabilities" in update && update.capabilities !== undefined) {
-        entry.capabilities = mapCapabilitiesPatch(update.capabilities);
-      }
-      if ("state" in update && update.state !== undefined) {
-        this.applyStatePatch(entry, update.state, effects);
-      }
+    if (!this.replaying && update.state !== undefined) {
+      this.applyStatePatch(entry, update.state, effects);
     }
-
     this.children.set(entry.nativeSessionId, entry);
 
     const upsertPatch: AcpSubagentUpsertPatch = {
@@ -471,56 +286,28 @@ export class AcpSubagentRegistry {
     if (entry.effectiveCwd !== null) {
       upsertPatch.cwd = entry.effectiveCwd;
     }
-
-    return {
-      kind: "opened",
-      child: snapshotEntry(entry),
-      phase: this.phase,
-      upsertPatch,
-      effects,
-    };
+    return { upserts: [upsertPatch], effects };
   }
 
   private patchExistingChild(
     entry: MutableSubagentEntry,
     update: AcpSubagentUpdateInput,
-  ): Extract<AcpSubagentUpdateResult, { kind: "updated" }> {
-    if (this.phase === "replaying") {
-      entry.replayedDuringLoad = true;
-    }
-
-    const previousEffectiveCwd = entry.effectiveCwd;
-    const previousEffectiveDirs = entry.effectiveAdditionalDirectories;
+  ): AcpSubagentUpdateResult {
     const metadata = this.applyMetadataPatch(entry, update);
-    const descendantPatches =
-      previousEffectiveCwd !== entry.effectiveCwd ||
-      !arraysEqual(previousEffectiveDirs, entry.effectiveAdditionalDirectories)
-        ? this.propagateDirectoriesFrom(entry.nativeSessionId)
-        : [];
-
-    let capabilitiesChanged = false;
-    let stateChanged = false;
     const effects: AcpSubagentStateEffect[] = [];
+    const stateChanged =
+      !this.replaying && update.state !== undefined
+        ? this.applyStatePatch(entry, update.state, effects)
+        : false;
 
-    if (this.phase === "live") {
-      if ("capabilities" in update && update.capabilities !== undefined) {
-        const nextCaps = mapCapabilitiesPatch(update.capabilities);
-        if (nextCaps.cancel !== entry.capabilities.cancel) {
-          entry.capabilities = nextCaps;
-          capabilitiesChanged = true;
-        }
-      }
-      if ("state" in update && update.state !== undefined) {
-        stateChanged = this.applyStatePatch(entry, update.state, effects);
-      }
-    }
-
-    const metadataChanged =
-      metadata.titlePatched || metadata.descriptionPatched || metadata.cwdChanged;
-
-    let upsertPatch: AcpSubagentUpsertPatch | null = null;
-    if (metadataChanged || stateChanged) {
-      upsertPatch = {
+    const upserts: AcpSubagentUpsertPatch[] = [];
+    if (
+      metadata.titlePatched ||
+      metadata.descriptionPatched ||
+      metadata.cwdChanged ||
+      stateChanged
+    ) {
+      const upsertPatch: AcpSubagentUpsertPatch = {
         id: entry.nativeSessionId,
         parentSubagentId: this.parentSubagentIdFor(entry),
       };
@@ -537,19 +324,12 @@ export class AcpSubagentRegistry {
         upsertPatch.status = entry.status;
         upsertPatch.subtitle = entry.subtitle;
       }
+      upserts.push(upsertPatch);
     }
-
-    return {
-      kind: "updated",
-      child: snapshotEntry(entry),
-      phase: this.phase,
-      metadataChanged,
-      stateChanged,
-      capabilitiesChanged,
-      upsertPatch,
-      descendantPatches,
-      effects,
-    };
+    if (metadata.cwdChanged) {
+      upserts.push(...this.propagateCwdFrom(entry.nativeSessionId));
+    }
+    return { upserts, effects };
   }
 
   private applyMetadataPatch(
@@ -557,48 +337,30 @@ export class AcpSubagentRegistry {
     update: AcpSubagentUpdateInput,
   ): { titlePatched: boolean; descriptionPatched: boolean; cwdChanged: boolean } {
     let titlePatched = false;
-    if ("title" in update && update.title !== undefined && entry.title !== update.title) {
+    if (update.title !== undefined && entry.title !== update.title) {
       entry.title = update.title;
       titlePatched = true;
     }
 
     let descriptionPatched = false;
-    if (
-      "description" in update &&
-      update.description !== undefined &&
-      entry.description !== update.description
-    ) {
+    if (update.description !== undefined && entry.description !== update.description) {
       entry.description = update.description;
       descriptionPatched = true;
     }
 
     const previousEffectiveCwd = entry.effectiveCwd;
-    if ("cwd" in update && update.cwd !== undefined) {
-      if (update.cwd === null) {
-        entry.cwd = null;
-      } else if (this.validateAbsolutePath(update.cwd, `subagent '${entry.nativeSessionId}' cwd`)) {
+    if (update.cwd === null) {
+      entry.cwd = null;
+    } else if (update.cwd !== undefined) {
+      if (path.isAbsolute(update.cwd)) {
         entry.cwd = update.cwd;
+      } else {
+        this.onWarning?.(
+          `Ignoring relative path for subagent '${entry.nativeSessionId}' cwd: '${update.cwd}'`,
+        );
       }
     }
     entry.effectiveCwd = entry.cwd ?? this.getEffectiveCwd(entry.parentNativeSessionId);
-
-    if ("additionalDirectories" in update && update.additionalDirectories !== undefined) {
-      if (update.additionalDirectories === null) {
-        entry.additionalDirectories = null;
-      } else {
-        const validated = this.validateAdditionalDirectories(
-          update.additionalDirectories,
-          `subagent '${entry.nativeSessionId}'`,
-        );
-        if (validated !== undefined) {
-          entry.additionalDirectories = validated;
-        }
-      }
-    }
-    entry.effectiveAdditionalDirectories =
-      entry.additionalDirectories !== null
-        ? [...entry.additionalDirectories]
-        : this.getEffectiveAdditionalDirectories(entry.parentNativeSessionId);
 
     return {
       titlePatched,
@@ -740,65 +502,20 @@ export class AcpSubagentRegistry {
     effects.push({ type: "emit_error", sessionId: entry.nativeSessionId, message });
   }
 
-  private validateAbsolutePath(value: string, label: string): boolean {
-    if (path.isAbsolute(value)) return true;
-    this.onWarning?.(`Ignoring relative path for ${label}: '${value}'`);
-    return false;
-  }
-
-  private validateAdditionalDirectories(
-    dirs: readonly string[],
-    label: string,
-  ): string[] | undefined {
-    if (dirs.length === 0) return [];
-    const valid: string[] = [];
-    for (const dir of dirs) {
-      if (this.validateAbsolutePath(dir, `${label} additionalDirectories`)) {
-        valid.push(dir);
-      }
-    }
-    return valid.length > 0 ? valid : undefined;
-  }
-
-  private recomputeAllDescendants(): AcpSubagentUpsertPatch[] {
-    if (this.rootSessionId === null) return [];
-    return this.propagateDirectoriesFrom(this.rootSessionId);
-  }
-
-  private propagateDirectoriesFrom(parentSessionId: string): AcpSubagentUpsertPatch[] {
+  private propagateCwdFrom(parentSessionId: string): AcpSubagentUpsertPatch[] {
     const parentEffectiveCwd = this.getEffectiveCwd(parentSessionId);
-    const parentEffectiveDirs = this.getEffectiveAdditionalDirectories(parentSessionId);
     const patches: AcpSubagentUpsertPatch[] = [];
-
     for (const entry of this.children.values()) {
       if (entry.parentNativeSessionId !== parentSessionId) continue;
-
-      const previousEffectiveCwd = entry.effectiveCwd;
-      const previousEffectiveDirs = entry.effectiveAdditionalDirectories;
-
-      if (entry.cwd === null) {
-        entry.effectiveCwd = parentEffectiveCwd;
-      }
-      if (entry.additionalDirectories === null) {
-        entry.effectiveAdditionalDirectories = [...parentEffectiveDirs];
-      }
-
-      const cwdChanged = previousEffectiveCwd !== entry.effectiveCwd;
-      const dirsChanged = !arraysEqual(previousEffectiveDirs, entry.effectiveAdditionalDirectories);
-
-      if (cwdChanged) {
-        patches.push({
-          id: entry.nativeSessionId,
-          parentSubagentId: this.parentSubagentIdFor(entry),
-          cwd: entry.effectiveCwd,
-        });
-      }
-
-      if (cwdChanged || dirsChanged) {
-        patches.push(...this.propagateDirectoriesFrom(entry.nativeSessionId));
-      }
+      if (entry.cwd !== null || entry.effectiveCwd === parentEffectiveCwd) continue;
+      entry.effectiveCwd = parentEffectiveCwd;
+      patches.push({
+        id: entry.nativeSessionId,
+        parentSubagentId: this.parentSubagentIdFor(entry),
+        cwd: entry.effectiveCwd,
+      });
+      patches.push(...this.propagateCwdFrom(entry.nativeSessionId));
     }
-
     return patches;
   }
 
