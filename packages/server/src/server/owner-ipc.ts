@@ -16,6 +16,8 @@ export interface StartOwnerListenerOptions {
   tmpDir?: string;
   uid?: number;
   createServer?: typeof createServer;
+  /** Interval for checking whether the Unix owner socket was removed externally. */
+  socketCheckIntervalMs?: number;
 }
 
 // Only the dedicated owner listener can mark a connection. HTTP headers and peer addresses carry no authority.
@@ -28,6 +30,7 @@ export function isOwnerSocket(socket: Socket): boolean {
 // sockaddr_un.sun_path is 104 bytes on macOS (103 path bytes + NUL); Node truncates
 // longer paths silently instead of throwing ENAMETOOLONG.
 const MAX_UNIX_SOCKET_PATH_BYTES = 103;
+const DEFAULT_UNIX_SOCKET_CHECK_INTERVAL_MS = 5_000;
 
 function resolveUnixOwnerSocketPath(
   paseoHome: string,
@@ -132,67 +135,128 @@ export async function startOwnerListener(
   options?: StartOwnerListenerOptions,
 ): Promise<OwnerListener | null> {
   const windows = (options?.platform ?? process.platform) === "win32";
-  let endpoint: string;
-  let unixUid: number | undefined;
-  if (windows) {
-    endpoint = `\\\\.\\pipe\\paseo-owner-${randomBytes(16).toString("hex")}`;
-  } else {
-    const resolved = resolveUnixOwnerSocketPath(paseoHome, options);
-    endpoint = resolved.socketPath;
-    unixUid = resolved.uid;
-    await ensurePrivateUnixDirectory(resolved.directory, resolved.uid);
-    await removeStaleUnixSocket(endpoint);
-  }
+  const unix = windows ? null : resolveUnixOwnerSocketPath(paseoHome, options);
+  const endpoint =
+    unix?.socketPath ?? `\\\\.\\pipe\\paseo-owner-${randomBytes(16).toString("hex")}`;
+
+  const unlinkEndpoint = async () => {
+    if (!unix) return;
+    await unlink(endpoint).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  };
 
   const makeServer = options?.createServer ?? createServer;
-  let ready = windows;
   const clients = new Set<Socket>();
-  const server = makeServer((socket) => {
-    clients.add(socket);
-    socket.once("close", () => clients.delete(socket));
-    // Hold connections opened before Unix chmod 0600 completes; destroy them before flipping ready.
-    if (!ready) {
-      socket.pause();
-      return;
+
+  const closeNetServer = (server: ReturnType<typeof makeServer>): Promise<void> =>
+    new Promise<void>((done) => server.close(() => done()));
+
+  const bindServer = async (): Promise<ReturnType<typeof makeServer>> => {
+    if (unix) {
+      await ensurePrivateUnixDirectory(unix.directory, unix.uid);
+      await removeStaleUnixSocket(endpoint);
     }
-    ownerSockets.add(socket);
-    httpServer.emit("connection", socket);
-  });
 
-  await new Promise<void>((ok, fail) => {
-    server.once("error", fail);
-    server.listen({ path: endpoint, readableAll: false, writableAll: false }, () => {
-      server.off("error", fail);
-      ok();
+    let ready = !unix;
+    const pendingClients = new Set<Socket>();
+    const server = makeServer((socket) => {
+      clients.add(socket);
+      socket.once("close", () => {
+        clients.delete(socket);
+        pendingClients.delete(socket);
+      });
+      // Hold connections opened before Unix chmod 0600 completes; destroy them before flipping ready.
+      if (!ready) {
+        pendingClients.add(socket);
+        socket.pause();
+        return;
+      }
+      ownerSockets.add(socket);
+      httpServer.emit("connection", socket);
     });
-  });
 
+    await new Promise<void>((ok, fail) => {
+      server.once("error", fail);
+      server.listen({ path: endpoint, readableAll: false, writableAll: false }, () => {
+        server.off("error", fail);
+        ok();
+      });
+    });
+
+    if (unix) {
+      const destroyPendingClients = () => {
+        for (const socket of pendingClients) socket.destroy();
+        pendingClients.clear();
+      };
+      try {
+        await enforceUnixSocketMode(endpoint, unix.uid);
+      } catch (error) {
+        destroyPendingClients();
+        await closeNetServer(server);
+        await unlinkEndpoint();
+        throw error;
+      }
+      destroyPendingClients();
+      ready = true;
+    }
+
+    return server;
+  };
+
+  let currentServer: ReturnType<typeof makeServer> | null = await bindServer();
+  let isClosed = false;
   let closed: Promise<void> | null = null;
+  let restoring: Promise<void> | null = null;
+  const retiredCloses = new Set<Promise<void>>();
+
+  const restoreUnixSocketIfMissing = async (): Promise<void> => {
+    if (isClosed || windows) return;
+    try {
+      await lstat(endpoint);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+    }
+    if (isClosed) return;
+
+    // Node unlinks the path on close. Stop listening before binding its replacement,
+    // but let existing clients finish without blocking the new listener.
+    if (currentServer) {
+      const retired = closeNetServer(currentServer).finally(() => retiredCloses.delete(retired));
+      retiredCloses.add(retired);
+      currentServer = null;
+    }
+    currentServer = await bindServer();
+  };
+
+  const checkIntervalMs = options?.socketCheckIntervalMs ?? DEFAULT_UNIX_SOCKET_CHECK_INTERVAL_MS;
+  const checkTimer =
+    unix && checkIntervalMs > 0
+      ? setInterval(() => {
+          if (isClosed || restoring) return;
+          restoring = restoreUnixSocketIfMissing()
+            .catch(() => undefined)
+            .finally(() => {
+              restoring = null;
+            });
+        }, checkIntervalMs)
+      : null;
+  checkTimer?.unref?.();
+
   const close = (): Promise<void> => {
     if (closed) return closed;
+    isClosed = true;
+    if (checkTimer) clearInterval(checkTimer);
     closed = (async () => {
-      ready = false;
+      if (restoring) await restoring;
       for (const socket of clients) socket.destroy();
-      await new Promise<void>((done) => server.close(() => done()));
-      if (!windows) {
-        await unlink(endpoint).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
-      }
+      if (currentServer) await closeNetServer(currentServer);
+      await Promise.allSettled(retiredCloses);
+      await unlinkEndpoint();
     })();
     return closed;
   };
-
-  if (!windows) {
-    try {
-      await enforceUnixSocketMode(endpoint, unixUid!);
-      for (const socket of clients) socket.destroy();
-      ready = true;
-    } catch (error) {
-      await close().catch(() => undefined);
-      throw error;
-    }
-  }
 
   return { endpoint, close };
 }
