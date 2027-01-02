@@ -1088,6 +1088,99 @@ describe("WorkspaceArchive safety engine", () => {
     expect(readFileSync(path.join(nestedDir, "keep.txt"), "utf8")).toBe("nested-active\n");
   });
 
+  test("preserveBacking archives a workspace inside a Paseo worktree without removing the worktree", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "borrowed-wt",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "borrowed-wt", baseBranch: "main" },
+    });
+    const nestedDir = path.join(worktree.worktreePath, "packages", "sub");
+    mkdirSync(nestedDir, { recursive: true });
+    writeFileSync(path.join(nestedDir, "keep.txt"), "borrowed\n");
+    writeFileSync(path.join(worktree.worktreePath, "root.txt"), "root\n");
+    // Commit the files so the borrowed worktree is clean: the reported bug deletes a
+    // clean worktree, while a dirty one is (separately) blocked by disposal checks.
+    execFileSync("git", ["add", "-A"], { cwd: worktree.worktreePath, stdio: "pipe" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "borrowed files"], {
+      cwd: worktree.worktreePath,
+      stdio: "pipe",
+    });
+
+    // The record shape workspace provisioning creates for a directory inside an
+    // existing Paseo worktree (e.g. a local schedule run pointed at that directory):
+    // it carries the enclosing worktree placement even though it did not create it.
+    const borrowedWorkspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_borrowed_dir",
+      cwd: nestedDir,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+    };
+    const { deps, spies } = createDeps({
+      paseoHome,
+      activeWorkspaces: [borrowedWorkspace],
+    });
+    const archive = createWorkspaceArchive(deps);
+
+    const result = await archive.archive({
+      scope: { kind: "workspace", workspaceId: borrowedWorkspace.workspaceId },
+      requestId: "req-preserve-borrowed",
+      preserveBacking: true,
+    });
+
+    expect(result).toMatchObject({ status: "archived", removedDirectory: false });
+    expect(spies.archiveWorkspaceRecord).toHaveBeenCalledWith(
+      borrowedWorkspace.workspaceId,
+      expect.any(String),
+      undefined,
+    );
+    expect(readFileSync(path.join(nestedDir, "keep.txt"), "utf8")).toBe("borrowed\n");
+    expect(readFileSync(path.join(worktree.worktreePath, "root.txt"), "utf8")).toBe("root\n");
+  });
+
+  test("preserveBacking archives without disposal warnings on a dirty borrowed worktree", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "borrowed-dirty-wt",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "borrowed-dirty-wt", baseBranch: "main" },
+    });
+    const nestedDir = path.join(worktree.worktreePath, "packages", "sub");
+    mkdirSync(nestedDir, { recursive: true });
+    writeFileSync(path.join(nestedDir, "keep.txt"), "borrowed-dirty\n");
+    writeFileSync(path.join(worktree.worktreePath, "dirty.txt"), "uncommitted\n");
+
+    const borrowedWorkspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_borrowed_dirty",
+      cwd: nestedDir,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+    };
+    const { deps } = createDeps({
+      paseoHome,
+      activeWorkspaces: [borrowedWorkspace],
+    });
+    const archive = createWorkspaceArchive(deps);
+
+    const result = await archive.archive({
+      scope: { kind: "workspace", workspaceId: borrowedWorkspace.workspaceId },
+      requestId: "req-preserve-borrowed-dirty",
+      preserveBacking: true,
+    });
+
+    expect(result).toMatchObject({ status: "archived", removedDirectory: false });
+    expect(readFileSync(path.join(nestedDir, "keep.txt"), "utf8")).toBe("borrowed-dirty\n");
+    expect(readFileSync(path.join(worktree.worktreePath, "dirty.txt"), "utf8")).toBe(
+      "uncommitted\n",
+    );
+  });
+
   test("serializes concurrent archive of a nested child and its enclosing managed directory so the managed dir is not orphaned", async () => {
     const { paseoHome } = createGitRepo();
     const managedDir = path.join(paseoHome, "workspaces", "wks_parent1111111111");

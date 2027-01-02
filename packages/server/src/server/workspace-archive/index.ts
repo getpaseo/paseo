@@ -73,6 +73,11 @@ export type WorkspaceArchiveRunResult = ArchivedWorkspaceResult | BlockedWorkspa
 export interface WorkspaceArchiveRequest {
   scope: ArchiveScope;
   force?: boolean;
+  // Archive the workspace record and its contents but never dispose the backing
+  // directory. For workspaces that borrowed an existing checkout (e.g. a local
+  // schedule run pointed at a directory) instead of creating it: the checkout
+  // must survive the archive.
+  preserveBacking?: boolean;
   requestId: string;
   actorAgentId?: string;
   caller?: DaemonCaller;
@@ -286,6 +291,7 @@ export function createWorkspaceArchive(
       // Run the safety check phase inside the lane and backing gate before any mutation.
       if (!request.force) {
         const willDispose =
+          !request.preserveBacking &&
           target.backing !== null &&
           target.backing.ownedByPaseo &&
           (await isBackingUnreferenced(
@@ -354,7 +360,7 @@ export function createWorkspaceArchive(
         );
         checkpoint();
 
-        if (target.backing !== null) {
+        if (target.backing !== null && !request.preserveBacking) {
           const removal = await disposeBackingAfterRecordArchive({
             backing: target.backing,
             dependencies,
