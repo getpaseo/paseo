@@ -373,7 +373,6 @@ test.concurrent("one-shot logs preserve history order across pages and exit when
         `127.0.0.1:${address.port}`,
         "agent",
         "logs",
-        agent.id,
       ];
       const cases = [
         {
@@ -408,7 +407,13 @@ test.concurrent("one-shot logs preserve history order across pages and exit when
           expected: [1, 210, 270, 330, 380],
           json: true,
         },
-        { flags: ["--since", "2100-01-01T00:00:00Z", "--json"], expected: [], json: true },
+        {
+          flags: ["--since", "2100-01-01T00:00:00Z", "--json"],
+          expected: [],
+          json: true,
+          // Nothing on the newest page is after --since, so older pages stay unread.
+          directions: ["tail", "after"],
+        },
         { flags: ["--tail", "0", "--filter", "text", "--json"], expected: [], json: true },
         { flags: ["--tail", "0", "--since", "2000-01-01T00:00:00Z"], expected: [], json: false },
         {
@@ -422,8 +427,8 @@ test.concurrent("one-shot logs preserve history order across pages and exit when
           json: false,
         },
       ];
-      const runLogs = (flags: string[], timeout = 30_000) =>
-        promisify(execFile)(process.execPath, [...prefix, ...flags], {
+      const runLogs = (flags: string[], { agentId = agent.id, timeout = 30_000 } = {}) =>
+        promisify(execFile)(process.execPath, [...prefix, agentId, ...flags], {
           cwd: ctx.daemon.paseoHome,
           env: {
             ...Object.fromEntries(
@@ -461,10 +466,18 @@ test.concurrent("one-shot logs preserve history order across pages and exit when
             .join("");
           assert.strictEqual(stdout, expectedText);
         }
+        if (entry.directions) {
+          assert.deepStrictEqual(
+            requests.map((request) => request.direction),
+            entry.directions,
+          );
+        }
         observed.push([...requests]);
       }
       assert.deepStrictEqual(observed[0], [{ direction: "tail", limit: 5, cursor: undefined }]);
-      for (const index of [1, 2, 3, 4, 7, 8, 11, 12]) {
+      // Text asks for one extra row: older history can still join the oldest entry it prints.
+      assert.deepStrictEqual(observed[1], [{ direction: "tail", limit: 6, cursor: undefined }]);
+      for (const index of [2, 3, 4, 7, 11, 12]) {
         assert(observed[index].length >= 2);
         assert.strictEqual(observed[index][0].direction, "tail");
         assert.strictEqual(observed[index][0].cursor, undefined);
@@ -482,17 +495,58 @@ test.concurrent("one-shot logs preserve history order across pages and exit when
         assert(cursors.every((cursor) => cursor.epoch === epoch));
         assert(cursors.every((cursor, i) => i === 0 || cursor.seq < cursors[i - 1].seq));
       }
-      for (const index of [1, 3, 4, 8, 11, 12]) assert(observed[index].length >= 3);
-      assert.strictEqual(observed[2].length, 2);
+      for (const index of [3, 4, 12]) assert(observed[index].length >= 3);
+      for (const index of [2, 11]) assert.strictEqual(observed[index].length, 2);
       assert.deepStrictEqual(observed[5], []);
       assert.deepStrictEqual(observed[6], []);
       assert.deepStrictEqual(observed[9], []);
       assert.deepStrictEqual(observed[10], []);
 
+      // The call starts before every other row and finishes after them.
+      const lateCall = (status: "running" | "completed") =>
+        ({
+          type: "tool_call",
+          callId: "late-call",
+          name: "Bash",
+          status,
+          error: null,
+          detail: { type: "unknown", input: "make", output: status },
+        }) as const;
+      const lateAgent = await ctx.client.createAgent({
+        provider: "codex",
+        cwd: ctx.daemon.paseoHome,
+        title: "late call",
+      });
+      await manager.appendTimelineItem(lateAgent.id, lateCall("running"));
+      for (let index = 0; index < 600; index++) {
+        await manager.appendTimelineItem(lateAgent.id, {
+          type: "user_message",
+          text: `row-${index}`,
+        });
+      }
+      await manager.appendTimelineItem(lateAgent.id, lateCall("completed"));
+      const [finished] = (
+        await ctx.client.fetchAgentTimeline(lateAgent.id, {
+          direction: "before",
+          cursor: { epoch: (await manager.fetchTimeline(lateAgent.id)).epoch, seq: 2 },
+          limit: 1,
+        })
+      ).entries;
+      assert(finished !== undefined);
+      requests.length = 0;
+      const late = await runLogs(["--since", finished.timestamp, "--filter", "tools", "--json"], {
+        agentId: lateAgent.id,
+      });
+      assert.deepStrictEqual(JSON.parse(late.stdout).items, [lateCall("completed")]);
+      assert(
+        requests.some((request) => request.direction === "after"),
+        "the call should come from the forward read, not from walking to the start",
+      );
+
       // Leave the connection open and withhold only the timeline reply.
       requests.length = 0;
       dropTimelineRequests = true;
-      const timedOut = await runLogs(["--tail", "5"], 75_000).then(
+      const timedOut = await runLogs(["--tail", "5"], { timeout: 75_000 }).then(
         () => assert.fail("The CLI should exit with an error when the daemon does not reply"),
         (error: { code: number | null; signal: string | null; stdout: string; stderr: string }) =>
           error,

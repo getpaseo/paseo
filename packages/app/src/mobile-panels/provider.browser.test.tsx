@@ -23,6 +23,7 @@ import type { ShellIntent, ViewportSnapshot } from "@/shell-layout/types";
 import { ViewportContext } from "@/shell-layout/viewport-context";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { usePanelStore } from "@/stores/panel-store";
+import { toTopPage } from "@/test/top-page";
 import {
   useCloseAgentListGesture,
   useCloseFileExplorerGesture,
@@ -33,6 +34,7 @@ import { MobilePanelOverlay } from "./presentation";
 import {
   MobilePanelsProvider,
   useIsMobilePanelActive,
+  useIsMobilePanelOpening,
   useMobilePanelsRuntime,
   useSettledMobilePanel,
 } from "./provider";
@@ -69,12 +71,6 @@ const IOS_VIEWPORT: ViewportSnapshot = {
   windowLayout: null,
 };
 
-function toPage(x: number, y: number): { x: number; y: number } {
-  const frame = window.frameElement?.getBoundingClientRect();
-  const scale = frame ? frame.width / window.innerWidth : 1;
-  return { x: x * scale, y: y * scale };
-}
-
 /** How much of a mounted drawer is on screen, as rendered. */
 function visiblePanelWidth(host: HTMLElement, panel: "agent-list" | "file-explorer"): number {
   const rect = host.querySelector(`[data-testid="${panel}-panel"]`)!.getBoundingClientRect();
@@ -89,7 +85,7 @@ async function swipeTouch(
 ) {
   const session = cdp();
   const touch = (type: "touchStart" | "touchMove", x: number) =>
-    session.send("Input.dispatchTouchEvent", { type, touchPoints: [toPage(x, y)] });
+    session.send("Input.dispatchTouchEvent", { type, touchPoints: [toTopPage(x, y)] });
   await touch("touchStart", fromX);
   const steps = 8;
   for (let i = 1; i <= steps; i += 1) {
@@ -314,9 +310,9 @@ it("accepts an immediate second swipe in both directions before the first swipe 
     // 3. Adding a second finger mid-drag must not lock out subsequent swipes.
     await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
     const session = cdp();
-    const p1Start = toPage(220, 300);
-    const p1Mid = toPage(170, 300);
-    const p2Down = toPage(260, 420);
+    const p1Start = toTopPage(220, 300);
+    const p1Mid = toTopPage(170, 300);
+    const p2Down = toTopPage(260, 420);
     await session.send("Input.dispatchTouchEvent", {
       type: "touchStart",
       touchPoints: [{ ...p1Start, id: 1 }],
@@ -549,12 +545,12 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
     const session = cdp();
     await session.send("Input.dispatchTouchEvent", {
       type: "touchStart",
-      touchPoints: [toPage(10, 300)],
+      touchPoints: [toTopPage(10, 300)],
     });
     const moveFinger = (x: number) =>
       session.send("Input.dispatchTouchEvent", {
         type: "touchMove",
-        touchPoints: [toPage(x, 300)],
+        touchPoints: [toTopPage(x, 300)],
       });
     // This move hands the touch to the pan, which counts the drag from here.
     await moveFinger(40);
@@ -595,8 +591,16 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
   }
 });
 
+function panEvent(translationX: number, velocityX = 0) {
+  return {
+    translationX,
+    velocityX,
+  } as unknown as GestureUpdateEvent<PanGestureHandlerEventPayload> &
+    GestureStateChangeEvent<PanGestureHandlerEventPayload>;
+}
+
 /** Mounts the panel gestures without views, so a test can call their handlers directly. */
-function mountGestureProbe() {
+function mountGestureProbe(extra?: React.ReactNode) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -606,6 +610,7 @@ function mountGestureProbe() {
     openRight: PanGesture;
     closeRight: PanGesture;
     readPosition: () => number;
+    settled: ReturnType<typeof useSettledMobilePanel>;
   };
 
   function GestureProbe() {
@@ -616,6 +621,7 @@ function mountGestureProbe() {
       onOpen: () => usePanelStore.getState().showMobileFileExplorer(),
     });
     handles.closeRight = useCloseFileExplorerGesture(true).gesture;
+    handles.settled = useSettledMobilePanel();
     return null;
   }
 
@@ -629,6 +635,7 @@ function mountGestureProbe() {
               <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
                 <MobilePanelsProvider>
                   <GestureProbe />
+                  {extra}
                 </MobilePanelsProvider>
               </ShellLayoutProvider>
             </ViewportContext.Provider>
@@ -715,14 +722,6 @@ it("scales Explorer open and close swipe travel and release threshold by trailin
   const probe = mountGestureProbe();
   const { handles } = probe;
 
-  function panEvent(translationX: number, velocityX = 0) {
-    return {
-      translationX,
-      velocityX,
-    } as unknown as GestureUpdateEvent<PanGestureHandlerEventPayload> &
-      GestureStateChangeEvent<PanGestureHandlerEventPayload>;
-  }
-
   try {
     // 1. Folded portrait: windowWidth is 466pt, trailing panel width is 382pt.
     // A slow 140pt swipe crosses 1/3 of 382pt (127.3pt) even though 140 < 466/3 (155.3pt).
@@ -755,6 +754,80 @@ it("scales Explorer open and close swipe travel and release threshold by trailin
       handles.closeRight.handlers.onEnd?.(panEvent(140, 0), true);
     });
     await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent");
+  } finally {
+    await probe.unmount();
+    usePanelStore.setState(initial, true);
+  }
+});
+
+it("signals opening on file-explorer swipe start and clears on cancel without rerendering on sidebar motion", async () => {
+  const initial = usePanelStore.getState();
+  const explorerOpeningStates: boolean[] = [];
+
+  function ExplorerOpeningSubscriber() {
+    explorerOpeningStates.push(useIsMobilePanelOpening("file-explorer"));
+    return null;
+  }
+
+  const probe = mountGestureProbe(<ExplorerOpeningSubscriber />);
+  const { handles } = probe;
+
+  try {
+    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
+    await probe.render(IOS_VIEWPORT, COMPACT_INTENT);
+    expect(explorerOpeningStates).toEqual([false]);
+
+    // Left sidebar open/close (both swipe and command) never flips or re-renders Explorer opening.
+    await act(async () => {
+      handles.openLeft.handlers.onStart?.(panEvent(0));
+      handles.openLeft.handlers.onUpdate?.(panEvent(60));
+      handles.openLeft.handlers.onFinalize?.(panEvent(60), false);
+    });
+    await act(async () => {
+      usePanelStore.getState().showMobileAgentList();
+    });
+    await act(async () => {
+      usePanelStore.getState().showMobileAgent();
+    });
+    await expect.poll(() => handles.settled.target).toBe("agent");
+    // Wait until the left-sidebar close slide reaches center (position 0) before opening right.
+    await expect.poll(() => handles.readPosition()).toBe(0);
+    expect(explorerOpeningStates).toEqual([false]);
+
+    // Right-edge swipe start immediately signals file-explorer opening before onEnd / store commit.
+    await act(async () => {
+      handles.openRight.handlers.onStart?.(panEvent(0));
+    });
+    await expect.poll(() => explorerOpeningStates).toEqual([false, true]);
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+
+    // Drag updates do not trigger additional re-renders.
+    await act(async () => {
+      handles.openRight.handlers.onUpdate?.(panEvent(-40));
+      handles.openRight.handlers.onUpdate?.(panEvent(-80));
+    });
+    expect(explorerOpeningStates).toEqual([false, true]);
+
+    // Cancelled swipe clears opening back to false.
+    await act(async () => {
+      handles.openRight.handlers.onFinalize?.(panEvent(-80), false);
+    });
+    await expect.poll(() => explorerOpeningStates).toEqual([false, true, false]);
+
+    // Completed swipe stays opening through commit until closed.
+    await act(async () => {
+      handles.openRight.handlers.onStart?.(panEvent(0));
+      handles.openRight.handlers.onUpdate?.(panEvent(-220));
+      handles.openRight.handlers.onEnd?.(panEvent(-220, -600), true);
+    });
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("file-explorer");
+    await expect.poll(() => explorerOpeningStates).toEqual([false, true, false, true]);
+
+    // Programmatic close clears opening back to false.
+    await act(async () => {
+      usePanelStore.getState().showMobileAgent();
+    });
+    await expect.poll(() => explorerOpeningStates).toEqual([false, true, false, true, false]);
   } finally {
     await probe.unmount();
     usePanelStore.setState(initial, true);

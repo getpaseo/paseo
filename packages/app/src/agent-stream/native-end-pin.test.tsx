@@ -3,9 +3,15 @@
 import { render } from "@testing-library/react";
 import { createRef, forwardRef, useLayoutEffect } from "react";
 import { Animated, type ScrollView, View } from "react-native";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { EndPinnedScrollView, type EndPinMode, resolveInitialEndPinMode } from "./native-end-pin";
+import { describe, expect, it, vi } from "vitest";
 import {
+  END_PIN_FOLLOWS_VIEWPORT_RESIZE as DEFAULT_END_PIN_FOLLOWS_VIEWPORT_RESIZE,
+  EndPinnedScrollView,
+  type EndPinMode,
+  resolveInitialEndPinMode,
+} from "./native-end-pin";
+import {
+  END_PIN_FOLLOWS_VIEWPORT_RESIZE as GPUI_END_PIN_FOLLOWS_VIEWPORT_RESIZE,
   createGpuiEndPinnedScrollView,
   getInitialEndPinMode as getGpuiInitialEndPinMode,
   type GpuiAnimatedScrollViewProps,
@@ -26,33 +32,12 @@ function createSpyScrollView(onCommit: (props: GpuiAnimatedScrollViewProps) => v
   );
 }
 
-interface FakeScheduledTask {
-  priority: number;
-  callback: () => unknown;
-  cancelled: boolean;
-}
-
-function installFakeRuntimeScheduler() {
-  const tasks: FakeScheduledTask[] = [];
-  (globalThis as { nativeRuntimeScheduler?: unknown }).nativeRuntimeScheduler = {
-    unstable_ImmediatePriority: 1,
-    unstable_scheduleCallback: (priority: number, callback: () => unknown) => {
-      const task: FakeScheduledTask = { priority, callback, cancelled: false };
-      tasks.push(task);
-      return task;
-    },
-    unstable_cancelCallback: (task: FakeScheduledTask) => {
-      task.cancelled = true;
-    },
-  };
-  return tasks;
-}
-
 describe("native-end-pin (default)", () => {
   it("reports native initial end-pinning only on Android and never synchronous", () => {
     expect(resolveInitialEndPinMode("android")).toBe("native");
     expect(resolveInitialEndPinMode("ios")).toBe("none");
     expect(resolveInitialEndPinMode("web")).toBe("none");
+    expect(DEFAULT_END_PIN_FOLLOWS_VIEWPORT_RESIZE).toBe(false);
   });
 
   it("renders dummy anchor views for initial and following modes and omits them when off", () => {
@@ -75,97 +60,105 @@ describe("native-end-pin (default)", () => {
 });
 
 describe("post-commit committed content size reporting", () => {
-  const originalRuntimeScheduler = (globalThis as { nativeRuntimeScheduler?: unknown })
-    .nativeRuntimeScheduler;
+  const ADAPTERS = [
+    { name: "default", Component: EndPinnedScrollView, width: 390, height: 640 },
+    {
+      name: "gpui",
+      Component: createGpuiEndPinnedScrollView(createSpyScrollView(() => {})),
+      width: 420,
+      height: 780,
+    },
+  ] as const;
 
-  afterEach(() => {
-    vi.useRealTimers();
-    if (originalRuntimeScheduler === undefined) {
-      delete (globalThis as { nativeRuntimeScheduler?: unknown }).nativeRuntimeScheduler;
-    } else {
-      (globalThis as { nativeRuntimeScheduler?: unknown }).nativeRuntimeScheduler =
-        originalRuntimeScheduler;
-    }
-  });
-
-  it("uses nativeRuntimeScheduler at ImmediatePriority and cancels cleanly", () => {
-    const scheduled = installFakeRuntimeScheduler();
-
-    const ran: string[] = [];
-    const cancelFirst = schedulePostCommitTask(() => ran.push("first"));
-    const cancelSecond = schedulePostCommitTask(() => ran.push("second"));
-    expect(scheduled).toHaveLength(2);
-    expect(scheduled[0]!.priority).toBe(1);
-    expect(scheduled[1]!.priority).toBe(1);
+  it("runs in a post-commit microtask ahead of macrotasks and cancels cleanly", async () => {
+    const order: string[] = [];
+    setTimeout(() => order.push("macrotask"), 0);
+    const cancelFirst = schedulePostCommitTask(() => order.push("first"));
+    const cancelSecond = schedulePostCommitTask(() => order.push("second"));
 
     cancelFirst();
-    expect(scheduled[0]!.cancelled).toBe(true);
-    expect(scheduled[1]!.cancelled).toBe(false);
+    expect(order).toEqual([]);
 
-    scheduled[1]!.callback();
-    expect(ran).toEqual(["second"]);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual(["second", "macrotask"]);
     cancelSecond();
   });
 
-  it("reports committed inner content size in initial mode only and cancels on unmount", () => {
-    const queued = installFakeRuntimeScheduler();
+  it.each(ADAPTERS)(
+    "forwards callback refs cleanly on $name scroll view",
+    ({ name, Component }) => {
+      const callbackRef = vi.fn();
+      const rendered = render(
+        <Component ref={callbackRef} endPinMode="initial">
+          <View testID={`${name}-row`} />
+        </Component>,
+      );
 
-    const onContentSizeChange = vi.fn();
-    const ref = createRef<ScrollView>();
-    const { rerender, unmount } = render(
-      <EndPinnedScrollView ref={ref} endPinMode="initial" onContentSizeChange={onContentSizeChange}>
-        <View testID="row" />
-      </EndPinnedScrollView>,
-    );
+      expect(callbackRef).toHaveBeenCalledWith(expect.any(Object));
+      rendered.unmount();
+      expect(callbackRef).toHaveBeenLastCalledWith(null);
+    },
+  );
 
-    expect(queued).toHaveLength(1);
-    const inner = (
-      ref.current as unknown as { getInnerViewRef?: () => HTMLElement | null } | null
-    )?.getInnerViewRef?.();
-    expect(inner).not.toBeNull();
-    vi.spyOn(inner!, "getBoundingClientRect").mockReturnValue({
-      width: 390,
-      height: 640,
-      top: 0,
-      left: 0,
-      bottom: 640,
-      right: 390,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    });
+  it.each(ADAPTERS)(
+    "reports committed inner content size in initial mode only on $name and cancels on unmount",
+    async ({ name, Component, width, height }) => {
+      const onContentSizeChange = vi.fn();
+      const ref = createRef<ScrollView>();
+      const { rerender, unmount } = render(
+        <Component ref={ref} endPinMode="initial" onContentSizeChange={onContentSizeChange}>
+          <View testID={`${name}-row`} />
+        </Component>,
+      );
 
-    queued[0]!.callback();
-    expect(onContentSizeChange).toHaveBeenCalledTimes(1);
-    expect(onContentSizeChange).toHaveBeenCalledWith(390, 640);
+      const inner = (
+        ref.current as unknown as { getInnerViewRef?: () => HTMLElement | null } | null
+      )?.getInnerViewRef?.();
+      expect(inner).not.toBeNull();
+      vi.spyOn(inner!, "getBoundingClientRect").mockReturnValue({
+        width,
+        height,
+        top: 0,
+        left: 0,
+        bottom: height,
+        right: width,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
 
-    // Switching to following does not schedule another post-commit read.
-    rerender(
-      <EndPinnedScrollView
-        ref={ref}
-        endPinMode="following"
-        onContentSizeChange={onContentSizeChange}
-      >
-        <View testID="row" />
-      </EndPinnedScrollView>,
-    );
-    expect(queued).toHaveLength(1);
+      // Not called synchronously inside commit; fires in the post-commit microtask.
+      expect(onContentSizeChange).toHaveBeenCalledTimes(0);
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      expect(onContentSizeChange).toHaveBeenCalledTimes(1);
+      expect(onContentSizeChange).toHaveBeenCalledWith(width, height);
 
-    // Re-entering initial schedules a task that cancels cleanly on unmount.
-    rerender(
-      <EndPinnedScrollView ref={ref} endPinMode="initial" onContentSizeChange={onContentSizeChange}>
-        <View testID="row" />
-      </EndPinnedScrollView>,
-    );
-    expect(queued).toHaveLength(2);
-    unmount();
-    expect(queued[1]!.cancelled).toBe(true);
-  });
+      // Switching to following does not schedule another post-commit read.
+      rerender(
+        <Component ref={ref} endPinMode="following" onContentSizeChange={onContentSizeChange}>
+          <View testID={`${name}-row`} />
+        </Component>,
+      );
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      expect(onContentSizeChange).toHaveBeenCalledTimes(1);
+
+      // Re-entering initial schedules a microtask that cancels cleanly on unmount before draining.
+      rerender(
+        <Component ref={ref} endPinMode="initial" onContentSizeChange={onContentSizeChange}>
+          <View testID={`${name}-row`} />
+        </Component>,
+      );
+      unmount();
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      expect(onContentSizeChange).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe("native-end-pin (gpui)", () => {
-  it("reports synchronous initial end-pinning", () => {
+  it("reports synchronous initial end-pinning and viewport-resize end-pinning", () => {
     expect(getGpuiInitialEndPinMode()).toBe("synchronous");
+    expect(GPUI_END_PIN_FOLLOWS_VIEWPORT_RESIZE).toBe(true);
   });
 
   it.each<{ mode: EndPinMode; expectedPinToEnd: boolean }>([
@@ -192,6 +185,7 @@ describe("native-end-pin (gpui)", () => {
 
       expect(committedProps).not.toBeNull();
       expect(committedProps!.pinToEnd).toBe(expectedPinToEnd);
+      expect(committedProps!.innerViewRef).toBeDefined();
       expect(committedProps!.maintainVisibleContentPosition).toEqual(
         mode === "off" ? MVCP : undefined,
       );

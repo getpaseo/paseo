@@ -162,6 +162,7 @@ export interface BinaryDiagnosticVersionCommand {
 
 export interface BinaryDiagnosticRowsOptions {
   binaryLabel?: string;
+  versionEnv?: Record<string, string>;
   versionCommand?: BinaryDiagnosticVersionCommand;
 }
 
@@ -431,6 +432,7 @@ export async function buildBinaryDiagnosticRows(
     version = await resolveCommandVersion({
       command: availability.resolvedPath ?? launch.command,
       args: [...launch.args, "--version"],
+      env: options.versionEnv,
     });
   }
   return [

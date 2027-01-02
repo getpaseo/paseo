@@ -21,7 +21,10 @@ EnrichedMarkdownProps::EnrichedMarkdownProps(
 
     markdown(convertRawProp(context, rawProps, "markdown", sourceProps.markdown, {})),
     markdownStyle(convertRawProp(context, rawProps, "markdownStyle", sourceProps.markdownStyle, {})),
+    findQuery(convertRawProp(context, rawProps, "findQuery", sourceProps.findQuery, {})),
+    findActiveIndex(convertRawProp(context, rawProps, "findActiveIndex", sourceProps.findActiveIndex, {-1})),
     enableImagePress(convertRawProp(context, rawProps, "enableImagePress", sourceProps.enableImagePress, {false})),
+    enableImageContextMenu(convertRawProp(context, rawProps, "enableImageContextMenu", sourceProps.enableImageContextMenu, {false})),
     enableTaskListItemToggle(convertRawProp(context, rawProps, "enableTaskListItemToggle", sourceProps.enableTaskListItemToggle, {true})),
     enableCodeBlockPress(convertRawProp(context, rawProps, "enableCodeBlockPress", sourceProps.enableCodeBlockPress, {false})),
     enableBlockContextMenu(convertRawProp(context, rawProps, "enableBlockContextMenu", sourceProps.enableBlockContextMenu, {true})),
@@ -74,8 +77,20 @@ folly::dynamic EnrichedMarkdownProps::getDiffProps(
     result["markdownStyle"] = toDynamic(markdownStyle);
   }
     
+  if (findQuery != oldProps->findQuery) {
+    result["findQuery"] = findQuery;
+  }
+    
+  if (findActiveIndex != oldProps->findActiveIndex) {
+    result["findActiveIndex"] = findActiveIndex;
+  }
+    
   if (enableImagePress != oldProps->enableImagePress) {
     result["enableImagePress"] = enableImagePress;
+  }
+    
+  if (enableImageContextMenu != oldProps->enableImageContextMenu) {
+    result["enableImageContextMenu"] = enableImageContextMenu;
   }
     
   if (enableTaskListItemToggle != oldProps->enableTaskListItemToggle) {
@@ -339,7 +354,10 @@ EnrichedMarkdownTextProps::EnrichedMarkdownTextProps(
 
     markdown(convertRawProp(context, rawProps, "markdown", sourceProps.markdown, {})),
     markdownStyle(convertRawProp(context, rawProps, "markdownStyle", sourceProps.markdownStyle, {})),
+    findQuery(convertRawProp(context, rawProps, "findQuery", sourceProps.findQuery, {})),
+    findActiveIndex(convertRawProp(context, rawProps, "findActiveIndex", sourceProps.findActiveIndex, {-1})),
     enableImagePress(convertRawProp(context, rawProps, "enableImagePress", sourceProps.enableImagePress, {false})),
+    enableImageContextMenu(convertRawProp(context, rawProps, "enableImageContextMenu", sourceProps.enableImageContextMenu, {false})),
     enableTaskListItemToggle(convertRawProp(context, rawProps, "enableTaskListItemToggle", sourceProps.enableTaskListItemToggle, {true})),
     enableCodeBlockPress(convertRawProp(context, rawProps, "enableCodeBlockPress", sourceProps.enableCodeBlockPress, {false})),
     enableBlockContextMenu(convertRawProp(context, rawProps, "enableBlockContextMenu", sourceProps.enableBlockContextMenu, {true})),
@@ -392,8 +410,20 @@ folly::dynamic EnrichedMarkdownTextProps::getDiffProps(
     result["markdownStyle"] = toDynamic(markdownStyle);
   }
     
+  if (findQuery != oldProps->findQuery) {
+    result["findQuery"] = findQuery;
+  }
+    
+  if (findActiveIndex != oldProps->findActiveIndex) {
+    result["findActiveIndex"] = findActiveIndex;
+  }
+    
   if (enableImagePress != oldProps->enableImagePress) {
     result["enableImagePress"] = enableImagePress;
+  }
+    
+  if (enableImageContextMenu != oldProps->enableImageContextMenu) {
+    result["enableImageContextMenu"] = enableImageContextMenu;
   }
     
   if (enableTaskListItemToggle != oldProps->enableTaskListItemToggle) {

@@ -30,6 +30,9 @@ interface DeferredUpdateQuit {
 
 export interface StopOnQuitDeps {
   settingsStore: Pick<DesktopSettingsStore, "get">;
+  isDaemonStarting: () => boolean;
+  /** Cancels a start in flight and allows no other, so none can outlive the app. */
+  endDaemonStarts: () => Promise<void>;
   isDesktopManagedDaemonRunning: () => boolean;
   stopDaemon: () => Promise<unknown>;
   showShutdownFeedback: () => void;
@@ -64,11 +67,19 @@ export async function stopDesktopManagedDaemonOnQuitIfNeeded(
     return false;
   }
 
+  const wasStarting = deps.isDaemonStarting();
+  if (wasStarting) {
+    deps.showShutdownFeedback();
+  }
+  await deps.endDaemonStarts();
+
   if (!deps.isDesktopManagedDaemonRunning()) {
     return false;
   }
 
-  deps.showShutdownFeedback();
+  if (!wasStarting) {
+    deps.showShutdownFeedback();
+  }
   await deps.stopDaemon();
   return true;
 }
@@ -93,6 +104,7 @@ function createDeferredUpdateQuit(): DeferredUpdateQuit {
 
 export function createQuitLifecycle({
   app,
+  cancelLoginShellEnvRead,
   closeTransportSessions,
   restoreOutputMute,
   stopDesktopManagedDaemonIfNeeded,
@@ -102,6 +114,7 @@ export function createQuitLifecycle({
   onUpdateError,
 }: {
   app: BeforeQuitApp;
+  cancelLoginShellEnvRead: () => void;
   closeTransportSessions: () => void;
   restoreOutputMute: () => Promise<void>;
   stopDesktopManagedDaemonIfNeeded: () => Promise<boolean>;
@@ -119,6 +132,8 @@ export function createQuitLifecycle({
   const updateQuit = createDeferredUpdateQuit();
 
   function handleBeforeQuit(event: BeforeQuitEvent): void {
+    // The steps below may be waiting for that environment, so cancelling it also unblocks them.
+    cancelLoginShellEnvRead();
     closeTransportSessions();
     if (quittingForUpdate) return;
     if (quitting) {

@@ -468,6 +468,10 @@ folly::dynamic styleToDynamic(const PropsT& props) {
       "color", static_cast<int64_t>(colorInt(st.highlight.color)))(
       "backgroundColor", static_cast<int64_t>(colorInt(st.highlight.backgroundColor)));
 
+  out["findMatch"] = folly::dynamic::object(
+      "color", static_cast<int64_t>(colorInt(st.findMatch.color)))(
+      "backgroundColor", static_cast<int64_t>(colorInt(st.findMatch.backgroundColor)));
+
   if (!st.linkVariants.empty()) {
     folly::dynamic variants = folly::dynamic::array();
     for (const auto& entry : st.linkVariants) {
@@ -558,6 +562,7 @@ SharedSnapshot encodeSnapshot(
   key.push_back(props.allowTrailingMargin ? '1' : '0');
   key.push_back(props.selectable ? '1' : '0');
   key.push_back(props.enableImagePress ? '1' : '0');
+  key.push_back(props.enableImageContextMenu ? '1' : '0');
   key.push_back(props.enableCodeBlockPress ? '1' : '0');
   key.push_back(props.enableTaskListItemToggle ? '1' : '0');
   key.push_back(props.md4cFlags.underline ? '1' : '0');
@@ -672,6 +677,7 @@ SharedSnapshot encodeSnapshot(
   snapshot["selectionColor"] =
       static_cast<int64_t>(colorInt(props.selectionColor));
   snapshot["enableImagePress"] = props.enableImagePress;
+  snapshot["enableImageContextMenu"] = props.enableImageContextMenu;
   snapshot["enableCodeBlockPress"] = props.enableCodeBlockPress;
   snapshot["enableTaskListItemToggle"] = props.enableTaskListItemToggle;
   snapshot["numberOfLines"] = isGFM ? 0 : props.numberOfLines;
@@ -701,6 +707,19 @@ SharedSnapshot snapshotFor(const std::shared_ptr<const PropsT>& props) {
   auto snapshot = encodeSnapshot(*props, kIsMarkdownContainer<PropsT>);
   propsCache().put(props, snapshot);
   return snapshot;
+}
+
+/// Find state rides beside the cached snapshot and outside its content hash, so a new query
+/// repaints the message without parsing or laying it out again.
+template <typename PropsT>
+std::string propsJson(const std::shared_ptr<const PropsT>& props) {
+  std::string json = snapshotFor(props)->json;
+  if (!props->findQuery.empty()) {
+    json.pop_back();
+    json += ",\"findQuery\":" + folly::toJson(folly::dynamic(props->findQuery));
+    json += ",\"findActiveIndex\":" + std::to_string(props->findActiveIndex) + '}';
+  }
+  return json;
 }
 
 template <typename PropsT>
@@ -771,6 +790,7 @@ extern "C" int rn_gpui_markdown_bench_stages(
   snapshot["allowTrailingMargin"] = false;
   snapshot["selectable"] = true;
   snapshot["enableImagePress"] = false;
+  snapshot["enableImageContextMenu"] = false;
   snapshot["enableCodeBlockPress"] = false;
   snapshot["enableTaskListItemToggle"] = false;
   snapshot["numberOfLines"] = 0;
@@ -809,12 +829,12 @@ namespace rngpui::markdown {
 
 std::string serializePropsJson(
     const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props) {
-  return snapshotFor(props)->json;
+  return propsJson(props);
 }
 
 std::string serializePropsJson(
     const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props) {
-  return snapshotFor(props)->json;
+  return propsJson(props);
 }
 
 facebook::react::Size measureMarkdown(

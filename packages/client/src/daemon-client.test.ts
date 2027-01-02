@@ -23,6 +23,7 @@ import {
   type Logger,
   type PluginClientBundle,
   type PluginClientBundleStore,
+  type SetRelayConfigInput,
 } from "./daemon-client";
 import { createHostChannelTransport } from "./hosts/index.js";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -1363,6 +1364,7 @@ test("advertises client capabilities in hello", async () => {
       selective_agent_timeline: true,
       timeline_replacement_invalidation: true,
       timeline_rewind_operations: true,
+      bounded_timeline_pages: true,
       provider_snapshot_references: true,
       explicit_event_subscriptions: true,
       owned_subscriptions: true,
@@ -2402,6 +2404,82 @@ test("honors explicit getDaemonStatus timeout below the session RPC default", as
   await expect(responsePromise).rejects.toThrow(
     "No response to daemon.get_status.request after 1500ms",
   );
+});
+
+const RELAY_STATUS = {
+  enabled: true,
+  endpoint: "relay.paseo.sh:443",
+  publicEndpoint: "relay.paseo.sh:443",
+  useTls: true,
+  publicUseTls: true,
+  state: "connected",
+  connectedClientCount: 1,
+};
+
+async function setRelayOnMockHost(input: SetRelayConfigInput) {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { relayControls: true } });
+  await connectPromise;
+
+  const result = client.setRelayConfig(input);
+  const request = parseSentFrame(mock.sent[0]);
+  const respond = (payload: {
+    confirmationRequired: boolean;
+    disconnectedSessionCount: number;
+    relay: typeof RELAY_STATUS;
+  }) =>
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "daemon.relay.set.response",
+        payload: { requestId: request.requestId, ...payload },
+      }),
+    );
+  return { request, respond, result };
+}
+
+test("setRelayConfig sends the settings and reports that the change needs confirmation", async () => {
+  const { request, respond, result } = await setRelayOnMockHost({ enabled: false });
+
+  expect(request).toEqual({
+    type: "daemon.relay.set.request",
+    requestId: expect.any(String),
+    enabled: false,
+  });
+  respond({ confirmationRequired: true, disconnectedSessionCount: 0, relay: RELAY_STATUS });
+
+  await expect(result).resolves.toMatchObject({
+    confirmationRequired: true,
+    disconnectedSessionCount: 0,
+    relay: RELAY_STATUS,
+  });
+});
+
+test("setRelayConfig sends a null endpoint to return to the hosted relay", async () => {
+  const { request, respond, result } = await setRelayOnMockHost({
+    endpoint: null,
+    publicUseTls: null,
+    confirmed: true,
+  });
+
+  expect(request).toEqual({
+    type: "daemon.relay.set.request",
+    requestId: expect.any(String),
+    endpoint: null,
+    publicUseTls: null,
+    confirmed: true,
+  });
+  respond({ confirmationRequired: false, disconnectedSessionCount: 1, relay: RELAY_STATUS });
+
+  await expect(result).resolves.toMatchObject({ disconnectedSessionCount: 1 });
 });
 
 test("forwards forceRefresh in getDaemonStatus", async () => {
@@ -6861,6 +6939,72 @@ test("requests directory suggestions via RPC", async () => {
   });
 });
 
+describe("checkout operations that wait on Git, hooks, or a credential prompt", () => {
+  async function connectClient() {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connected = client.connect();
+    mock.triggerOpen({ features: { checkoutRemoteOps: true } });
+    await connected;
+    return { client, mock };
+  }
+
+  const operations: Record<string, (client: DaemonClient) => Promise<unknown>> = {
+    checkout_commit: (client) => client.checkoutCommit("/repo", { message: "Update" }),
+    checkout_merge: (client) => client.checkoutMerge("/repo", {}),
+    checkout_merge_from_base: (client) => client.checkoutMergeFromBase("/repo", {}),
+    checkout_pull: (client) => client.checkoutPull("/repo"),
+    checkout_push: (client) => client.checkoutPush("/repo"),
+    checkout_pr_create: (client) => client.checkoutPrCreate("/repo", {}),
+    "checkout.fetch": (client) => client.checkoutFetch("/repo"),
+    "checkout.sync": (client) => client.checkoutSync("/repo"),
+  };
+
+  test.each(Object.entries(operations))("%s waits five minutes", async (name, run) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { client, mock } = await connectClient();
+      let error: unknown = null;
+      const settled = run(client).catch((caught: unknown) => {
+        error = caught;
+      });
+      expect(parseSentFrame(mock.sent[0]).type).toMatch(new RegExp(`^${name}[_.]request$`));
+
+      await vi.advanceTimersByTimeAsync(299_999);
+      expect(error).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      await settled;
+      expect(String(error)).toContain("after 300000ms");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("asks for a rebase or a force push only when told to", async () => {
+    const { client, mock } = await connectClient();
+    const requests = [
+      client.checkoutPull("/repo", "pull-1"),
+      client.checkoutPull("/repo", undefined, { rebase: true }),
+      client.checkoutPush("/repo", "push-1"),
+      client.checkoutPush("/repo", undefined, { forceWithLease: true }),
+    ];
+    for (const request of requests) request.catch(() => {});
+
+    const [pull, rebase, push, force] = mock.sent.map((frame) => parseSentFrame(frame));
+    expect(pull).toEqual({ type: "checkout_pull_request", cwd: "/repo", requestId: "pull-1" });
+    expect(rebase).toMatchObject({ type: "checkout_pull_request", rebase: true });
+    expect(push).toEqual({ type: "checkout_push_request", cwd: "/repo", requestId: "push-1" });
+    expect(force).toMatchObject({ type: "checkout_push_request", forceWithLease: true });
+  });
+});
+
 test("requests checkout merge from base via RPC", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
@@ -11206,8 +11350,7 @@ test.each([
   ],
   [
     "switchAgentProvider",
-    (client: DaemonClient) =>
-      client.switchAgentProvider("agent", { provider: "codex", text: "hi" }),
+    (client: DaemonClient) => client.switchAgentProvider("agent", { provider: "codex" }),
   ],
   ["unarchiveAgent", (client: DaemonClient) => client.unarchiveAgent("agent")],
   ["listHosts", (client: DaemonClient) => client.listHosts()],
@@ -13810,6 +13953,16 @@ const gatedCalls: Record<string, GatedCall> = {
     call: (c) => c.fetchAgentHistory({ filter: { includeBackground: true } }),
   },
   unarchiveAgent: { call: (c) => c.unarchiveAgent("a"), feature: "unarchiveAgent" },
+  checkoutFetch: { call: (c) => c.checkoutFetch("/repo"), feature: "checkoutRemoteOps" },
+  checkoutSync: { call: (c) => c.checkoutSync("/repo"), feature: "checkoutRemoteOps" },
+  "checkoutPull with rebase": {
+    call: (c) => c.checkoutPull("/repo", undefined, { rebase: true }),
+    feature: "checkoutRemoteOps",
+  },
+  "checkoutPush with a lease": {
+    call: (c) => c.checkoutPush("/repo", undefined, { forceWithLease: true }),
+    feature: "checkoutRemoteOps",
+  },
   setAgentMetadata: { call: (c) => c.setAgentMetadata("a", {}) },
   setWorkspaceMetadata: { call: (c) => c.setWorkspaceMetadata("w", {}) },
   "resumeAgent with a tool policy": {
@@ -13871,13 +14024,45 @@ const gatedCalls: Record<string, GatedCall> = {
     call: (c) => c.sendAgentMessage("a", "hi", { sourceAgentId: "b", activeTurnBehavior: "steer" }),
     has: { agentMessageProvenance: true },
   },
+  "sendAgentMessage with a provider switch": {
+    call: (c) =>
+      c.sendAgentMessage("a", "hi", {
+        activeTurnBehavior: "queue",
+        providerSwitch: { provider: "claude" },
+      }),
+    feature: "imperativeProviderSwitch",
+  },
+  "sendAgentMessage from an agent with a provider switch": {
+    call: (c) =>
+      c.sendAgentMessage("a", "hi", {
+        sourceAgentId: "b",
+        activeTurnBehavior: "queue",
+        providerSwitch: { provider: "claude" },
+      }),
+    has: { providerSwitching: true, agentMessageQueue: true, agentMessageProvenance: true },
+    feature: "imperativeProviderSwitch",
+  },
+  "sendAgentMessage with an unqueued provider switch": {
+    call: (c) => c.sendAgentMessage("a", "hi", { providerSwitch: { provider: "claude" } }),
+    has: { providerSwitching: true, agentMessageQueue: true },
+    feature: "imperativeProviderSwitch",
+  },
   switchAgentProvider: {
-    call: (c) => c.switchAgentProvider("a", { provider: "claude", text: "go" }),
+    call: (c) => c.switchAgentProvider("a", { provider: "claude" }),
+    has: { providerSwitching: true },
+    feature: "imperativeProviderSwitch",
+  },
+  switchAgentProviderAndSendLegacy: {
+    call: (c) => c.switchAgentProviderAndSendLegacy("a", { provider: "claude", text: "go" }),
     feature: "providerSwitching",
   },
-  "switchAgentProvider queued": {
+  "switchAgentProviderAndSendLegacy queued": {
     call: (c) =>
-      c.switchAgentProvider("a", { provider: "claude", text: "go", activeTurnBehavior: "queue" }),
+      c.switchAgentProviderAndSendLegacy("a", {
+        provider: "claude",
+        text: "go",
+        activeTurnBehavior: "queue",
+      }),
     has: { providerSwitching: true },
     feature: "agentMessageQueue",
   },
@@ -13904,6 +14089,10 @@ const gatedCalls: Record<string, GatedCall> = {
     has: { mcpServer: true },
   },
   getDaemonStatus: { call: (c) => c.getDaemonStatus() },
+  setRelayConfig: {
+    call: (c) => c.setRelayConfig({ enabled: false }),
+    feature: "relayControls",
+  },
   reloadDaemonConfig: { call: (c) => c.reloadDaemonConfig() },
   setDaemonPassword: { call: (c) => c.setDaemonPassword({ password: null }) },
   getAccessStatus: { call: (c) => c.getAccessStatus() },

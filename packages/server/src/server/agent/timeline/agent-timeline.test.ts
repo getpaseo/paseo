@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentTimelineItem, ConversationRewindCut } from "../agent-sdk-types.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
 import { limitAgentTimelineItemContent } from "../agent-timeline-content.js";
@@ -335,7 +335,11 @@ describe.each(
           : entries.map(({ item }) => item),
       );
       if (merges) {
-        const page = await timeline.fetch(scope, { direction: "tail", limit: 1 });
+        const page = await timeline.fetch(scope, {
+          direction: "tail",
+          limit: 1,
+          wholeTurns: true,
+        });
         expect(
           page.rows
             .filter(({ item }) => item.type === "assistant_message")
@@ -722,7 +726,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
   },
 );
 
-it("includes transitive tool updates in a contiguous projected tail", async () => {
+it("partitions projected tails by row start instead of chasing transitive tool updates", async () => {
   const timeline = new AgentTimeline();
   await timeline.create(root("a"));
   const tool = (callId: string, status: "running" | "completed") => ({
@@ -740,8 +744,15 @@ it("includes transitive tool updates in a contiguous projected tail", async () =
   await append(timeline, "a", { type: "assistant_message", text: "Answer" });
   await append(timeline, "a", tool("second", "completed"));
   const tail = await timeline.fetch(root("a"), { limit: 1 });
-  expect(tail.rows.map((row) => row.seqStart)).toEqual([1, 2, 3, 5]);
-  expect(tail).toMatchObject({ startSeq: 1, endSeq: 6, hasOlder: false });
+  expect(tail.rows.map((row) => row.seqStart)).toEqual([5]);
+  expect(tail).toMatchObject({ startSeq: 5, endSeq: 6, hasOlder: true });
+  const after = await timeline.fetch(root("a"), {
+    direction: "after",
+    cursor: { epoch: tail.epoch, seq: 5 },
+    limit: 10,
+  });
+  expect(after.rows.map((row) => row.seqStart)).toEqual([2]);
+  expect(after).toMatchObject({ startSeq: 6, endSeq: 6, hasNewer: false });
 });
 
 async function measureTimelineTail(wholeTurns: boolean) {
@@ -1528,6 +1539,333 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
       reason: "The provider history is missing turns Paseo shows",
     });
     expect(backend.fullHistoryReads).toBe(0);
+  });
+
+  const codexReply: TimelineEntry = {
+    provider: "codex",
+    item: { type: "assistant_message", text: "B", messageId: "answer-b" },
+  };
+  const notice: TimelineEntry = {
+    item: { type: "notification", level: "warning", message: "Disconnected" },
+  };
+  const answerB = { messageId: "answer-b", status: "completed" } as const;
+  const answerC = { messageId: "answer-c", status: "completed" } as const;
+  const completed = { replies: [answerB] };
+
+  const codexContinuation = [
+    prompt("b"),
+    codexReply,
+    { ...prompt("c"), provider: "codex" },
+    { provider: "codex", item: { type: "assistant_message", text: "C", messageId: "answer-c" } },
+  ] satisfies TimelineEntry[];
+
+  const promptB: TimelineEntry = { ...prompt("b"), provider: "codex" };
+  const [, , promptC, replyC] = codexContinuation;
+  const codexTail = [promptB, codexReply, promptC, replyC];
+
+  it.each([
+    { label: "adjacent prompts", between: [], after: [] },
+    { label: "disconnect notices", between: [notice], after: [notice] },
+  ])(
+    "reports a missing penultimate Codex reply without changing history ($label)",
+    async ({ between, after }) => {
+      const prefix = [prompt("a"), reply("A")];
+      const { backend, timeline } = await owned([
+        ...prefix,
+        { ...submitted("b"), provider: "codex" },
+        ...between,
+        { ...submitted("c"), provider: "codex" },
+        ...after,
+        replyC,
+      ]);
+      await timeline.attachProviderMessageId(scope, "b", "provider-b");
+      await timeline.attachProviderMessageId(scope, "c", "provider-c");
+      const replay = [
+        ...prefix,
+        { ...promptText("provider-b", "b"), provider: "codex" },
+        codexReply,
+        { ...promptText("provider-c", "c"), provider: "codex" },
+        replyC,
+      ] satisfies TimelineEntry[];
+      const before = await timeline.fetch(scope);
+      const published: TimelineCommit[][] = [];
+      const reload = () =>
+        timeline.reconcileProviderHistory(scope, replay, {
+          replies: [answerB, answerC],
+          publish: (commits) => published.push(commits),
+        });
+      expect(await Promise.all([reload(), reload()])).toMatchObject([
+        { kind: "diverged" },
+        { kind: "diverged" },
+      ]);
+      expect(published).toEqual([]);
+      expect(await timeline.fetch(scope)).toEqual(before);
+      expect(backend.fullHistoryReads).toBe(0);
+    },
+  );
+
+  it("checks a contiguous streamed final reply without looking past four projected rows", async () => {
+    const chunk = (text: string): TimelineEntry => ({
+      provider: "codex",
+      item: { type: "assistant_message", text, messageId: "answer-c" },
+    });
+    const replay = [promptB, codexReply, promptC, chunk("cd")];
+    for (const { tail, kind } of [
+      { tail: [chunk("cd")], kind: "diverged" },
+      { tail: [chunk("c"), chunk("d")], kind: "diverged" },
+      { tail: [notice, chunk("c"), chunk("d")], kind: "diverged" },
+      // The interruption lands beyond the four-row read, inside the merged source range.
+      { tail: [notice, chunk("c"), notice, chunk("d")], kind: "unchanged" },
+      { tail: [notice, chunk("c"), chunk("d"), notice], kind: "unchanged" },
+    ]) {
+      const { backend, timeline } = await owned([promptB, notice, promptC, ...tail]);
+      const before = await timeline.fetch(scope);
+      const rowsAfter = vi.spyOn(backend, "rowsAfter");
+      expect(
+        await timeline.reconcileProviderHistory(scope, replay, { replies: [answerB, answerC] }),
+      ).toMatchObject({ kind });
+      expect(rowsAfter.mock.calls).toEqual([[scope, { afterSeq: 1, limit: 4 }]]);
+      expect(await timeline.fetch(scope)).toEqual(before);
+    }
+  });
+
+  it("requires unique completed evidence for both replies and an idle Codex session", async () => {
+    const { timeline } = await owned([promptB, promptC, replyC]);
+    for (const replies of [
+      [answerB],
+      [answerC],
+      [answerB, answerB, answerC],
+      [answerB, { ...answerC, status: "unsuccessful" } as const],
+      [{ ...answerB, status: "non_final" } as const, answerC],
+    ]) {
+      expect(await timeline.reconcileProviderHistory(scope, codexTail, { replies })).toEqual({
+        kind: "unchanged",
+      });
+    }
+    expect(
+      await timeline.reconcileProviderHistory(scope, codexTail, {
+        replies: [answerB, answerC],
+        canRecoverReply: () => false,
+      }),
+    ).toEqual({ kind: "unchanged" });
+  });
+
+  it("leaves ambiguous or already answered penultimate turns alone", async () => {
+    const options = { replies: [answerB, answerC] };
+    const otherId: TimelineEntry = {
+      provider: "codex",
+      item: { type: "assistant_message", text: "C", messageId: "different" },
+    };
+    const otherText: TimelineEntry = {
+      provider: "codex",
+      item: { type: "assistant_message", text: "partial C", messageId: "answer-c" },
+    };
+    const otherNotice: TimelineEntry = {
+      item: { type: "notification", level: "info", message: "second notice" },
+    };
+    for (const entries of [
+      codexTail,
+      [promptB, reply("partial"), promptC, replyC],
+      [promptB, notice, otherNotice, promptC, replyC],
+      [promptB, promptC, notice, otherNotice, replyC],
+      [promptB, promptC, otherId],
+      [promptB, promptC, otherText],
+      [promptB, { ...promptC, turnId: "c" }, { ...replyC, turnId: "b" }],
+      [promptB, { ...promptC, rejected: true }, replyC],
+      [{ ...promptB, rejected: true }, promptC, replyC],
+      [{ ...promptB, provider: "claude" } as const, promptC, replyC],
+    ]) {
+      const { timeline } = await owned(entries);
+      expect(await timeline.reconcileProviderHistory(scope, codexTail, options)).toEqual({
+        kind: "unchanged",
+      });
+    }
+    const { timeline } = await owned([prompt("a"), promptB, promptC, replyC]);
+    for (const replay of [
+      [prompt("a"), codexReply, ...codexTail],
+      [prompt("a"), replyC, ...codexTail],
+      [prompt("a"), promptB, ...codexTail],
+      [prompt("a"), promptB, reply("extra"), codexReply, promptC, replyC],
+    ]) {
+      expect(await timeline.reconcileProviderHistory(scope, replay, options)).toEqual({
+        kind: "unchanged",
+      });
+    }
+  });
+
+  it("commits a verified missing answer with the next turn once, including after failure", async () => {
+    const { backend, timeline } = await owned([prompt("b"), notice]);
+    const published: TimelineCommit[][] = [];
+    const reload = () =>
+      timeline.reconcileProviderHistory(scope, structuredClone(codexContinuation), {
+        replies: [answerB, answerC],
+        publish: (commits) => published.push(commits),
+      });
+    backend.failNextAppend = true;
+    await expect(reload()).rejects.toThrow("disk full");
+    expect(published).toEqual([]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b", "notification"]);
+    expect(await Promise.all([reload(), reload()])).toMatchObject([
+      { kind: "appended" },
+      { kind: "unchanged" },
+    ]);
+    expect(published.map(committedTexts)).toEqual([["B", "c", "C"]]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+      "b",
+      "notification",
+      "B",
+      "c",
+      "C",
+    ]);
+  });
+
+  it("keeps a pending next prompt retryable only while the previous reply is missing", async () => {
+    const { timeline } = await owned([prompt("b")]);
+    const pending = codexContinuation.slice(0, 3);
+    const missingId = {
+      provider: "codex",
+      item: { type: "assistant_message", text: "C" },
+    } satisfies TimelineEntry;
+    expect(await timeline.reconcileProviderHistory(scope, pending)).toMatchObject({
+      kind: "diverged",
+    });
+    for (const rows of [
+      [...pending, missingId],
+      [prompt("b"), missingId, ...codexContinuation.slice(2)],
+      [...pending, codexReply],
+    ]) {
+      expect(
+        await timeline.reconcileProviderHistory(scope, rows, { replies: [answerB, answerC] }),
+      ).toMatchObject({ kind: "diverged" });
+    }
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b"]);
+    expect(
+      await timeline.reconcileProviderHistory(scope, codexContinuation, {
+        replies: [answerB, answerC],
+      }),
+    ).toMatchObject({ kind: "appended" });
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b", "B", "c", "C"]);
+    const other = await owned([prompt("b"), codexReply]);
+    expect(await other.timeline.reconcileProviderHistory(scope, pending)).toMatchObject({
+      kind: "appended",
+    });
+  });
+
+  it("does not use the newer turn's completion to certify the previous reply", async () => {
+    const { timeline } = await owned([prompt("b")]);
+    for (const replies of [
+      [answerC],
+      [answerB],
+      [answerC, { ...answerB, messageId: "wrong" }],
+      [answerB, answerB, answerC],
+    ]) {
+      expect(
+        await timeline.reconcileProviderHistory(scope, codexContinuation, { replies }),
+      ).toMatchObject({ kind: "diverged" });
+    }
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b"]);
+    await timeline.append(scope, [reply("existing B")]);
+    expect(await timeline.reconcileProviderHistory(scope, codexContinuation)).toMatchObject({
+      kind: "appended",
+    });
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+      "b",
+      "existing B",
+      "c",
+      "C",
+    ]);
+  });
+
+  it("rejects ambiguous reply IDs even when the duplicate was in an earlier turn", async () => {
+    const { timeline } = await owned([prompt("a"), reply("A"), prompt("b")]);
+    for (const messageId of ["answer-b", "answer-c"]) {
+      const duplicate = { ...codexReply, item: { ...codexReply.item, messageId } };
+      const replay = [prompt("a"), duplicate, ...codexContinuation];
+      expect(
+        await timeline.reconcileProviderHistory(scope, replay, { replies: [answerB, answerC] }),
+      ).toMatchObject({ kind: "diverged" });
+    }
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["a", "A", "b"]);
+  });
+
+  it("recovers only the missing final reply once across concurrent reloads", async () => {
+    const { backend, timeline } = await owned([prompt("a"), reply("A"), submitted("b"), notice]);
+    await timeline.attachProviderMessageId(scope, "b", "provider-b");
+    const replay = [prompt("a"), reply("Different A"), promptText("provider-b", "b"), codexReply];
+    const published: TimelineCommit[][] = [];
+    const reload = () =>
+      timeline.reconcileProviderHistory(scope, replay, {
+        ...completed,
+        publish: (commits) => published.push(commits),
+      });
+
+    expect(await Promise.all([reload(), reload()])).toMatchObject([
+      { kind: "appended" },
+      { kind: "unchanged" },
+    ]);
+    expect(published.map(committedTexts)).toEqual([["B"]]);
+    expect(backend.fullHistoryReads).toBe(0);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+      "a",
+      "A",
+      "b",
+      "notification",
+      "B",
+    ]);
+  });
+
+  it("does not attach a Codex reply to a different provider's prompt", async () => {
+    const { timeline } = await owned([{ ...prompt("b"), provider: "claude" }]);
+    expect(
+      await timeline.reconcileProviderHistory(scope, [prompt("b"), codexReply], completed),
+    ).toEqual({ kind: "unchanged" });
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b"]);
+  });
+
+  it("reports a missing Codex reply without proof of completion", async () => {
+    const { timeline } = await owned([prompt("b")]);
+    expect(await timeline.reconcileProviderHistory(scope, [prompt("b"), codexReply])).toMatchObject(
+      {
+        kind: "diverged",
+      },
+    );
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b"]);
+  });
+
+  it.each([
+    { label: "partial reply", tail: [reply("partial"), notice] },
+    { label: "different reply", tail: [reply("different")] },
+    {
+      label: "compaction",
+      tail: [{ item: { type: "compaction", status: "completed" } } as TimelineEntry],
+    },
+    { label: "unacknowledged prompt", tail: [submitted("pending")] },
+  ])("does not repair a final prompt followed by a $label", async ({ tail }) => {
+    const { timeline } = await owned([prompt("b"), ...tail]);
+    const before = await readAllTimelineRows(timeline, scope);
+    expect(
+      await timeline.reconcileProviderHistory(scope, [prompt("b"), codexReply], completed),
+    ).toEqual({ kind: "unchanged" });
+    expect(await readAllTimelineRows(timeline, scope)).toEqual(before);
+  });
+
+  it("does not choose between multiple provider replies or cross a retirement", async () => {
+    const { timeline } = await owned([prompt("b")]);
+    expect(
+      await timeline.reconcileProviderHistory(
+        scope,
+        [prompt("b"), reply("other"), codexReply],
+        completed,
+      ),
+    ).toEqual({ kind: "unchanged" });
+    await timeline.append(scope, [prompt("c"), reply("C")]);
+    const intent = await timeline.beginRewind(scope, "c");
+    await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    await timeline.completeRewind(scope, intent.id);
+    expect(
+      await timeline.reconcileProviderHistory(scope, [prompt("b"), codexReply], completed),
+    ).toEqual({ kind: "unchanged" });
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b"]);
   });
 
   it("leaves existing history alone when asked to import", async () => {
@@ -2510,6 +2848,407 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       expect(batchesRead).toBe(1);
       expect(rewindCompletion).not.toBeNull();
       expect((await rewindCompletion!).kind).toBe("retired");
+    });
+
+    it("reports the canonical stored row seqStart on every commit across folds and updates", async () => {
+      const timeline = new AgentTimeline(create());
+      const scope = root("seq-start-commits");
+      await timeline.create(scope, { epoch: "e-seq" });
+      const toolCall = (callId: string, status: "running" | "completed"): AgentTimelineItem => ({
+        type: "tool_call",
+        callId,
+        name: "shell",
+        status,
+        error: null,
+        detail: { type: "plain_text", label: callId },
+      });
+
+      const published: Array<{ seq: number; seqStart: number }> = [];
+      const ingestOne = async (
+        item: AgentTimelineItem,
+        turnId?: string,
+      ): Promise<{ seq: number; seqStart: number }> => {
+        const res = await timeline.ingest(
+          scope,
+          { item, ...(turnId ? { turnId } : {}) },
+          {
+            publish: (commit) => {
+              published.push({ seq: commit.row.seq, seqStart: commit.seqStart });
+            },
+          },
+        );
+        if (res.kind !== "recorded") throw new Error(`unexpected ingest result ${res.kind}`);
+        return { seq: res.row.seq, seqStart: res.seqStart };
+      };
+
+      // seq 1: prompt (new row -> anchor 1)
+      expect(await ingestOne({ type: "user_message", text: "hi" }, "t1")).toEqual({
+        seq: 1,
+        seqStart: 1,
+      });
+      // seq 2: tool running (new row -> anchor 2)
+      expect(await ingestOne(toolCall("c1", "running"), "t1")).toEqual({ seq: 2, seqStart: 2 });
+      // seq 3: assistant chunk 1 (new row -> anchor 3)
+      expect(
+        await ingestOne({ type: "assistant_message", text: "Hel", messageId: "m1" }, "t1"),
+      ).toEqual({ seq: 3, seqStart: 3 });
+      // seq 4: assistant chunk 2 (adjacent merge -> anchor 3)
+      expect(
+        await ingestOne({ type: "assistant_message", text: "lo", messageId: "m1" }, "t1"),
+      ).toEqual({ seq: 4, seqStart: 3 });
+      // seq 5: notification interrupts stream (new row -> anchor 5)
+      expect(
+        await ingestOne({ type: "notification", level: "info", message: "note" }, "t1"),
+      ).toEqual({
+        seq: 5,
+        seqStart: 5,
+      });
+      // seq 6: assistant chunk 3 with same messageId continues across notification (-> anchor 3)
+      expect(
+        await ingestOne({ type: "assistant_message", text: "!", messageId: "m1" }, "t1"),
+      ).toEqual({ seq: 6, seqStart: 3 });
+      // seq 7: reasoning chunk 1 (new row -> anchor 7)
+      expect(await ingestOne({ type: "reasoning", text: "step 1" }, "t1")).toEqual({
+        seq: 7,
+        seqStart: 7,
+      });
+      // seq 8: reasoning chunk 2 (adjacent merge -> anchor 7)
+      expect(await ingestOne({ type: "reasoning", text: " step 2" }, "t1")).toEqual({
+        seq: 8,
+        seqStart: 7,
+      });
+      // seq 9: tool completed (identity fold -> anchor 2)
+      expect(await ingestOne(toolCall("c1", "completed"), "t1")).toEqual({ seq: 9, seqStart: 2 });
+      // seq 10: plugin card (new row -> anchor 10)
+      expect(
+        await ingestOne(
+          {
+            type: "plugin",
+            id: "card-1",
+            pluginId: "demo",
+            kind: "status",
+            version: 1,
+            data: { step: 1 },
+          },
+          "t1",
+        ),
+      ).toEqual({ seq: 10, seqStart: 10 });
+      // seq 11: plugin replacement in a later turn (identity fold -> anchor 10)
+      expect(
+        await ingestOne(
+          {
+            type: "plugin",
+            id: "card-1",
+            pluginId: "demo",
+            kind: "status",
+            version: 1,
+            data: { step: 2 },
+          },
+          "t2",
+        ),
+      ).toEqual({ seq: 11, seqStart: 10 });
+
+      expect(published).toEqual([
+        { seq: 1, seqStart: 1 },
+        { seq: 2, seqStart: 2 },
+        { seq: 3, seqStart: 3 },
+        { seq: 4, seqStart: 3 },
+        { seq: 5, seqStart: 5 },
+        { seq: 6, seqStart: 3 },
+        { seq: 7, seqStart: 7 },
+        { seq: 8, seqStart: 7 },
+        { seq: 9, seqStart: 2 },
+        { seq: 10, seqStart: 10 },
+        { seq: 11, seqStart: 10 },
+      ]);
+    });
+
+    it("suppresses repeated idle notification and error items until conversation activity resumes", async () => {
+      const timeline = new AgentTimeline(create());
+      const scope = root("idle-notice-dedup");
+      await timeline.create(scope);
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "user_message", messageId: "u1", text: "Check status" },
+      });
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "assistant_message", text: "All good." },
+      });
+
+      const results: string[] = [];
+      for (let i = 0; i < 20; i += 1) {
+        const res = await timeline.ingest(scope, {
+          provider: "claude",
+          item: {
+            type: "notification",
+            level: "warning",
+            message: 'MCP server "github" disconnected',
+          },
+        });
+        results.push(res.kind);
+      }
+      expect(results[0]).toBe("recorded");
+      expect(results.slice(1).every((kind) => kind === "dropped")).toBe(true);
+
+      // A second distinct notice (or different level / error) still records once,
+      // and round-robin repeats stay suppressed while idle.
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: {
+              type: "notification",
+              level: "warning",
+              message: 'MCP server "linear" disconnected',
+            },
+          })
+        ).kind,
+      ).toBe("recorded");
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: {
+              type: "notification",
+              level: "warning",
+              message: 'MCP server "github" disconnected',
+            },
+          })
+        ).kind,
+      ).toBe("dropped");
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: { type: "error", message: "MCP transport unreachable" },
+          })
+        ).kind,
+      ).toBe("recorded");
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: { type: "error", message: "MCP transport unreachable" },
+          })
+        ).kind,
+      ).toBe("dropped");
+
+      // Intervening user_message, assistant_message, or tool_call allows a fresh recurrence.
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "user_message", messageId: "u2", text: "Retry" },
+      });
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: {
+              type: "notification",
+              level: "warning",
+              message: 'MCP server "github" disconnected',
+            },
+          })
+        ).kind,
+      ).toBe("recorded");
+
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: {
+          type: "tool_call",
+          callId: "c1",
+          name: "read",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: {
+              type: "notification",
+              level: "warning",
+              message: 'MCP server "github" disconnected',
+            },
+          })
+        ).kind,
+      ).toBe("recorded");
+
+      const rows = await readAllTimelineRows(timeline, scope);
+      const githubNotices = rows.filter(
+        (row) =>
+          row.item.type === "notification" &&
+          row.item.message === 'MCP server "github" disconnected',
+      );
+      expect(githubNotices).toHaveLength(3);
+    });
+
+    it("clears notice deduplication past the rewind cut while preserving earlier dedup state", async () => {
+      const timeline = new AgentTimeline(create());
+      const scope = root("rewind-notice-dedup");
+      await timeline.create(scope);
+
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "user_message", messageId: "u1", text: "turn 1" },
+      });
+      const firstNotice = await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "notification", level: "warning", message: "MCP offline" },
+      });
+      expect(firstNotice.kind).toBe("recorded");
+
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "user_message", messageId: "u2", text: "turn 2" },
+      });
+      const secondNotice = await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "notification", level: "warning", message: "MCP offline" },
+      });
+      expect(secondNotice.kind).toBe("recorded");
+
+      // Rewind to before u2 (retires u2 + secondNotice, leaves u1 + firstNotice).
+      const intent2 = await timeline.beginRewind(scope, "u2");
+      await timeline.recordRewindCut(scope, intent2.id, { kind: "at_target" });
+      await timeline.completeRewind(scope, intent2.id);
+
+      // firstNotice is still the latest active notice after u1, so a duplicate stays dropped.
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: { type: "notification", level: "warning", message: "MCP offline" },
+          })
+        ).kind,
+      ).toBe("dropped");
+
+      // Now rewind to before u1 (retires u1 + firstNotice).
+      const intent1 = await timeline.beginRewind(scope, "u1");
+      await timeline.recordRewindCut(scope, intent1.id, { kind: "at_target" });
+      await timeline.completeRewind(scope, intent1.id);
+
+      // With firstNotice retired, the same notice records again cleanly.
+      expect(
+        (
+          await timeline.ingest(scope, {
+            provider: "claude",
+            item: { type: "notification", level: "warning", message: "MCP offline" },
+          })
+        ).kind,
+      ).toBe("recorded");
+    });
+
+    it("seeds idle notice deduplication across reopen without altering history replay", async () => {
+      const backend = create();
+      const first = new AgentTimeline(backend);
+      const scope = root("reopen-notice-dedup");
+      await first.create(scope);
+
+      // History replay (append) preserves duplicate historical rows verbatim.
+      await first.append(scope, [
+        { item: { type: "user_message", messageId: "u1", text: "turn 1" } },
+        { item: { type: "notification", level: "warning", message: "MCP offline" } },
+        { item: { type: "notification", level: "warning", message: "MCP offline" } },
+      ]);
+      expect((await readAllTimelineRows(first, scope)).length).toBe(3);
+
+      // A reopened AgentTimeline over the same backend suppresses new live duplicates
+      // against the persisted trailing notice.
+      const reopened = new AgentTimeline(backend);
+      expect(
+        (
+          await reopened.ingest(scope, {
+            item: { type: "notification", level: "warning", message: "MCP offline" },
+          })
+        ).kind,
+      ).toBe("dropped");
+
+      // A tool completion after a notice updates the tool row at a later seq even though the row
+      // stays anchored at its original seqStart; reopening must treat the completion as newer
+      // activity and allow a fresh notice.
+      const toolScope = root("reopen-after-tool-completion");
+      await first.create(toolScope);
+      await first.ingest(toolScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-reopen",
+          name: "read",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      await first.ingest(toolScope, {
+        item: { type: "notification", level: "warning", message: "MCP offline" },
+      });
+      await first.ingest(toolScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-reopen",
+          name: "read",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      const reopenedAfterTool = new AgentTimeline(backend);
+      expect(
+        (
+          await reopenedAfterTool.ingest(toolScope, {
+            item: { type: "notification", level: "warning", message: "MCP offline" },
+          })
+        ).kind,
+      ).toBe("recorded");
+
+      // Parallel tools: start A (seq 1) and B (seq 2), emit notice (seq 3), complete A (seq 4).
+      // Even though B is anchored after A by seqStart, A's completion is the latest event by seq,
+      // so reopening must allow a fresh notice.
+      const parallelScope = root("reopen-after-parallel-tool-completion");
+      await first.create(parallelScope);
+      await first.ingest(parallelScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-parallel-a",
+          name: "read",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      await first.ingest(parallelScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-parallel-b",
+          name: "read",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      await first.ingest(parallelScope, {
+        item: { type: "notification", level: "warning", message: "MCP offline" },
+      });
+      await first.ingest(parallelScope, {
+        item: {
+          type: "tool_call",
+          callId: "c-parallel-a",
+          name: "read",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      });
+      const reopenedAfterParallelTool = new AgentTimeline(backend);
+      expect(
+        (
+          await reopenedAfterParallelTool.ingest(parallelScope, {
+            item: { type: "notification", level: "warning", message: "MCP offline" },
+          })
+        ).kind,
+      ).toBe("recorded");
     });
   },
 );

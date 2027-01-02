@@ -1,4 +1,5 @@
 import {
+  hashKey,
   keepPreviousData,
   QueryObserver,
   useQueries,
@@ -129,6 +130,37 @@ function untilInvalidated<TQueryFnData, TError, TData, TQueryKey extends QueryKe
   };
 }
 
+/** Keeps already-shaped query options observed outside React until the returned function is called. */
+export function observeQueryOptions<
+  TQueryFnData,
+  TError = Error,
+  TData = TQueryFnData,
+  TQueryKey extends QueryKey = QueryKey,
+>(
+  options: UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>,
+  queryClient: QueryClient,
+  onChange: () => void,
+): () => void {
+  return new QueryObserver(queryClient, options).subscribe(onChange);
+}
+
+/**
+ * Watches cache changes for `queryKey` without creating a cache entry or triggering any fetch.
+ */
+export function observeQueryCacheKey(
+  queryKey: QueryKey,
+  queryClient: QueryClient,
+  onChange: () => void,
+): () => void {
+  const targetHash = hashKey(queryKey);
+  return queryClient.getQueryCache().subscribe((event) => {
+    if (event.query.queryHash !== targetHash) return;
+    if (event.type === "added" || event.type === "updated" || event.type === "removed") {
+      onChange();
+    }
+  });
+}
+
 /**
  * Keeps a query observed outside React, until the returned function is called. Observing it again
  * after it was invalidated or failed while nothing did reads it again.
@@ -143,6 +175,9 @@ export function observeQuery<
   queryClient: QueryClient,
   onChange: () => void,
 ): () => void {
-  const options = { ...withFreshness(input), refetchOnMount: true };
-  return new QueryObserver(queryClient, options).subscribe(onChange);
+  return observeQueryOptions(
+    { ...withFreshness(input), refetchOnMount: true },
+    queryClient,
+    onChange,
+  );
 }

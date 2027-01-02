@@ -261,6 +261,20 @@ describe.each(themes)("$name", ({ theme }) => {
     expect(contrastRatio(colors.surface3, colors.surface4)).toBeGreaterThanOrEqual(1.15);
   });
 
+  it("derives readable hover fills for accent and destructive controls", () => {
+    expect(contrastRatio(colors.accent, colors.accentHover)).toBeGreaterThanOrEqual(1.15);
+    expect(contrastRatio(colors.accentHover, colors.accentForeground)).toBeGreaterThanOrEqual(
+      Math.min(3, contrastRatio(colors.accent, colors.accentForeground)),
+    );
+
+    expect(contrastRatio(colors.destructive, colors.destructiveHover)).toBeGreaterThanOrEqual(1.15);
+    expect(
+      contrastRatio(colors.destructiveHover, colors.destructiveForeground),
+    ).toBeGreaterThanOrEqual(
+      Math.min(3, contrastRatio(colors.destructive, colors.destructiveForeground)),
+    );
+  });
+
   it("steps focus borders cleanly above resting borders and field surfaces", () => {
     const fieldSurface = paintedOver(colors.surface0, colors.surface1);
     const controlSurface = paintedOver(colors.surface0, colors.surface2);
@@ -367,6 +381,42 @@ describe("a plugin theme with body text between 3:1 and 3.8:1", () => {
       NEUTRAL_FILL_STEP,
     );
     expect(contrastRatio(colors.foreground, colors.surface3)).toBeLessThan(NEUTRAL_FILL_TEXT_FLOOR);
+  });
+});
+
+describe("edge-case plugin accent hover fills", () => {
+  it("flips hover direction when a dark theme uses pure white accent or a light theme uses pure black accent", () => {
+    const whiteAccentDark = buildPluginTheme({
+      ...MOCHA,
+      colors: { ...MOCHA.colors, accent: "#ffffff" },
+    });
+    expect(
+      contrastRatio(whiteAccentDark.colors.accent, whiteAccentDark.colors.accentHover),
+    ).toBeGreaterThanOrEqual(1.15);
+
+    const blackAccentLight = buildPluginTheme({
+      ...LATTE,
+      colors: { ...LATTE.colors, accent: "#000000" },
+    });
+    expect(
+      contrastRatio(blackAccentLight.colors.accent, blackAccentLight.colors.accentHover),
+    ).toBeGreaterThanOrEqual(1.15);
+  });
+
+  it("keeps translucent plugin accents distinct from their composited resting fill on hover", () => {
+    const translucentWhiteDark = buildPluginTheme({
+      ...MOCHA,
+      colors: { ...MOCHA.colors, background: "#000000", accent: "#ffffffea" },
+    });
+    const restingPainted = paintHexOver(
+      translucentWhiteDark.colors.surface0,
+      translucentWhiteDark.colors.accent,
+    );
+    const hoveredPainted = paintHexOver(
+      translucentWhiteDark.colors.surface0,
+      translucentWhiteDark.colors.accentHover,
+    );
+    expect(contrastRatio(restingPainted, hoveredPainted)).toBeGreaterThanOrEqual(1.15);
   });
 });
 

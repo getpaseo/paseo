@@ -308,6 +308,73 @@ test("repository config enforces no-raw-settings-row across packages/app/src wit
 });
 
 for (const source of [
+  'import { settingsStyles } from "@/styles/settings"; export const s = settingsStyles.section;',
+  'import { settingsStyles } from "@/styles/settings"; export const s = settingsStyles.sectionHeader;',
+  'import { settingsStyles as s } from "@/styles/settings"; export const r = s["sectionHeaderTitle"];',
+  'import { settingsStyles } from "@/styles/settings"; const alias = settingsStyles; export const { section } = alias;',
+]) {
+  test(`raw settings section style usage is reported: ${source}`, () => {
+    const result = lint(source, "paseo/no-raw-settings-section");
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-raw-settings-section/);
+    assert.match(result.output, /SettingsSection/);
+  });
+}
+
+test("re-adding section keys in packages/app/src/styles/settings.ts is reported", () => {
+  const result = lint(
+    "export const settingsStyles = { card: {}, section: {} };\n",
+    "paseo/no-raw-settings-section",
+    undefined,
+    "packages/app/src/styles/settings.ts",
+  );
+  assert.equal(result.failed, true, result.output);
+  assert.match(result.output, /no-raw-settings-section/);
+});
+
+test("a section key defined as a quoted entry of the stylesheet is reported", () => {
+  const result = lint(
+    'export const settingsStyles = StyleSheet.create((theme) => ({ ["section"]: {} }));\n',
+    "paseo/no-raw-settings-section",
+    undefined,
+    "packages/app/src/styles/settings.ts",
+  );
+  assert.equal(result.failed, true, result.output);
+  assert.match(result.output, /no-raw-settings-section/);
+});
+
+test("a section key outside the stylesheet's entries is allowed in styles/settings.ts", () => {
+  const result = lint(
+    'export const settingsStyles = StyleSheet.create(() => ({ card: { section: 1 } }));\nexport const metadata = { section: "general" };\n',
+    "paseo/no-raw-settings-section",
+    undefined,
+    "packages/app/src/styles/settings.ts",
+  );
+  assert.equal(result.failed, false, result.output);
+});
+
+test("repository config enforces no-raw-settings-section across packages/app/src", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const rejected = lintWithConfig(
+    'import { settingsStyles } from "@/styles/settings";\nexport const s = settingsStyles.section;\n',
+    config,
+    "packages/app/src/plugins/gallery/probe.tsx",
+  );
+  assert.equal(rejected.failed, true, rejected.output);
+  assert.match(rejected.output, /no-raw-settings-section/);
+
+  const card = lintWithConfig(
+    'import { settingsStyles } from "@/styles/settings";\nexport const s = settingsStyles.card;\n',
+    config,
+    "packages/app/src/plugins/gallery/probe.tsx",
+  );
+  assert.equal(card.failed, false, card.output);
+});
+
+for (const source of [
   'import { mkdtemp } from "node:fs/promises"; await mkdtemp("/tmp/a-");',
   'import { mkdtempSync } from "node:fs"; mkdtempSync("/tmp/a-");',
   'import { mkdtempSync as makeTmp } from "fs"; makeTmp("/tmp/a-");',
@@ -666,6 +733,42 @@ test("repository config enforces rich-text-boundary across packages/app/src", ()
   );
   assert.equal(rejected.failed, true, rejected.output);
   assert.match(rejected.output, /rich-text-boundary/);
+});
+
+const SF_SYMBOL_RULE = "paseo/sf-symbol-boundary";
+
+test("expo-symbols loads only inside the icon module", () => {
+  for (const [form, source] of Object.entries(importForms("expo-symbols"))) {
+    for (const filename of [
+      "packages/app/src/components/left-sidebar.tsx",
+      "packages/app/src/components/ui/icon-button.tsx",
+    ]) {
+      const rejected = lint(source, SF_SYMBOL_RULE, undefined, filename);
+      assert.equal(rejected.failed, true, `${form} in ${filename}\n${rejected.output}`);
+      assert.match(rejected.output, /components\/ui\/icon\//, form);
+    }
+    const allowed = lint(
+      source,
+      SF_SYMBOL_RULE,
+      undefined,
+      "packages/app/src/components/ui/icon/internal/icon-glyph.ios.tsx",
+    );
+    assert.equal(allowed.failed, false, `${form}\n${allowed.output}`);
+  }
+});
+
+test("repository config enforces sf-symbol-boundary across packages/app/src", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const rejected = lintWithConfig(
+    'import { SymbolView } from "expo-symbols";\nexport { SymbolView };\n',
+    config,
+    "packages/app/src/composer/probe.tsx",
+  );
+  assert.equal(rejected.failed, true, rejected.output);
+  assert.match(rejected.output, /sf-symbol-boundary/);
 });
 
 const WINDOW_GEOMETRY_RULE = "paseo/no-raw-window-geometry";

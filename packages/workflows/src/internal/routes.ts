@@ -1,7 +1,22 @@
-import type { StepIR, TransitionTargetIR } from "../ir.js";
+import type { JsonObject, StepBaseIR, StepIR, TransitionTargetIR, TriggerIR } from "../ir.js";
+
+/** True when a trigger declares at least one filter entry. */
+export function hasTriggerFilters(
+  trigger: TriggerIR,
+): trigger is TriggerIR & { readonly filters: JsonObject } {
+  return trigger.filters !== undefined && Object.keys(trigger.filters).length > 0;
+}
+
+/** True when a trigger constrains which events of its `event` type it matches. */
+export function hasTriggerConditions(trigger: TriggerIR): boolean {
+  return trigger.connection !== undefined || hasTriggerFilters(trigger);
+}
 
 /** The route `on` gives an outcome: its own, else the catch-all. */
-export function outcomeRoute(on: StepIR["on"], outcome: string): TransitionTargetIR | undefined {
+export function outcomeRoute(
+  on: StepBaseIR["on"],
+  outcome: string,
+): TransitionTargetIR | undefined {
   // Own keys only, so an outcome may be called `constructor`.
   if (Object.hasOwn(on, outcome)) {
     return on[outcome];
@@ -12,6 +27,11 @@ export function outcomeRoute(on: StepIR["on"], outcome: string): TransitionTarge
 /** Only a gate, integration or wait_workflow step can time out. */
 export function timeoutRoute(step: StepIR): TransitionTargetIR | undefined {
   return "onTimeout" in step ? step.onTimeout : undefined;
+}
+
+/** Only agent and integration steps can route errors. */
+export function errorRoute(step: StepIR): TransitionTargetIR | undefined {
+  return "onError" in step ? step.onError : undefined;
 }
 
 export function untimedStepRefusal(kind: "agent" | "sleep", field: string): string {
@@ -25,16 +45,24 @@ export interface StepRoute {
   readonly target: TransitionTargetIR;
 }
 
-/** Every place a run can go from a step: its outcomes' routes and its engine results' routes. */
+/** The targets a step chooses among itself: a branch's cases, any other step's outcomes. */
+function chosenRoutes(step: StepIR): StepRoute[] {
+  if (step.kind !== "branch") {
+    return Object.entries(step.on).map(([outcome, target]) => ({ path: `on.${outcome}`, target }));
+  }
+  return [
+    ...step.cases.map(({ target }, index) => ({ path: `cases.${index}`, target })),
+    { path: "else", target: step.else },
+  ];
+}
+
+/** Every place a run can go from a step: the ones it chooses and its engine results' routes. */
 export function routesOf(step: StepIR): readonly StepRoute[] {
-  const routes: StepRoute[] = Object.entries(step.on).map(([outcome, target]) => ({
-    path: `on.${outcome}`,
-    target,
-  }));
+  const routes = chosenRoutes(step);
   const engineRoutes = [
     { path: "on_timeout", target: timeoutRoute(step) },
-    { path: "on_skipped", target: step.onSkipped },
     { path: "on_max_loops_exceeded", target: step.onMaxLoopsExceeded },
+    { path: "on_error", target: errorRoute(step) },
   ];
   for (const { path, target } of engineRoutes) {
     if (target !== undefined) {

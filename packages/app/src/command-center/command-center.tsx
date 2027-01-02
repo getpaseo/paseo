@@ -38,7 +38,6 @@ import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import Archive from "lucide-react-native/icons/archive";
 import ArchiveRestore from "lucide-react-native/icons/archive-restore";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
-import X from "lucide-react-native/icons/x";
 import Check from "lucide-react-native/icons/check";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
@@ -83,10 +82,7 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Shortcut } from "@/components/ui/shortcut";
 import { FloatingBarRow } from "@/components/ui/floating-bar";
-import {
-  mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
-} from "@/components/ui/icon-button-chrome";
+import { Icon } from "@/components/ui/icon";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { SearchField } from "@/components/ui/search-field";
 import { ToolbarChrome, ToolbarPill } from "@/components/ui/toolbar-chrome";
@@ -94,6 +90,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { usesCompactBottomSheet } from "@/constants/presentation";
 import { useAggregatedAgents, type AggregatedAgent } from "@/hooks/use-aggregated-agents";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useProjects } from "@/hooks/use-projects";
 import { useTimeAgo } from "@/hooks/use-time-ago";
 import { useUnarchiveAgent } from "@/hooks/use-unarchive-agent";
@@ -521,7 +518,7 @@ function useCommandCenterCloseFocusRestore(open: boolean) {
     return focusWithRetries({
       focus: () => element.focus(),
       isFocused: () => typeof document !== "undefined" && document.activeElement === element,
-      onTimeout: () => actionRegistry.dispatch("paseo/message-input.focus"),
+      onTimeout: () => actionRegistry.dispatch("paseo.message-input.focus"),
     });
   }, [actionRegistry, open]);
 }
@@ -831,7 +828,7 @@ function useShowAllRows(): CommandCenterSectionsInput["showAll"] {
   const bindings = useKeybindings();
   const archivedKeys = useMemo(
     () =>
-      displayKeysFor(bindings, "paseo/command-center.archived", getDisplayPlatform()) ?? undefined,
+      displayKeysFor(bindings, "paseo.command-center.archived", getDisplayPlatform()) ?? undefined,
     [bindings],
   );
   return useMemo(
@@ -1451,11 +1448,14 @@ function MatchedAgentLine({
   typoTolerant?: boolean;
 }) {
   const ProviderIcon = useProviderIcon(agent.provider, serverId);
-  const Icon = useMemo(() => withUnistyles(ProviderIcon, providerIconMapping), [ProviderIcon]);
+  const RowProviderIcon = useMemo(
+    () => withUnistyles(ProviderIcon, providerIconMapping),
+    [ProviderIcon],
+  );
   return (
     <View style={styles.agentLine} testID="command-center-workspace-agent">
       <View style={styles.agentLineIcon}>
-        <Icon size={12} />
+        <RowProviderIcon size={12} />
       </View>
       <QueryHighlightedText
         text={agent.title}
@@ -1591,8 +1591,11 @@ function WorkspaceResultMain({
 
 function ArchivedAgentIcon({ provider, serverId }: { provider: string; serverId: string }) {
   const ProviderIcon = useProviderIcon(provider, serverId);
-  const Icon = useMemo(() => withUnistyles(ProviderIcon, providerIconMapping), [ProviderIcon]);
-  return <Icon size={16} />;
+  const RowProviderIcon = useMemo(
+    () => withUnistyles(ProviderIcon, providerIconMapping),
+    [ProviderIcon],
+  );
+  return <RowProviderIcon size={16} />;
 }
 
 function ArchivedAgentMain({ result }: { result: CommandCenterArchivedAgentResult }) {
@@ -1672,7 +1675,7 @@ function ActionRowContent({
   hasSublist: boolean;
 }) {
   const shortcutsAvailable = useHardwareKeyboardPresent();
-  const Icon = presentation.icon;
+  const EntryIcon = presentation.icon;
   const hasSubtitle = Boolean(presentation.subtitle);
   const hasShortcut = Boolean(shortcutsAvailable && presentation.shortcutKeys);
   const hasTrailing = Boolean(presentation.value || hasShortcut);
@@ -1682,9 +1685,9 @@ function ActionRowContent({
       <View
         style={[styles.rowMain, hasSubtitle ? styles.rowMainMultiLine : styles.rowMainSingleLine]}
       >
-        {Icon ? (
+        {EntryIcon ? (
           <View style={[styles.iconSlot, hasSubtitle ? styles.iconSlotMultiLine : null]}>
-            <Icon size={16} />
+            <EntryIcon size={16} />
           </View>
         ) : null}
         <View style={styles.textContent}>
@@ -1740,13 +1743,13 @@ function ChoiceResultContent({
 }) {
   const presentation = result.contribution.presentation;
   if (presentation.kind !== "choice") return null;
-  const Icon = presentation.icon;
+  const EntryIcon = presentation.icon;
   return (
     <View style={styles.rowContent}>
       <View style={[styles.rowMain, styles.rowMainSingleLine]}>
-        {Icon ? (
+        {EntryIcon ? (
           <View style={styles.iconSlot}>
-            <Icon size={16} />
+            <EntryIcon size={16} />
           </View>
         ) : null}
         <View style={styles.breadcrumb}>
@@ -1925,6 +1928,7 @@ function CommandCenterOpen({
 }) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
+  const { finePointer } = usePointerCapabilities();
   // The phone's LegendList or the panel's FlatList: both scroll by offset.
   const listRef = useRef<CommandCenterListScroller | null>(null);
   const setList = useCallback((list: CommandCenterListScroller | null) => {
@@ -2211,7 +2215,7 @@ function CommandCenterOpen({
               testID="command-center-panel"
               tabIndex={isWeb ? -1 : undefined}
               style={styles.panel}
-              onPointerMove={isWeb ? interaction.pointerMoved : undefined}
+              onPointerMove={finePointer ? interaction.pointerMoved : undefined}
             >
               <CommandCenterSearchHeader
                 inputRef={inputRef}
@@ -2365,9 +2369,6 @@ function CommandCenterSearchHeader({
   );
 }
 
-const ThemedCommandCenterArrowLeft = withUnistyles(ArrowLeft);
-const ThemedCommandCenterX = withUnistyles(X);
-
 function CommandCenterFullscreenSublistBack({
   title,
   onBack,
@@ -2376,7 +2377,6 @@ function CommandCenterFullscreenSublistBack({
   onBack: () => void;
 }) {
   const { t } = useTranslation();
-  const glyphSize = useIconButtonChromeGlyphSize("large");
   return (
     <>
       <ToolbarPill floating={false} testID="command-center-sublist-back-pill">
@@ -2386,7 +2386,7 @@ function CommandCenterFullscreenSublistBack({
           onPress={onBack}
           testID="command-center-sublist-back"
         >
-          <ThemedCommandCenterArrowLeft size={glyphSize} uniProps={mutedIconColorMapping} />
+          <Icon name="back" />
         </ToolbarButton>
       </ToolbarPill>
       <Text style={styles.fullscreenSublistTitle} numberOfLines={1}>
@@ -2398,7 +2398,6 @@ function CommandCenterFullscreenSublistBack({
 
 function CommandCenterFullscreenCloseButton({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  const glyphSize = useIconButtonChromeGlyphSize("large");
   return (
     <ToolbarButton
       size="large"
@@ -2406,7 +2405,7 @@ function CommandCenterFullscreenCloseButton({ onClose }: { onClose: () => void }
       onPress={onClose}
       testID="command-center-close"
     >
-      <ThemedCommandCenterX size={glyphSize} uniProps={mutedIconColorMapping} />
+      <Icon name="close" />
     </ToolbarButton>
   );
 }

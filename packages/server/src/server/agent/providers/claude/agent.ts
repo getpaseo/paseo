@@ -108,6 +108,7 @@ import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
 import { discoverClaudeModels, killExitingClaudeModelDiscoveries } from "./model-discovery.js";
 import {
   claudeQuery,
+  loadClaudeQuery,
   probeClaudeLaunchVersion,
   type ClaudeLaunchVersionProbe,
   type ClaudeSessionLaunch,
@@ -131,6 +132,14 @@ import {
   resolveExecutablePath,
   type LatestReleaseLookup,
 } from "../release-check.js";
+import {
+  isTimelineNoticeResetActivity,
+  TimelineDeliveryHistory,
+  TimelineNoticeLedger,
+  timelineNoticeDelivery,
+  TimelineSessionSubscribers,
+  type TimelineDelivery,
+} from "../../timeline-delivery.js";
 import { runUpdateCommand, updatedForNewAgents } from "../update-command.js";
 import { THINKING_APPLIES_NEXT_TURN_NOTICE } from "../../provider-notices.js";
 import {
@@ -203,7 +212,7 @@ import {
 import { withTimeout } from "../../../../utils/promise-timeout.js";
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 import { execCommand } from "../../../../utils/spawn.js";
-import { composeSystemPromptParts } from "../../system-prompt.js";
+import { composeAgentSystemPrompt } from "../../system-prompt.js";
 import { createPaseoMcpServer } from "../../mcp-server.js";
 import { PASEO_MCP_SERVER_NAME } from "../../runtime-mcp-config.js";
 import type { PaseoToolCatalog } from "../../tools/types.js";
@@ -2852,6 +2861,14 @@ class ClaudeAgentSession implements AgentSession {
   private toolUseInputBuffers = new Map<string, string>();
   private subagentHandbackIds = new Set<string>();
   private pendingPermissions = new Map<string, PendingPermission>();
+  private readonly directDeliveryHistory = new TimelineDeliveryHistory();
+  private readonly subscribers = new TimelineSessionSubscribers(
+    "Claude",
+    () => this.directDeliveryHistory,
+    (error) => {
+      this.logger.warn({ err: error }, "Subscriber callback threw");
+    },
+  );
   private activeForegroundTurnId: string | null = null;
   /** The prompt the foreground turn answers. Null for a turn that never reaches Claude (/rewind). */
   private foregroundPrompt: ForegroundPrompt | null = null;
@@ -2864,7 +2881,6 @@ class ClaudeAgentSession implements AgentSession {
    * a turn in itself. See observeNotificationTurn.
    */
   private notificationTurnId: string | null = null;
-  private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private readonly timelineAssembler = new TimelineAssembler();
   private readonly taskState = new ClaudeTaskState();
   private readonly taskProtocolSource = new ClaudeTaskProtocolSource({
@@ -3113,6 +3129,7 @@ class ClaudeAgentSession implements AgentSession {
       };
     });
     this.activeForegroundTurnId = turnId;
+    this.directDeliveryHistory.state(TimelineNoticeLedger).observeActivity();
     this.runs.holdPrompt(message.uuid);
     this.activeTurnHasAssistantText = false;
     this.withheldErrorReply = [];
@@ -3125,11 +3142,12 @@ class ClaudeAgentSession implements AgentSession {
       await Promise.race([this.prepareQueryForPrompt(turnId), cancellation]);
     } catch (error) {
       if (this.activeForegroundTurnId === turnId) {
-        this.finishForegroundTurn(
-          this.buildTurnFailedEvent(
-            error instanceof Error ? error.message : "Claude stream failed",
-          ),
+        const failure = this.buildTurnFailedEvent(
+          error instanceof Error ? error.message : "Claude stream failed",
         );
+        this.finishForegroundTurn(failure);
+        // Subscribers saw the attempted turn, but no prompt reached Claude.
+        throw new Error(failure.error, { cause: error });
       }
       return { turnId };
     }
@@ -3224,11 +3242,11 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  subscribe(callback: (event: AgentStreamEvent) => void): () => void {
-    this.subscribers.add(callback);
-    return () => {
-      this.subscribers.delete(callback);
-    };
+  subscribe(
+    callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
+    options?: { timelineOwner: true },
+  ): () => void {
+    return this.subscribers.subscribe(callback, options);
   }
 
   async stopBackgroundWork(id: string): Promise<void> {
@@ -4481,6 +4499,7 @@ class ClaudeAgentSession implements AgentSession {
     try {
       built = await this.buildOptions(launchMode, skipExternalMcp);
       pendingPaseoMcpServer = built.mcpPlan.paseoMcpServer;
+      const queryFactory = this.queryFactory ?? (await loadClaudeQuery());
       // Closure can finish while launch options are being prepared.
       if (this.closed) throw new Error("Claude session is closed");
       this.logger.debug({ options: summarizeClaudeOptionsForLog(built.options) }, "claude query");
@@ -4493,7 +4512,7 @@ class ClaudeAgentSession implements AgentSession {
         { prompt: input.iterable, options: built.options },
         {
           ...this.sessionLaunch(),
-          queryFactory: this.queryFactory,
+          queryFactory,
           onChildProcess: (child) => {
             this.childProcess = child;
             child.once("exit", (code, signal) => this.handleRuntimeExit(child, code, signal));
@@ -4632,13 +4651,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private buildAppendedSystemPrompt(): string {
-    return (
-      composeSystemPromptParts(
-        this.config.systemPrompt,
-        this.config.daemonAppendSystemPrompt,
-        ...(this.config.pluginAppendSystemPrompt ?? []),
-      ) ?? ""
-    );
+    return composeAgentSystemPrompt(this.config) ?? "";
   }
 
   /**
@@ -4892,7 +4905,7 @@ class ClaudeAgentSession implements AgentSession {
 
     let paseoMcpServer: McpServer | null = null;
     if (this.paseoTools && !(PASEO_MCP_SERVER_NAME in configuredExternal)) {
-      paseoMcpServer = createPaseoMcpServer(this.paseoTools, {
+      paseoMcpServer = await createPaseoMcpServer(this.paseoTools, {
         name: PASEO_MCP_SERVER_NAME,
         version: "2.0.0",
       });
@@ -5257,10 +5270,17 @@ class ClaudeAgentSession implements AgentSession {
     if (prompt) this.runs.discardIfHeldBack(prompt.messageId);
   }
 
-  private dispatchEvents(events: AgentStreamEvent[]): void {
+  private dispatchEvents(
+    events: AgentStreamEvent[],
+    notificationDelivery?: TimelineDelivery,
+  ): void {
     let terminalSeen = false;
     for (const event of events) {
-      this.notifySubscribers(event);
+      const delivery =
+        notificationDelivery && event.type === "timeline" && event.item.type === "notification"
+          ? notificationDelivery
+          : undefined;
+      this.notifySubscribers(event, delivery);
       terminalSeen ||= this.isTerminalTurnEvent(event);
     }
 
@@ -5577,7 +5597,7 @@ class ClaudeAgentSession implements AgentSession {
     ) {
       this.activeTurnHasAssistantText = true;
     }
-    this.dispatchEvents(events);
+    this.dispatchEvents(events, resolveClaudeNotificationDelivery(message, events));
   }
 
   private cancelDroppedPrompt(promptId: string): void {
@@ -5717,8 +5737,8 @@ class ClaudeAgentSession implements AgentSession {
    * any more. Rejects while that is uncertain.
    *
    * Claude is interrupted only when withdrawing its queued messages leaves something running: an
-   * interrupt with nothing to stop would reach only background helpers (and kill them on a CLI
-   * that ignores perTaskStopAffordance).
+   * interrupt with nothing to stop reaches only background subagents and no result follows (and
+   * kills them on a CLI that ignores perTaskStopAffordance).
    */
   private async stopMainSession(): Promise<void> {
     const messageIds = this.runs.stop();
@@ -6675,7 +6695,7 @@ class ClaudeAgentSession implements AgentSession {
     return {};
   };
 
-  private notifySubscribers(event: AgentStreamEvent): void {
+  private notifySubscribers(event: AgentStreamEvent, delivery?: TimelineDelivery): void {
     const turnId = getAgentStreamEventTurnId(event) ?? this.currentTurnId;
     if (turnId && this.isTerminalTurnEvent(event)) {
       for (const item of this.timelineAssembler.finishRun(turnId)) {
@@ -6693,13 +6713,10 @@ class ClaudeAgentSession implements AgentSession {
       },
       "provider.claude.event_emit",
     );
-    for (const callback of this.subscribers) {
-      try {
-        callback(tagged);
-      } catch (error) {
-        this.logger.warn({ err: error }, "Subscriber callback threw");
-      }
+    if (tagged.type === "timeline" && isTimelineNoticeResetActivity(tagged.item)) {
+      this.directDeliveryHistory.state(TimelineNoticeLedger).observeActivity();
     }
+    this.subscribers.publish(tagged, delivery);
   }
 
   private normalizePermissionUpdates(
@@ -8623,4 +8640,25 @@ async function transcriptExists(file: string): Promise<boolean> {
 function isMissingTranscriptError(input: { error: unknown; historyPath: string }): boolean {
   const err = input.error as NodeJS.ErrnoException | null;
   return err?.code === "ENOENT" && err.path === input.historyPath;
+}
+
+function resolveClaudeNotificationDelivery(
+  message: SDKMessage,
+  events: readonly AgentStreamEvent[],
+): TimelineDelivery | undefined {
+  if (message.type !== "system" || message.subtype !== "notification") {
+    return undefined;
+  }
+  const key = message.key.trim();
+  if (!key) {
+    return undefined;
+  }
+  const notificationItem = events.find(
+    (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
+      event.type === "timeline" && event.item.type === "notification",
+  )?.item;
+  if (!notificationItem) {
+    return undefined;
+  }
+  return timelineNoticeDelivery(notificationItem, key);
 }

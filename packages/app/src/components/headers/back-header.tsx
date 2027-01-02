@@ -1,28 +1,28 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { router } from "expo-router";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import { StyleSheet } from "react-native-unistyles";
 import { ScreenHeader } from "./screen-header";
 import { ScreenTitle } from "./screen-title";
 import { CompactHeader, WideHeaderBarGroups } from "./compact-header";
 import { HeaderToggleButton } from "./header-toggle-button";
-import {
-  mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
-} from "@/components/ui/icon-button-chrome";
+import { Icon } from "@/components/ui/icon";
 import { ToolbarPill, useToolbarStyle } from "@/components/ui/toolbar-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { ICON_SIZE } from "@/styles/theme";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import type { VerticalBarGroupSpec } from "@/window-layout";
 
-const ThemedArrowLeft = withUnistyles(ArrowLeft);
 const NO_SHORTCUT: ShortcutKey[] = [];
 
 interface BackHeaderProps {
   title?: string;
+  /** Drawn before the title on compact, such as the icon of what the screen is about. */
+  titleIcon?: ReactNode;
+  /** A line under the title on compact, such as the host a page belongs to. */
+  subtitle?: string;
+  /** Drawn before the subtitle. */
+  subtitleIcon?: ReactNode;
   rightContent?: ReactNode;
   barGroups?: readonly VerticalBarGroupSpec<ReactNode>[];
   verticalBarActive?: boolean;
@@ -35,17 +35,35 @@ function goBack(): void {
 
 export function BackHeader({
   title,
+  titleIcon,
+  subtitle,
+  subtitleIcon,
   rightContent,
   barGroups,
   verticalBarActive,
   onBack,
 }: BackHeaderProps) {
   const isCompact = useIsCompactFormFactor();
+  const subtitleLine = useMemo(
+    () =>
+      subtitle ? (
+        <View style={styles.subtitleLine}>
+          {subtitleIcon ? <View testID="header-subtitle-icon">{subtitleIcon}</View> : null}
+          <Text style={styles.subtitle} numberOfLines={1}>
+            {subtitle}
+          </Text>
+        </View>
+      ) : undefined,
+    [subtitle, subtitleIcon],
+  );
   if (isCompact) {
     return (
       <CompactHeader
         navigation="back"
+        testID="back-header"
         title={title}
+        titleIcon={titleIcon}
+        subtitle={subtitleLine}
         onBack={onBack}
         actions={rightContent}
         barGroups={barGroups}
@@ -65,7 +83,6 @@ export function BackHeader({
 
 function WideTouchBackButton({ onPress }: { onPress: () => void }) {
   const { t } = useTranslation();
-  const glyphSize = useIconButtonChromeGlyphSize("large");
   return (
     <ToolbarPill floating={false} testID="header-back-pill">
       <HeaderToggleButton
@@ -77,7 +94,7 @@ function WideTouchBackButton({ onPress }: { onPress: () => void }) {
         accessibilityRole="button"
         accessibilityLabel={t("common.actions.back")}
       >
-        <ThemedArrowLeft size={glyphSize} uniProps={mutedIconColorMapping} />
+        <Icon name="back" />
       </HeaderToggleButton>
     </ToolbarPill>
   );
@@ -115,7 +132,7 @@ function DesktopBackHeader({ title, rightContent, barGroups, onBack }: BackHeade
               accessibilityRole="button"
               accessibilityLabel={t("common.actions.back")}
             >
-              <ThemedArrowLeft size={ICON_SIZE.lg} uniProps={mutedIconColorMapping} />
+              <Icon name="back" size="lg" />
             </Pressable>
           )}
           {title && <ScreenTitle>{title}</ScreenTitle>}
@@ -128,6 +145,17 @@ function DesktopBackHeader({ title, rightContent, barGroups, onBack }: BackHeade
 }
 
 const styles = StyleSheet.create((theme) => ({
+  subtitleLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  subtitle: {
+    flexShrink: 1,
+    minWidth: 0,
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
   left: {
     gap: theme.spacing[2],
   },

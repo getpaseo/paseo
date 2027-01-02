@@ -105,7 +105,8 @@ function policySchema(
         lines.push(PASSWORD_NOTE);
       }
       if (view.disconnectedSessionCount) {
-        lines.push(`Disconnected ${view.disconnectedSessionCount} other session(s).`);
+        const noun = view.disconnectedSessionCount === 1 ? "connection" : "connections";
+        lines.push(`Disconnected ${view.disconnectedSessionCount} other ${noun}.`);
       }
       return lines.join("\n");
     },
@@ -284,7 +285,7 @@ export async function runInviteCommand(
     const links = composeInviteLinks({
       token: created.token,
       relayPairingUrl: await control.getRelayPairingUrl().catch(() => null),
-      directEndpoint: control.getDirectEndpoint(),
+      directEndpoints: await control.getDirectEndpoints(),
     });
     return single(
       {

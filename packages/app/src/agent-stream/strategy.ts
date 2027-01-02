@@ -36,14 +36,21 @@ export interface StreamEdgeSlotProps {
   ListFooterComponentStyle?: StyleProp<ViewStyle>;
 }
 
-/**
- * A caller that landed on one occurrence inside the message owns where the viewport
- * settles. It resolved the occurrence against a specific row already, so it takes no
- * row here and returns null once that row is gone.
- */
-export interface ScrollToMessageOccurrence {
-  signal: AbortSignal;
-  targetTop(): number | null;
+/** A spot inside a message, measured from the top of one of the rows that draw it. */
+export interface MessageRegion {
+  rowId: string;
+  top: number;
+  height: number;
+}
+
+export interface ScrollToMessageOptions {
+  /**
+   * Narrows the jump to a spot inside the message. The timeline re-reads it while the jump settles
+   * and keeps it clear of its own overlays; null means the spot cannot be measured right now.
+   */
+  region?: () => MessageRegion | null;
+  /** Stops a jump that is still settling. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -52,6 +59,24 @@ export interface ScrollToMessageOccurrence {
  * more, sits on the bottom.
  */
 export type DisclosureTriggerEdge = "top" | "bottom";
+
+/**
+ * Where a viewport leaves the reader before it shrinks a row, or null to leave the scroll alone:
+ * only a reader who stopped following and reads from inside the row would lose their place.
+ * `row` holds the row's edges measured from the reading line, the first point nothing covers.
+ */
+export function findRowCollapseTarget({
+  rowId,
+  following,
+  row,
+}: {
+  rowId: string;
+  following: boolean;
+  row: { top: number; bottom: number } | null;
+}): MessageRegion | null {
+  if (following || !row || row.top >= 0 || row.bottom <= 0) return null;
+  return { rowId, top: 0, height: 0 };
+}
 
 export interface StreamViewportHandle {
   /** Give keyboard navigation back to the scrolling surface on web. */
@@ -63,7 +88,12 @@ export interface StreamViewportHandle {
    * sits on in place. Following output stops; it resumes if the change leaves the list at its end.
    */
   holdRow: (rowId: string, apply: () => void, triggerEdge: DisclosureTriggerEdge) => void;
-  scrollToMessage?: (messageId: string, occurrence?: ScrollToMessageOccurrence) => void;
+  /**
+   * Run a change that shrinks a row without the reader asking. A reader whose viewport starts
+   * inside the row is left at the row's start, not past the end of what remains of it.
+   */
+  collapseRow: (rowId: string, apply: () => void) => void;
+  scrollToMessage: (messageId: string, options?: ScrollToMessageOptions) => void;
 }
 
 export interface StreamSegmentRenderers {
@@ -101,7 +131,7 @@ export interface StreamRenderInput {
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   onNearBottomChange: (value: boolean) => void;
   // The history row under the top of the viewport, for surfaces that mark where the reader
-  // is in the transcript. Only the web viewport measures it today.
+  // is in the transcript.
   onReadingPositionChange?: (rowId: string | null) => void;
   onNearHistoryStart: () => Promise<boolean>;
   isLoadingOlderHistory: boolean;
@@ -115,9 +145,10 @@ export interface StreamRenderInput {
   forwardListContentContainerStyle: StyleProp<ViewStyle>;
   // The chat column's max width. The web viewport estimates unmeasured row heights with it.
   contentMaxWidth: number | undefined;
-  outlineInset?: number;
   /** Room kept under the last content so bottom overlays do not cover it. */
   bottomOverlayInset?: number;
+  /** How far up from the bottom of the viewport floating controls can hide content. */
+  bottomControlCover?: number;
 }
 
 export interface ResolveStreamRenderStrategyInput {

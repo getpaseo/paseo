@@ -110,6 +110,7 @@ export function WorkspaceSync({
   useCancelPathOpenOnNavigation(markdownPathOpener, {
     isFocused,
     activeTabId: focusedPane.activeTabId,
+    workspaceKey: workspace.key,
   });
 
   if (!isFocused || !isWeb || !isContentMounted || !activeTab) {

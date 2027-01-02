@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { traceRuntimeClosure } from "./trace-daemon.mjs";
+import { listNativeFiles, traceRuntimeClosure } from "./trace-daemon.mjs";
 
 async function writeFixtureFile(root, relativePath, contents) {
   const filePath = path.join(root, relativePath);
@@ -221,5 +221,20 @@ test("fails loudly when a runtime dependency importer is never reached even if a
     );
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("lists native runtime files recursively so nested conpty binaries are retained", async () => {
+  const nativeRoot = await mkdtemp(path.join(os.tmpdir(), "trace-daemon-native-"));
+  try {
+    await writeFixtureFile(nativeRoot, "conpty.node", "addon");
+    await writeFixtureFile(nativeRoot, "conpty/conpty.dll", "dll");
+    await writeFixtureFile(nativeRoot, "conpty/OpenConsole.exe", "exe");
+
+    const files = await listNativeFiles(nativeRoot);
+    const relative = files.map((file) => path.relative(nativeRoot, file).split(path.sep).join("/"));
+    assert.deepEqual(relative, ["conpty.node", "conpty/OpenConsole.exe", "conpty/conpty.dll"]);
+  } finally {
+    await rm(nativeRoot, { recursive: true, force: true });
   }
 });

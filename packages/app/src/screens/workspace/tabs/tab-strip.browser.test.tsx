@@ -5,9 +5,15 @@ import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { ContextMenuContent, ContextMenuItem } from "@/components/ui/context-menu";
 import { WorkspaceTabDragScope } from "@/components/workspace-tab-drag-scope";
 import { CoreActionsProvider } from "@/core-actions";
 import { DragProvider } from "@/dnd";
+import { holdTouch } from "@/dnd/testing";
+import {
+  PointerCapabilitiesProvider,
+  type PointerCapabilitiesSource,
+} from "@/hooks/pointer-capabilities";
 import { i18n } from "@/i18n/i18next";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { TabStrip, type TabStripProps } from "@/screens/workspace/tabs/tab-strip";
@@ -16,6 +22,7 @@ import {
   createTestTabStripItem,
   DEFAULT_TEST_TAB_STRIP_PROPS,
 } from "@/screens/workspace/tabs/tab-strip-test-fixture";
+import { FINE_POINTER_SOURCE, TOUCH_POINTER_SOURCE } from "@/test/toolbar-chrome";
 import type { WorkspaceLayout } from "@/stores/workspace-layout-store";
 import { workspaceRef } from "@/workspace/ref";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
@@ -38,6 +45,11 @@ afterEach(async () => {
 });
 
 const NOOP = () => {};
+const renderTestMenu: TabStripProps["renderMenu"] = (tab) => (
+  <ContextMenuContent testID={`tab-menu-${tab.tabId}`}>
+    <ContextMenuItem onSelect={NOOP}>Copy agent id</ContextMenuItem>
+  </ContextMenuContent>
+);
 
 interface DragCallbacks {
   onReorderTabsInPane?: (paneId: string, tabIds: string[]) => void;
@@ -67,6 +79,7 @@ async function renderStrip(
   ids: string[],
   overrides: Partial<TabStripProps> = {},
   drag?: DragCallbacks,
+  pointerSource: PointerCapabilitiesSource = FINE_POINTER_SOURCE,
 ) {
   const width = overrides.availableWidth ?? 600;
   const paneId = overrides.paneId;
@@ -85,28 +98,30 @@ async function renderStrip(
     root.render(
       <QueryClientProvider client={queryClient}>
         <I18nextProvider i18n={i18n}>
-          <CoreActionsProvider>
-            <PortalProvider>
-              <DragProvider>
-                {paneId ? (
-                  <WorkspaceTabDragScope
-                    layout={makeLayout(paneId, ids)}
-                    explorerSidebarPaneId={null}
-                    allowCrossPane
-                    workspace={workspaceRef("server-a", "workspace-a")}
-                    uiTabs={makeUiTabs(ids)}
-                    onMoveTabToPane={drag?.onMoveTabToPane ?? NOOP}
-                    onReorderTabsInPane={drag?.onReorderTabsInPane ?? NOOP}
-                    onSplitPane={drag?.onSplitPane ?? NOOP}
-                  >
-                    {strip}
-                  </WorkspaceTabDragScope>
-                ) : (
-                  strip
-                )}
-              </DragProvider>
-            </PortalProvider>
-          </CoreActionsProvider>
+          <PointerCapabilitiesProvider value={pointerSource}>
+            <CoreActionsProvider>
+              <PortalProvider>
+                <DragProvider>
+                  {paneId ? (
+                    <WorkspaceTabDragScope
+                      layout={makeLayout(paneId, ids)}
+                      explorerSidebarPaneId={null}
+                      allowCrossPane
+                      workspace={workspaceRef("server-a", "workspace-a")}
+                      uiTabs={makeUiTabs(ids)}
+                      onMoveTabToPane={drag?.onMoveTabToPane ?? NOOP}
+                      onReorderTabsInPane={drag?.onReorderTabsInPane ?? NOOP}
+                      onSplitPane={drag?.onSplitPane ?? NOOP}
+                    >
+                      {strip}
+                    </WorkspaceTabDragScope>
+                  ) : (
+                    strip
+                  )}
+                </DragProvider>
+              </PortalProvider>
+            </CoreActionsProvider>
+          </PointerCapabilitiesProvider>
         </I18nextProvider>
       </QueryClientProvider>,
     );
@@ -124,6 +139,21 @@ function isCloseShown(id: string): boolean {
     button.checkVisibility({ opacityProperty: true }) &&
     button.contains(document.elementFromPoint(x + width / 2, y + height / 2))
   );
+}
+
+const closeScrim = (id: string) =>
+  document.querySelector(`[data-testid="tab-trailing-scrim-${id}"]`);
+
+function labelRect(id: string): { element: HTMLElement; rect: DOMRect } {
+  const chipElement = chip(id).element() as HTMLElement;
+  const walker = document.createTreeWalker(chipElement, NodeFilter.SHOW_TEXT);
+  const textNode = walker.nextNode();
+  if (!textNode || !textNode.parentElement) {
+    throw new Error(`No label text node found in tab ${id}`);
+  }
+  const range = document.createRange();
+  range.selectNodeContents(textNode);
+  return { element: textNode.parentElement, rect: range.getBoundingClientRect() };
 }
 
 describe("TabStrip", () => {
@@ -289,6 +319,65 @@ describe("TabStrip", () => {
     expect(reorders).toEqual([{ paneId: "pane", tabIds: ["b", "a", "c"] }]);
   });
 
+  describe("holding a tab with a finger", () => {
+    const menu = () => page.getByTestId("tab-menu-a");
+    const ghost = () => page.getByTestId("workspace-tab-drag-ghost");
+
+    async function holdTabA() {
+      const reorders: string[][] = [];
+      await renderStrip(
+        ["a", "b", "c"],
+        { paneId: "pane", renderMenu: renderTestMenu },
+        { onReorderTabsInPane: (_paneId, tabIds) => reorders.push(tabIds) },
+        TOUCH_POINTER_SOURCE,
+      );
+      const finger = await holdTouch(chip("a").element(), 1);
+      return { finger, reorders };
+    }
+
+    it("opens the tab menu when the finger stays still or trembles, and never lifts the tab", async () => {
+      const { finger, reorders } = await holdTabA();
+      finger.moveBy(1, 2);
+      await expect.element(ghost()).not.toBeInTheDocument();
+      finger.longPress();
+      await expect.element(menu()).toBeVisible();
+
+      finger.release();
+      await expect.element(menu()).toBeVisible();
+      expect(reorders).toEqual([]);
+    });
+
+    it("drags the tab when the finger moves before the menu opens, and keeps the menu closed", async () => {
+      const { finger, reorders } = await holdTabA();
+      const past = chip("b").element().getBoundingClientRect().width * 1.3;
+      finger.moveBy(12, 0);
+      await expect.element(ghost()).toBeVisible();
+      finger.longPress();
+      await expect.element(menu()).not.toBeInTheDocument();
+
+      finger.moveBy(past, 0);
+      finger.release();
+      expect(reorders).toEqual([["b", "a", "c"]]);
+    });
+
+    it("closes the open menu and drags the tab once the finger moves on", async () => {
+      const { finger, reorders } = await holdTabA();
+      const past = chip("b").element().getBoundingClientRect().width * 1.3;
+      finger.longPress();
+      await expect.element(menu()).toBeVisible();
+
+      finger.moveBy(12, 0);
+      await expect.element(ghost()).not.toBeInTheDocument();
+      finger.moveBy(31, 0);
+      await expect.element(ghost()).toBeVisible();
+      await expect.element(menu()).not.toBeInTheDocument();
+
+      finger.moveBy(past, 0);
+      finger.release();
+      expect(reorders).toEqual([["b", "a", "c"]]);
+    });
+  });
+
   it("activates chip on Enter, closes from Close button on Enter/Space without lifting, and reorders on Space/Arrow/Enter/Escape", async () => {
     const reorders: Array<{ paneId: string; tabIds: string[] }> = [];
     const onSelect = vi.fn();
@@ -341,5 +430,105 @@ describe("TabStrip", () => {
     await userEvent.keyboard("[ArrowRight]");
     await userEvent.keyboard("[Enter]");
     expect(reorders).toEqual([{ paneId: "pane", tabIds: ["b", "a", "c"] }]);
+  });
+
+  it("reserves space for the always-visible close button on touch so short labels do not clip or overlap", async () => {
+    const labels: Record<string, string> = {
+      zsh: "zsh",
+      diff: "Diff",
+      chat: "Chat",
+      newTab: "New tab",
+      modified: "Diff",
+      long: "Performance Lead workspace switching blank frame investigation",
+    };
+    const ids = Object.keys(labels);
+    const baseResolve = createTestTabPresentationResolver(labels);
+    const resolvePresentation: TabStripProps["resolvePresentation"] = (tab, render) =>
+      baseResolve(tab, (presentation, name) =>
+        render({ ...presentation, modified: tab.tabId === "modified" }, name),
+      );
+
+    await renderStrip(
+      ids,
+      { resolvePresentation, availableWidth: 900 },
+      undefined,
+      TOUCH_POINTER_SOURCE,
+    );
+
+    for (const id of ids) {
+      expect(isCloseShown(id)).toBe(true);
+      const chipBox = chip(id).element().getBoundingClientRect();
+      const closeBox = closeButton(id).element().getBoundingClientRect();
+      const { element: labelEl, rect: textBox } = labelRect(id);
+
+      // The close button stays inside its chip.
+      expect(closeBox.left).toBeGreaterThanOrEqual(chipBox.left);
+      expect(closeBox.right).toBeLessThanOrEqual(chipBox.right + 0.5);
+      // The rendered label container never extends under the always-visible close button.
+      expect(labelEl.getBoundingClientRect().right).toBeLessThanOrEqual(closeBox.left + 0.5);
+
+      if (id === "modified") {
+        const modifiedDot = page.getByTestId(`workspace-tab-modified-${id}`).element();
+        expect(modifiedDot.getBoundingClientRect().right).toBeLessThanOrEqual(closeBox.left + 0.5);
+      }
+
+      if (id !== "long") {
+        // Short labels fit completely without overlap or ellipsis truncation.
+        expect(textBox.right).toBeLessThanOrEqual(closeBox.left + 0.5);
+        expect(labelEl.scrollWidth).toBeLessThanOrEqual(labelEl.clientWidth + 0.5);
+        expect(chipBox.width).toBeLessThan(160);
+      } else {
+        // Long labels still cap at 160px and truncate cleanly before the close button.
+        expect(chipBox.width).toBeLessThanOrEqual(160.5);
+        expect(labelEl.scrollWidth).toBeGreaterThan(labelEl.clientWidth);
+      }
+
+      // No scrim overlay should fade over the label when the close button has reserved space.
+      expect(closeScrim(id)).toBeNull();
+    }
+
+    // Even in a tight split pane that caps tabs near the minimum width, text stops before close.
+    await renderStrip(
+      ["zsh", "diff", "chat", "newTab"],
+      { resolvePresentation, availableWidth: 320 },
+      undefined,
+      TOUCH_POINTER_SOURCE,
+    );
+    for (const id of ["zsh", "diff", "chat", "newTab"]) {
+      const chipBox = chip(id).element().getBoundingClientRect();
+      const closeBox = closeButton(id).element().getBoundingClientRect();
+      const { element: labelEl } = labelRect(id);
+      expect(closeBox.right).toBeLessThanOrEqual(chipBox.right + 0.5);
+      expect(labelEl.getBoundingClientRect().right).toBeLessThanOrEqual(closeBox.left + 0.5);
+    }
+  });
+
+  it("keeps desktop pointer short tab sizing compact without permanently reserving close-button space", async () => {
+    const labels: Record<string, string> = {
+      zsh: "zsh",
+      diff: "Diff",
+    };
+    const resolvePresentation = createTestTabPresentationResolver(labels);
+
+    // Move any pointer left over from an earlier test away from the tab strip.
+    await userEvent.hover(document.body, {
+      position: { x: 800, y: 400 },
+    });
+    await renderStrip(
+      ["zsh", "diff"],
+      { resolvePresentation, availableWidth: 600 },
+      undefined,
+      FINE_POINTER_SOURCE,
+    );
+
+    expect(isCloseShown("zsh")).toBe(false);
+    expect(isCloseShown("diff")).toBe(false);
+    expect(getComputedStyle(chip("zsh").element()).paddingRight).toBe("8px");
+    expect(getComputedStyle(chip("diff").element()).paddingRight).toBe("8px");
+
+    await userEvent.hover(chip("zsh"));
+    await expect.poll(() => isCloseShown("zsh")).toBe(true);
+    expect(getComputedStyle(chip("zsh").element()).paddingRight).toBe("8px");
+    expect(closeScrim("zsh")).not.toBeNull();
   });
 });

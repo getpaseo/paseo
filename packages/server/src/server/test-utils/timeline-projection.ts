@@ -12,7 +12,8 @@ export const createTestTimelineProjection: TimelineProjectionModule["createTestT
     });
     return {
       append: ({ seq, timestamp, turnId, item }) => {
-        projection.append({ seq, timestamp, turnId, item });
+        const { seqStart } = projection.append({ seq, timestamp, turnId, item });
+        return { seqStart };
       },
       retire: ({ seq, retireFromSeq }) => {
         projection.retire({ seq, retireFromSeq });

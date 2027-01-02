@@ -478,6 +478,26 @@ test("a rotated key of an instance keeps the old plugin connection until its ses
   }
 });
 
+test("a plugin provider receives the agent, host and plugin prompts composed like any other", async () => {
+  const harness = createProviderHarness();
+  const plugins = new PluginAgentClientRegistry(createTestLogger());
+  plugins.replace([harness.registration]);
+  const session = await plugins.clients()[harness.registration.id]!.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+    systemPrompt: "Saved.\n",
+    daemonAppendSystemPrompt: "Host.",
+    pluginAppendSystemPrompt: ["  Plugin.", " "],
+  });
+  try {
+    const opened = harness.inputs.find((input) => input.type === "session.open");
+    expect(opened?.config.systemPrompt).toBe("Saved.\n\nHost.\n\nPlugin.");
+  } finally {
+    await session.close();
+    await plugins.shutdown();
+  }
+});
+
 test("forwards the MCP identity on a plugin's tool call and permission request", async () => {
   const harness = createProviderHarness();
   const registry = new PluginAgentClientRegistry(createTestLogger());
@@ -3573,7 +3593,7 @@ describe("plugin provider launch and status", () => {
     }
   });
 
-  test("exposes the session launch for usage discovery", async () => {
+  test("exposes the session launch for usage discovery without per-agent identity vars", async () => {
     const harness = createProviderHarness();
     const registry = new PluginAgentClientRegistry(createTestLogger());
     registry.replace([{ ...harness.registration, command: [process.execPath, "acp"] }]);
@@ -3581,15 +3601,40 @@ describe("plugin provider launch and status", () => {
       const client = registry.clients()[harness.registration.id]!;
       const session = await client.createSession(
         { provider: harness.registration.id, cwd: "/workspace" },
-        { env: { HOME: "/session-home" } },
+        {
+          env: {
+            HOME: "/session-home",
+            PASEO_AGENT_ID: "agent-1",
+            PASEO_AGENT_CWD: "/workspace",
+            PASEO_WORKSPACE_ID: "ws-1",
+          },
+        },
       );
-      expect(session.usageSession?.()).toMatchObject({
+      const opened = harness.inputs.find((value) => value.type === "session.open");
+      expect(opened).toMatchObject({
+        config: {
+          env: {
+            HOME: "/session-home",
+            PASEO_AGENT_ID: "agent-1",
+            PASEO_AGENT_CWD: "/workspace",
+            PASEO_WORKSPACE_ID: "ws-1",
+          },
+        },
+      });
+      const usageSession = session.usageSession?.();
+      expect(usageSession).toMatchObject({
         provider: harness.registration.id,
         model: "plugin-model",
         env: { HOME: "/session-home" },
         launch: { command: process.execPath, args: ["acp"], env: { HOME: "/session-home" } },
         sessionKey: expect.any(String),
       });
+      expect(usageSession?.env).not.toHaveProperty("PASEO_AGENT_ID");
+      expect(usageSession?.env).not.toHaveProperty("PASEO_AGENT_CWD");
+      expect(usageSession?.env).not.toHaveProperty("PASEO_WORKSPACE_ID");
+      expect(usageSession?.launch?.env).not.toHaveProperty("PASEO_AGENT_ID");
+      expect(usageSession?.launch?.env).not.toHaveProperty("PASEO_AGENT_CWD");
+      expect(usageSession?.launch?.env).not.toHaveProperty("PASEO_WORKSPACE_ID");
       await session.close();
       expect(session.usageSession?.()).toBeNull();
     } finally {
@@ -3956,7 +4001,7 @@ test("plugin provider import keeps the stats the plugin reported with its histor
   }
 });
 
-test.each(["goose", "hermes", "mistral-vibe"])(
+test.each(["goose", "hermes", "mistral-vibe", "grok"])(
   "resumes a %s session saved by the generic ACP provider",
   async (provider) => {
     const logger = createTestLogger();

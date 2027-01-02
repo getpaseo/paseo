@@ -43,7 +43,8 @@ import {
   type SortableExternalDrop,
   type SortableListRenderItemInfo,
 } from "@/dnd";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
+import { useMiddleClickClose } from "./middle-click-close";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { withContentDrag } from "@/components/ui/content-drag";
@@ -106,6 +107,12 @@ const TAB_ROW_PADDING_HORIZONTAL = 4;
 const TAB_ICON_WIDTH = 14;
 const TAB_DROP_INDICATOR_WIDTH = 4;
 const TAB_MODIFIED_DOT_SIZE = 8;
+const TAB_CLOSE_BUTTON_SIZE = 18;
+const TAB_CLOSE_BUTTON_RIGHT = 4;
+// When the close button stays visible without hover, reserve its width plus one internal gap so
+// short labels and the modified dot stop before the button instead of sitting underneath it.
+const TAB_CLOSE_OVERLAY_RESERVED_WIDTH = TAB_CLOSE_BUTTON_RIGHT + TAB_CLOSE_BUTTON_SIZE;
+const TAB_CLOSE_RESERVED_PADDING_RIGHT = TAB_CLOSE_OVERLAY_RESERVED_WIDTH + SPACING[1];
 // The tab rail only renders in the wide layout, so the device alone picks its glyph size.
 const TAB_RAIL_GLYPH_SIZE = paneContentToolbarIconSize(false);
 const TAB_MIN_WIDTH = 64;
@@ -174,9 +181,9 @@ function WorkspacePaneToolbarActions({
   onTogglePaneMaximized?: () => void;
 }) {
   const { t } = useTranslation();
-  const splitRightKeys = useShortcutKeys("paseo/workspace.pane.split.right");
-  const splitDownKeys = useShortcutKeys("paseo/workspace.pane.split.down");
-  const maximizeKeys = useShortcutKeys("paseo/workspace.pane.maximize.toggle");
+  const splitRightKeys = useShortcutKeys("paseo.workspace.pane.split.right");
+  const splitDownKeys = useShortcutKeys("paseo.workspace.pane.split.down");
+  const maximizeKeys = useShortcutKeys("paseo.workspace.pane.maximize.toggle");
   const splitActionsVisible = showSplitActions && Boolean(onSplitRight && onSplitDown);
   const splitRightLeading = useMemo(
     () => <ThemedColumns2 size={TAB_RAIL_GLYPH_SIZE} uniProps={extraMutedColorMapping} />,
@@ -272,7 +279,7 @@ function WorkspaceExitFocusModeButton({
   onPress: () => void;
 }) {
   const { t } = useTranslation();
-  const focusModeKeys = useShortcutKeys("paseo/workspace.focus.toggle");
+  const focusModeKeys = useShortcutKeys("paseo.workspace.focus.toggle");
   if (!visible) {
     return null;
   }
@@ -339,39 +346,6 @@ export interface TabStripProps {
   onExitFocusMode: () => void;
   /** The width the rail is laid out in, known before the first layout so there is no `onLayout` pass. */
   availableWidth: number;
-}
-
-function useMiddleClickClose(onClose: () => void) {
-  const ref = useRef<View>(null);
-
-  useEffect(() => {
-    if (isNative) return;
-    const node = ref.current as unknown as HTMLElement | null;
-    if (!node) return;
-
-    function handleMouseUp(event: MouseEvent) {
-      // Chromium can paste the Linux primary selection after auxclick moves focus.
-      if (event.button === 1) {
-        event.preventDefault();
-      }
-    }
-
-    function handleAuxClick(event: MouseEvent) {
-      if (event.button === 1) {
-        event.preventDefault();
-        onClose();
-      }
-    }
-
-    node.addEventListener("mouseup", handleMouseUp);
-    node.addEventListener("auxclick", handleAuxClick);
-    return () => {
-      node.removeEventListener("mouseup", handleMouseUp);
-      node.removeEventListener("auxclick", handleAuxClick);
-    };
-  }, [onClose]);
-
-  return ref;
 }
 
 function TabHandleContent({
@@ -464,7 +438,7 @@ function TabChip({
   renderTooltip: TabStripProps["renderTooltip"];
 }) {
   const { t } = useTranslation();
-  const middleClickRef = useMiddleClickClose(
+  const middleClick = useMiddleClickClose(
     useCallback(() => void onClose(tab.tabId), [onClose, tab.tabId]),
   );
   const revealsWithoutHover = useRevealsWithoutHover();
@@ -474,10 +448,10 @@ function TabChip({
   // pointerenter. Check the actual hit target so a covering menu wins too.
   useLayoutEffect(() => {
     const point = rowHover?.pointer.current;
-    const node = middleClickRef.current as unknown as HTMLElement | null;
+    const node = middleClick.ref.current as unknown as HTMLElement | null;
     if (!point || !node) return;
     setHovered(node.contains(node.ownerDocument.elementFromPoint(point.x, point.y)));
-  }, [middleClickRef, rowHover]);
+  }, [middleClick.ref, rowHover]);
 
   // An active tab in a pane that does not have focus stays legible but quiet: it keeps the fill of
   // a hovered chip and the muted label, so only one chip in the window reads as the live one.
@@ -490,15 +464,17 @@ function TabChip({
     isFilled,
   });
   const showCloseButton = allowCloseButton && presentation.showCloseButton;
+  const reserveCloseButtonSpace = showCloseButton && revealsWithoutHover;
   const showCloseControl = showCloseButton && (hovered || revealsWithoutHover || isClosingTab);
 
   const tabChipStyle = useCallback(
     () => [
       styles.tab,
+      reserveCloseButtonSpace && styles.tabWithReservedCloseButton,
       isFilled && styles.tabFill(chipBackdrop),
       isWeb && isDragging && ({ cursor: "grabbing" } as object),
     ],
-    [chipBackdrop, isDragging, isFilled],
+    [chipBackdrop, isDragging, isFilled, reserveCloseButtonSpace],
   );
 
   const handleTabPointerEnter = useCallback(() => {
@@ -542,10 +518,11 @@ function TabChip({
 
   return (
     <View
-      ref={middleClickRef}
+      ref={middleClick.ref}
       style={styles.tabHoverFrame}
       onPointerEnter={handleTabPointerEnter}
       onPointerLeave={handleTabPointerLeave}
+      {...middleClick.handlers}
     >
       <ContextMenu key={tab.key}>
         <Tooltip delayDuration={400} enabledOnDesktop enabledOnMobile={false}>
@@ -586,10 +563,16 @@ function TabChip({
             pointerEvents={showCloseControl ? "box-none" : "none"}
             style={[
               styles.tabTrailingOverlay,
+              reserveCloseButtonSpace && styles.tabTrailingOverlayReserved,
               showCloseControl ? styles.tabTrailingOverlayShown : styles.tabTrailingOverlayHidden,
             ]}
           >
-            <TrailingActionScrim backdrop={chipBackdrop} />
+            {reserveCloseButtonSpace ? null : (
+              <TrailingActionScrim
+                backdrop={chipBackdrop}
+                testID={`tab-trailing-scrim-${testIdentity}`}
+              />
+            )}
             <Pressable
               {...(CLOSE_BUTTON_DRAG_BLOCKERS as object)}
               testID={getCloseButtonTestId(tab)}
@@ -779,7 +762,7 @@ export function TabStrip({
 }: TabStripProps) {
   const isCompact = useIsCompactFormFactor();
   const panelActive = useRetainedPanelActive();
-  const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
+  const newTabKeys = useShortcutKeys("paseo.workspace.tab.menu.open");
   const tabDrag = useWorkspaceTabDrag();
 
   const layoutMetrics = useMemo(
@@ -1132,7 +1115,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   tab: {
     height: CONTROL_HEIGHTS.sm,
-    paddingHorizontal: TAB_CHIP_HORIZONTAL_PADDING,
+    paddingLeft: TAB_CHIP_HORIZONTAL_PADDING,
+    paddingRight: TAB_CHIP_HORIZONTAL_PADDING,
     borderRadius: theme.borderRadius.md,
     flexDirection: "row",
     alignItems: "center",
@@ -1143,6 +1127,9 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: TAB_MIN_WIDTH,
     userSelect: "none",
+  },
+  tabWithReservedCloseButton: {
+    paddingRight: TAB_CLOSE_RESERVED_PADDING_RIGHT,
   },
   tabFill: (backdrop: SurfaceBackdrop) => ({
     backgroundColor: theme.colors[backdrop],
@@ -1219,6 +1206,9 @@ const styles = StyleSheet.create((theme) => ({
     zIndex: 2,
     overflow: "hidden",
   },
+  tabTrailingOverlayReserved: {
+    width: TAB_CLOSE_OVERLAY_RESERVED_WIDTH,
+  },
   tabTrailingOverlayShown: {
     opacity: 1,
   },
@@ -1227,9 +1217,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   tabCloseButton: {
     position: "absolute",
-    right: 4,
-    width: 18,
-    height: 18,
+    right: TAB_CLOSE_BUTTON_RIGHT,
+    width: TAB_CLOSE_BUTTON_SIZE,
+    height: TAB_CLOSE_BUTTON_SIZE,
     borderRadius: theme.borderRadius.sm,
     alignItems: "center",
     justifyContent: "center",

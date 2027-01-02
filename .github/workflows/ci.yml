@@ -64,7 +64,7 @@ jobs:
           filters: .github/ci-paths.yml
 
       - name: Validate CI contracts
-        run: node --test packages/react-native-enriched-markdown/vendor-grammars.test.mjs packages/react-native-enriched-markdown/cpp/highlight/resolve-highlight-config.test.mjs scripts/ci-workflow.test.mjs scripts/daemon-launch-contract.test.mjs scripts/changelog-utils.test.mjs scripts/release-version-utils.test.mjs scripts/nightly-release.test.mjs scripts/nightly-publish.test.mjs scripts/run-workflow-and-wait.test.mjs scripts/release-triggers.test.mjs scripts/publish-release-packages.test.mjs scripts/push-current-release-tag.test.mjs scripts/reconcile-release.test.mjs scripts/sync-fdroid-changelogs.test.mjs scripts/sync-release-notes-from-changelog.test.mjs scripts/upload-release-assets.test.mjs scripts/release-checksums.test.mjs scripts/precompress-assets.test.mjs scripts/check-web-export-size.test.mjs scripts/lib/minisign.test.mjs
+        run: node --test packages/react-native-enriched-markdown/vendor-grammars.test.mjs packages/react-native-enriched-markdown/cpp/highlight/resolve-highlight-config.test.mjs scripts/ci-workflow.test.mjs scripts/daemon-launch-contract.test.mjs scripts/changelog-utils.test.mjs scripts/release-version-utils.test.mjs scripts/nightly-release.test.mjs scripts/nightly-publish.test.mjs scripts/run-workflow-and-wait.test.mjs scripts/release-triggers.test.mjs scripts/publish-release-packages.test.mjs scripts/push-current-release-tag.test.mjs scripts/reconcile-release.test.mjs scripts/sync-fdroid-changelogs.test.mjs scripts/sync-release-notes-from-changelog.test.mjs scripts/upload-release-assets.test.mjs scripts/release-checksums.test.mjs scripts/precompress-assets.test.mjs scripts/check-web-export-size.test.mjs scripts/gpui.test.mjs scripts/lib/minisign.test.mjs
 
   quality:
     name: quality
@@ -100,6 +100,10 @@ jobs:
       - name: Test lint rules
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.quality != 'false') }}
         run: node --test scripts/oxlint/paseo-plugin.test.mjs
+
+      - name: Verify published package dependencies
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.quality != 'false') }}
+        run: node --test scripts/published-package-deps.test.mjs
 
       - name: Build relay
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.relay != 'false') }}
@@ -246,6 +250,9 @@ jobs:
 
       - name: Verify built-in plugins from built output
         run: node --test scripts/builtin-plugins-dist.test.mjs
+
+      - name: Verify strict non-hoisted package install smoke
+        run: node --test scripts/strict-install-smoke.test.mjs
 
       - name: Typecheck all packages
         run: npm run typecheck

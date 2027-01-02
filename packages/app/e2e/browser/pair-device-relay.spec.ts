@@ -4,12 +4,42 @@ import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
   addDirectHostFromSettings,
   openSettingsHostSection,
+  expectDaemonPagesUnavailable,
+  expectHostConnectionPage,
+  pressSettingsHost,
   selectSettingsHost,
 } from "../support/helpers/settings";
 import { test } from "../support/fixtures";
 import { closeRelayPairing, openRelayPairingFromSetup } from "../support/helpers/onboarding";
 import { startTailscaleTestDaemon } from "../support/helpers/tailscale-daemon";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
+import {
+  cancelRelayServer,
+  cancelTurnOffRelay,
+  confirmTurnOffRelay,
+  connectPhoneOverRelay,
+  enterCustomRelay,
+  expectDefaultRelayPicked,
+  expectDisconnectedByRelayTurnOff,
+  expectPairingLinkUses,
+  expectPhoneConnected,
+  expectRelay,
+  expectRelayLockedOff,
+  expectRelayLockedOffInPairOrInvite,
+  expectRelayServerDisconnects,
+  expectRelayServerDisconnectsNobody,
+  expectTurnOffRelayLists,
+  expectTurnOffRelayWarnsThisDevice,
+  openDevicesPageOverRelay,
+  openRelayServer,
+  openTurnOffRelay,
+  pickDefaultRelay,
+  saveRelayServer,
+  turnRelayOffAtOnce,
+  turnRelayOn,
+  type RelayPhone,
+} from "../support/helpers/relay-controls";
+import { startHostWithSpareRelays, startRelayHost } from "../support/helpers/relay-host";
 import {
   expectPairingOffer,
   cancelTailscaleTurnOff,
@@ -25,7 +55,10 @@ import {
   openSetupMobileStep,
   refreshTailscaleAvailability,
   slowConnectionToHost,
+  expandWaysToConnect,
   expectTailscaleUpdateRequired,
+  expectWaysToConnectFolded,
+  foldWaysToConnect,
   expectCompletePairingQr,
   expectConnectedClientRow,
   expandConnectedClientRow,
@@ -67,8 +100,9 @@ import {
   enableAccessControl,
   expectAccessControl,
   expectConnection,
+  expectNoConnection,
+  expectRelayInvitesOffer,
   expectAccessControlSheetSays,
-  expectDevicesNeverLoadedOffline,
   expectDevicesPageOnline,
   expectDevicesPageStayedMountedOffline,
   expectDisconnectedByAccessControl,
@@ -292,7 +326,7 @@ test("requires relay invites once, and a password leaves access control as it wa
       await expectDisconnectedByPassword(page, ["Test Phone", "CLI", "MCP"]);
       await submitNewHostPassword(page, "correct-horse-battery");
       await expectHostPasswordSheetClosed(page);
-      await expectToast(page, "Password set. Disconnected 3 other devices.");
+      await expectToast(page, "Host password set · 3 devices disconnected");
     });
     await expectHostPassword(page, "On");
     await expectAccessControl(page, "off");
@@ -309,7 +343,7 @@ test("requires relay invites once, and a password leaves access control as it wa
         next: "battery-staple",
       });
       await expectHostPasswordSheetClosed(page);
-      await expectToast(page, "Password changed.");
+      await expectToast(page, "Host password changed");
     });
 
     await test.step("Removing it says what a new device needs afterwards", async () => {
@@ -581,7 +615,7 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       await expectDevicesPageOnline(page);
       await page.getByTestId("edit-profile-save").click();
       await expectEditProfileClosed(page);
-      await expectToast(page, "Profile updated");
+      await expectToast(page, "Account updated");
     });
 
     await test.step("A Devices page stays mounted while the host is away, and never leaks onto an offline host", async () => {
@@ -592,8 +626,8 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       gate.restore();
       await expectDevicesPageOnline(page);
 
-      // Add a second host, stop it, return to the loaded host's Devices page, then switch directly
-      // to the stopped host's Devices page to prove retained state never leaks across hosts.
+      // Add a second host and stop it. Switching to it from the loaded host's Devices page opens
+      // its Connection page, with its own Devices page out of reach until it answers again.
       const offlineDaemon = await startIsolatedHostDaemon("pair-device-browser-offline-host", {
         mutableRelay: { enabled: true },
       });
@@ -605,12 +639,14 @@ test("a sheet stays open and says so when the connection to the host is lost", a
         await selectSettingsHost(page, daemon.serverId);
         await openSettingsHostSection(page, daemon.serverId, "devices");
         await expectPersonListed(page, "Alex");
-        await selectSettingsHost(page, offlineServerId);
-        await expectDevicesNeverLoadedOffline(page);
+        await pressSettingsHost(page, offlineServerId);
+        await expectHostConnectionPage(page, offlineServerId);
+        await expectDaemonPagesUnavailable(page);
       } finally {
         await offlineDaemon.close();
       }
       await selectSettingsHost(page, daemon.serverId);
+      await openSettingsHostSection(page, daemon.serverId, "devices");
       await expectPersonListed(page, "Alex");
     });
 
@@ -653,14 +689,14 @@ test("signing out does not offer a way back on a host that refuses the device fo
     await expectSignOutSaysOnly(
       page,
       "sign-out-device",
-      "This device disconnects and loses its access.",
+      "This device will be signed out and disconnected.",
     );
     await cancelSignOut(page, "sign-out-device");
     await openRemovePerson(page, "Alex");
     await expectSignOutSaysOnly(
       page,
       "remove-person",
-      "All of their devices disconnect and lose their access.",
+      "All of this account's devices will be signed out and disconnected.",
     );
   } finally {
     await phone?.close();
@@ -753,7 +789,7 @@ test("an open Devices page follows access changes made on the host and from anot
       await openEnableAccessControl(page);
       await expectAccessControlSheetSays(
         page,
-        "This device signs in as Owner. If you turn access control off later, relay connections will still need an invite.",
+        "This device signs in as Owner. Relay connections will permanently require an invite.",
       );
       await changeAccessFromHostCli(daemon, "require-relay-invites");
       await expectAccessControlSheetSays(page, "This device signs in as Owner.");
@@ -857,7 +893,7 @@ test("a pairing sheet stays on its password step until the host answers", async 
 
     passwordChange.release();
     await expectPairingSaysPasswordProtected(pairing);
-    await expectToast(page, "Password set.");
+    await expectToast(page, "Host password set");
     await closeRelayPairing(pairing);
   } finally {
     await daemon.close();
@@ -916,7 +952,7 @@ test("leaves access control to the owner on a host with a password", async ({ pa
       await openEnableAccessControl(page);
       await expectAccessControlSheetSays(
         page,
-        "This device signs in as Owner. If you turn access control off and remove the host password later, relay connections will still need an invite.",
+        "This device signs in as Owner. Relay connections will permanently require a password or invite.",
       );
       await expectSignInAfterChange(page, "Host password or invite required");
       await confirmEnableAccessControl(page);
@@ -959,6 +995,162 @@ test("turns relay on from Connect another device and creates an invite", async (
   }
 });
 
+test("turns Relay off and on from Devices, asking first when a device is connected through it", async ({
+  page,
+}) => {
+  // The journey restarts the host once and waits for its relay connection four times.
+  test.setTimeout(180_000);
+  const host = await startRelayHost("devices-relay-toggle");
+  const { daemon, relayEndpoint } = host;
+  const connected = `Connected · ${relayEndpoint}`;
+  const off = `Off · ${relayEndpoint}`;
+  const phones: RelayPhone[] = [];
+  try {
+    await preparePairingHost(page, daemon);
+    await expectRelay(page, "on", connected);
+    await expectRelayInvitesOffer(page);
+
+    await test.step("With nobody connected through it, Relay turns off at once and stays off", async () => {
+      await turnRelayOffAtOnce(page);
+      await expectRelay(page, "off", off);
+      await expectNoRelayInvitesOffer(page);
+      await daemon.restart();
+      await preparePairingHost(page, daemon);
+      await expectRelay(page, "off", off);
+    });
+
+    await test.step("Turning it back on reconnects, and a phone gets in", async () => {
+      await turnRelayOn(page);
+      await expectRelay(page, "on", connected);
+      await expectRelayInvitesOffer(page);
+      phones.push(await connectPhoneOverRelay(daemon, "Pixel 10"));
+      await expectConnection(page, "Pixel 10");
+    });
+
+    await test.step("Turning it off names the phone, and Cancel keeps it connected", async () => {
+      await openTurnOffRelay(page);
+      await expectTurnOffRelayLists(page, ["Pixel 10"]);
+      await cancelTurnOffRelay(page);
+      await expectPhoneConnected(phones[0], true);
+    });
+
+    await test.step("Confirming disconnects the phone right away", async () => {
+      await openTurnOffRelay(page);
+      await confirmTurnOffRelay(page);
+      await expectNoConnection(page, "Pixel 10");
+      await expectPhoneConnected(phones[0], false);
+      await expectRelay(page, "off", off);
+    });
+
+    await test.step("Turned on again, the phone can come back", async () => {
+      await turnRelayOn(page);
+      await expectRelay(page, "on", connected);
+      phones.push(await connectPhoneOverRelay(daemon, "Pixel 10"));
+      await expectConnection(page, "Pixel 10");
+    });
+  } finally {
+    try {
+      await Promise.all(phones.map((phone) => phone.close()));
+    } finally {
+      await host.close();
+    }
+  }
+});
+
+test("moves a host between relays from Devices, warning before it cuts a phone off", async ({
+  page,
+}) => {
+  // The journey waits for the host's relay connection twice and for two phones.
+  test.setTimeout(180_000);
+  const host = await startHostWithSpareRelays("devices-relay-server");
+  const { daemon, relayA, relayB } = host;
+  const phones: RelayPhone[] = [];
+  try {
+    await preparePairingHost(page, daemon);
+    await expectRelay(page, "off", "Off");
+
+    await test.step("Its own relay is picked while Relay is off, then connects", async () => {
+      await openRelayServer(page);
+      await expectDefaultRelayPicked(page);
+      await enterCustomRelay(page, relayA);
+      await expectRelayServerDisconnectsNobody(page);
+      await saveRelayServer(page);
+      await expectRelay(page, "off", `Off · ${relayA}`);
+      await turnRelayOn(page);
+      await expectRelay(page, "on", `Connected · ${relayA}`);
+      phones.push(await connectPhoneOverRelay(daemon, "Pixel 10"));
+      await expectConnection(page, "Pixel 10");
+    });
+
+    await test.step("Another relay names the phone, and Cancel keeps it connected", async () => {
+      await openRelayServer(page);
+      await enterCustomRelay(page, relayB);
+      await expectRelayServerDisconnects(page, ["Pixel 10"]);
+      await cancelRelayServer(page);
+      await expectPhoneConnected(phones[0], true);
+      await expectRelay(page, "on", `Connected · ${relayA}`);
+    });
+
+    await test.step("Saving it cuts the phone off, and a new link gets a phone in", async () => {
+      await openRelayServer(page);
+      await enterCustomRelay(page, relayB);
+      await saveRelayServer(page);
+      await expectPhoneConnected(phones[0], false);
+      await expectNoConnection(page, "Pixel 10");
+      await expectRelay(page, "on", `Connected · ${relayB}`);
+      await expectPairingLinkUses(daemon, relayB);
+      phones.push(await connectPhoneOverRelay(daemon, "iPhone 18"));
+      await expectConnection(page, "iPhone 18");
+    });
+
+    await test.step("Default goes back to the relay Paseo hosts", async () => {
+      // Off, so the test never dials the hosted relay.
+      await openTurnOffRelay(page);
+      await confirmTurnOffRelay(page);
+      await openRelayServer(page);
+      await pickDefaultRelay(page);
+      await saveRelayServer(page);
+      await expectRelay(page, "off", "Off");
+      await openRelayServer(page);
+      await expectDefaultRelayPicked(page);
+    });
+  } finally {
+    try {
+      await Promise.all(phones.map((phone) => phone.close()));
+    } finally {
+      await host.close();
+    }
+  }
+});
+
+test("warns a device connected through Relay before it disconnects itself", async ({ page }) => {
+  const host = await startRelayHost("devices-relay-this-device");
+  try {
+    await openDevicesPageOverRelay(page, host.daemon);
+    await expectRelay(page, "on", `Connected · ${host.relayEndpoint}`);
+    await openTurnOffRelay(page);
+    await expectTurnOffRelayWarnsThisDevice(page);
+    await expectTurnOffRelayLists(page, ["This device · Relay"]);
+    await confirmTurnOffRelay(page);
+    await expectDisconnectedByRelayTurnOff(page);
+  } finally {
+    await host.close();
+  }
+});
+
+test("offers no way to turn Relay on when the host was started with it off", async ({ page }) => {
+  // Without `mutableRelay`, the test daemon starts with PASEO_RELAY_ENABLED=0.
+  const daemon = await startIsolatedHostDaemon("devices-relay-locked");
+  try {
+    await preparePairingHost(page, daemon);
+    await expectRelayLockedOff(page, "PASEO_RELAY_ENABLED");
+    await openConnectAnotherDevice(page);
+    await expectRelayLockedOffInPairOrInvite(page, "PASEO_RELAY_ENABLED");
+  } finally {
+    await daemon.close();
+  }
+});
+
 test("asks for a host update when Tailscale controls are unavailable", async ({ page }) => {
   const daemon = await startIsolatedHostDaemon("pair-device-browser-old-host", {
     publishedVersion: "0.13.0-beta.2",
@@ -989,6 +1181,17 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
     await enableTailscale(page);
     await expectTailscaleAddress(page, daemon.tailscaleAddress);
     await page.screenshot({ path: testInfo.outputPath("devices.png") });
+
+    await test.step("Folded, Ways to connect names the ways that are on", async () => {
+      await foldWaysToConnect(page);
+      await expectWaysToConnectFolded(page, "Tailscale");
+      await expandWaysToConnect(page);
+      await disableTailscale(page, daemon.tailscaleAddress);
+      await foldWaysToConnect(page);
+      await expectWaysToConnectFolded(page, "Off");
+      await expandWaysToConnect(page);
+      await enableTailscale(page);
+    });
 
     await test.step("While its status loads, the row never shows Tailscale off", async () => {
       const address = daemon.tailscaleAddress;

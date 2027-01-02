@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import type { MarkdownPhase } from "@/hooks/use-revealed-text";
 
 /** Whether a fence is still being written or has its whole code. */
 export type CodeFencePhase = "streaming" | "complete";
@@ -9,6 +10,10 @@ export interface CodeFence {
   /** The first word of the fence's info string, lowercase. */
   language: string;
   phase: CodeFencePhase;
+  /** Whether the line that closes the fence is in the source. */
+  closed: boolean;
+  /** The phase of the message around the fence, which outlasts the fence's own. */
+  messagePhase: MarkdownPhase;
 }
 
 export interface CodeFenceRenderer {
@@ -43,7 +48,8 @@ export function codeFencePhase({
 
 const PRIORITY_ORDER: Record<CodeFenceRenderer["priority"], number> = { plugin: 0, builtin: 1 };
 
-function normalizeLanguage(language: string): string {
+/** How a language is compared, once its label is decoded. */
+export function normalizeLanguage(language: string): string {
   return language.trim().toLowerCase();
 }
 

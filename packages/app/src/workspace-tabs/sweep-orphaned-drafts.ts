@@ -1,10 +1,11 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { startupAsyncStorage } from "@/runtime/startup-storage";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { flushDraftPersistStorage, useDraftStore } from "@/stores/draft-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { parseWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 
-const SWEEP_KEY = "paseo:orphaned-workspace-drafts-swept";
+export const ORPHANED_WORKSPACE_DRAFTS_SWEPT_STORAGE_KEY = "paseo:orphaned-workspace-drafts-swept";
+const SWEEP_KEY = ORPHANED_WORKSPACE_DRAFTS_SWEPT_STORAGE_KEY;
 
 function whenHydrated(store: {
   hasHydrated: () => boolean;
@@ -22,7 +23,7 @@ function whenHydrated(store: {
 /** Removes drafts left behind by versions that closed New Agent tabs without discarding them. */
 export async function sweepOrphanedWorkspaceDrafts(): Promise<void> {
   try {
-    if (await AsyncStorage.getItem(SWEEP_KEY)) return;
+    if (await startupAsyncStorage.getItem(SWEEP_KEY)) return;
     await Promise.all([
       whenHydrated(useWorkspaceLayoutStore.persist),
       whenHydrated(useDraftStore.persist),
@@ -48,7 +49,7 @@ export async function sweepOrphanedWorkspaceDrafts(): Promise<void> {
       // Only record completion on a launch that reads the cleaned state back from disk.
       await flushDraftPersistStorage();
     } else {
-      await AsyncStorage.setItem(SWEEP_KEY, "1");
+      await startupAsyncStorage.setItem(SWEEP_KEY, "1");
     }
   } catch (error) {
     console.warn("[DraftStore] Failed to remove orphaned New Agent drafts", error);

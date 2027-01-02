@@ -3,6 +3,7 @@ import { isWeb } from "@/constants/platform";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight/themes";
 import {
   deriveBorderLadder,
+  deriveFilledHover,
   derivePageSurfaceStates,
   deriveSurfaceStates,
   deriveTreeGuide,
@@ -294,6 +295,8 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     border: tint.border,
     borderAccent: tint.borderAccent,
   });
+  const accentForeground = tint.accentForeground ?? tint.surface0;
+  const destructiveForeground = tint.surface0;
   return {
     surface0: tint.surface0,
     surface1: tint.surface1,
@@ -320,11 +323,18 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     ...borders,
 
     accent: tint.accent,
+    accentHover: deriveFilledHover(tint.accent, accentForeground, "light", tint.surface0),
     accentBright: tint.accentBright,
-    accentForeground: tint.accentForeground ?? tint.surface0,
+    accentForeground,
 
     destructive: tint.destructive,
-    destructiveForeground: tint.surface0,
+    destructiveHover: deriveFilledHover(
+      tint.destructive,
+      destructiveForeground,
+      "light",
+      tint.surface0,
+    ),
+    destructiveForeground,
     success: tint.accent,
     ...promptAccentColors(tint.accent, 0.12),
 
@@ -441,6 +451,8 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     border: tint.border,
     borderAccent: tint.borderAccent,
   });
+  const accentForeground = tint.accentForeground ?? "#ffffff";
+  const destructiveForeground = "#ffffff";
   return {
     surface0: tint.surface0,
     surface1: tint.surface1,
@@ -467,11 +479,18 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     ...borders,
 
     accent: tint.accent,
+    accentHover: deriveFilledHover(tint.accent, accentForeground, "dark", tint.surface0),
     accentBright: tint.accentBright,
-    accentForeground: tint.accentForeground ?? "#ffffff",
+    accentForeground,
 
     destructive: tint.destructive,
-    destructiveForeground: "#ffffff",
+    destructiveHover: deriveFilledHover(
+      tint.destructive,
+      destructiveForeground,
+      "dark",
+      tint.surface0,
+    ),
+    destructiveForeground,
     success: tint.accent,
     ...promptAccentColors(tint.accentBright, 0.16),
 
@@ -981,9 +1000,9 @@ export const REGISTERED_THEMES = {
   ...Object.fromEntries(
     CONCRETE_THEME_OPTIONS.map((option) => [option.unistylesName, option.theme]),
   ),
-  // Unistyles shows `light` and `dark` while it follows the OS. The appearance provider repaints
-  // `dark` with the saved System look; until settings load it is the older one.
-  dark: SYSTEM_DARK_THEMES.auto,
+  // Unistyles shows `light` and `dark` while it follows the OS. Default `dark` to the
+  // pure-black System look so first paint matches new installs before settings load.
+  dark: SYSTEM_DARK_THEMES.system,
   [PLUGIN_THEME_NAMES.light]: lightTheme,
   [PLUGIN_THEME_NAMES.dark]: darkTheme,
 } as RegisteredThemes;

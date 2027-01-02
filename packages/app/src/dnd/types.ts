@@ -68,12 +68,23 @@ export interface DraggableProps<P extends DragPayload = DragPayload> {
   children: ReactNode | ((state: { isDragging: boolean }) => ReactNode);
 }
 
-export interface DragHandleProps {
-  accessibilityLabel: string;
-  testID?: string;
-  style?: StyleProp<ViewStyle>;
-  children: ReactNode;
-}
+export type DragHandleProps =
+  | {
+      variant?: "button";
+      accessibilityLabel: string;
+      disabled?: boolean;
+      testID?: string;
+      style?: StyleProp<ViewStyle>;
+      children: ReactNode;
+    }
+  | {
+      variant: "container";
+      accessibilityLabel?: never;
+      disabled?: boolean;
+      testID?: string;
+      style?: StyleProp<ViewStyle>;
+      children: ReactNode;
+    };
 
 export interface DropZoneProps<K extends keyof DragPayloadMap = keyof DragPayloadMap> {
   id: string;
@@ -120,6 +131,7 @@ export interface DragScrollContainerBinding {
     onLayout: (event: LayoutChangeEvent) => void;
     scrollEventThrottle: number;
   };
+  scrollTo: (offset: number, options?: { animated?: boolean }) => boolean;
   reportScrollMetrics: (metrics: DragScrollMetrics) => void;
   ScrollScope: (props: { children: ReactNode }) => ReactNode;
 }
@@ -130,6 +142,12 @@ export interface SortableListRenderItemInfo<T> {
   item: T;
   index: number;
   isDragging: boolean;
+}
+
+export interface SortableListCellInfo<T> {
+  item: T;
+  index: number;
+  children: ReactElement;
 }
 
 export interface SortableItemLayout {
@@ -165,6 +183,24 @@ export interface SortableListProps<T, K extends keyof DragPayloadMap = keyof Dra
   feedback?: SortableFeedback;
   disabled?: boolean;
   simultaneousGestureRef?: RefObject<GestureType | undefined>;
+  /**
+   * When true, subscribes the native gesture detector (without re-rendering rows) to the enclosing
+   * `RetainedPanelActivity` so RNGH reattaches handlers cleanly when a retained host reappears.
+   */
+  retainedGestureHost?: boolean;
+  /** Explicit host visibility override for retained native hosts (defaults to `RetainedPanelActivity`). */
+  gestureHostPresented?: boolean;
+  /**
+   * Renders vertical items through a non-scrolling `FlatList` so nested lists inside a one-cell
+   * outer `FlatList` virtualize rows near the viewport.
+   */
+  virtualized?: boolean;
+  /**
+   * Optional wrapper around each non-virtualized row (for example, `ViewportWindowCell`). The list
+   * keeps an outer slot view mounted so layout bounds and drop measurement stay accurate while
+   * offscreen rows defer mounting `SortableTransformHost` and drag handlers until the cell mounts.
+   */
+  renderCell?: (info: SortableListCellInfo<T>) => ReactElement;
   /** Optional typed payload factory for items that can also drop onto external `<DropZone>`s or sibling lists. */
   getItemPayload?: (item: T, index: number) => DragPayload;
   /** Optional cross-container drop target configuration for external payloads dropped into this list. */

@@ -1,12 +1,9 @@
-import {
-  createSetAgentInitializing,
-  fetchWithAgentInitialization,
-} from "@/hooks/use-agent-initialization";
 import { type DirectoryCheckpointStorage, DirectorySync } from "@/runtime/directory-sync";
 import type { CachedTimeline } from "@/runtime/replica-cache";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import type { StreamItem } from "@/types/stream";
+import { getInitDeferred, getInitKey } from "@/utils/agent-initialization";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import {
@@ -35,8 +32,8 @@ export interface HeldChat {
   rows: HeldRow[];
   /** The history before this position is known to exist and was not loaded. */
   olderBefore: number | null;
-  /** The chat counts as matching the daemon, so the next open asks only for what follows. */
-  synced: boolean;
+  /** The end of the loaded history. The next read asks only for what follows it. */
+  loadedEnd: TimelinePosition | null;
 }
 
 export interface SubscribeAnswer {
@@ -80,6 +77,9 @@ export class SimulatedApp {
   private pages: PageRequest[] = [];
   private subscription: SubscribeRequest | null = null;
   private savedCopy: CachedTimeline | null;
+  private readonly receivedRows = new Set<number>();
+  /** A page took loaded rows off the screen although it brought none the app had not received. */
+  droppedRowsForNothing = false;
 
   constructor(private readonly launch: Launch) {
     this.savedCopy = launch.saved;
@@ -129,8 +129,15 @@ export class SimulatedApp {
     this.paints.run();
   }
 
-  receive({ agentId, event, seq, epoch, timestamp }: LiveMessage): void {
-    this.owner.applyStreamEvent(agentId, { event, seq, epoch, timestamp: new Date(timestamp) });
+  receive({ agentId, event, seq, seqStart, epoch, timestamp }: LiveMessage): void {
+    if (seq !== undefined) this.receivedRows.add(seq);
+    this.owner.applyStreamEvent(agentId, {
+      event,
+      seq,
+      seqStart,
+      epoch,
+      timestamp: new Date(timestamp),
+    });
   }
 
   receiveAgent(agent: AgentSnapshotPayload): void {
@@ -152,7 +159,6 @@ export class SimulatedApp {
       items: [...settled, ...(session?.agentStreamHead.get(AGENT_ID) ?? [])],
       range: synced ? timeline.range : null,
       hasOlder: synced && timeline.older === "available",
-      synced,
     });
   }
 
@@ -161,12 +167,24 @@ export class SimulatedApp {
     return this.savedCopy;
   }
 
+  private loadedRange() {
+    const session = useSessionStore.getState().sessions[this.serverId];
+    return selectAgentTimelineState(session, AGENT_ID).range;
+  }
+
   private assertCaughtUp(): void {
     if (this.errors.length > 0) {
       throw new Error("The app reported an error", { cause: this.errors[0] });
     }
     const status = this.owner.getAgentTimelineStatus(AGENT_ID);
     if (status !== "ready") throw new Error(`The app never caught up, it is still ${status}`);
+    const session = useSessionStore.getState().sessions[this.serverId];
+    if (session?.initializingAgents.get(AGENT_ID) === true) {
+      throw new Error("The app reported ready while initializingAgents stayed true");
+    }
+    if (getInitDeferred(getInitKey(this.serverId, AGENT_ID))) {
+      throw new Error("The app reported ready while an init deferred remained active");
+    }
   }
 
   private savedDirectory(): DirectoryCheckpointStorage {
@@ -196,10 +214,6 @@ export class SimulatedApp {
 
   private createOwner(): ViewedTimelineOwner {
     const { directory, serverId } = this;
-    const setAgentInitializing = createSetAgentInitializing(
-      serverId,
-      useSessionStore.getState().setInitializingAgents,
-    );
     return createViewedTimelineOwner({
       serverId,
       replica: createTimelineReplica({
@@ -214,17 +228,10 @@ export class SimulatedApp {
         afterPaint: this.paints,
         canCheckFreshness: () => true,
         observe: (agentIds, cursors) => this.subscribe(agentIds, cursors),
-        fetchPage: (agentId, request, options) =>
-          fetchWithAgentInitialization({
-            serverId,
-            agentId,
-            direction: request.direction,
-            setAgentInitializing,
-            fetch: async () => {
-              const { page, outcome } = await this.loadPage(request, options);
-              return { hasNewer: page.hasNewer, endCursor: page.endCursor, outcome };
-            },
-          }),
+        fetchPage: async (_agentId, request, options) => {
+          const { page, outcome } = await this.loadPage(request, options);
+          return { hasNewer: page.hasNewer, endCursor: page.endCursor, outcome };
+        },
         fetchLatestTail: async () => {
           await this.loadPage(planTimelineTailFetch());
         },
@@ -275,8 +282,14 @@ export class SimulatedApp {
       this.pages.push(request);
     });
     if (page.agent) keepAgents({ [AGENT_ID]: page.agent });
-    this.owner.flushStreamAgent(AGENT_ID);
+    const before = this.loadedRange();
+    let receivedUpTo = before?.endSeq ?? 0;
+    while (this.receivedRows.has(receivedUpTo + 1)) receivedUpTo += 1;
     const outcome = this.owner.applyTimelineResponse(page, options);
+    const after = this.loadedRange();
+    if (before && page.window.maxSeq <= receivedUpTo && after?.startSeq !== before.startSeq) {
+      this.droppedRowsForNothing = true;
+    }
     if (outcome === "stale") throw new Error("No exchange rewinds, so no page can be stale");
     return { page, outcome };
   }
@@ -288,16 +301,18 @@ interface SubscriptionReady {
 }
 
 export function readSavedChat(timeline: CachedTimeline): HeldChat {
-  return readChat({ ...timeline, synced: timeline.range !== null });
+  return readChat(timeline);
 }
 
-function readChat(
-  chat: Pick<CachedTimeline, "items" | "range" | "hasOlder"> & { synced: boolean },
-): HeldChat {
+function readChat({
+  items,
+  range,
+  hasOlder,
+}: Pick<CachedTimeline, "items" | "range" | "hasOlder">): HeldChat {
   return {
-    rows: chat.items.map(readStreamItem),
-    olderBefore: chat.hasOlder && chat.range ? chat.range.startSeq : null,
-    synced: chat.synced,
+    rows: items.map(readStreamItem),
+    olderBefore: hasOlder && range ? range.startSeq : null,
+    loadedEnd: range && { epoch: range.epoch, seq: range.endSeq },
   };
 }
 

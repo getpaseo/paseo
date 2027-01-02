@@ -7,7 +7,7 @@ import { shallow } from "zustand/shallow";
 import { withoutLostControls } from "./lost-controls";
 
 /**
- * The options of one draft agent, as a plain model (see docs/forms.md). It owns which layers
+ * The options of one draft agent, as a plain TypeScript model. It owns which layers
  * make up the draft's options; the daemon owns what they mean. Every layer is sent to the daemon
  * (`ownDraftOptions`) and the UI draws what comes back (`viewDraftOptions`), so no alias,
  * default or legacy key is resolved here.
@@ -194,11 +194,12 @@ export function draftControlsRequest(
   state: DraftOptionsState,
   form: DraftControlsForm,
 ): DraftControlsRequest | null {
-  if (!form.provider || !form.cwd || form.provider !== state.provider) return null;
+  if (!form.provider || form.provider !== state.provider) return null;
   const providerOptions = ownDraftOptions(state);
   return {
     provider: form.provider,
-    cwd: form.cwd,
+    // No project drafts have no directory yet. Ask for the host’s home-scoped controls.
+    cwd: form.cwd || "~",
     ...(form.modeId ? { modeId: form.modeId } : {}),
     ...(form.modelId ? { model: form.modelId } : {}),
     ...(form.thinkingOptionId ? { thinkingOptionId: form.thinkingOptionId } : {}),

@@ -59,11 +59,12 @@ import {
 } from "./combobox-options";
 import type { ComboboxOptionModel } from "./combobox-options";
 import { isWeb } from "@/constants/platform";
+import { usesDesktopPopoverSpacing } from "@/constants/presentation";
 import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,
   useIsolatedBottomSheetVisibility,
-  useSheetPresence,
+  useOverlayDismissal,
 } from "./isolated-bottom-sheet-modal";
 import {
   InlineHeaderView,
@@ -74,12 +75,21 @@ import {
 import { FloatingSurface } from "@/components/ui/floating";
 import { useDismissKeyboardOnOpen } from "@/components/ui/keyboard-dismiss";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
-import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option";
+import {
+  registerActiveOptionNode,
+  scrollActiveOptionIntoView,
+} from "@/components/ui/scroll-active-option";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { density, densityIconBox } from "@/styles/density";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { MenuSeparator } from "@/components/ui/menu/menu-item";
-import { buildDesktopFrameStyle } from "./combobox-frame-style";
+import {
+  buildDesktopFrameStyle,
+  resolveDesktopFloatingPlacement,
+  resolveIsDesktopAboveSearch,
+  shouldUseMeasuredTopStart,
+} from "./combobox-frame-style";
+import { usesDesktopComboboxPlacement } from "./combobox-placement-policy";
 
 export { buildDesktopFrameStyle } from "./combobox-frame-style";
 
@@ -136,6 +146,8 @@ export interface ComboboxProps {
   presentation?: "push" | "replace";
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Runs after the combobox finishes dismissing (sheet dismissal or desktop popover close). */
+  onDismissed?: () => void;
   desktopPlacement?: ComboboxDesktopPlacement;
   /**
    * Prevents an initial frame at 0,0 by hiding desktop content until floating
@@ -508,12 +520,21 @@ function OptionRow({
 }: OptionRowProps) {
   const handlePress = useCallback(() => onSelect(option.id), [onSelect, option.id]);
   const optionDataset = useMemo(() => ({ comboboxOptionIndex: String(index) }), [index]);
+  const rowId = optionIdPrefix !== undefined ? `${optionIdPrefix}-option-${index}` : undefined;
+  const rowRef = useCallback(
+    (node: unknown) => {
+      if (rowId !== undefined) {
+        registerActiveOptionNode(rowId, node);
+      }
+    },
+    [rowId],
+  );
   const rowContext = useMemo<ComboboxOptionRowContextValue | null>(() => {
-    if (optionIdPrefix === undefined || rowTabIndex === undefined) {
+    if (rowId === undefined || rowTabIndex === undefined) {
       return null;
     }
-    return { rowId: `${optionIdPrefix}-option-${index}`, tabIndex: rowTabIndex, selected };
-  }, [index, optionIdPrefix, rowTabIndex, selected]);
+    return { rowId, tabIndex: rowTabIndex, selected };
+  }, [rowId, rowTabIndex, selected]);
 
   let item: ReactElement;
   if (renderOption) {
@@ -533,7 +554,7 @@ function OptionRow({
 
   if (rowContext) {
     return (
-      <View dataSet={optionDataset}>
+      <View ref={rowRef} dataSet={optionDataset}>
         <ComboboxOptionRowContext.Provider value={rowContext}>
           {item}
         </ComboboxOptionRowContext.Provider>
@@ -541,7 +562,11 @@ function OptionRow({
     );
   }
 
-  return <View dataSet={optionDataset}>{item}</View>;
+  return (
+    <View ref={rowRef} dataSet={optionDataset}>
+      {item}
+    </View>
+  );
 }
 
 interface OptionsListProps {
@@ -620,18 +645,6 @@ interface DesktopPositionResult {
   useMeasuredTopStartPosition: boolean;
 }
 
-function shouldUseMeasuredTopStart(input: DesktopPositionInput): boolean {
-  return (
-    !input.isDesktopAboveSearch &&
-    IS_WEB &&
-    !input.isMobile &&
-    input.desktopPlacement === "top-start" &&
-    input.referenceTop !== null &&
-    input.referenceLeft !== null &&
-    input.desktopContentWidth !== null
-  );
-}
-
 function resolvePositionReady(
   input: DesktopPositionInput,
   useMeasured: boolean,
@@ -669,7 +682,10 @@ function computeDesktopPosition(input: DesktopPositionInput): DesktopPositionRes
     isDesktopAboveSearch && referenceTop !== null
       ? Math.max(windowHeight - referenceTop, collisionPadding)
       : null;
-  const useMeasuredTopStartPosition = shouldUseMeasuredTopStart(input);
+  const useMeasuredTopStartPosition = shouldUseMeasuredTopStart({
+    ...input,
+    usesDesktopComboboxPlacement,
+  });
   const clampedMeasuredTopStartLeft =
     useMeasuredTopStartPosition && referenceLeft !== null && desktopContentWidth !== null
       ? Math.max(
@@ -1031,13 +1047,6 @@ function resolveEffectiveOptionsPosition(
   return isMobile ? "below-search" : optionsPosition;
 }
 
-function resolveIsDesktopAboveSearch(
-  isMobile: boolean,
-  effectiveOptionsPosition: "below-search" | "above-search",
-): boolean {
-  return !isMobile && isWeb && effectiveOptionsPosition === "above-search";
-}
-
 function maybePinDesktopOptionsToBottom(
   isMobile: boolean,
   effectiveOptionsPosition: "below-search" | "above-search",
@@ -1072,8 +1081,8 @@ function buildFloatingMiddleware(input: FloatingMiddlewareInput) {
     bottom: collisionPadding + keyboardHeight,
   };
   return [
-    floatingOffset(isWeb ? 5 : 4),
-    ...(isWeb ? [] : [flip({ padding })]),
+    floatingOffset(usesDesktopComboboxPlacement ? 5 : 4),
+    ...(usesDesktopComboboxPlacement ? [] : [flip({ padding })]),
     ...(isDesktopAboveSearch ? [] : [shift({ padding })]),
     floatingSize({
       padding,
@@ -1169,10 +1178,10 @@ interface MobileBodyProps {
   children: ReactNode;
 }
 
-function MobileComboboxBody(props: MobileBodyProps): ReactElement | null {
-  const { mounted, release } = useSheetPresence(props.isOpen);
-  // The visibility tracker must leave the tree with its sheet.
-  return mounted ? <MobileComboboxSheet {...props} onDismissed={release} /> : null;
+function MobileComboboxBody(
+  props: MobileBodyProps & { mounted: boolean; onDismissed: () => void },
+): ReactElement | null {
+  return props.mounted ? <MobileComboboxSheet {...props} /> : null;
 }
 
 function MobileComboboxSheet(props: MobileBodyProps & { onDismissed: () => void }): ReactElement {
@@ -1656,6 +1665,7 @@ export function Combobox({
   presentation,
   open,
   onOpenChange,
+  onDismissed,
   desktopPlacement = "bottom-start",
   desktopPreventInitialFlash = true,
   desktopMinWidth,
@@ -1680,7 +1690,11 @@ export function Combobox({
   const floatingLayer = useOverlayLayer("floating");
   const titleColor = theme.colors.foreground;
   const effectiveOptionsPosition = resolveEffectiveOptionsPosition(isMobile, optionsPosition);
-  const isDesktopAboveSearch = resolveIsDesktopAboveSearch(isMobile, effectiveOptionsPosition);
+  const isDesktopAboveSearch = resolveIsDesktopAboveSearch({
+    isMobile,
+    usesDesktopComboboxPlacement,
+    effectiveOptionsPosition,
+  });
   const { height: windowHeight, width: windowWidth } = useWindowDimensions();
   const snapPoints = useMemo(() => ["60%", "90%"], []);
   const [availableSize, setAvailableSize] = useState<{ width?: number; height?: number } | null>(
@@ -1718,6 +1732,12 @@ export function Combobox({
   useEffect(() => {
     if (!active && isOpen) handleClose();
   }, [active, isOpen, handleClose]);
+  const { sheetMounted, handleSheetDismissed } = useOverlayDismissal({
+    open: isOpen,
+    active,
+    isSheet: isMobile,
+    onDismissed,
+  });
   useDismissibleOverlay(isOpen, handleClose);
 
   useResetSearchOnOpen(isOpen, setSearchQueryWithCallback, bumpSearchResetKey);
@@ -1738,7 +1758,7 @@ export function Combobox({
   );
 
   const { refs, floatingStyles, update } = useFloating({
-    placement: isWeb ? desktopPlacement : "bottom-start",
+    placement: resolveDesktopFloatingPlacement({ usesDesktopComboboxPlacement, desktopPlacement }),
     middleware,
     sameScrollView: false,
     elements: {
@@ -2001,6 +2021,7 @@ export function Combobox({
   if (isMobile) {
     return (
       <MobileComboboxBody
+        mounted={sheetMounted}
         overlayLayer={floatingLayer}
         isOpen={isOpen}
         snapPoints={snapPoints}
@@ -2009,6 +2030,7 @@ export function Combobox({
         title={resolvedTitle}
         header={header}
         onClose={handleClose}
+        onDismissed={handleSheetDismissed}
         stickyHeader={stickyHeader}
         toolbar={toolbar}
         footer={footer}
@@ -2091,7 +2113,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface1,
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
-    ...(IS_WEB ? {} : { marginHorizontal: theme.spacing[1] }),
+    ...(usesDesktopPopoverSpacing ? {} : { marginHorizontal: theme.spacing[1] }),
   },
   toolbar: {
     flexDirection: "row",
@@ -2103,7 +2125,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
-    ...(IS_WEB ? {} : { marginHorizontal: theme.spacing[1] }),
+    ...(usesDesktopPopoverSpacing ? {} : { marginHorizontal: theme.spacing[1] }),
   },
   searchInput: {
     flex: 1,
@@ -2121,7 +2143,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
     borderRadius: 0,
-    ...(IS_WEB
+    ...(usesDesktopPopoverSpacing
       ? {}
       : {
           marginHorizontal: theme.spacing[1],

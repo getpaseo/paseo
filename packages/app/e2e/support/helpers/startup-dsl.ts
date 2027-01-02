@@ -98,6 +98,12 @@ class StartupScenario {
     return new StartupAssertions(this.page);
   }
 
+  async openSettingsSection(section: string): Promise<StartupAssertions> {
+    await this.prepare();
+    await this.page.goto(`/settings/${encodeURIComponent(section)}`);
+    return new StartupAssertions(this.page);
+  }
+
   private async prepare(): Promise<void> {
     if (this.viewport) {
       await this.page.setViewportSize(this.viewport);
@@ -260,6 +266,11 @@ class StartupAssertions {
 
   async expectsNoUndefinedRoute(): Promise<this> {
     await expect(this.page).not.toHaveURL(/\/h\/undefined\/workspace\/undefined/);
+    return this;
+  }
+
+  async expectsPathname(pathname: string): Promise<this> {
+    await expect.poll(() => new URL(this.page.url()).pathname).toBe(pathname);
     return this;
   }
 }

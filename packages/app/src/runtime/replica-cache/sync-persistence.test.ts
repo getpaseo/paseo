@@ -221,25 +221,67 @@ describe("ReplicaCache sync persistence", () => {
     ]);
   });
 
-  it("deletes corrupt or schema-invalid sync rows and returns null without throwing", async () => {
+  it("deletes corrupt JSON and broken-envelope sync rows and returns null without throwing", async () => {
     const store = sqliteStore();
     await store.open();
     const corruptKey = queueKey("corrupt-json");
-    const invalidKey = queueKey("bad-schema");
+    const badCursorKey = queueKey("bad-cursor");
+    const badItemsKey = queueKey("bad-items");
+    const nullQueueMetaKey = queueKey("null-meta");
+    const badArchiveMetaKey = archivedWorkspaceKey();
     await store.apply({
       upserts: [
         { serverId: "srv-1", kind: "sync", id: corruptKey, payload: "{not json" },
         {
           serverId: "srv-1",
           kind: "sync",
-          id: invalidKey,
+          id: badCursorKey,
+          payload: JSON.stringify({
+            build: "0.23.0",
+            accountId: "acc_owner",
+            cursor: { epoch: "e1", afterSeq: -1 },
+            hasOlder: false,
+            items: [],
+            meta: { held: false },
+          }),
+        },
+        {
+          serverId: "srv-1",
+          kind: "sync",
+          id: badItemsKey,
           payload: JSON.stringify({
             build: "0.23.0",
             accountId: "acc_owner",
             cursor: { epoch: "e1", afterSeq: 1 },
             hasOlder: false,
-            items: [{ seq: 1, value: { id: "m1" } }],
+            items: [{ seq: "bad", value: { id: "m1" } }],
             meta: { held: false },
+          }),
+        },
+        {
+          serverId: "srv-1",
+          kind: "sync",
+          id: nullQueueMetaKey,
+          payload: JSON.stringify({
+            build: "0.23.0",
+            accountId: "acc_owner",
+            cursor: { epoch: "e1", afterSeq: 1 },
+            hasOlder: false,
+            items: [{ seq: 1, value: queuedItem("m1", 1) }],
+            meta: null,
+          }),
+        },
+        {
+          serverId: "srv-1",
+          kind: "sync",
+          id: badArchiveMetaKey,
+          payload: JSON.stringify({
+            build: "0.23.0",
+            accountId: "acc_owner",
+            cursor: { epoch: "e1", afterSeq: 1 },
+            hasOlder: false,
+            items: [],
+            meta: null,
           }),
         },
       ],
@@ -248,7 +290,10 @@ describe("ReplicaCache sync persistence", () => {
 
     const cache = createCache(store);
     expect(await cache.readSyncRow("srv-1", corruptKey)).toBeNull();
-    expect(await cache.readSyncRow("srv-1", invalidKey)).toBeNull();
+    expect(await cache.readSyncRow("srv-1", badCursorKey)).toBeNull();
+    expect(await cache.readSyncRow("srv-1", badItemsKey)).toBeNull();
+    expect(await cache.readSyncRow("srv-1", nullQueueMetaKey)).toBeNull();
+    expect(await cache.readSyncRow("srv-1", badArchiveMetaKey)).toBeNull();
     expect(await store.read("srv-1", ["sync"])).toEqual([]);
   });
 

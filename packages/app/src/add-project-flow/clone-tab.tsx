@@ -3,7 +3,7 @@ import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { GitHubIcon } from "@/components/icons/github-icon";
 import { FormTextInput } from "@/components/ui/form-field";
-import { isWeb } from "@/constants/platform";
+import { submitEditingOwnsEnter } from "./focused-control";
 import type { Theme } from "@/styles/theme";
 import { ICON_SIZE } from "@/styles/theme";
 import type { AddProjectActions } from "./use-add-project-actions";
@@ -163,7 +163,7 @@ export function CloneTab({
       <FormTextInput
         initialValue={query}
         onChangeText={onQueryChange}
-        onSubmitEditing={isWeb ? undefined : (view.primary.submit ?? undefined)}
+        onSubmitEditing={submitEditingOwnsEnter ? (view.primary.submit ?? undefined) : undefined}
         leading={githubIcon}
         placeholder="Search GitHub or paste a Git URL"
         accessibilityLabel="Search GitHub"
