@@ -60,6 +60,7 @@ describe("useChatOutline", () => {
     const { rerender } = renderHook(
       ({ agentId, timelineEpoch }) =>
         useChatOutline({
+          supportsPromptIndex: true,
           agentId,
           serverId: "server-1",
           timelineEpoch,
@@ -92,6 +93,7 @@ describe("useChatOutline", () => {
     const { result, rerender } = renderHook(
       ({ timelineEpoch }) =>
         useChatOutline({
+          supportsPromptIndex: true,
           agentId: "agent-1",
           serverId: "server-1",
           timelineEpoch,
@@ -139,6 +141,7 @@ describe("useChatOutline", () => {
     const { result, rerender } = renderHook(
       ({ tail }) =>
         useChatOutline({
+          supportsPromptIndex: true,
           agentId: "agent-1",
           serverId: "server-1",
           timelineEpoch: "epoch-1",
@@ -188,6 +191,7 @@ describe("useChatOutline", () => {
     const { result, rerender } = renderHook(
       ({ enabled, head, timelineEpoch }) =>
         useChatOutline({
+          supportsPromptIndex: true,
           agentId: "agent-1",
           serverId: "server-1",
           tail: [],
@@ -267,6 +271,7 @@ describe("useChatOutline", () => {
     const viewportRef = createRef<StreamViewportHandle>();
     const { result } = renderHook(() =>
       useChatOutline({
+        supportsPromptIndex: true,
         agentId: "agent-1",
         serverId: "server-1",
         timelineEpoch: "epoch-1",
@@ -293,6 +298,7 @@ describe("useChatOutline", () => {
     const viewportRef = createRef<StreamViewportHandle>();
     const { result } = renderHook(() =>
       useChatOutline({
+        supportsPromptIndex: true,
         agentId: "agent-1",
         serverId: "server-1",
         timelineEpoch: "epoch-1",
@@ -322,6 +328,7 @@ describe("useChatOutline", () => {
     const viewportRef = createRef<StreamViewportHandle>();
     const { result } = renderHook(() =>
       useChatOutline({
+        supportsPromptIndex: true,
         agentId: "agent-1",
         serverId: "server-1",
         timelineEpoch: "epoch-1",
@@ -365,6 +372,7 @@ describe("useChatOutline", () => {
     const { result, rerender } = renderHook(
       ({ mountedHistoryMessageIds }) =>
         useChatOutline({
+          supportsPromptIndex: true,
           agentId: "agent-1",
           serverId: "server-1",
           timelineEpoch: "epoch-1",
@@ -385,7 +393,11 @@ describe("useChatOutline", () => {
     expect(scrollToMessage).not.toHaveBeenCalled();
 
     rerender({ mountedHistoryMessageIds: new Set(["older-prompt"]) });
-    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledWith("older-prompt"));
+    await waitFor(() =>
+      expect(scrollToMessage).toHaveBeenCalledWith("older-prompt", {
+        signal: expect.any(AbortSignal),
+      }),
+    );
   });
 
   it("reveals a fetched prompt that lands outside the mounted history window", async () => {
@@ -416,6 +428,7 @@ describe("useChatOutline", () => {
     const { result, rerender } = renderHook(
       ({ tail, mountedHistoryMessageIds }) =>
         useChatOutline({
+          supportsPromptIndex: true,
           agentId: "agent-1",
           serverId: "server-1",
           timelineEpoch: "epoch-1",
@@ -445,7 +458,9 @@ describe("useChatOutline", () => {
 
     rerender({ tail: [fetchedPrompt], mountedHistoryMessageIds: new Set([fetchedPrompt.id]) });
     await waitFor(() => expect(scrollToMessage).toHaveBeenCalledOnce());
-    expect(scrollToMessage).toHaveBeenCalledWith(fetchedPrompt.id);
+    expect(scrollToMessage).toHaveBeenCalledWith(fetchedPrompt.id, {
+      signal: expect.any(AbortSignal),
+    });
     await act(async () => fetch.resolve());
   });
 
@@ -473,6 +488,7 @@ describe("useChatOutline", () => {
     revealLoadedMessage.mockReturnValue(false);
     const { result } = renderHook(() =>
       useChatOutline({
+        supportsPromptIndex: true,
         agentId: "agent-1",
         serverId: "server-1",
         timelineEpoch: "epoch-1",
@@ -488,6 +504,8 @@ describe("useChatOutline", () => {
 
     await waitFor(() => expect(result.current.prompts).toHaveLength(1));
     await act(async () => result.current.jumpToPrompt(2));
-    expect(scrollToMessage).toHaveBeenCalledWith("live-prompt");
+    expect(scrollToMessage).toHaveBeenCalledWith("live-prompt", {
+      signal: expect.any(AbortSignal),
+    });
   });
 });

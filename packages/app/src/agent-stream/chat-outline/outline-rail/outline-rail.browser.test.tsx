@@ -68,6 +68,8 @@ function mountRail(options: {
       <CoreRegistriesProvider>
         <View testID="chat-pane" style={resolvedPaneStyle}>
           <ChatOutlineRail
+            onStepToPrompt={vi.fn()}
+            onScrubStart={vi.fn()}
             prompts={prompts}
             activePrompt={activePrompt}
             onJumpToPrompt={onJumpToPrompt}
@@ -96,6 +98,8 @@ function mountRailInPanel(count: number) {
           <View testID="chat-pane" style={paneStyle(640)}>
             <RetainedPanelActivity active={active}>
               <ChatOutlineRail
+                onStepToPrompt={vi.fn()}
+                onScrubStart={vi.fn()}
                 prompts={prompts}
                 activePrompt={activePrompt}
                 onJumpToPrompt={vi.fn()}
