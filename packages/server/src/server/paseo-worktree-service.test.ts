@@ -330,6 +330,7 @@ test("removes a new worktree when its ref does not contain the selected project 
       .toString()
       .includes("missing-subproject"),
   ).toBe(false);
+  expect(readBranchTip(repoDir, "without-subproject")).toBeTruthy();
 });
 
 test("removes a new worktree when workspace persistence fails", async () => {
@@ -360,6 +361,7 @@ test("removes a new worktree when workspace persistence fails", async () => {
       .toString()
       .includes("persistence-failure"),
   ).toBe(false);
+  expect(readBranchTip(repoDir, "persistence-failure")).toBeNull();
 });
 
 test("maps a nested cwd from an existing Paseo worktree into the next worktree", async () => {
@@ -1185,6 +1187,133 @@ test("passes untrusted: true to worktree.create.after and workspace.create.after
     },
   ]);
 });
+
+test("removes the newly minted local branch when worktree.create.after fails on PR checkout", async () => {
+  const { repoDir, tempDir } = createGitHubPrRemoteRepo();
+  cleanupPaths.push(tempDir);
+  execFileSync("git", ["branch", "pr-123"], { cwd: repoDir, stdio: "pipe" });
+  const existingPrTip = readBranchTip(repoDir, "pr-123");
+
+  await expect(
+    createPaseoWorktree(
+      {
+        cwd: repoDir,
+        action: "checkout",
+        checkoutSource: { kind: "change_request", forge: "github", number: 123 },
+        paseoHome: path.join(tempDir, ".paseo"),
+      },
+      createDeps({ lifecycle: createFailingAfterHook("worktree.create.after boom") }),
+    ),
+  ).rejects.toThrow("worktree.create.after boom");
+
+  expect(readBranchTip(repoDir, "pr-123-1")).toBeNull();
+  expect(readBranchTip(repoDir, "pr-123")).toBe(existingPrTip);
+});
+
+test("keeps a pre-existing local branch when worktree.create.after fails on checkout", async () => {
+  const { repoDir, tempDir } = createGitRepo();
+  cleanupPaths.push(tempDir);
+  execFileSync("git", ["branch", "existing-feature"], { cwd: repoDir, stdio: "pipe" });
+  const existingTip = readBranchTip(repoDir, "existing-feature");
+
+  await expect(
+    createPaseoWorktree(
+      {
+        cwd: repoDir,
+        action: "checkout",
+        refName: "existing-feature",
+        paseoHome: path.join(tempDir, ".paseo"),
+      },
+      createDeps({ lifecycle: createFailingAfterHook("hook failed") }),
+    ),
+  ).rejects.toThrow("hook failed");
+
+  expect(readBranchTip(repoDir, "existing-feature")).toBe(existingTip);
+});
+
+test("removes only the newly minted suffixed branch when checkout of a checked-out branch rolls back", async () => {
+  const { repoDir, tempDir } = createGitRepo();
+  cleanupPaths.push(tempDir);
+  const mainTip = readBranchTip(repoDir, "main");
+
+  await expect(
+    createPaseoWorktree(
+      {
+        cwd: repoDir,
+        action: "checkout",
+        refName: "main",
+        paseoHome: path.join(tempDir, ".paseo"),
+      },
+      createDeps({ lifecycle: createFailingAfterHook("hook failed") }),
+    ),
+  ).rejects.toThrow("hook failed");
+
+  expect(readBranchTip(repoDir, "main-1")).toBeNull();
+  expect(readBranchTip(repoDir, "main")).toBe(mainTip);
+});
+
+test("keeps a newly minted branch if worktree.create.after committed to it before failing", async () => {
+  const { repoDir, tempDir } = createGitRepo();
+  cleanupPaths.push(tempDir);
+  let committedSha: string | null = null;
+
+  const lifecycle = createFailingAfterHook("hook failed after committing", (worktreePath) => {
+    writeFileSync(path.join(worktreePath, "hook-file.txt"), "from hook\n");
+    execFileSync("git", ["add", "hook-file.txt"], { cwd: worktreePath, stdio: "pipe" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "hook commit"], {
+      cwd: worktreePath,
+      stdio: "pipe",
+    });
+    committedSha = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: worktreePath,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+  });
+
+  await expect(
+    createPaseoWorktree(
+      {
+        cwd: repoDir,
+        branchName: "hook-committed-branch",
+        worktreeSlug: "hook-committed-branch",
+        paseoHome: path.join(tempDir, ".paseo"),
+      },
+      createDeps({ lifecycle }),
+    ),
+  ).rejects.toThrow("hook failed after committing");
+
+  expect(committedSha).toBeTruthy();
+  expect(readBranchTip(repoDir, "hook-committed-branch")).toBe(committedSha);
+});
+
+function readBranchTip(repoDir: string, branchName: string): string | null {
+  const tip = execFileSync(
+    "git",
+    ["for-each-ref", "--format=%(objectname)", `refs/heads/${branchName}`],
+    {
+      cwd: repoDir,
+      encoding: "utf8",
+      stdio: "pipe",
+    },
+  ).trim();
+  return tip.length > 0 ? tip : null;
+}
+
+function createFailingAfterHook(
+  message: string,
+  onAfter?: (worktreePath: string) => void,
+): PluginLifecycle {
+  return {
+    wait: async (name, payload) => {
+      if (name === "worktree.create.after") {
+        onAfter?.((payload as { worktree: { path: string } }).worktree.path);
+        throw new Error(message);
+      }
+    },
+    before: async (_name, request) => request,
+  };
+}
 
 interface TestDeps extends CreatePaseoWorktreeDeps {
   projects: Map<string, PersistedProjectRecord>;

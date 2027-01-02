@@ -15,7 +15,6 @@ import {
 } from "./worktree-core.js";
 import {
   mapWorkspaceRelativeCwdToWorktree,
-  listLocalBranchNames,
   rollbackCreatedPaseoWorktree,
   seedPaseoConfigFile,
   validateBranchSlug,
@@ -89,9 +88,6 @@ async function createPaseoWorktreeWithPriority(
   deps: CreatePaseoWorktreeDeps,
 ): Promise<CreatePaseoWorktreeResult> {
   const workspaceCwdPlan = await planWorkspaceCwdForWorktree(input.cwd, deps.workspaceGitService);
-  // Snapshot before creating: only a branch this call minted may be rolled
-  // back — a rollback must never delete a branch that already existed (#14415).
-  const branchesBeforeCreate = await listLocalBranchNames(input.cwd);
   const createdWorktree = await createWorktreeCore(input, deps);
   try {
     if (createdWorktree.created) {
@@ -158,18 +154,11 @@ async function createPaseoWorktreeWithPriority(
     return rollbackCreatedPaseoWorktree(
       {
         cwd: createdWorktree.repoRoot,
-        worktreePath: createdWorktree.worktree.worktreePath,
+        createdWorktree: createdWorktree.worktree,
         teardownCwds: [],
         paseoHome: input.paseoHome,
         worktreesBaseRoot: input.worktreesRoot,
         worktreeManagers: deps.worktreeManagers,
-        worktreeManagerPluginId: createdWorktree.worktree.worktreeManagerPluginId ?? null,
-        removeReason: "rollback",
-        rollbackBranchName:
-          createdWorktree.worktree.branchName &&
-          !branchesBeforeCreate.has(createdWorktree.worktree.branchName)
-            ? createdWorktree.worktree.branchName
-            : null,
         untrusted: Boolean(createdWorktree.untrustedSource),
         caller: input.caller,
       },

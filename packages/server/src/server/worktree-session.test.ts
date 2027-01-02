@@ -1877,11 +1877,11 @@ describe("handleCreatePaseoWorktreeRequest", () => {
     expect(backgroundInput).toEqual(
       expect.objectContaining({
         requestCwd: repoDir,
-        worktree: {
+        worktree: expect.objectContaining({
           branchName: "response-after-create",
           comparisonBaseRef: "refs/heads/main",
           worktreePath: registeredWorktreePath,
-        },
+        }),
         shouldBootstrap: true,
       }),
     );
