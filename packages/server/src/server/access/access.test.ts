@@ -242,6 +242,200 @@ describe("AccessService", () => {
     );
   }
 
+  test("heals stored device label and clientType on reconnect and emits accounts_changed", async () => {
+    const { service, database } = await createHarness();
+    const events: unknown[] = [];
+    service.subscribe((event) => events.push(event));
+    service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+    const { token } = service.createInvitation(LOCAL_OWNER, {
+      targetKind: "new_account",
+      targetLabel: "Mo",
+      targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+    });
+    const key = makeDeviceKeyPair();
+    const initialChallenge = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-gpui",
+        clientType: "mobile",
+        capabilities: { device_auth: true },
+        invite: token,
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+        },
+      },
+    });
+    expect(initialChallenge.kind).toBe("challenge");
+    if (initialChallenge.kind !== "challenge") return;
+
+    const initialAdmission = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-gpui",
+        clientType: "mobile",
+        capabilities: { device_auth: true },
+        invite: token,
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+        },
+      },
+      proof: initialChallenge.proof,
+    });
+    expect(initialAdmission.kind).toBe("admitted");
+
+    const before = database.read((sql) =>
+      sql.get<{ label: string; client_type: string }>(
+        "SELECT label, client_type FROM device_credentials WHERE public_key_b64 = ?",
+        key.publicKeyB64,
+      ),
+    );
+    expect(before).toEqual({ label: "mobile", client_type: "mobile" });
+    events.length = 0;
+
+    const reconnect = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-gpui",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+          label: "MacBook-Pro",
+        },
+      },
+      proof: {
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+          label: "MacBook-Pro",
+          clientType: "browser",
+        },
+      },
+    });
+    expect(reconnect.kind).toBe("admitted");
+
+    const after = database.read((sql) =>
+      sql.get<{ label: string; client_type: string }>(
+        "SELECT label, client_type FROM device_credentials WHERE public_key_b64 = ?",
+        key.publicKeyB64,
+      ),
+    );
+    expect(after).toEqual({ label: "MacBook-Pro", client_type: "browser" });
+    expect(events).toEqual([{ kind: "accounts_changed" }]);
+  });
+
+  test("preserves existing device label and skips accounts_changed when reconnect omits or blanks device.label", async () => {
+    const { service, database } = await createHarness();
+    const events: unknown[] = [];
+    service.subscribe((event) => events.push(event));
+    service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+    const { token } = service.createInvitation(LOCAL_OWNER, {
+      targetKind: "new_account",
+      targetLabel: "Mo",
+      targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+    });
+    const key = makeDeviceKeyPair();
+    const enrolled = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-desktop",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        invite: token,
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+          label: "MacBook-Pro",
+        },
+      },
+      proof: {
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+          label: "MacBook-Pro",
+          clientType: "browser",
+        },
+      },
+    });
+    expect(enrolled.kind).toBe("admitted");
+    events.length = 0;
+
+    for (const label of [undefined, "   "]) {
+      const reconnect = await service.resolveHello({
+        hello: {
+          type: "hello",
+          protocolVersion: 1,
+          clientId: "cid-desktop",
+          clientType: "browser",
+          capabilities: { device_auth: true },
+          device: {
+            alg: "ed25519",
+            publicKeyB64: key.publicKeyB64,
+            ...(label !== undefined ? { label } : {}),
+          },
+        },
+        proof: {
+          device: {
+            alg: "ed25519",
+            publicKeyB64: key.publicKeyB64,
+            label: "browser",
+            clientType: "browser",
+          },
+        },
+      });
+      expect(reconnect.kind).toBe("admitted");
+    }
+
+    const stored = database.read((sql) =>
+      sql.get<{ label: string; client_type: string }>(
+        "SELECT label, client_type FROM device_credentials WHERE public_key_b64 = ?",
+        key.publicKeyB64,
+      ),
+    );
+    expect(stored).toEqual({ label: "MacBook-Pro", client_type: "browser" });
+    expect(events).toEqual([]);
+
+    const clientTypeChange = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-desktop",
+        clientType: "cli",
+        capabilities: { device_auth: true },
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+          label: "   ",
+        },
+      },
+      proof: {
+        device: {
+          alg: "ed25519",
+          publicKeyB64: key.publicKeyB64,
+          label: "cli",
+          clientType: "cli",
+        },
+      },
+    });
+    expect(clientTypeChange.kind).toBe("admitted");
+    expect(
+      database.read((sql) =>
+        sql.get<{ label: string; client_type: string }>(
+          "SELECT label, client_type FROM device_credentials WHERE public_key_b64 = ?",
+          key.publicKeyB64,
+        ),
+      ),
+    ).toEqual({ label: "MacBook-Pro", client_type: "cli" });
+    expect(events).toEqual([{ kind: "accounts_changed" }]);
+  });
+
   test("runs two independent AccessService instances side-by-side without shared state", async () => {
     const a = await createHarness({ serverId: "srv-a" });
     const b = await createHarness({ serverId: "srv-b" });

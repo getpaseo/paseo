@@ -686,7 +686,7 @@ export class AccessService {
 
     if (hello.invite !== undefined) return this.redeemInvite(evidence, hello.invite);
 
-    const signIn = provenDevice ? this.findSignIn(provenDevice) : null;
+    const signIn = provenDevice ? this.findSignIn(provenDevice, hello) : null;
     if (signIn) return { kind: "admitted", admission: signIn };
 
     if (this.hasHostPassword() && sentPassword) {
@@ -784,9 +784,20 @@ export class AccessService {
     return Boolean(this.passwordStore.getPasswordHash());
   }
 
-  private findSignIn(provenDevice: ProvenDeviceIdentity): SignInAdmission | null {
-    const signIn = this.store.resolveCredentialByPublicKey(provenDevice.publicKeyB64);
-    return signIn ? this.buildDeviceAdmission(signIn, provenDevice) : null;
+  private findSignIn(
+    provenDevice: ProvenDeviceIdentity,
+    hello: WSHelloMessage,
+  ): SignInAdmission | null {
+    const explicitLabel = sanitizeClientDisplayText(hello.device?.label, 128);
+    const signIn = this.store.resolveCredentialByPublicKey(provenDevice.publicKeyB64, {
+      ...(explicitLabel ? { label: explicitLabel } : {}),
+      clientType: hello.clientType,
+    });
+    if (!signIn) return null;
+    if (signIn.metadataChanged) {
+      this.emit({ kind: "accounts_changed" });
+    }
+    return this.buildDeviceAdmission(signIn, provenDevice);
   }
 
   private challengeDevice(

@@ -83,6 +83,8 @@ export interface ResolvedAccountRecord extends AccessAccountSummary {
 export interface ResolvedDeviceCredential {
   credential: AccessCredentialSummary;
   account: ResolvedAccountRecord;
+  /** True when reconnect refreshed stored label or client_type. */
+  metadataChanged: boolean;
 }
 
 /**
@@ -949,7 +951,10 @@ export class AccessStore {
    * The saved sign-in a device key holds. A removed one, signed out, expired or gone with its
    * account, is none: the device gets the answer a device without one gets.
    */
-  resolveCredentialByPublicKey(publicKeyB64: string): ResolvedDeviceCredential | null {
+  resolveCredentialByPublicKey(
+    publicKeyB64: string,
+    refresh?: { label?: string; clientType?: string },
+  ): ResolvedDeviceCredential | null {
     const now = this.now();
     const nowIso = now.toISOString();
     return this.database.write((sql) => {
@@ -960,11 +965,30 @@ export class AccessStore {
       if (!credRow || !isLiveCredential(credRow, now.getTime())) return null;
       const accountRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, credRow.account_id);
       if (!accountRow || accountRow.revoked_at !== null) return null;
-      sql.run("UPDATE device_credentials SET last_used_at = ? WHERE id = ?", nowIso, credRow.id);
+      const nextLabel = refresh?.label && refresh.label.length > 0 ? refresh.label : credRow.label;
+      const nextClientType =
+        refresh?.clientType && refresh.clientType.length > 0
+          ? refresh.clientType
+          : credRow.client_type;
+      const metadataChanged = nextLabel !== credRow.label || nextClientType !== credRow.client_type;
+      if (metadataChanged) {
+        sql.run(
+          "UPDATE device_credentials SET last_used_at = ?, label = ?, client_type = ? WHERE id = ?",
+          nowIso,
+          nextLabel,
+          nextClientType,
+          credRow.id,
+        );
+        credRow.label = nextLabel;
+        credRow.client_type = nextClientType;
+      } else {
+        sql.run("UPDATE device_credentials SET last_used_at = ? WHERE id = ?", nowIso, credRow.id);
+      }
       credRow.last_used_at = nowIso;
       return {
         credential: toCredentialSummary(credRow),
         account: toResolvedAccount(accountRow),
+        metadataChanged,
       };
     });
   }
