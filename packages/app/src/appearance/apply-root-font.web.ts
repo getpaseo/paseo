@@ -9,38 +9,25 @@
 // subtree excluded via `:not([data-pmono] *)`) so they keep their monospace font.
 // KaTeX math containers carry `role="math"` and `.katex` and keep KaTeX font faces.
 //
-// The rule carries the default stack as the `var()` fallback. A `font-family` that
-// references an unset custom property is invalid at computed-value time and inherits
-// instead, and the inherited chain ends at Chromium's initial family — Times New Roman
-// on Windows. That is the serif desktop UI this fallback rules out: the rule keeps
-// rendering the sans stack even before the first appearance apply, after a
-// `documentElement` style reset, or if the variable is dropped by anything else.
+// The rule carries `DEFAULT_UI_FONT_STACK` as the `var()` fallback so that once
+// injected, clearing or resetting `--paseo-ui-font` on `documentElement` cannot make
+// the declaration invalid at computed-value time and fall back to Chromium's initial
+// serif font (Times New Roman on Windows). Pre-hydration markup and DOM outside
+// `#root`/`#overlay-root` are covered by the matching `html, body` rule in
+// `public/index.html`.
 import { DEFAULT_UI_FONT_STACK } from "@/styles/theme";
 
 const STYLE_ID = "paseo-ui-font";
-const SELECTOR =
-  ':is(#root, #overlay-root) *:not([data-pmono]):not([data-pmono] *):not([role="math"]):not([role="math"] *):not(.katex):not(.katex *)';
-
-function sanitizeCssFontStack(fontStack: string): string {
-  // Strip anything that could break out of the CSS value or a `var()` fallback;
-  // commas/quotes/spaces in a font stack are fine.
-  return fontStack
-    .replace(/[<>{}();]/g, "")
-    .replace(/[\r\n]/g, " ")
-    .trim();
-}
-
-function buildRootUiFontRule(fallbackStack: string): string {
-  const safeFallback = sanitizeCssFontStack(fallbackStack);
-  const fallback = safeFallback.length > 0 ? `,${safeFallback}` : "";
-  return `${SELECTOR}{font-family:var(--paseo-ui-font${fallback});}`;
-}
-
-const RULE = buildRootUiFontRule(DEFAULT_UI_FONT_STACK);
+const RULE = `:is(#root, #overlay-root) *:not([data-pmono]):not([data-pmono] *):not([role="math"]):not([role="math"] *):not(.katex):not(.katex *){font-family:var(--paseo-ui-font,${DEFAULT_UI_FONT_STACK});}`;
 
 export function applyRootUiFont(uiFontStack: string): void {
   if (typeof document === "undefined") return;
-  const value = sanitizeCssFontStack(uiFontStack);
+  // Strip anything that could break out of the CSS value; commas/quotes/spaces in a
+  // font stack are fine.
+  const value = uiFontStack
+    .replace(/[<>{}();]/g, "")
+    .replace(/[\r\n]/g, " ")
+    .trim();
   if (value.length === 0) return;
 
   document.documentElement.style.setProperty("--paseo-ui-font", value);
