@@ -554,14 +554,17 @@ describe("Grok Build catalog", () => {
     ]);
   });
 
+  async function requestParams(directory: string, method: string): Promise<unknown> {
+    const entry = (await readLog(directory)).find((item) => item.method === method);
+    if (!entry) throw new Error(`Expected ACP request ${method}`);
+    return entry.params;
+  }
+
   it("passes systemPrompt as _meta.rules on a new session", async () => {
     const session = await connect({});
     await session.open({ systemPrompt: "Follow repository rules." });
 
-    const newSession = (await readLog(session.directory)).find(
-      (entry) => entry.method === "session/new",
-    );
-    expect(newSession?.params).toMatchObject({
+    expect(await requestParams(session.directory, "session/new")).toMatchObject({
       _meta: { rules: "Follow repository rules." },
     });
   });
@@ -573,10 +576,7 @@ describe("Grok Build catalog", () => {
     const session = await connect({});
     await session.open({ systemPrompt });
 
-    const newSession = (await readLog(session.directory)).find(
-      (entry) => entry.method === "session/new",
-    );
-    expect(newSession?.params).not.toHaveProperty("_meta.rules");
+    expect(await requestParams(session.directory, "session/new")).not.toHaveProperty("_meta.rules");
   });
 
   it("omits _meta.rules when reopening an existing session", async () => {
@@ -586,10 +586,9 @@ describe("Grok Build catalog", () => {
       persistence: { version: 1, data: { sessionId: "grok-session" } },
     });
 
-    const loadSession = (await readLog(session.directory)).find(
-      (entry) => entry.method === "session/load",
+    expect(await requestParams(session.directory, "session/load")).not.toHaveProperty(
+      "_meta.rules",
     );
-    expect(loadSession?.params).not.toHaveProperty("_meta.rules");
   });
 });
 
